@@ -1526,11 +1526,42 @@ function rollbackAppliedDeltaMerges(
   }
 }
 
+function findExistingArchivedChangeDir(
+  openspecRoot: string,
+  changeId: string,
+): string | null {
+  const archiveRoot = path.join(openspecRoot, "changes", "archive");
+  try {
+    assertNoSymlinkChainFrom(openspecRoot, archiveRoot, "changes/archive");
+    if (!isNonSymlinkDir(archiveRoot)) return null;
+    const suffix = `-${changeId}`;
+    const entries = readdirSync(archiveRoot)
+      .filter((name) => {
+        if (!/^\d{4}-\d{2}-\d{2}-/.test(name)) return false;
+        const body = name.slice(11);
+        return body === changeId || new RegExp(`^${changeId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-\\d+$`).test(body);
+      })
+      .sort()
+      .reverse();
+    for (const name of entries) {
+      if (!name.includes(suffix)) continue;
+      const candidate = path.join(archiveRoot, name);
+      assertNoSymlinkChainFrom(openspecRoot, candidate, `changes/archive/${name}`);
+      if (isNonSymlinkDir(candidate)) {
+        return candidate;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function archiveOpenSpecNative(
   openspecRoot: string,
   changeId: string,
   isExternalSpec: boolean,
-  options?: { readonly maxMergeFileBytes?: number },
+  options?: { readonly maxMergeFileBytes?: number; readonly allowAlreadyArchived?: boolean },
 ): {
   readonly passed: boolean;
   readonly exitCode: number;
@@ -1538,6 +1569,7 @@ function archiveOpenSpecNative(
   readonly openspecRoot: string;
   readonly archivePath: string | null;
   readonly isExternalSpec: boolean;
+  readonly alreadyArchived: boolean;
 } {
   const changesDir = path.join(openspecRoot, "changes");
   const sourceDir = path.join(changesDir, changeId);
@@ -1547,6 +1579,20 @@ function archiveOpenSpecNative(
   // 1. Validate ALL roots, subtrees, and canonical merge targets BEFORE mutating disk.
   assertNoSymlinkChainFrom(openspecRoot, sourceDir, `changes/${changeId}`);
   if (!isNonSymlinkDir(sourceDir)) {
+    if (options?.allowAlreadyArchived) {
+      const existingArchive = findExistingArchivedChangeDir(openspecRoot, changeId);
+      if (existingArchive) {
+        return {
+          passed: true,
+          exitCode: 0,
+          output: `OpenSpec change "${changeId}" was already archived at ${existingArchive} (idempotent retry).`,
+          openspecRoot,
+          archivePath: existingArchive,
+          isExternalSpec,
+          alreadyArchived: true,
+        };
+      }
+    }
     return {
       passed: false,
       exitCode: 1,
@@ -1554,6 +1600,7 @@ function archiveOpenSpecNative(
       openspecRoot,
       archivePath: null,
       isExternalSpec,
+      alreadyArchived: false,
     };
   }
   assertSubtreeFreeOfSymlinks(openspecRoot, sourceDir);
@@ -1636,12 +1683,14 @@ function archiveOpenSpecNative(
     openspecRoot,
     archivePath: targetDir,
     isExternalSpec,
+    alreadyArchived: false,
   };
 }
 
 export async function runOpenSpecArchive(
   cwdOrOptions: string | OpenSpecRootOptions,
   changeIdRaw: string,
+  options?: { readonly allowAlreadyArchived?: boolean },
 ): Promise<{
   readonly passed: boolean;
   readonly exitCode: number;
@@ -1649,6 +1698,7 @@ export async function runOpenSpecArchive(
   readonly openspecRoot: string | null;
   readonly archivePath: string | null;
   readonly isExternalSpec: boolean;
+  readonly alreadyArchived: boolean;
 }> {
   const changeId = assertValidChangeId(changeIdRaw);
   const opts: OpenSpecRootOptions =
@@ -1674,6 +1724,23 @@ export async function runOpenSpecArchive(
     );
   }
 
+  // Idempotent retry support (P1-8): if change was already archived on a prior attempt
+  // whose localCommit failed, return passed=true cleanly without failing on missing sourceDir.
+  if (options?.allowAlreadyArchived && !isNonSymlinkDir(sourceDir)) {
+    const existingArchive = findExistingArchivedChangeDir(resolved.openspecRoot, changeId);
+    if (existingArchive) {
+      return {
+        passed: true,
+        exitCode: 0,
+        output: `OpenSpec change "${changeId}" was already archived at ${existingArchive} (idempotent retry).`,
+        openspecRoot: resolved.openspecRoot,
+        archivePath: existingArchive,
+        isExternalSpec: resolved.isExternalSpec,
+        alreadyArchived: true,
+      };
+    }
+  }
+
   const cliCwd = resolved.exists ? resolveCliWorkingDirForRoot(resolved.openspecRoot) : null;
   const cliOk = cliCwd ? await probeOpenSpecCli(cliCwd) : false;
 
@@ -1682,6 +1749,7 @@ export async function runOpenSpecArchive(
       resolved.openspecRoot,
       changeId,
       resolved.isExternalSpec,
+      { allowAlreadyArchived: options?.allowAlreadyArchived },
     );
   }
 
@@ -1702,6 +1770,7 @@ export async function runOpenSpecArchive(
       openspecRoot: resolved.openspecRoot,
       archivePath: path.join(resolved.openspecRoot, "changes", "archive"),
       isExternalSpec: resolved.isExternalSpec,
+      alreadyArchived: false,
     };
   } catch (err) {
     const e = err as {
@@ -1717,6 +1786,7 @@ export async function runOpenSpecArchive(
       openspecRoot: resolved.openspecRoot,
       archivePath: null,
       isExternalSpec: resolved.isExternalSpec,
+      alreadyArchived: false,
     };
   }
 }

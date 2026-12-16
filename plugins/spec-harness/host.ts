@@ -10,12 +10,14 @@ import {
 } from "./host/gate-runner.ts";
 import {
   captureTreeFingerprint,
+  checkCommitReady,
   createCheckpoint,
   inspectGitWorkspace,
   localCommitOnly,
   readWorkspaceDiff,
   restoreScopedFiles,
   rollbackCheckpoint,
+  unwindWipCommitsToBase,
 } from "./host/git-ops.ts";
 import {
   createOpenSpecChange,
@@ -141,6 +143,7 @@ export default experimental_defineHostEntry({
           externalSpecsBaseDir: input.externalSpecsBaseDir,
         },
         input.changeId,
+        { allowAlreadyArchived: input.allowAlreadyArchived },
       );
     },
     async captureTreeFingerprint(input) {
@@ -162,6 +165,8 @@ export default experimental_defineHostEntry({
         cwd: input.cwd,
         baseSha: input.baseSha,
         maxBytes: input.maxBytes,
+        scopeFilter: input.scopeFilter,
+        ignoreUntrackedHashes: input.ignoreUntrackedHashes,
       });
     },
     async localCommit(input) {
@@ -169,6 +174,24 @@ export default experimental_defineHostEntry({
         cwd: input.cwd,
         message: input.message,
         squashToBaseSha: input.squashToBaseSha,
+        expectedBranch: input.expectedBranch,
+        runId: input.runId,
+      });
+    },
+    async checkCommitReady(input) {
+      return checkCommitReady({
+        cwd: input.cwd,
+        squashToBaseSha: input.squashToBaseSha,
+        expectedBranch: input.expectedBranch,
+        runId: input.runId,
+      });
+    },
+    async unwindWipCommits(input) {
+      return unwindWipCommitsToBase({
+        cwd: input.cwd,
+        baseSha: input.baseSha,
+        expectedBranch: input.expectedBranch,
+        runId: input.runId,
       });
     },
     async restoreScopedFiles(input) {
@@ -202,6 +225,8 @@ export default experimental_defineHostEntry({
         cwd: input.cwd,
         baseSha: input.baseSha,
         maxBytes: 1_048_576,
+        scopeFilter: input.scopeFilter,
+        ignoreUntrackedHashes: input.ignoreUntrackedHashes,
       });
       return evaluateAntiGoodhartDiff({
         unifiedDiff: diff.unifiedDiff,
@@ -281,6 +306,7 @@ export default experimental_defineHostEntry({
         cwd: input.cwd,
         worktreePath: input.worktreePath,
         commitMessage: input.commitMessage,
+        runId: input.runId,
       });
     },
     async mergeSliceIntoIntegration(input) {
@@ -288,6 +314,7 @@ export default experimental_defineHostEntry({
         cwd: input.cwd,
         sliceRef: input.sliceRef,
         waveKey: input.waveKey,
+        runId: input.runId,
       });
     },
     async rollbackIntegrationMerge(input) {

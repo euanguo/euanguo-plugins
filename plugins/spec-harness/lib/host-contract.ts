@@ -154,6 +154,7 @@ export const specHarnessHostContract = defineRpcContract({
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
       changeId: z.string().min(1),
+      allowAlreadyArchived: z.boolean().optional(),
     }),
     output: z.object({
       passed: z.boolean(),
@@ -162,6 +163,7 @@ export const specHarnessHostContract = defineRpcContract({
       openspecRoot: z.string().nullable().default(null),
       archivePath: z.string().nullable().default(null),
       isExternalSpec: z.boolean().default(false),
+      alreadyArchived: z.boolean().default(false),
     }),
   },
   captureTreeFingerprint: {
@@ -181,6 +183,7 @@ export const specHarnessHostContract = defineRpcContract({
       stashTreeSha: z.string().nullable(),
       branchName: z.string().nullable(),
       untrackedFiles: z.array(z.string()).default([]),
+      untrackedHashes: z.record(z.string(), z.string()).default({}),
       error: z.string().nullable().default(null),
     }),
   },
@@ -202,6 +205,8 @@ export const specHarnessHostContract = defineRpcContract({
       cwd: z.string().min(1),
       baseSha: z.string().nullable().optional(),
       maxBytes: z.number().int().min(1_024).max(512_000).default(120_000),
+      scopeFilter: z.array(z.string()).optional(),
+      ignoreUntrackedHashes: z.record(z.string(), z.string()).optional(),
     }),
     output: z.object({
       baseSha: z.string().nullable(),
@@ -220,12 +225,40 @@ export const specHarnessHostContract = defineRpcContract({
       cwd: z.string().min(1),
       message: z.string().min(1),
       squashToBaseSha: z.string().nullable().optional(),
+      expectedBranch: z.string().nullable().optional(),
+      runId: z.string().nullable().optional(),
     }),
     output: z.object({
       ok: z.boolean(),
       commitSha: z.string().nullable(),
       nothingToCommit: z.boolean().default(false),
       squashed: z.boolean().default(false),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  checkCommitReady: {
+    input: z.object({
+      cwd: z.string().min(1),
+      squashToBaseSha: z.string().nullable().optional(),
+      expectedBranch: z.string().nullable().optional(),
+      runId: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      error: z.string().nullable().default(null),
+    }),
+  },
+  unwindWipCommits: {
+    input: z.object({
+      cwd: z.string().min(1),
+      baseSha: z.string().min(1),
+      expectedBranch: z.string().nullable().optional(),
+      runId: z.string().nullable().optional(),
+    }),
+    output: z.object({
+      ok: z.boolean(),
+      restoredSha: z.string().nullable(),
+      unwound: z.boolean().default(false),
       error: z.string().nullable().default(null),
     }),
   },
@@ -259,6 +292,7 @@ export const specHarnessHostContract = defineRpcContract({
       baseSha: z.string().nullable().optional(),
       allowedScope: z.array(z.string()).default([]),
       scopeFilter: z.array(z.string()).optional(),
+      ignoreUntrackedHashes: z.record(z.string(), z.string()).optional(),
       config: antiGoodhartConfigSchema,
     }),
     output: antiGoodhartReportSchema,
@@ -345,6 +379,7 @@ export const specHarnessHostContract = defineRpcContract({
       cwd: z.string().min(1),
       worktreePath: z.string().min(1),
       commitMessage: z.string().min(1),
+      runId: z.string().nullable().optional(),
     }),
     output: z.object({
       ok: z.boolean(),
@@ -361,6 +396,7 @@ export const specHarnessHostContract = defineRpcContract({
       cwd: z.string().min(1),
       sliceRef: z.string().min(1),
       waveKey: z.string().min(1),
+      runId: z.string().nullable().optional(),
     }),
     output: z.object({
       ok: z.boolean(),

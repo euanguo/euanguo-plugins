@@ -305,6 +305,10 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_waves ADD COLUMN isolation_mode TEXT`,
   `ALTER TABLE sh_amendments ADD COLUMN scope_additions_json TEXT NOT NULL DEFAULT '[]'`,
   `ALTER TABLE sh_amendments ADD COLUMN target_wave_key TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN base_branch TEXT`,
+  `ALTER TABLE sh_checkpoints ADD COLUMN untracked_hashes_json TEXT NOT NULL DEFAULT '{}'`,
+  `UPDATE sh_runs SET active_since = COALESCE(updated_at, started_at)
+     WHERE active_since IS NULL AND status IN ('running', 'waiting_agent')`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -332,6 +336,7 @@ interface RawRunRow {
   stage: RunStage;
   status: RunStatus;
   base_sha: string | null;
+  base_branch?: string | null;
   current_wave_index: number;
   active_thread_id: string | null;
   origin_thread_id?: string | null;
@@ -386,6 +391,7 @@ function mapRunRow(row: RawRunRow): RunRecord {
     stage: row.stage,
     status: row.status,
     baseSha: row.base_sha,
+    baseBranch: row.base_branch ?? null,
     currentWaveIndex: row.current_wave_index,
     activeThreadId: row.active_thread_id,
     originThreadId: row.origin_thread_id ?? null,
@@ -584,6 +590,7 @@ interface RawCheckpointRow {
   stash_tree_sha: string | null;
   branch_name: string | null;
   untracked_files_json?: string;
+  untracked_hashes_json?: string;
   created_at: number;
   restored_at: number | null;
 }
@@ -597,6 +604,7 @@ function mapCheckpointRow(row: RawCheckpointRow): CheckpointRecord {
     stashTreeSha: row.stash_tree_sha,
     branchName: row.branch_name,
     untrackedFiles: safeParseJson<string[]>(row.untracked_files_json, []),
+    untrackedHashes: safeParseJson<Record<string, string>>(row.untracked_hashes_json, {}),
     createdAt: row.created_at,
     restoredAt: row.restored_at,
   };
@@ -852,7 +860,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       db.prepare(
         `INSERT INTO sh_runs (
            id, project_key, project_name, bb_project_id, environment_id, environment_path,
-           host_id, openspec_root, spec_location, change_id, title, track, stage, status, base_sha, current_wave_index,
+           host_id, openspec_root, spec_location, change_id, title, track, stage, status, base_sha, base_branch, current_wave_index,
            active_thread_id, origin_thread_id, last_parent_notice_key, last_parent_progress_at,
            active_model_stage, active_candidate_id, active_provider_id,
            active_model, last_worker_provider_id, last_worker_model, review_pre_fp_json,
@@ -865,7 +873,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            active_duration_ms, active_since, options_override_json, wip_commit_count,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -883,6 +891,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.stage,
         run.status,
         run.baseSha,
+        run.baseBranch ?? null,
         run.currentWaveIndex,
         run.activeThreadId,
         run.originThreadId ?? null,
@@ -924,7 +933,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       const prev = db
         .prepare(
-          "SELECT status, active_duration_ms, active_since, started_at, options_override_json, wip_commit_count FROM sh_runs WHERE id = ?",
+          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, wip_commit_count FROM sh_runs WHERE id = ?",
         )
         .get(run.id) as
         | {
@@ -932,6 +941,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             active_duration_ms?: number | null;
             active_since?: number | null;
             started_at: number;
+            updated_at: number;
+            base_branch?: string | null;
             options_override_json?: string | null;
             wip_commit_count?: number | null;
           }
@@ -944,20 +955,23 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       let nextActiveDurationMs = Math.max(0, prev?.active_duration_ms ?? run.activeDurationMs ?? 0);
       let nextActiveSince: number | null = prev?.active_since ?? null;
       if (prev) {
+        const legacyFallbackSince = prev.updated_at || prev.started_at;
         if (prevActive && !nextActive) {
-          const since = prev.active_since ?? prev.started_at;
+          const since = prev.active_since ?? legacyFallbackSince;
           nextActiveDurationMs += Math.max(0, nowTs - since);
           nextActiveSince = null;
         } else if (!prevActive && nextActive) {
           nextActiveSince = nowTs;
         } else if (prevActive && nextActive) {
-          nextActiveSince = prev.active_since ?? prev.started_at;
+          nextActiveSince = prev.active_since ?? legacyFallbackSince;
         } else {
           nextActiveSince = null;
         }
       } else {
         nextActiveSince = nextActive ? nowTs : null;
       }
+      const nextBaseBranch =
+        run.baseBranch !== undefined ? run.baseBranch : (prev?.base_branch ?? null);
       const nextOptionsOverrideJson =
         run.optionsOverride !== undefined
           ? run.optionsOverride
@@ -976,6 +990,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            stage = ?,
            status = ?,
            base_sha = ?,
+           base_branch = ?,
            current_wave_index = ?,
            active_thread_id = ?,
            active_model_stage = ?,
@@ -1014,6 +1029,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.stage,
         run.status,
         run.baseSha,
+        nextBaseBranch,
         run.currentWaveIndex,
         run.activeThreadId,
         run.activeModelStage,
@@ -1414,8 +1430,8 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     insertCheckpoint(cp: CheckpointRecord): void {
       db.prepare(
         `INSERT INTO sh_checkpoints (
-           id, run_id, wave_id, head_sha, stash_tree_sha, branch_name, untracked_files_json, created_at, restored_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           id, run_id, wave_id, head_sha, stash_tree_sha, branch_name, untracked_files_json, untracked_hashes_json, created_at, restored_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         cp.id,
         cp.runId,
@@ -1424,6 +1440,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         cp.stashTreeSha,
         cp.branchName,
         JSON.stringify(cp.untrackedFiles ?? []),
+        JSON.stringify(cp.untrackedHashes ?? {}),
         cp.createdAt,
         cp.restoredAt,
       );

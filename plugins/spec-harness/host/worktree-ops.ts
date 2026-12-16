@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { appendHarnessRunTrailer } from "./git-ops.ts";
 
 const execFileAsync = promisify(execFile);
 const MANAGED_SLICE_BRANCH_RE = /^sh\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/;
@@ -521,6 +522,7 @@ export async function prepareAndReverseMergeSlice(params: {
   readonly cwd: string;
   readonly worktreePath: string;
   readonly commitMessage: string;
+  readonly runId?: string | null;
 }): Promise<{
   readonly ok: boolean;
   readonly sliceHeadSha: string | null;
@@ -530,7 +532,7 @@ export async function prepareAndReverseMergeSlice(params: {
   readonly conflictFiles: string[];
   readonly error: string | null;
 }> {
-  const { cwd, worktreePath, commitMessage } = params;
+  const { cwd, worktreePath, commitMessage, runId } = params;
   if (!existsSync(worktreePath)) {
     return {
       ok: false,
@@ -583,7 +585,11 @@ export async function prepareAndReverseMergeSlice(params: {
         error: `git add -A in slice failed: ${addRes.stderr}`,
       };
     }
-    const commitRes = await runGit(worktreePath, ["commit", "-m", commitMessage]);
+    const commitRes = await runGit(worktreePath, [
+      "commit",
+      "-m",
+      appendHarnessRunTrailer(commitMessage, runId),
+    ]);
     if (!commitRes.ok) {
       return {
         ok: false,
@@ -608,7 +614,16 @@ export async function prepareAndReverseMergeSlice(params: {
   if (!ancestorCheck.ok) {
     const revMerge = await runGit(
       worktreePath,
-      ["merge", "--no-edit", "-m", `merge(spec-harness): reverse-merge integration ${integrationHeadSha.slice(0, 8)}`, integrationHeadSha],
+      [
+        "merge",
+        "--no-edit",
+        "-m",
+        appendHarnessRunTrailer(
+          `merge(spec-harness): reverse-merge integration ${integrationHeadSha.slice(0, 8)}`,
+          runId,
+        ),
+        integrationHeadSha,
+      ],
       60_000,
     );
     if (!revMerge.ok) {
@@ -651,6 +666,7 @@ export async function mergeSliceIntoIntegration(params: {
   readonly cwd: string;
   readonly sliceRef: string;
   readonly waveKey: string;
+  readonly runId?: string | null;
 }): Promise<{
   readonly ok: boolean;
   readonly beforeSha: string | null;
@@ -658,7 +674,7 @@ export async function mergeSliceIntoIntegration(params: {
   readonly conflictFiles: string[];
   readonly error: string | null;
 }> {
-  const { cwd, sliceRef, waveKey } = params;
+  const { cwd, sliceRef, waveKey, runId } = params;
   const beforeRes = await runGit(cwd, ["rev-parse", "HEAD"]);
   if (!beforeRes.ok || !beforeRes.stdout.trim()) {
     return {
@@ -701,7 +717,7 @@ export async function mergeSliceIntoIntegration(params: {
       "--no-ff",
       "--no-edit",
       "-m",
-      `feat(spec-harness): merge slice ${waveKey}`,
+      appendHarnessRunTrailer(`feat(spec-harness): merge slice ${waveKey}`, runId),
       sliceRef,
     ],
     60_000,

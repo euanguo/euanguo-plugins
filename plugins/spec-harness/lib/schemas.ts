@@ -568,7 +568,7 @@ export const WAVE_EXECUTION_MODES = [
 export const waveExecutionModeSchema = z
   .enum(WAVE_EXECUTION_MODES)
   .describe(
-    "'serial' (default, runs on integration checkout), 'parallel_slices' (runs concurrently with sibling parallel_slices waves in isolated Git worktrees — emit separate sibling waves with disjoint non-empty allowedScope), or 'exclusive_singleton' (exclusive lock for DB migrations, E2E browsers, or fixed-port harnesses).",
+    "'serial' (default, runs sequentially on integration checkout), 'parallel_slices' (runs concurrently with sibling parallel_slices waves either in-place in the shared workspace or in isolated Git worktrees according to parallelIsolation/isolationHint — emit separate sibling waves with disjoint non-empty allowedScope), or 'exclusive_singleton' (exclusive lock for DB migrations, lockfiles, E2E browsers, or fixed-port harnesses).",
   );
 export type WaveExecutionMode = z.infer<typeof waveExecutionModeSchema>;
 
@@ -580,6 +580,7 @@ export const checkpointRecordSchema = z.object({
   stashTreeSha: z.string().nullable(),
   branchName: z.string().nullable(),
   untrackedFiles: z.array(z.string()).default([]),
+  untrackedHashes: z.record(z.string(), z.string()).optional(),
   createdAt: z.number().int(),
   restoredAt: z.number().int().nullable(),
 });
@@ -721,6 +722,7 @@ export const runRecordSchema = z.object({
   stage: runStageSchema,
   status: runStatusSchema,
   baseSha: z.string().nullable(),
+  baseBranch: z.string().nullable().optional(),
   currentWaveIndex: z.number().int().nonnegative(),
   activeThreadId: z.string().nullable(),
   originThreadId: z.string().nullable().default(null),

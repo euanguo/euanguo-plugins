@@ -71,6 +71,7 @@ import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
 import { BUILT_IN_STAGE_PLAYBOOKS } from "./stage-playbooks.ts";
+import { computeActiveDurationMs } from "./state-machine.ts";
 import {
   type StructuredToolErrorIssue,
   type ToolDetailMode,
@@ -388,7 +389,7 @@ export function summarizeRunDetail(
       : null,
     effectiveConcurrency: detail.run.effectiveConcurrency,
     maxWaveConcurrency: detail.run.maxWaveConcurrency,
-    activeDurationMs: detail.run.activeDurationMs ?? 0,
+    activeDurationMs: computeActiveDurationMs(detail.run, Date.now()),
     ...(detail.run.optionsOverride && Object.keys(detail.run.optionsOverride).length > 0
       ? { optionsOverride: detail.run.optionsOverride }
       : {}),
@@ -1406,7 +1407,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     summary:
       "Start a deterministic Spec Harness delivery run for an OpenSpec change (supports Express Handoff via skipPlan + pre-validated waves[] on standard track).",
     cliHint:
-      "bb spec-harness start <changeId> [--track lite|standard|strict] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <id> | --no-bind-parent] --json",
+      "bb spec-harness start <changeId> [--track lite|standard|strict] [--parallel-isolation auto|in_place|worktree] [--options <json>] [--auto-approve-plan] [--skip-plan --waves-stdin] [--preflight-stdin] [--parent-thread <id> | --no-bind-parent] --json",
     schema: z.object({
       changeId: z.string().min(1),
       track: trackSchema.optional(),

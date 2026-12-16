@@ -94,13 +94,13 @@ Your \`PreflightReport\` directly seeds the downstream \`plan\` Wave DAG and eve
 - **STRICT READ-ONLY**: Never create, edit, or delete any file in the workspace.
 - **Inspect Real Files, Never Guess**: Every path, symbol, script, and caller you cite must come from files you actually read in this checkout.
 - **Facts vs Decisions**: Finding codebase facts is YOUR job. Call \`spec_harness_ask_clarification\` ONLY if an unresolvable product/API/compatibility ambiguity blocks safe planning (2–3 concrete options, 1 recommended).
-- **Check Worktree Execution Environment**: Inspect \`package.json\` / build scripts / test runners to verify what verification commands actually run fast and cleanly in a **fresh isolated Git worktree** (e.g. whether \`node_modules\` is absent in new worktrees and whether built-in commands or root scripts are needed).
+- **Check Parallel Execution Environment**: Inspect \`package.json\` / build scripts / test runners to verify what slice-scoped verification commands run fast and cleanly (noting whether fresh \`worktree\` slices lack \`node_modules\` vs \`in_place\` slices sharing the live checkout, and avoiding duplication of heavy repo-wide Host Fast Gates).
 
 ---
 
 #### 2. Five Mandatory Deliverables for \`spec_harness_record_preflight\`
 
-1. **\`summary\`**: Concise architecture brief covering exact change surface, target directories/modules, external vs in-repo OpenSpec path, and worktree-safe verification commands.
+1. **\`summary\`**: Concise architecture brief covering exact change surface, target directories/modules, external vs in-repo OpenSpec path, and fast slice-scoped verification commands (including \`in_place\` vs \`worktree\` suitability).
 2. **\`exemplars\` (2–4 entries)**: Concrete \`path/to/file.ts — specific pattern to copy\` entries covering BOTH implementation style (schemas, error handling, naming, exports) AND test style (runner, real-seam assertions, fixtures).
 3. **\`callers\`**: Upstream callers, shared schemas/types/DB tables, barrel exports (\`index.ts\`, registries, route maps), downstream consumers, and **all existing writers of any lifecycle/status state** touched by this change.
 4. **\`risks\`**: Shared-file merge hotspots (files that MUST be quarantined into serial foundation/convergence waves), trust boundaries (auth, path/symlink containment, shell execution), persisted-data backward compatibility (existing SQLite/JSON/\`localStorage\`), sentinel-value overloads, and fresh-worktree tooling constraints.

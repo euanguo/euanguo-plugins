@@ -515,5 +515,37 @@ describe("state-machine", () => {
     assert.equal(decision.nextReviewRound, 2);
     assert.equal(decision.nextStatus, "blocked");
     assert.match(decision.blockedReason ?? "", /Duration ceiling reached.*active/i);
+
+    // 3. P0-2: diff_guard_finished MUST block instead of advancing to review when another wave is still failed!
+    const diffGuardRun = makeRun({
+      track: "standard",
+      stage: "diff_guard",
+      currentWaveIndex: 0,
+    });
+    const failedRemaining = evaluateTransition({
+      run: diffGuardRun,
+      waves: [makeWave(1, "passed"), makeWave(2, "failed")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: {
+        type: "diff_guard_finished",
+        report: { passed: true, scannedFiles: 1, violations: [], ranAt: start + 2000 },
+      },
+      now: start + 2000,
+    });
+    assert.equal(failedRemaining.nextStage, "waves");
+    assert.equal(failedRemaining.nextStatus, "blocked");
+    assert.match(failedRemaining.blockedReason ?? "", /failed wave/i);
+
+    // 4. P2-5: Legacy active row with activeSince=null falls back to updatedAt (not ancient startedAt)
+    const legacyActive = makeRun({
+      startedAt: start - 10 * 3_600_000,
+      updatedAt: start,
+      activeDurationMs: 0,
+      activeSince: null,
+      status: "waiting_agent",
+    });
+    assert.equal(computeActiveDurationMs(legacyActive, start + 5 * 60_000), 5 * 60_000);
   });
 });

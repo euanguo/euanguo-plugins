@@ -6,10 +6,12 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   rmSync,
   statSync,
+  unlinkSync,
 } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -62,8 +64,65 @@ async function runGit(
   }
 }
 
-function sha256(value: string): string {
+function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
+}
+
+function splitNulDelimited(raw: string): string[] {
+  if (!raw) return [];
+  return raw.split("\0").filter((entry) => entry.length > 0);
+}
+
+function hasSymlinkParentUnderRoot(repoRootReal: string, absTarget: string): boolean {
+  const rel = path.relative(repoRootReal, absTarget);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return true;
+  const parts = rel.split(path.sep);
+  let cursor = repoRootReal;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const seg = parts[i];
+    if (!seg) continue;
+    cursor = path.join(cursor, seg);
+    try {
+      const st = lstatSync(cursor);
+      if (st.isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function hashUntrackedFileSafe(repoRootReal: string, relPath: string): string | null {
+  const absTarget = path.resolve(repoRootReal, relPath);
+  if (absTarget === repoRootReal || !absTarget.startsWith(`${repoRootReal}${path.sep}`)) {
+    return null;
+  }
+  if (hasSymlinkParentUnderRoot(repoRootReal, absTarget)) return null;
+  try {
+    const st = lstatSync(absTarget);
+    if (st.isSymbolicLink()) {
+      return `symlink:${sha256(readlinkSync(absTarget))}`;
+    }
+    if (!st.isFile()) return null;
+    if (st.size > 512_000) {
+      return `large:${st.size}:${Math.trunc(st.mtimeMs)}`;
+    }
+    return `file:${sha256(readFileSync(absTarget))}`;
+  } catch {
+    return null;
+  }
+}
+
+export function formatHarnessRunTrailer(runId: string): string {
+  return `Spec-Harness-Run: ${runId}`;
+}
+
+export function appendHarnessRunTrailer(message: string, runId?: string | null): string {
+  const cleanId = runId?.trim();
+  if (!cleanId) return message;
+  const trailer = formatHarnessRunTrailer(cleanId);
+  if (message.includes(trailer)) return message;
+  return `${message.trimEnd()}\n\n${trailer}`;
 }
 
 export async function inspectGitWorkspace(cwd: string): Promise<{
@@ -176,6 +235,7 @@ export async function createCheckpoint(cwd: string): Promise<{
   readonly stashTreeSha: string | null;
   readonly branchName: string | null;
   readonly untrackedFiles: string[];
+  readonly untrackedHashes: Record<string, string>;
   readonly error: string | null;
 }> {
   const info = await inspectGitWorkspace(cwd);
@@ -186,6 +246,7 @@ export async function createCheckpoint(cwd: string): Promise<{
       stashTreeSha: null,
       branchName: info.branch,
       untrackedFiles: [],
+      untrackedHashes: {},
       error: info.isGit
         ? "Repository has no HEAD commit yet; create an initial commit to enable checkpoints."
         : "Workspace is not a Git repository.",
@@ -193,18 +254,28 @@ export async function createCheckpoint(cwd: string): Promise<{
   }
 
   // `git stash create` snapshots dirty tracked changes WITHOUT touching the tree or stash stack.
-  // Also record pre-existing untracked files so rollback never deletes user files that existed pre-wave.
+  // Also record pre-existing untracked files + content hashes so rollback never deletes pre-existing
+  // user files AND in_place Frontier Barrier diffs detect modifications to pre-frontier untracked files.
   const [stashRes, untrackedRes] = await Promise.all([
     runGit(cwd, ["stash", "create", "spec-harness-checkpoint"]),
-    runGit(cwd, ["ls-files", "--others", "--exclude-standard"]),
+    runGit(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
   const stashTreeSha = stashRes.ok && stashRes.stdout.trim() ? stashRes.stdout.trim() : null;
   const untrackedFiles = untrackedRes.ok
-    ? untrackedRes.stdout
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter(Boolean)
+    ? splitNulDelimited(untrackedRes.stdout).map((p) => p.replace(/\\/g, "/"))
     : [];
+  const untrackedHashes: Record<string, string> = {};
+  if (untrackedFiles.length > 0) {
+    try {
+      const repoRootReal = realpathSync(path.resolve(cwd));
+      for (const rel of untrackedFiles) {
+        const h = hashUntrackedFileSafe(repoRootReal, rel);
+        if (h) untrackedHashes[rel] = h;
+      }
+    } catch {
+      // Best-effort hash capture
+    }
+  }
 
   return {
     ok: true,
@@ -212,6 +283,7 @@ export async function createCheckpoint(cwd: string): Promise<{
     stashTreeSha,
     branchName: info.branch,
     untrackedFiles,
+    untrackedHashes,
     error: null,
   };
 }
@@ -287,6 +359,8 @@ export async function readWorkspaceDiff(params: {
   readonly cwd: string;
   readonly baseSha?: string | null;
   readonly maxBytes?: number;
+  readonly scopeFilter?: readonly string[];
+  readonly ignoreUntrackedHashes?: Readonly<Record<string, string>>;
 }): Promise<{
   readonly baseSha: string | null;
   readonly headSha: string | null;
@@ -298,6 +372,9 @@ export async function readWorkspaceDiff(params: {
   readonly truncated: boolean;
 }> {
   const maxBytes = params.maxBytes ?? 120_000;
+  const scopeFilter = params.scopeFilter?.map((s) => s.trim()).filter(Boolean) ?? [];
+  const hasScopeFilter = scopeFilter.length > 0;
+  const ignoreUntracked = params.ignoreUntrackedHashes ?? null;
   const info = await inspectGitWorkspace(params.cwd);
   if (!info.isGit) {
     return {
@@ -313,56 +390,105 @@ export async function readWorkspaceDiff(params: {
   }
 
   const ref = params.baseSha?.trim() || info.headSha;
-  const diffArgs = ref ? ["diff", "--no-ext-diff", ref] : ["diff", "--no-ext-diff"];
   const statArgs = ref ? ["diff", "--stat", ref] : ["diff", "--stat"];
-  const nameStatusArgs = ref ? ["diff", "--name-status", ref] : ["diff", "--name-status"];
+  const nameStatusArgs = ref ? ["diff", "-z", "--name-status", ref] : ["diff", "-z", "--name-status"];
 
-  const [statusRes, statRes, nameStatusRes, diffRes, untrackedRes] = await Promise.all([
+  const [statusRes, statRes, nameStatusRes, untrackedRes] = await Promise.all([
     runGit(params.cwd, ["status", "--short"]),
     runGit(params.cwd, statArgs),
     runGit(params.cwd, nameStatusArgs),
-    runGit(params.cwd, diffArgs),
-    runGit(params.cwd, ["ls-files", "--others", "--exclude-standard"]),
+    runGit(params.cwd, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
 
   const changedFiles = new Set<string>();
   const deletedFiles = new Set<string>();
+  const matchedTrackedFiles: string[] = [];
 
-  for (const line of nameStatusRes.stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split("\t");
-    const status = parts[0] ?? "";
-    const filePath = parts[parts.length - 1] ?? "";
+  // Parse NUL-delimited `git diff -z --name-status` cleanly (handles spaces/quotes/renames).
+  const tokens = splitNulDelimited(nameStatusRes.stdout);
+  for (let i = 0; i < tokens.length; ) {
+    const status = tokens[i] ?? "";
+    if (!status) {
+      i += 1;
+      continue;
+    }
+    const isRenameOrCopy = status.startsWith("R") || status.startsWith("C");
+    const filePath = isRenameOrCopy ? (tokens[i + 2] ?? "") : (tokens[i + 1] ?? "");
+    const oldPath = isRenameOrCopy ? (tokens[i + 1] ?? "") : "";
+    i += isRenameOrCopy ? 3 : 2;
     if (!filePath) continue;
-    changedFiles.add(filePath);
+    const normPath = filePath.replace(/\\/g, "/");
+    if (hasScopeFilter && !matchesAnyGlob(normPath, scopeFilter)) {
+      continue;
+    }
+    changedFiles.add(normPath);
+    matchedTrackedFiles.push(filePath);
+    if (isRenameOrCopy && oldPath) {
+      matchedTrackedFiles.push(oldPath);
+    }
     if (status.startsWith("D")) {
-      deletedFiles.add(filePath);
+      deletedFiles.add(normPath);
     }
   }
 
-  for (const line of untrackedRes.stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed) changedFiles.add(trimmed);
+  const repoRootReal = realpathSync(path.resolve(params.cwd));
+  const rawUntracked = splitNulDelimited(untrackedRes.stdout);
+  const untrackedFiles: string[] = [];
+  for (const rawRel of rawUntracked) {
+    const norm = rawRel.replace(/\\/g, "/");
+    if (hasScopeFilter && !matchesAnyGlob(norm, scopeFilter)) {
+      continue;
+    }
+    if (ignoreUntracked && Object.hasOwn(ignoreUntracked, norm)) {
+      const currentHash = hashUntrackedFileSafe(repoRootReal, rawRel);
+      if (currentHash !== null && currentHash === ignoreUntracked[norm]) {
+        // Untracked file existed before the frontier and has not been modified since.
+        continue;
+      }
+    }
+    changedFiles.add(norm);
+    untrackedFiles.push(rawRel);
   }
 
-  // Synthesize unified diff sections for newly added untracked text files so
+  // When `scopeFilter` is active, request git diff strictly for the matched paths so
+  // large edits by concurrent sibling slices NEVER trigger false `diff-truncated` errors.
+  let combinedDiff = "";
+  if (hasScopeFilter) {
+    if (matchedTrackedFiles.length > 0) {
+      const uniqPaths = Array.from(new Set(matchedTrackedFiles));
+      const scopedDiffArgs = ref
+        ? ["diff", "--no-ext-diff", ref, "--", ...uniqPaths]
+        : ["diff", "--no-ext-diff", "--", ...uniqPaths];
+      const scopedDiffRes = await runGit(params.cwd, scopedDiffArgs);
+      if (scopedDiffRes.ok) {
+        combinedDiff = scopedDiffRes.stdout;
+      }
+    }
+  } else {
+    const diffArgs = ref ? ["diff", "--no-ext-diff", ref] : ["diff", "--no-ext-diff"];
+    const diffRes = await runGit(params.cwd, diffArgs);
+    combinedDiff = diffRes.stdout;
+  }
+
+  // Synthesize unified diff sections for newly added/modified untracked text files so
   // Anti-Goodhart content rules (test-skip, threshold-downgrade, custom rules) cannot be bypassed.
-  const untrackedFiles = untrackedRes.stdout
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  let combinedDiff = diffRes.stdout;
   let truncated = false;
-  const repoRoot = path.resolve(params.cwd);
   for (const rel of untrackedFiles) {
     if (Buffer.byteLength(combinedDiff, "utf8") >= maxBytes) {
       truncated = true;
       break;
     }
-    const absPath = path.resolve(repoRoot, rel);
-    if (!absPath.startsWith(`${repoRoot}${path.sep}`) || !existsSync(absPath)) continue;
+    const absPath = path.resolve(repoRootReal, rel);
+    if (
+      !absPath.startsWith(`${repoRootReal}${path.sep}`) ||
+      hasSymlinkParentUnderRoot(repoRootReal, absPath) ||
+      !existsSync(absPath)
+    ) {
+      continue;
+    }
     try {
+      const lst = lstatSync(absPath);
+      if (lst.isSymbolicLink() || !lst.isFile()) continue;
       const st = statSync(absPath);
       if (!st.isFile()) continue;
       if (st.size > 128_000) {
@@ -384,11 +510,12 @@ export async function readWorkspaceDiff(params: {
       if (buf.includes(0)) continue;
       const content = buf.toString("utf8");
       const lines = content.split(/\r?\n/);
+      const norm = rel.replace(/\\/g, "/");
       const hunk = [
-        `diff --git a/${rel} b/${rel}`,
+        `diff --git a/${norm} b/${norm}`,
         `new file mode 100644`,
         `--- /dev/null`,
-        `+++ b/${rel}`,
+        `+++ b/${norm}`,
         `@@ -0,0 +1,${lines.length} @@`,
         ...lines.map((l) => `+${l}`),
       ].join("\n");
@@ -416,16 +543,188 @@ export async function readWorkspaceDiff(params: {
   };
 }
 
+async function validateSquashPreconditions(params: {
+  readonly cwd: string;
+  readonly baseSha: string;
+  readonly expectedBranch?: string | null;
+  readonly runId?: string | null;
+}): Promise<{
+  readonly ok: boolean;
+  readonly preHead: string | null;
+  readonly needsSquash: boolean;
+  readonly error: string | null;
+}> {
+  const targetBase = params.baseSha.trim();
+  if (!/^[0-9a-f]{7,40}$/i.test(targetBase)) {
+    return {
+      ok: false,
+      preHead: null,
+      needsSquash: false,
+      error: `Invalid squashToBaseSha: ${targetBase}`,
+    };
+  }
+  const info = await inspectGitWorkspace(params.cwd);
+  if (!info.isGit || !info.headSha) {
+    return {
+      ok: false,
+      preHead: null,
+      needsSquash: false,
+      error: "Workspace is not a Git repository with a valid HEAD.",
+    };
+  }
+  const preHead = info.headSha;
+  const expectedBranch = params.expectedBranch?.trim() || null;
+  if (
+    expectedBranch &&
+    expectedBranch !== "HEAD" &&
+    info.branch &&
+    info.branch !== expectedBranch
+  ) {
+    return {
+      ok: false,
+      preHead,
+      needsSquash: false,
+      error: `Refusing to squash/unwind WIP commits: workspace branch changed from "${expectedBranch}" to "${info.branch}".`,
+    };
+  }
+
+  if (preHead === targetBase) {
+    return { ok: true, preHead, needsSquash: false, error: null };
+  }
+
+  const ancestorCheck = await runGit(params.cwd, [
+    "merge-base",
+    "--is-ancestor",
+    targetBase,
+    "HEAD",
+  ]);
+  if (!ancestorCheck.ok) {
+    return {
+      ok: false,
+      preHead,
+      needsSquash: false,
+      error: `Refusing to squash: baseSha ${targetBase} is not an ancestor of HEAD.`,
+    };
+  }
+
+  // Provenance check (P1-9): verify EVERY commit in targetBase..HEAD carries this run's
+  // Spec-Harness trailer so external user commits are NEVER silently folded or rewritten.
+  const runId = params.runId?.trim() || null;
+  if (runId) {
+    const trailer = formatHarnessRunTrailer(runId);
+    const logRes = await runGit(params.cwd, [
+      "log",
+      "--format=%H%x00%B%x1e",
+      `${targetBase}..HEAD`,
+    ]);
+    if (!logRes.ok) {
+      return {
+        ok: false,
+        preHead,
+        needsSquash: false,
+        error: `Failed to verify commit provenance between ${targetBase}..HEAD: ${logRes.stderr}`,
+      };
+    }
+    const entries = logRes.stdout
+      .split("\x1e")
+      .map((e) => e.trim())
+      .filter(Boolean);
+    for (const entry of entries) {
+      const sepIdx = entry.indexOf("\0");
+      const sha = sepIdx >= 0 ? entry.slice(0, sepIdx).trim() : entry.slice(0, 12);
+      const body = sepIdx >= 0 ? entry.slice(sepIdx + 1) : "";
+      if (!body.includes(trailer)) {
+        return {
+          ok: false,
+          preHead,
+          needsSquash: false,
+          error: `Refusing to squash: commit ${sha.slice(0, 10)} between ${targetBase.slice(0, 8)}..HEAD was not created by Spec Harness run ${runId}. Resolve manually or commit without squash.`,
+        };
+      }
+    }
+  }
+
+  return { ok: true, preHead, needsSquash: true, error: null };
+}
+
+export async function checkCommitReady(params: {
+  readonly cwd: string;
+  readonly squashToBaseSha?: string | null;
+  readonly expectedBranch?: string | null;
+  readonly runId?: string | null;
+}): Promise<{ readonly ok: boolean; readonly error: string | null }> {
+  const statusRes = await runGit(params.cwd, ["status", "--porcelain=v1"]);
+  if (!statusRes.ok) {
+    return { ok: false, error: statusRes.stderr };
+  }
+  const targetBase = params.squashToBaseSha?.trim() || null;
+  if (targetBase) {
+    const check = await validateSquashPreconditions({
+      cwd: params.cwd,
+      baseSha: targetBase,
+      expectedBranch: params.expectedBranch,
+      runId: params.runId,
+    });
+    if (!check.ok) {
+      return { ok: false, error: check.error };
+    }
+  }
+  return { ok: true, error: null };
+}
+
+/**
+ * Unwinds intermediate Harness WIP/merge commits back to `baseSha` without creating a final
+ * commit (used when `autoCommitOnArchive: false` and `wipCommitCount > 0`), leaving all
+ * workspace edits intact as unstaged changes on the user's branch.
+ */
+export async function unwindWipCommitsToBase(params: {
+  readonly cwd: string;
+  readonly baseSha: string;
+  readonly expectedBranch?: string | null;
+  readonly runId?: string | null;
+}): Promise<{
+  readonly ok: boolean;
+  readonly restoredSha: string | null;
+  readonly unwound: boolean;
+  readonly error: string | null;
+}> {
+  const check = await validateSquashPreconditions({
+    cwd: params.cwd,
+    baseSha: params.baseSha,
+    expectedBranch: params.expectedBranch,
+    runId: params.runId,
+  });
+  if (!check.ok) {
+    return { ok: false, restoredSha: check.preHead, unwound: false, error: check.error };
+  }
+  if (!check.needsSquash) {
+    return { ok: true, restoredSha: check.preHead, unwound: false, error: null };
+  }
+  // Mixed reset moves HEAD to baseSha and unstages index while preserving working tree files 100%.
+  const resetRes = await runGit(params.cwd, ["reset", "--mixed", params.baseSha.trim()]);
+  if (!resetRes.ok) {
+    return {
+      ok: false,
+      restoredSha: check.preHead,
+      unwound: false,
+      error: `git reset --mixed ${params.baseSha} failed: ${resetRes.stderr}`,
+    };
+  }
+  return { ok: true, restoredSha: params.baseSha.trim(), unwound: true, error: null };
+}
+
 /**
  * Performs a strictly LOCAL git commit. Never touches remotes or executes `git push`.
- * When `squashToBaseSha` is provided and is a valid ancestor of HEAD (e.g. collapsing
- * intermediate wave WIP commits + slice merges at archive_commit), atomically soft-resets
- * to `squashToBaseSha` and creates a single clean local commit — restoring HEAD if commit fails.
+ * When `squashToBaseSha` is provided, verifies branch identity + commit provenance
+ * (`Spec-Harness-Run` trailer when `runId` is given) before soft-resetting and creating
+ * a single clean local commit — restoring HEAD if commit fails.
  */
 export async function localCommitOnly(params: {
   readonly cwd: string;
   readonly message: string;
   readonly squashToBaseSha?: string | null;
+  readonly expectedBranch?: string | null;
+  readonly runId?: string | null;
 }): Promise<{
   readonly ok: boolean;
   readonly commitSha: string | null;
@@ -450,33 +749,22 @@ export async function localCommitOnly(params: {
 
   let shouldSquash = false;
   if (targetBase) {
-    if (!/^[0-9a-f]{7,40}$/i.test(targetBase)) {
+    const check = await validateSquashPreconditions({
+      cwd: params.cwd,
+      baseSha: targetBase,
+      expectedBranch: params.expectedBranch,
+      runId: params.runId,
+    });
+    if (!check.ok) {
       return {
         ok: false,
         commitSha: preHead,
         nothingToCommit: false,
         squashed: false,
-        error: `Invalid squashToBaseSha: ${targetBase}`,
+        error: check.error,
       };
     }
-    if (preHead && preHead !== targetBase) {
-      const ancestorCheck = await runGit(params.cwd, [
-        "merge-base",
-        "--is-ancestor",
-        targetBase,
-        "HEAD",
-      ]);
-      if (!ancestorCheck.ok) {
-        return {
-          ok: false,
-          commitSha: preHead,
-          nothingToCommit: false,
-          squashed: false,
-          error: `Refusing to squash: baseSha ${targetBase} is not an ancestor of HEAD.`,
-        };
-      }
-      shouldSquash = true;
-    }
+    shouldSquash = check.needsSquash;
   }
 
   if (!shouldSquash && !statusRes.stdout.trim()) {
@@ -541,7 +829,11 @@ export async function localCommitOnly(params: {
     };
   }
 
-  const commitRes = await runGit(params.cwd, ["commit", "-m", params.message]);
+  const finalMessage =
+    !shouldSquash && params.runId
+      ? appendHarnessRunTrailer(params.message, params.runId)
+      : params.message;
+  const commitRes = await runGit(params.cwd, ["commit", "-m", finalMessage]);
   if (!commitRes.ok) {
     await restorePreHeadIfSquashed();
     return {
@@ -565,8 +857,8 @@ export async function localCommitOnly(params: {
 
 /**
  * Surgically restores ONLY files matching `allowedScope` back to `baseRef` (default HEAD)
- * and removes newly created untracked files inside `allowedScope` (preserving pre-existing
- * untracked files and NEVER touching sibling slices' files in shared-directory parallel mode).
+ * and removes newly created staged-new/untracked files & symlinks inside `allowedScope`
+ * (preserving pre-existing untracked files and NEVER touching sibling slices' files).
  */
 export async function restoreScopedFiles(params: {
   readonly cwd: string;
@@ -599,9 +891,9 @@ export async function restoreScopedFiles(params: {
   }
 
   const [dirtyTrackedRes, stagedTrackedRes, untrackedRes] = await Promise.all([
-    runGit(params.cwd, ["diff", "--name-only", ref]),
-    runGit(params.cwd, ["diff", "--cached", "--name-only"]),
-    runGit(params.cwd, ["ls-files", "--others", "--exclude-standard"]),
+    runGit(params.cwd, ["diff", "-z", "--name-only", ref]),
+    runGit(params.cwd, ["diff", "-z", "--cached", "--name-only"]),
+    runGit(params.cwd, ["ls-files", "-z", "--others", "--exclude-standard"]),
   ]);
   if (!dirtyTrackedRes.ok) {
     return {
@@ -612,50 +904,132 @@ export async function restoreScopedFiles(params: {
     };
   }
 
-  const trackedSet = new Set<string>();
+  const matchedCandidates = new Set<string>();
   for (const raw of [dirtyTrackedRes.stdout, stagedTrackedRes.stdout]) {
-    for (const line of raw.split(/\r?\n/)) {
-      const clean = line.trim();
-      if (clean && matchesAnyGlob(clean, scope)) {
-        trackedSet.add(clean);
+    for (const rel of splitNulDelimited(raw)) {
+      const norm = rel.replace(/\\/g, "/");
+      if (matchesAnyGlob(norm, scope)) {
+        matchedCandidates.add(rel);
       }
     }
   }
 
+  const repoRootReal = realpathSync(path.resolve(params.cwd));
+  const preserve = new Set(
+    (params.preserveUntrackedFiles ?? []).map((p) => p.replace(/\\/g, "/")),
+  );
   const restoredFiles: string[] = [];
-  const trackedList = Array.from(trackedSet).sort();
-  if (trackedList.length > 0) {
-    const checkoutRes = await runGit(params.cwd, ["checkout", ref, "--", ...trackedList]);
-    if (!checkoutRes.ok) {
+  const removedUntrackedFiles: string[] = [];
+
+  const candidateList = Array.from(matchedCandidates).sort();
+  if (candidateList.length > 0) {
+    // Partition candidates into files that exist in `ref` (can checkout) vs staged-new files (not in `ref`).
+    const lsTreeRes = await runGit(params.cwd, [
+      "ls-tree",
+      "-z",
+      "--name-only",
+      "-r",
+      ref,
+      "--",
+      ...candidateList,
+    ]);
+    if (!lsTreeRes.ok) {
       return {
         ok: false,
         restoredFiles: [],
         removedUntrackedFiles: [],
-        error: `Scoped git checkout failed: ${checkoutRes.stderr}`,
+        error: `Failed to inspect tree ${ref}: ${lsTreeRes.stderr}`,
       };
     }
-    restoredFiles.push(...trackedList);
+    const existingInRefSet = new Set(
+      splitNulDelimited(lsTreeRes.stdout).map((p) => p.replace(/\\/g, "/")),
+    );
+    const toCheckout: string[] = [];
+    const stagedNew: string[] = [];
+    for (const rel of candidateList) {
+      if (existingInRefSet.has(rel.replace(/\\/g, "/"))) {
+        toCheckout.push(rel);
+      } else {
+        stagedNew.push(rel);
+      }
+    }
+
+    if (stagedNew.length > 0) {
+      const rmIndexRes = await runGit(params.cwd, [
+        "rm",
+        "-f",
+        "--cached",
+        "--ignore-unmatch",
+        "--",
+        ...stagedNew,
+      ]);
+      if (!rmIndexRes.ok) {
+        return {
+          ok: false,
+          restoredFiles,
+          removedUntrackedFiles,
+          error: `Failed to unstage new scoped files: ${rmIndexRes.stderr}`,
+        };
+      }
+      for (const rel of stagedNew) {
+        const norm = rel.replace(/\\/g, "/");
+        if (preserve.has(norm)) continue;
+        const absTarget = path.resolve(repoRootReal, rel);
+        if (
+          absTarget === repoRootReal ||
+          !absTarget.startsWith(`${repoRootReal}${path.sep}`) ||
+          hasSymlinkParentUnderRoot(repoRootReal, absTarget)
+        ) {
+          continue;
+        }
+        try {
+          const st = lstatSync(absTarget);
+          if (st.isSymbolicLink()) {
+            unlinkSync(absTarget);
+          } else {
+            rmSync(absTarget, { recursive: true, force: true });
+          }
+          removedUntrackedFiles.push(norm);
+        } catch {
+          // Ignore already-deleted paths
+        }
+      }
+    }
+
+    if (toCheckout.length > 0) {
+      const checkoutRes = await runGit(params.cwd, ["checkout", ref, "--", ...toCheckout]);
+      if (!checkoutRes.ok) {
+        return {
+          ok: false,
+          restoredFiles,
+          removedUntrackedFiles,
+          error: `Scoped git checkout failed: ${checkoutRes.stderr}`,
+        };
+      }
+      restoredFiles.push(...toCheckout.map((p) => p.replace(/\\/g, "/")));
+    }
   }
 
-  const preserve = new Set(
-    (params.preserveUntrackedFiles ?? []).map((p) => p.replace(/\\/g, "/")),
-  );
-  const removedUntrackedFiles: string[] = [];
   if (untrackedRes.ok) {
-    const repoRootReal = realpathSync(path.resolve(params.cwd));
-    for (const line of untrackedRes.stdout.split(/\r?\n/)) {
-      const rel = line.trim();
-      if (!rel) continue;
+    for (const rel of splitNulDelimited(untrackedRes.stdout)) {
       const norm = rel.replace(/\\/g, "/");
       if (preserve.has(norm) || !matchesAnyGlob(norm, scope)) continue;
       const absTarget = path.resolve(repoRootReal, rel);
-      if (absTarget === repoRootReal || !absTarget.startsWith(`${repoRootReal}${path.sep}`)) {
+      if (
+        absTarget === repoRootReal ||
+        !absTarget.startsWith(`${repoRootReal}${path.sep}`) ||
+        hasSymlinkParentUnderRoot(repoRootReal, absTarget)
+      ) {
         continue;
       }
       try {
         const st = lstatSync(absTarget);
-        if (st.isSymbolicLink()) continue;
-        rmSync(absTarget, { recursive: true, force: true });
+        if (st.isSymbolicLink()) {
+          // Remove the symlink artifact itself without traversing or mutating its target.
+          unlinkSync(absTarget);
+        } else {
+          rmSync(absTarget, { recursive: true, force: true });
+        }
         removedUntrackedFiles.push(norm);
       } catch {
         // Ignore already-deleted paths

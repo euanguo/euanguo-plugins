@@ -248,7 +248,7 @@ export function registerSpecHarnessToolsAndCli(
         .min(1)
         .max(20)
         .describe(
-          "Ordered acyclic array of waves (1-12 recommended). Emit separate sibling wave objects with identical dependsOn and disjoint non-empty allowedScope for parallel worktree slices.",
+          "Ordered acyclic array of waves (1-12 recommended, 3-6 cohesive waves ideal). Emit separate sibling wave objects with identical dependsOn and disjoint non-empty allowedScope for parallel slices (in-place or worktree per parallelIsolation/isolationHint).",
         ),
       preflight: planPreflightInputSchema.optional(),
     }),

@@ -98,6 +98,7 @@ import {
   type TransitionEvent,
   computeActiveDurationMs,
   computePremiseHash,
+  evaluateBudget,
   evaluateTransition,
   getInitialStage,
   isHostStage,
@@ -331,6 +332,61 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       return false;
     }
     return true;
+  }
+
+  async function restoreInPlaceWaveFilesLocked(
+    run: RunRecord,
+    wave: WaveRecord,
+    contextLabel: string,
+  ): Promise<boolean> {
+    if (wave.worktreePath || wave.allowedScope.length === 0) return false;
+    const cp = wave.checkpointId ? store.getCheckpoint(wave.checkpointId) : null;
+    const baseRef = cp?.stashTreeSha ?? cp?.headSha ?? wave.baseSha ?? run.baseSha ?? "HEAD";
+    const preserveUntrackedFiles = cp?.untrackedFiles ?? [];
+    try {
+      const res = await hostClient.call(
+        "restoreScopedFiles",
+        {
+          cwd: run.environmentPath,
+          baseRef,
+          allowedScope: wave.allowedScope,
+          preserveUntrackedFiles,
+        },
+        { hostId: run.hostId, timeoutMs: 30_000 },
+      );
+      if (res.ok) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "wave.scope_restored",
+          stage: run.stage,
+          message: `Surgically restored in-place slice ${wave.waveKey || `w${wave.seq}`} files (${res.restoredFiles.length} tracked, ${res.removedUntrackedFiles.length} untracked) after ${contextLabel}.`,
+          payload: {
+            waveId: wave.id,
+            waveKey: wave.waveKey,
+            restoredFiles: res.restoredFiles,
+            removedUntrackedFiles: res.removedUntrackedFiles,
+          },
+        });
+        return true;
+      }
+      store.appendEvent({
+        runId: run.id,
+        kind: "wave.scope_restore_warning",
+        stage: run.stage,
+        message: `Scoped restore warning for slice ${wave.waveKey || `w${wave.seq}`}: ${res.error ?? "unknown error"}`,
+        payload: { waveId: wave.id, error: res.error },
+      });
+      return false;
+    } catch (err) {
+      store.appendEvent({
+        runId: run.id,
+        kind: "wave.scope_restore_warning",
+        stage: run.stage,
+        message: `Scoped restore error for slice ${wave.waveKey || `w${wave.seq}`}: ${err instanceof Error ? err.message : String(err)}`,
+        payload: { waveId: wave.id },
+      });
+      return false;
+    }
   }
 
   async function stopActiveRunThreadsLocked(run: RunRecord): Promise<{
@@ -722,7 +778,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       reason === "stage.transition" ||
       reason === "wave.merged" ||
       reason === "wave.in_place_submitted" ||
-      reason === "review.vote_received";
+      reason === "review.vote_received" ||
+      reason === "wave.liveness_progressed" ||
+      reason === "heartbeat.tick";
     const built =
       milestone ??
       (isProgressTrigger ? buildProgressHeartbeatNotice(run, settings, Date.now()) : null);
@@ -799,19 +857,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           }
 
           try {
+            let actualSenderThreadId: string | null = built.senderThreadId;
             try {
               await bb.sdk.threads.send({
                 threadId: originThreadId,
                 mode: parentMode,
                 originPluginId: "spec-harness",
-                ...(built.senderThreadId ? { senderThreadId: built.senderThreadId } : {}),
+                ...(actualSenderThreadId ? { senderThreadId: actualSenderThreadId } : {}),
                 input: inputParts,
               });
             } catch (sendErr) {
-              // If the attributed senderThreadId was deleted/rejected by BB server, fall back once
-              // without senderThreadId while preserving originPluginId + agent-only split.
-              const errMsg = sendErr instanceof Error ? sendErr.message : String(sendErr);
-              if (built.senderThreadId && /sender/i.test(errMsg)) {
+              // P2-9: Whenever sending with senderThreadId fails (deleted/archived/invalid/unsupported
+              // regardless of server error wording), fall back once without senderThreadId while
+              // preserving originPluginId + visibility:"agent-only" split.
+              if (actualSenderThreadId) {
+                actualSenderThreadId = null;
                 await bb.sdk.threads.send({
                   threadId: originThreadId,
                   mode: parentMode,
@@ -831,10 +891,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               runId: run.id,
               kind: "parent.notified",
               stage: run.stage,
-              message: `Notified origin parent thread ${originThreadId} (${built.kind}${built.senderThreadId ? ` via ${built.senderThreadId}` : ""}).`,
+              message: `Notified origin parent thread ${originThreadId} (${built.kind}${actualSenderThreadId ? ` via ${actualSenderThreadId}` : ""}).`,
               payload: {
                 originThreadId,
-                senderThreadId: built.senderThreadId,
+                senderThreadId: actualSenderThreadId,
                 kind: built.kind,
                 noticeKey: built.noticeKey,
                 ...(attempt > 0 ? { attempt: attempt + 1 } : {}),
@@ -1236,8 +1296,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       run.status === "waiting_approval";
     const waves = store.listWaves(run.id);
     const wavesCompleted = waves.filter((w) => w.status === "passed").length;
+    const liveRun: RunRecord = {
+      ...run,
+      activeDurationMs: computeActiveDurationMs(run, Date.now()),
+    };
     return {
-      run,
+      run: liveRun,
       openBlockingFindings,
       openTotalFindings: openFindings.length,
       pendingAmendments,
@@ -1249,8 +1313,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   }
 
   async function getRunDetail(runId: string): Promise<RunDetail> {
-    const run = store.getRun(runId);
-    if (!run) throw new Error(`Spec Harness run not found: ${runId}`);
+    const rawRun = store.getRun(runId);
+    if (!rawRun) throw new Error(`Spec Harness run not found: ${runId}`);
+    const run: RunRecord = {
+      ...rawRun,
+      activeDurationMs: computeActiveDurationMs(rawRun, Date.now()),
+    };
     const settings = store.getSettings();
     const project =
       store.getProject(run.projectKey) ?? {
@@ -2037,12 +2105,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               stashTreeSha: cp.stashTreeSha,
               branchName: cp.branchName,
               untrackedFiles: cp.untrackedFiles ?? [],
+              untrackedHashes: cp.untrackedHashes ?? {},
               createdAt: Date.now(),
               restoredAt: null,
             };
             store.insertCheckpoint(cpRecord);
             frontierCheckpointId = cpRecord.id;
-            frontierBaseSha = cp.headSha;
+            frontierBaseSha = cp.stashTreeSha ?? cp.headSha;
             store.appendEvent({
               runId: run.id,
               kind: "checkpoint.created",
@@ -2240,16 +2309,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         // so isolated parallel worktrees branch cleanly WITH those foundation changes (and get
         // squashed back to baseSha into 1 clean commit at archive_commit — never pushed).
         if (frontier.runningWaves.length === 0 && waves.some((w) => w.status === "passed")) {
+          let wipError: string | null = null;
           try {
             const wip = await hostClient.call(
               "localCommit",
               {
                 cwd: run.environmentPath,
                 message: `chore(spec-harness): wip foundation checkpoint before parallel worktrees [run:${run.id}]`,
+                runId: run.id,
               },
               { hostId: run.hostId, timeoutMs: 45_000 },
             );
-            if (wip.ok && !wip.nothingToCommit) {
+            if (!wip.ok) {
+              wipError = wip.error ?? "localCommit returned ok=false";
+            } else if (!wip.nothingToCommit) {
               run = {
                 ...run,
                 wipCommitCount: (run.wipCommitCount ?? 0) + 1,
@@ -2260,17 +2333,32 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 runId: run.id,
                 kind: "checkpoint.wip_committed",
                 stage: "waves",
-                message: `Committed local WIP foundation snapshot (${wip.commitSha?.slice(0, 8) ?? "ok"}) so parallel worktrees inherit prior serial wave changes (auto-squashed on archive; never pushed).`,
+                message: `Committed local WIP foundation snapshot (${wip.commitSha?.slice(0, 8) ?? "ok"}) so parallel worktrees inherit prior serial wave changes (auto-squashed or unwound on archive; never pushed).`,
                 payload: { commitSha: wip.commitSha, wipCommitCount: run.wipCommitCount },
               });
             }
           } catch (err) {
+            wipError = err instanceof Error ? err.message : String(err);
+          }
+          // P2-3 Fail-Closed: Never proceed to create worktrees if WIP foundation commit failed!
+          if (wipError) {
+            const reason = `Failed to commit local WIP foundation snapshot before parallel worktrees: ${wipError}`;
+            run = {
+              ...run,
+              status: "blocked",
+              blockedReason: reason,
+              updatedAt: Date.now(),
+            };
+            store.updateRun(run);
             store.appendEvent({
               runId: run.id,
-              kind: "checkpoint.warning",
+              kind: "checkpoint.wip_failed",
               stage: "waves",
-              message: `Pre-worktree WIP foundation commit skipped: ${err instanceof Error ? err.message : String(err)}`,
+              message: reason,
+              payload: { error: wipError },
             });
+            publishRunUpdate(run.id, "checkpoint.wip_failed");
+            return run;
           }
         }
 
@@ -2965,28 +3053,71 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     if (run.stage === "diff_guard") {
       const antiGoodhartConfig =
         project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
-      // Merge allowedScope across all passed/activated waves so Wave 2+ or remediation
-      // never false-positives on legitimate prior wave files still present in baseSha..HEAD.
-      const activatedWaves = waves.filter(
-        (w, idx) => w.status === "passed" || idx <= run.currentWaveIndex,
-      );
-      const allActivatedScoped =
-        activatedWaves.length > 0 &&
-        activatedWaves.every((w) => w.allowedScope.length > 0);
-      const effectiveAllowedScope = allActivatedScoped
-        ? Array.from(
-            new Set([
-              ...activatedWaves.flatMap((w) => w.allowedScope),
-              "openspec/**",
-            ]),
-          )
-        : [];
+      const allowInRepoOpenSpec = !run.specLocation || run.specLocation === "in_repo";
+      let scanBaseSha: string | null = run.baseSha;
+      let ignoreUntrackedHashes: Record<string, string> | undefined;
+      let effectiveAllowedScope: string[] = [];
+
+      // P0-1 Root Fix: For an in_place parallel frontier barrier, diff strictly against the
+      // pre-frontier snapshot (`stashTreeSha ?? headSha` + `untrackedHashes`) and allow ONLY
+      // the current frontier's passed slices — NEVER historical passed waves or failed waves!
+      if (activeWave?.isolationMode === "in_place") {
+        const frontierCp = activeWave.checkpointId
+          ? store.getCheckpoint(activeWave.checkpointId)
+          : null;
+        const frontierWaves = activeWave.checkpointId
+          ? waves.filter(
+              (w) =>
+                w.isolationMode === "in_place" &&
+                w.checkpointId === activeWave.checkpointId &&
+                w.status === "passed",
+            )
+          : waves.filter((w) => w.id === activeWave.id && w.status === "passed");
+        const scopedFrontier = frontierWaves.length > 0 ? frontierWaves : [activeWave];
+        if (frontierCp) {
+          scanBaseSha = frontierCp.stashTreeSha ?? frontierCp.headSha;
+          ignoreUntrackedHashes = frontierCp.untrackedHashes;
+        } else if (activeWave.baseSha) {
+          scanBaseSha = activeWave.baseSha;
+        }
+        const allFrontierScoped =
+          scopedFrontier.length > 0 &&
+          scopedFrontier.every((w) => w.allowedScope.length > 0);
+        effectiveAllowedScope = allFrontierScoped
+          ? Array.from(
+              new Set([
+                ...scopedFrontier.flatMap((w) => w.allowedScope),
+                ...(allowInRepoOpenSpec ? ["openspec/**"] : []),
+              ]),
+            )
+          : [];
+      } else {
+        // P0-2: Merge allowedScope across passed/current waves only — NEVER include `failed` waves!
+        const activatedWaves = waves.filter(
+          (w, idx) =>
+            w.status === "passed" ||
+            (idx <= run.currentWaveIndex && w.status !== "failed"),
+        );
+        const allActivatedScoped =
+          activatedWaves.length > 0 &&
+          activatedWaves.every((w) => w.allowedScope.length > 0);
+        effectiveAllowedScope = allActivatedScoped
+          ? Array.from(
+              new Set([
+                ...activatedWaves.flatMap((w) => w.allowedScope),
+                ...(allowInRepoOpenSpec ? ["openspec/**"] : []),
+              ]),
+            )
+          : [];
+      }
+
       const report = await hostClient.call(
         "scanAntiGoodhart",
         {
           cwd: run.environmentPath,
-          baseSha: run.baseSha,
+          baseSha: scanBaseSha,
           allowedScope: effectiveAllowedScope,
+          ...(ignoreUntrackedHashes ? { ignoreUntrackedHashes } : {}),
           config: antiGoodhartConfig,
         },
         { hostId: run.hostId, timeoutMs: 60_000 },
@@ -3096,24 +3227,61 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           openspecRoot: run.openspecRoot ?? project?.openspecRoot ?? null,
         },
       );
-      const validate = await hostClient.call(
-        "validateOpenSpec",
-        {
-          ...openSpecHostParams,
-          changeId: run.changeId,
-        },
-        { hostId: run.hostId, timeoutMs: 90_000 },
-      );
-      if (!validate.passed) {
-        return applyTransitionLocked(
-          run.id,
+      const squashBase =
+        (run.wipCommitCount ?? 0) > 0 && run.baseSha ? run.baseSha : null;
+
+      // P1-8 & P1-9: Pre-validate branch identity & squash provenance BEFORE mutating OpenSpec
+      // so branch switch / foreign user commits fail cleanly before moving changes/<id> to archive!
+      if (squashBase) {
+        const ready = await hostClient.call(
+          "checkCommitReady",
           {
-            type: "archive_commit_finished",
-            passed: false,
-            reason: `openspec validate --strict failed: ${validate.output.slice(0, 400)}`,
+            cwd: run.environmentPath,
+            squashToBaseSha: squashBase,
+            expectedBranch: run.baseBranch ?? null,
+            runId: run.id,
           },
-          { autoDrive: false },
+          { hostId: run.hostId, timeoutMs: 30_000 },
         );
+        if (!ready.ok) {
+          return applyTransitionLocked(
+            run.id,
+            {
+              type: "archive_commit_finished",
+              passed: false,
+              reason: `Pre-archive git check failed: ${ready.error ?? "unknown error"}`,
+            },
+            { autoDrive: false },
+          );
+        }
+      }
+
+      // P1-8: Make archive_commit idempotent on retry if a prior attempt already archived
+      // OpenSpec and failed during localCommit (e.g. pre-commit hook).
+      const alreadyArchivedPreviously = store
+        .listEvents(run.id, 100)
+        .some((e) => e.kind === "archive.openspec_archived");
+
+      if (!alreadyArchivedPreviously) {
+        const validate = await hostClient.call(
+          "validateOpenSpec",
+          {
+            ...openSpecHostParams,
+            changeId: run.changeId,
+          },
+          { hostId: run.hostId, timeoutMs: 90_000 },
+        );
+        if (!validate.passed) {
+          return applyTransitionLocked(
+            run.id,
+            {
+              type: "archive_commit_finished",
+              passed: false,
+              reason: `openspec validate --strict failed: ${validate.output.slice(0, 400)}`,
+            },
+            { autoDrive: false },
+          );
+        }
       }
 
       const archived = await hostClient.call(
@@ -3121,6 +3289,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         {
           ...openSpecHostParams,
           changeId: run.changeId,
+          allowAlreadyArchived: alreadyArchivedPreviously,
         },
         { hostId: run.hostId, timeoutMs: 120_000 },
       );
@@ -3135,20 +3304,34 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           { autoDrive: false },
         );
       }
+      if (!alreadyArchivedPreviously) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "archive.openspec_archived",
+          stage: "archive_commit",
+          message: `Archived OpenSpec change "${run.changeId}" cleanly.`,
+          payload: { archivePath: archived.archivePath ?? null },
+        });
+      }
 
       let commitSha: string | null = null;
+      let nextWipCommitCount = run.wipCommitCount ?? 0;
       if (settings.autoCommitOnArchive) {
         // Strictly local commit ONLY — git push is physically forbidden.
         // If Host created intermediate WIP foundation commits or parallel slice merge commits,
         // atomically squash back to run.baseSha into 1 clean delivery commit.
-        const squashBase =
-          (run.wipCommitCount ?? 0) > 0 && run.baseSha ? run.baseSha : null;
         const committed = await hostClient.call(
           "localCommit",
           {
             cwd: run.environmentPath,
             message: `feat(${run.changeId}): archive verified spec-harness delivery`,
-            ...(squashBase ? { squashToBaseSha: squashBase } : {}),
+            ...(squashBase
+              ? {
+                  squashToBaseSha: squashBase,
+                  expectedBranch: run.baseBranch ?? null,
+                  runId: run.id,
+                }
+              : {}),
           },
           { hostId: run.hostId, timeoutMs: 60_000 },
         );
@@ -3164,9 +3347,35 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           );
         }
         commitSha = committed.commitSha;
+        nextWipCommitCount = 0;
+      } else if (squashBase) {
+        // P1-7: When autoCommitOnArchive is disabled, unwind intermediate WIP/merge commits
+        // back to run.baseSha so the user's branch stays clean with all edits unstaged in workspace.
+        const unwound = await hostClient.call(
+          "unwindWipCommits",
+          {
+            cwd: run.environmentPath,
+            baseSha: squashBase,
+            expectedBranch: run.baseBranch ?? null,
+            runId: run.id,
+          },
+          { hostId: run.hostId, timeoutMs: 45_000 },
+        );
+        if (!unwound.ok) {
+          return applyTransitionLocked(
+            run.id,
+            {
+              type: "archive_commit_finished",
+              passed: false,
+              reason: `Failed to unwind intermediate WIP commits: ${unwound.error ?? "unknown error"}`,
+            },
+            { autoDrive: false },
+          );
+        }
+        nextWipCommitCount = 0;
       }
 
-      run = { ...run, commitSha, updatedAt: Date.now() };
+      run = { ...run, commitSha, wipCommitCount: nextWipCommitCount, updatedAt: Date.now() };
       store.updateRun(run);
       store.appendEvent({
         runId: run.id,
@@ -3174,7 +3383,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         stage: "archive_commit",
         message: commitSha
           ? `OpenSpec archived and committed locally (${commitSha.slice(0, 8)}). No git push executed.`
-          : "OpenSpec archived (auto-commit disabled).",
+          : squashBase
+            ? "OpenSpec archived and intermediate WIP commits unwound to baseSha (auto-commit disabled; workspace edits preserved)."
+            : "OpenSpec archived (auto-commit disabled).",
         payload: { commitSha },
       });
       return applyTransitionLocked(
@@ -3198,6 +3409,31 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     while (run.status === "running" && hops < 8) {
       hops += 1;
+      // P1-6: Enforce active budget ceiling before dispatching ANY non-terminal stage so
+      // resumeRun / advanceRun / retryFailedWave can never bypass duration/token/review caps
+      // until the operator raises per-run limits via `run.update_options`.
+      if (run.stage !== "completed" && run.stage !== "archive_commit") {
+        const effBudget = resolveEffectiveBudget(settings.budget, run.optionsOverride);
+        const budgetCheck = evaluateBudget(run, effBudget, Date.now());
+        if (budgetCheck.exceeded) {
+          const reason = `${budgetCheck.reason ?? "Budget exceeded."} Raise per-run limits via run.update_options (bb spec-harness run options) before resuming.`;
+          run = {
+            ...run,
+            status: "blocked",
+            blockedReason: reason,
+            updatedAt: Date.now(),
+          };
+          store.updateRun(run);
+          store.appendEvent({
+            runId: run.id,
+            kind: "budget.exceeded",
+            stage: run.stage,
+            message: reason,
+          });
+          publishRunUpdate(run.id, "budget.exceeded");
+          return run;
+        }
+      }
       if (isHostStage(run.stage)) {
         run = await executeHostStageLocked(run.id);
         continue;
@@ -3258,6 +3494,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     const runId = `run_${randomUUID().slice(0, 10)}`;
 
     let baseSha: string | null = null;
+    let baseBranch: string | null = null;
     try {
       const fp = await hostClient.call(
         "captureTreeFingerprint",
@@ -3265,8 +3502,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         { hostId: resolved.hostId, timeoutMs: 20_000 },
       );
       baseSha = fp.headSha;
+      baseBranch = fp.branch ?? null;
     } catch {
       baseSha = null;
+      baseBranch = null;
     }
 
     let changeInfo: OpenSpecChangeInfo | null = null;
@@ -3387,6 +3626,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       stage: initialStage,
       status: "running",
       baseSha,
+      baseBranch,
       currentWaveIndex: 0,
       activeThreadId: null,
       originThreadId: validatedOriginThreadId,
@@ -3921,6 +4161,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             cwd: run.environmentPath,
             worktreePath: sliceWorktreePath,
             commitMessage: `chore(spec-harness): slice ${waveKey} snapshot`,
+            runId: run.id,
           },
           { hostId: run.hostId, timeoutMs: 60_000 },
         );
@@ -3951,6 +4192,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             cwd: run.environmentPath,
             sliceRef,
             waveKey,
+            runId: run.id,
           },
           { hostId: run.hostId, timeoutMs: 60_000 },
         );
@@ -4174,6 +4416,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const antiGoodhartConfig =
           project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
 
+        const frontierCp = callerWave.checkpointId
+          ? store.getCheckpoint(callerWave.checkpointId)
+          : null;
+        const sliceBaseSha =
+          frontierCp?.stashTreeSha ?? frontierCp?.headSha ?? callerWave.baseSha ?? run.baseSha;
         let sliceDiffGuard: AntiGoodhartReport = {
           passed: true,
           scannedFiles: 0,
@@ -4186,9 +4433,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               "scanAntiGoodhart",
               {
                 cwd: run.environmentPath,
-                baseSha: run.baseSha,
+                baseSha: sliceBaseSha,
                 allowedScope: callerWave.allowedScope,
                 scopeFilter: callerWave.allowedScope,
+                ...(frontierCp?.untrackedHashes
+                  ? { ignoreUntrackedHashes: frontierCp.untrackedHashes }
+                  : {}),
                 config: antiGoodhartConfig,
               },
               { hostId: run.hostId, timeoutMs: 60_000 },
@@ -4213,7 +4463,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
 
         if (!sliceDiffGuard.passed) {
-          const reason = `In-place slice ${waveKey} failed slice-scoped Anti-Goodhart guard (${sliceDiffGuard.violations.length} violation(s)).`;
+          await restoreInPlaceWaveFilesLocked(
+            run,
+            callerWave,
+            "in-place slice Anti-Goodhart failure",
+          );
+          const reason = `In-place slice ${waveKey} failed slice-scoped Anti-Goodhart guard (${sliceDiffGuard.violations.length} violation(s)). Scoped edits were surgically restored.`;
           store.upsertWave({
             ...callerWave,
             status: "failed",
@@ -4444,6 +4699,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           if (matchedEntry.vote.status === "submitted") {
             return;
           }
+          // P1-5 Fail-Closed: Never allow a failed (GAP) review slot to be overwritten as submitted!
+          if (matchedEntry.vote.status !== "running") {
+            throw new Error(
+              `Review vote slot #${matchedEntry.vote.slotIndex + 1} is already "${matchedEntry.vote.status}" and cannot accept late submission.`,
+            );
+          }
           const now = Date.now();
           store.upsertReviewVote(
             {
@@ -4591,10 +4852,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         "spec_review",
       ]);
       const waves = store.listWaves(run.id);
+      // P1-1: Only bind amendment to a wave when actually in `waves` stage with a running wave;
+      // during `remediation` / `simplify` / `preflight` / `spec_review`, keep waveId=null so
+      // deciding the amendment wakes the true active stage thread instead of an old passed worker.
       const callerWave =
-        (input.callerThreadId ? store.findRunningWaveByThread(input.callerThreadId) : null) ??
-        waves[run.currentWaveIndex] ??
-        null;
+        run.stage === "waves" && input.callerThreadId
+          ? store.findRunningWaveByThread(input.callerThreadId)
+          : null;
       const cleanScopeAdditions = Array.from(
         new Set(
           (input.scopeAdditions ?? [])
@@ -4627,6 +4891,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         blockedReason: `Pending spec amendment ${created.id} for ${created.targetFile} awaits approval.`,
         updatedAt: now,
       });
+      // P1-2: In parallel wave frontiers, cleanly stop other concurrently running sibling threads
+      // while waiting for operator approval so siblings never finish & get rejected/stranded idle.
+      if (run.stage === "waves") {
+        const otherRunningSiblings = waves.filter(
+          (w) => w.status === "running" && w.id !== callerWave?.id && w.threadId,
+        );
+        for (const sibling of otherRunningSiblings) {
+          if (sibling.threadId) {
+            await bb.sdk.threads.stop({ threadId: sibling.threadId }).catch(() => {});
+          }
+        }
+      }
       store.appendEvent({
         runId: run.id,
         kind: "amendment.proposed",
@@ -4691,10 +4967,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
     }
 
-    if (wokeActiveThread) {
+    if (wokeActiveThread && targetThreadId) {
       store.updateRun({
         ...run,
         status: "waiting_agent",
+        activeThreadId: targetThreadId,
         blockedReason: null,
         updatedAt: now,
       });
@@ -4739,26 +5016,41 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       let expandedWave: WaveRecord | null = null;
       let addedScopePaths: string[] = [];
       if (input.status === "approved") {
-        const requestedPaths =
-          input.applyScopeAdditions !== undefined
-            ? input.applyScopeAdditions
-            : (targetAmendment.scopeAdditions ?? []);
+        // P1-3: Merge & deduplicate the amendment's own proposed scopeAdditions with any
+        // extra operator-supplied applyScopeAdditions instead of silently overwriting.
+        const requestedPaths = Array.from(
+          new Set([
+            ...(targetAmendment.scopeAdditions ?? []),
+            ...(input.applyScopeAdditions ?? []),
+          ]),
+        );
         if (requestedPaths.length > 0) {
-          const explicitKey =
-            input.targetWaveKey?.trim() || targetAmendment.targetWaveKey?.trim() || null;
-          const resolvedWave =
-            (explicitKey
-              ? waves.find((w) => w.waveKey === explicitKey || w.id === explicitKey)
-              : null) ??
-            (targetAmendment.waveId
-              ? waves.find((w) => w.id === targetAmendment.waveId)
-              : null) ??
-            waves[run.currentWaveIndex] ??
-            waves[0] ??
-            null;
+          // P1-4 Fail-Closed: Never silently fall back to another wave when an explicit
+          // targetWaveKey was specified and does not match any wave in this run.
+          const operatorKey = input.targetWaveKey?.trim() || null;
+          const amendmentKey = targetAmendment.targetWaveKey?.trim() || null;
+          const explicitKey = operatorKey ?? amendmentKey;
+          let resolvedWave: WaveRecord | null = null;
+          if (explicitKey) {
+            resolvedWave =
+              waves.find((w) => w.waveKey === explicitKey || w.id === explicitKey) ?? null;
+            if (!resolvedWave) {
+              throw new Error(
+                `Cannot apply scopeAdditions: explicit target wave "${explicitKey}" not found in run ${run.id}.`,
+              );
+            }
+          } else {
+            resolvedWave =
+              (targetAmendment.waveId
+                ? waves.find((w) => w.id === targetAmendment.waveId)
+                : null) ??
+              waves[run.currentWaveIndex] ??
+              waves[0] ??
+              null;
+          }
           if (!resolvedWave) {
             throw new Error(
-              `Cannot apply scopeAdditions: target wave "${explicitKey ?? targetAmendment.waveId ?? "active"}" not found in run ${run.id}.`,
+              `Cannot apply scopeAdditions: target wave "${targetAmendment.waveId ?? "active"}" not found in run ${run.id}.`,
             );
           }
           const settings = store.getSettings();
@@ -4839,10 +5131,68 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ? `\nUpdated Allowed Scope for wave \`${expandedWave.waveKey || `w${expandedWave.seq}`}\` (enforced by Host Diff Guard): ${expandedWave.allowedScope.join(", ")}`
         : "";
       const decisionText = `[Spec Harness — Amendment Decision]\nAmendment ${input.amendmentId} was ${input.status.toUpperCase()}${input.note?.trim() ? ` (note: ${input.note.trim()})` : ""}.${scopeNotice}\nProceed with the current stage (${run.stage}) accordingly and submit via the stage tool when finished.`;
-      const proposingWaveThread = targetAmendment.waveId
-        ? waves.find((w) => w.id === targetAmendment.waveId)?.threadId ?? null
-        : null;
-      await wakeActiveThreadOrDriveLocked(run, decisionText, now, proposingWaveThread);
+      // P1-1: Only pass proposingWaveThread when still in `waves` stage AND that wave is actively running.
+      const proposingWave =
+        run.stage === "waves" && targetAmendment.waveId
+          ? (waves.find((w) => w.id === targetAmendment.waveId && w.status === "running") ?? null)
+          : null;
+      await wakeActiveThreadOrDriveLocked(
+        run,
+        decisionText,
+        now,
+        proposingWave?.threadId ?? null,
+      );
+      // P1-2: Resume all sibling running waves that were paused during waiting_approval so
+      // parallel frontiers (worktree OR in_place) always converge at the Barrier!
+      const postWakeRun = store.getRun(run.id);
+      if (postWakeRun?.stage === "waves" && postWakeRun.status === "waiting_agent") {
+        const siblingRunning = store
+          .listWaves(run.id)
+          .filter((w) => w.status === "running" && w.id !== proposingWave?.id);
+        let needReDispatch = false;
+        for (const sibling of siblingRunning) {
+          let wokeSibling = false;
+          if (sibling.threadId) {
+            try {
+              const sibThread = await bb.sdk.threads.get({ threadId: sibling.threadId });
+              if (sibThread.status === "idle" || sibThread.status === "active") {
+                await bb.sdk.threads.send({
+                  threadId: sibling.threadId,
+                  mode: sibThread.status === "active" ? "queue-if-active" : "auto",
+                  input: [
+                    {
+                      type: "text",
+                      text: `[Spec Harness — Parallel Frontier Resumed]\nSpec amendment ${input.amendmentId} was ${input.status.toUpperCase()}. Continue implementing your slice (${sibling.waveKey || `w${sibling.seq}`}) within your Allowed Scope and call \`spec_harness_submit_wave\` when ready.`,
+                      mentions: [],
+                    },
+                  ],
+                });
+                wokeSibling = true;
+              }
+            } catch {
+              wokeSibling = false;
+            }
+          }
+          if (!wokeSibling) {
+            store.upsertWave({
+              ...sibling,
+              status: "pending",
+              threadId: null,
+              stalledAt: null,
+              updatedAt: Date.now(),
+            });
+            needReDispatch = true;
+          }
+        }
+        if (needReDispatch) {
+          store.updateRun({
+            ...postWakeRun,
+            status: "running",
+            updatedAt: Date.now(),
+          });
+          await driveRunLocked(run.id, { forceDispatch: true });
+        }
+      }
       publishRunUpdate(run.id, `amendment.${input.status}`);
     });
     return getRunDetail(input.runId);
@@ -5251,23 +5601,35 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           store.upsertModelHealth(slicePlan.cooldownCandidate);
         }
 
-        const markSliceExhausted = (reason: string): void => {
+        const markSliceExhausted = async (reason: string): Promise<void> => {
           const ts = Date.now();
+          const isInPlaceSlice = !sliceWorktreePath;
+          if (isInPlaceSlice) {
+            await restoreInPlaceWaveFilesLocked(
+              run,
+              activeWave,
+              `in-place slice ${waveKey} failover exhaustion`,
+            );
+          }
           store.upsertWave({
             ...activeWave,
             status: "failed",
             stalledAt: null,
             updatedAt: ts,
           });
+          const recoveryDetail = isInPlaceSlice
+            ? "Scoped edits inside allowedScope restored cleanly."
+            : `Worktree preserved at ${sliceWorktreePath}.`;
           store.appendEvent({
             runId: run.id,
             kind: "wave.slice_failed",
             stage: "waves",
-            message: `Slice ${waveKey} failover halted (${reason}). Worktree preserved at ${sliceWorktreePath}.`,
+            message: `Slice ${waveKey} failover halted (${reason}). ${recoveryDetail}`,
             payload: {
               waveId: activeWave.id,
               waveKey,
               worktreePath: sliceWorktreePath,
+              isolationMode: activeWave.isolationMode ?? (isInPlaceSlice ? "in_place" : "worktree"),
             },
           });
           const remainingRunning = store
@@ -5291,7 +5653,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               ...run,
               status: "blocked",
               activeThreadId: null,
-              blockedReason: `Slice ${waveKey} failed (${reason}). Worktree preserved at ${sliceWorktreePath}.`,
+              blockedReason: `Slice ${waveKey} failed (${reason}). ${recoveryDetail}`,
               updatedAt: ts,
             };
             store.updateRun(run);
@@ -5482,11 +5844,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             return;
           }
         } catch (err) {
-          markSliceExhausted(err instanceof Error ? err.message : String(err));
+          await markSliceExhausted(err instanceof Error ? err.message : String(err));
           return;
         }
 
-        markSliceExhausted(slicePlan.reason);
+        await markSliceExhausted(slicePlan.reason);
         return;
       }
 
@@ -5637,6 +5999,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           }
         }
 
+        const failNow = Date.now();
         store.upsertReviewVote(
           {
             ...activeVote,
@@ -5645,10 +6008,28 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               signal.errorMessage ??
               signal.errorCategory ??
               "Parallel reviewer failed with no healthy replacement candidate",
-            completedAt: Date.now(),
+            completedAt: failNow,
           },
           null,
         );
+        // P1-5: Stop failed slot thread and advance activeThreadId to the next healthy running slot
+        // (or null if none remain) so a failed slot can never masquerade as the active review caller.
+        await bb.sdk.threads.stop({ threadId: signal.threadId }).catch(() => {});
+        const stillRunningVotes = store
+          .listReviewVotesForRound(run.id, activeVote.reviewRound)
+          .filter((entry) => entry.vote.status === "running");
+        if (run.activeThreadId === signal.threadId) {
+          const nextRunning = stillRunningVotes[0]?.vote ?? null;
+          run = {
+            ...run,
+            activeThreadId: nextRunning?.threadId ?? null,
+            activeCandidateId: nextRunning?.candidateId ?? run.activeCandidateId,
+            activeProviderId: nextRunning?.providerId ?? run.activeProviderId,
+            activeModel: nextRunning?.model ?? run.activeModel,
+            updatedAt: failNow,
+          };
+          store.updateRun(run);
+        }
         store.appendEvent({
           runId: run.id,
           kind: "review.vote_failed",
@@ -6526,6 +6907,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     let checked = 0;
     const stalledWaveIds: string[] = [];
     let mutated = false;
+    let progressed = false;
 
     for (const wave of runningWaves) {
       let currentHash: string | null = null;
@@ -6539,6 +6921,24 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           if (inspected.exists) {
             currentHash = inspected.sideEffectHash;
           }
+        } else if (wave.isolationMode === "in_place" && wave.allowedScope.length > 0) {
+          // P2-7: Hash strictly this slice's allowedScope diff so active sibling slices
+          // in the shared checkout never mask a genuinely stalled in_place wave.
+          const cp = wave.checkpointId ? store.getCheckpoint(wave.checkpointId) : null;
+          const scopedDiff = await hostClient.call(
+            "readDiff",
+            {
+              cwd: run.environmentPath,
+              baseSha: cp?.stashTreeSha ?? cp?.headSha ?? wave.baseSha ?? run.baseSha,
+              maxBytes: 16_000,
+              scopeFilter: wave.allowedScope,
+              ...(cp?.untrackedHashes ? { ignoreUntrackedHashes: cp.untrackedHashes } : {}),
+            },
+            { hostId: run.hostId, timeoutMs: 15_000 },
+          );
+          currentHash = createHash("sha256")
+            .update(`${scopedDiff.changedFiles.join(",")}::${scopedDiff.unifiedDiff}`)
+            .digest("hex");
         } else {
           const fp = await hostClient.call(
             "captureTreeFingerprint",
@@ -6554,6 +6954,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       checked += 1;
       const now = Date.now();
       if (wave.lastSideEffectHash === null || currentHash !== wave.lastSideEffectHash) {
+        if (wave.lastSideEffectHash !== null) {
+          progressed = true;
+        }
         store.upsertWave({
           ...wave,
           lastSideEffectHash: currentHash,
@@ -6591,7 +6994,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
 
     if (mutated) {
-      publishRunUpdate(run.id, "wave.liveness");
+      publishRunUpdate(run.id, progressed ? "wave.liveness_progressed" : "wave.liveness");
     }
     return { checked, stalledWaveIds };
   }
@@ -6687,6 +7090,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         );
       }
       const now = Date.now();
+      // P1-10: When retrying a failed in_place slice, surgically restore its allowedScope files
+      // before dispatching so the retry worker starts clean without touching sibling slices.
+      if (wave.isolationMode === "in_place" && !wave.worktreePath) {
+        await restoreInPlaceWaveFilesLocked(
+          run,
+          wave,
+          `retry of failed in-place wave ${wave.waveKey || `w${wave.seq}`}`,
+        );
+      }
       store.upsertWave({
         ...wave,
         status: "pending",
@@ -6717,13 +7129,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return getRunDetail(input.runId);
   }
 
-  // Periodic side-effect liveness sweep every 60s for active waves (unreffed so tests exit cleanly).
+  // Periodic side-effect liveness sweep & throttled progress heartbeat every 60s (unreffed so tests exit cleanly).
   const livenessTimer = setInterval(() => {
     const activeRuns = store
       .listRuns(30)
-      .filter((r) => r.stage === "waves" && r.status === "waiting_agent");
+      .filter((r) => r.status === "running" || r.status === "waiting_agent");
     for (const r of activeRuns) {
-      void withRunLock(r.id, () => probeWaveLivenessForRunLocked(r.id)).catch(() => {});
+      if (r.stage === "waves" && r.status === "waiting_agent") {
+        void withRunLock(r.id, () => probeWaveLivenessForRunLocked(r.id)).catch(() => {});
+      }
+      // P2-8: Long silent stages (long host gates or sustained worker turns) still emit
+      // a throttled 1-line heartbeat once parentProgressHeartbeatMin has elapsed.
+      if (r.originThreadId) {
+        maybeNotifyOriginParent(r.id, "heartbeat.tick");
+      }
     }
   }, 60_000);
   if (typeof livenessTimer.unref === "function") {
@@ -6844,9 +7263,11 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         };
         const now = Date.now();
         const nextMaxConc = merged.maxWaveConcurrency ?? run.maxWaveConcurrency;
+        // P2-6: Only reset effectiveConcurrency when the operator explicitly updates maxWaveConcurrency;
+        // updating unrelated options (e.g. maxDurationMin) must preserve any active 429 backoff.
         const nextEffConc =
-          merged.maxWaveConcurrency !== undefined
-            ? Math.min(nextMaxConc, merged.maxWaveConcurrency)
+          input.options.maxWaveConcurrency !== undefined
+            ? Math.min(nextMaxConc, input.options.maxWaveConcurrency)
             : Math.min(run.effectiveConcurrency, nextMaxConc);
         store.updateRun({
           ...run,
@@ -6889,6 +7310,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           if (run.stage === "waves" && run.status === "paused") {
             for (const w of store.listWaves(run.id)) {
               if (w.status === "running") {
+                if (w.isolationMode === "in_place" && !w.worktreePath) {
+                  await restoreInPlaceWaveFilesLocked(
+                    run,
+                    w,
+                    `advance from pause for in-place wave ${w.waveKey || `w${w.seq}`}`,
+                  );
+                }
                 store.upsertWave({
                   ...w,
                   status: "pending",
@@ -6960,6 +7388,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (run.stage === "waves" && run.status === "paused") {
           for (const w of store.listWaves(run.id)) {
             if (w.status === "running") {
+              if (w.isolationMode === "in_place" && !w.worktreePath) {
+                await restoreInPlaceWaveFilesLocked(
+                  run,
+                  w,
+                  `resume from pause for in-place wave ${w.waveKey || `w${w.seq}`}`,
+                );
+              }
               store.upsertWave({
                 ...w,
                 status: "pending",

@@ -261,7 +261,7 @@ export function buildPlanPrompt(params: {
       "No separate preflight stage ran before this step. Inspect the codebase directly in THIS single pass:",
       "1. Read 2–4 real exemplar implementation & test files so downstream waves follow exact repo conventions.",
       "2. Trace upstream callers, shared barrels/schemas, and all existing writers of touched lifecycle state to quarantine merge hotspots.",
-      "3. Check package scripts / test runners to ensure every wave's `verifyCommands` work cleanly inside fresh isolated Git worktrees.",
+      "3. Check package scripts / test runners to ensure every wave's `verifyCommands` are fast, slice-scoped, and safe for its execution mode (`in_place` shared checkout or `worktree` isolation), without duplicating heavy repo-wide Host Fast Gates.",
       "4. Include concise `preflight: { exemplars, callers, risks, negativeCases }` alongside `{ summary, waves }` when calling `spec_harness_submit_plan` so downstream workers inherit shared grounding automatically.",
     );
   }

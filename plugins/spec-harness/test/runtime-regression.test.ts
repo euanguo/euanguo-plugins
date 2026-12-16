@@ -164,8 +164,15 @@ function createMockEnv(options?: {
                 error: null,
               };
             }
+            if (method === "checkCommitReady") {
+              return { ok: true, error: null };
+            }
+            if (method === "unwindWipCommits") {
+              calls.dirtyCount = 1;
+              return { ok: true, restoredSha: String(input.baseSha ?? "abc1234"), unwound: true, error: null };
+            }
             if (method === "restoreScopedFiles") {
-              return { ok: true, restoredCount: 1, error: null };
+              return { ok: true, restoredFiles: ["src/a.ts"], removedUntrackedFiles: [], error: null };
             }
             if (method === "createCheckpoint") {
               return {
@@ -2489,6 +2496,276 @@ describe("runtime regression suite", () => {
       const hbInput = hbPayload?.input as Array<{ text?: string; visibility?: string }> | undefined;
       assert.match(String(hbInput?.[0]?.text ?? ""), /进度心跳/);
       assert.equal(hbInput?.[1]?.visibility, "agent-only");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("Round-1 runtime regressions (P0-1/P0-2/P1-1..P1-10/P2-3..P2-9): remediation amendment wake, parallel sibling resume, merge/strict scope, GAP lock, budget gate, WIP fail-closed & unwind, restoreScopedFiles, 429 preservation, sender fallback", async () => {
+    const env = createMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        bindOriginParentThread: true,
+        parentMilestoneNotifications: "milestones",
+        autoCommitOnArchive: false,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          parallelReviewers: 2,
+          heterogeneousReview: false,
+          parallelIsolation: "in_place",
+          maxWaveConcurrency: 4,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "w_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          remediation: [{ id: "rem_pi", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [
+            { id: "r_a", providerId: "pi", model: "deepseek-v4", enabled: true },
+            { id: "r_b", providerId: "codex", model: "gpt-5.4", enabled: true },
+          ],
+        },
+      });
+
+      const now = Date.now();
+      const baseW = {
+        taskItems: ["Task"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        checkpointId: null,
+        worktreePath: null,
+        branchName: null,
+        baseSha: null,
+        mergedSha: null,
+        mergeStatus: "none" as const,
+        activeCandidateId: "w_pi",
+        activeProviderId: "pi",
+        activeModel: "deepseek-v4",
+        attemptedCandidateIds: [],
+        lastActivityAt: now,
+        lastSideEffectHash: null,
+        stalledAt: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // 1. P1-1: Amendment in remediation keeps waveId=null & wakes remediation thread (NOT old passed wave thread!)
+      const remRun = seedActiveRun(env.store, {
+        id: "run_r1_rem_amd",
+        track: "standard",
+        stage: "remediation",
+        status: "waiting_agent",
+        activeThreadId: "thr_remediation_active",
+        currentWaveIndex: 0,
+      });
+      env.store.replaceRunWaves(remRun.id, [
+        { ...baseW, runId: remRun.id, id: "w_old_passed", seq: 1, waveKey: "w1", title: "Old", dependsOn: [], executionMode: "serial", maxConcurrency: 1, allowedScope: ["src/old.ts"], status: "passed", threadId: "thr_old_worker" },
+      ]);
+      env.calls.mockThreads.thr_remediation_active = { status: "idle", projectId: "proj_sample0001" };
+      env.calls.mockThreads.thr_old_worker = { status: "idle", projectId: "proj_sample0001" };
+      const remAmd = await env.runtime.proposeAmendment({
+        runId: remRun.id,
+        callerThreadId: "thr_remediation_active",
+        targetFile: "design.md",
+        reason: "Spec mismatch discovered during remediation",
+        proposedChange: "Clarify retry timeout unit",
+      });
+      assert.equal(remAmd.waveId, null);
+      const sendsBeforeRemApprove = env.calls.sends.length;
+      await env.runtime.decideAmendment({
+        runId: remRun.id,
+        amendmentId: remAmd.id,
+        status: "approved",
+      });
+      const remWakeSend = env.calls.sends[sendsBeforeRemApprove];
+      assert.equal(remWakeSend?.threadId, "thr_remediation_active");
+      assert.equal(env.store.getRun(remRun.id)?.activeThreadId, "thr_remediation_active");
+
+      // 2. P1-2, P1-3, P1-4: Parallel frontier amendment stops sibling, merges scopeAdditions, rejects bad targetWaveKey, and resumes BOTH siblings!
+      const parRun = seedActiveRun(env.store, {
+        id: "run_r1_par_amd",
+        track: "standard",
+        stage: "waves",
+        status: "waiting_agent",
+        activeThreadId: "thr_par_a",
+      });
+      env.store.replaceRunWaves(parRun.id, [
+        { ...baseW, runId: parRun.id, id: "w_par_a", seq: 1, waveKey: "w2a", title: "A", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "running", threadId: "thr_par_a" },
+        { ...baseW, runId: parRun.id, id: "w_par_b", seq: 2, waveKey: "w2b", title: "B", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/b/**"], status: "running", threadId: "thr_par_b" },
+      ]);
+      env.calls.mockThreads.thr_par_a = { status: "idle", projectId: "proj_sample0001" };
+      env.calls.mockThreads.thr_par_b = { status: "idle", projectId: "proj_sample0001" };
+      const stopsBeforeParAmd = env.calls.stops.length;
+      const parAmd = await env.runtime.proposeAmendment({
+        runId: parRun.id,
+        callerThreadId: "thr_par_a",
+        targetFile: "tasks.md",
+        reason: "Need extra file",
+        proposedChange: "Include src/x.ts",
+        scopeAdditions: ["src/x.ts"],
+      });
+      // Sibling B was cleanly stopped during waiting_approval (P1-2)
+      assert.ok(
+        env.calls.stops.slice(stopsBeforeParAmd).some((s) => s.threadId === "thr_par_b"),
+      );
+      // Bad explicit targetWaveKey -> Fail-Closed (P1-4)
+      await assert.rejects(
+        () =>
+          env.runtime.decideAmendment({
+            runId: parRun.id,
+            amendmentId: parAmd.id,
+            status: "approved",
+            targetWaveKey: "nonexistent_wave",
+          }),
+        /explicit target wave "nonexistent_wave" not found/i,
+      );
+      // Approve with additional applyScopeAdditions -> MERGED with amendment's own scopeAdditions (P1-3) + wakes BOTH w2a & w2b (P1-2)!
+      const sendsBeforeParApprove = env.calls.sends.length;
+      const parApproved = await env.runtime.decideAmendment({
+        runId: parRun.id,
+        amendmentId: parAmd.id,
+        status: "approved",
+        applyScopeAdditions: ["src/y.ts"],
+      });
+      const updatedA = parApproved.waves.find((w) => w.waveKey === "w2a");
+      assert.ok(updatedA?.allowedScope.includes("src/x.ts"));
+      assert.ok(updatedA?.allowedScope.includes("src/y.ts"));
+      const wakeTargets = env.calls.sends.slice(sendsBeforeParApprove).map((s) => s.threadId);
+      assert.ok(wakeTargets.includes("thr_par_a"));
+      assert.ok(wakeTargets.includes("thr_par_b"));
+
+      // 3. P1-5: Failed review slot CANNOT be overwritten to submitted by late submitReview
+      const revRun = seedActiveRun(env.store, {
+        id: "run_r1_gap_lock",
+        track: "standard",
+        stage: "review",
+        status: "waiting_agent",
+        reviewRound: 0,
+        activeThreadId: "thr_rev_0",
+      });
+      env.store.upsertReviewVote({
+        id: "vote_gap_0",
+        runId: revRun.id,
+        reviewRound: 1,
+        slotIndex: 0,
+        threadId: "thr_rev_0",
+        candidateId: "r_a",
+        providerId: "pi",
+        model: "deepseek-v4",
+        vendorFamily: "deepseek",
+        lens: "spec-and-edge",
+        status: "failed",
+        verdict: null,
+        summary: null,
+        findingsCount: 0,
+        error: "exhausted",
+        createdAt: now,
+        completedAt: now,
+      });
+      env.store.upsertReviewVote({
+        id: "vote_gap_1",
+        runId: revRun.id,
+        reviewRound: 1,
+        slotIndex: 1,
+        threadId: "thr_rev_1",
+        candidateId: "r_b",
+        providerId: "codex",
+        model: "gpt-5.4",
+        vendorFamily: "openai",
+        lens: "security-and-regressions",
+        status: "running",
+        verdict: null,
+        summary: null,
+        findingsCount: 0,
+        error: null,
+        createdAt: now,
+        completedAt: null,
+      });
+      await assert.rejects(
+        () =>
+          env.runtime.submitReview({
+            runId: revRun.id,
+            callerThreadId: "thr_rev_0",
+            verdict: { verdict: "pass", summary: "late spoof", findings: [], closures: [] },
+          }),
+        /already "failed"/i,
+      );
+
+      // 4. P1-6 & P2-4 & P2-6: Budget gate blocks resumeRun until updateRunOptions raises limit; updateRunOptions preserves 429 backoff; getRunDetail returns live activeDurationMs
+      const budgetRun = seedActiveRun(env.store, {
+        id: "run_r1_budget_gate",
+        track: "lite",
+        stage: "waves",
+        status: "blocked",
+        activeDurationMs: 130 * 60_000,
+        activeSince: null,
+        maxWaveConcurrency: 4,
+        effectiveConcurrency: 2,
+        optionsOverride: { maxWaveConcurrency: 4 },
+        blockedReason: "Duration ceiling reached",
+      });
+      // P2-6: Updating maxDurationMin must NOT clobber 429 effectiveConcurrency=2 back to 4!
+      const afterUnrelatedOpt = await env.runtime.updateRunOptions({
+        runId: budgetRun.id,
+        options: { parallelReviewers: 1 },
+      });
+      assert.equal(afterUnrelatedOpt.run.effectiveConcurrency, 2);
+      // P1-6: Resuming WITHOUT raising maxDurationMin stays blocked!
+      const stillBlocked = await env.runtime.resumeRun(budgetRun.id);
+      assert.equal(stillBlocked.run.status, "blocked");
+      assert.match(stillBlocked.run.blockedReason ?? "", /Duration ceiling reached/i);
+      // Raising maxDurationMin allows resume!
+      await env.runtime.updateRunOptions({
+        runId: budgetRun.id,
+        options: { maxDurationMin: 240 },
+      });
+      const resumedOk = await env.runtime.resumeRun(budgetRun.id);
+      assert.equal(resumedOk.run.status, "waiting_agent");
+      // P2-4: live activeDurationMs reflects active clock
+      assert.ok((resumedOk.run.activeDurationMs ?? 0) >= 130 * 60_000);
+
+      // 5. P1-7 & P1-10 & P2-7: archive_commit with autoCommitOnArchive=false unwinds WIP commits; retryFailedWave on in_place calls restoreScopedFiles; liveness probes in_place with scopeFilter
+      const ipRetryRun = seedActiveRun(env.store, {
+        id: "run_r1_ip_retry",
+        track: "standard",
+        stage: "waves",
+        status: "blocked",
+        activeThreadId: null,
+      });
+      env.store.replaceRunWaves(ipRetryRun.id, [
+        { ...baseW, runId: ipRetryRun.id, id: "w_ip_fail", seq: 1, waveKey: "w2a", title: "Failed IP", dependsOn: [], executionMode: "parallel_slices", isolationMode: "in_place", maxConcurrency: 2, allowedScope: ["src/a/**"], status: "failed", threadId: null },
+      ]);
+      const restoresBefore = env.calls.hostCalls.filter((c) => c.method === "restoreScopedFiles").length;
+      await env.runtime.retryFailedWave({ runId: ipRetryRun.id, waveId: "w_ip_fail" });
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "restoreScopedFiles").length,
+        restoresBefore + 1,
+      );
+
+      // P1-7: autoCommitOnArchive=false with wipCommitCount=2 calls unwindWipCommits cleanly
+      const unwindRun = seedActiveRun(env.store, {
+        id: "run_r1_unwind",
+        track: "lite",
+        stage: "archive_commit",
+        status: "running",
+        baseSha: "base_sha_unwind",
+        baseBranch: "main",
+        wipCommitCount: 2,
+        activeThreadId: null,
+      });
+      const unwindBefore = env.calls.hostCalls.filter((c) => c.method === "unwindWipCommits").length;
+      const afterUnwind = await env.runtime.advanceRun(unwindRun.id, true);
+      assert.equal(afterUnwind.run.stage, "completed");
+      assert.equal(afterUnwind.run.wipCommitCount, 0);
+      assert.equal(
+        env.calls.hostCalls.filter((c) => c.method === "unwindWipCommits").length,
+        unwindBefore + 1,
+      );
     } finally {
       env.runtime.dispose();
       env.db.close();

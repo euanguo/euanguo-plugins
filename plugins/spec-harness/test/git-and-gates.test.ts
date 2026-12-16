@@ -24,13 +24,19 @@ import {
 } from "../host/gate-runner.ts";
 import {
   captureTreeFingerprint,
+  checkCommitReady,
   createCheckpoint,
   localCommitOnly,
   readWorkspaceDiff,
   restoreScopedFiles,
   rollbackCheckpoint,
+  unwindWipCommitsToBase,
 } from "../host/git-ops.ts";
-import { listOpenSpecChangesLocal } from "../host/openspec-bridge.ts";
+import {
+  createOpenSpecChange,
+  listOpenSpecChangesLocal,
+  runOpenSpecArchive,
+} from "../host/openspec-bridge.ts";
 import {
   cleanupSliceWorktree,
   createSliceWorktree,
@@ -658,6 +664,196 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       );
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("Round-1 host hardening (P0-1, P1-7, P1-8, P1-9, P2-1, P2-2): frontier baseline diff, staged-new & symlink restore, scopeFilter truncation isolation, provenance squash/unwind, and idempotent archive", async () => {
+    const repo = initTempGitRepo();
+    const outsideDir = mkdtempSync(path.join(os.tmpdir(), "sh-r1-outside-"));
+    try {
+      mkdirSync(path.join(repo, "src", "shared"), { recursive: true });
+      mkdirSync(path.join(repo, "src", "a"), { recursive: true });
+      mkdirSync(path.join(repo, "src", "b"), { recursive: true });
+      writeFileSync(path.join(repo, "src", "shared", "core.ts"), "export const v = 1;\n", "utf8");
+      writeFileSync(path.join(repo, "src", "a", "mod.ts"), "export const a = 1;\n", "utf8");
+      writeFileSync(path.join(repo, "src", "b", "mod.ts"), "export const b = 1;\n", "utf8");
+      execFileSync("git", ["add", "-A"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "seed repo files"], { cwd: repo });
+      const baseSha = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+      const baseBranch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+        cwd: repo,
+        encoding: "utf8",
+      }).trim();
+
+      // 1. P0-1: Pre-frontier serial w1 leaves dirty tracked + untracked files under src/shared/**
+      writeFileSync(path.join(repo, "src", "shared", "core.ts"), "export const v = 2;\n", "utf8");
+      writeFileSync(path.join(repo, "src", "shared", "untouched.txt"), "w1-untouched\n", "utf8");
+      writeFileSync(path.join(repo, "src", "shared", "tampered.txt"), "w1-orig\n", "utf8");
+      const frontierCp = await createCheckpoint(repo);
+      assert.equal(frontierCp.ok, true);
+      assert.ok(frontierCp.stashTreeSha);
+      assert.ok(frontierCp.untrackedHashes["src/shared/untouched.txt"]);
+
+      // Now in_place slice w2a legitimately edits src/a/mod.ts, AND illegally tampers with w1's tracked & untracked files!
+      writeFileSync(path.join(repo, "src", "a", "mod.ts"), "export const a = 2;\n", "utf8");
+      writeFileSync(path.join(repo, "src", "shared", "core.ts"), "export const v = 999;\n", "utf8");
+      writeFileSync(path.join(repo, "src", "shared", "tampered.txt"), "w2a-tampered\n", "utf8");
+
+      const frontierDiff = await readWorkspaceDiff({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        ignoreUntrackedHashes: frontierCp.untrackedHashes,
+        maxBytes: 1_048_576,
+      });
+      assert.ok(frontierDiff.changedFiles.includes("src/shared/core.ts"));
+      assert.ok(frontierDiff.changedFiles.includes("src/shared/tampered.txt"));
+      assert.equal(frontierDiff.changedFiles.includes("src/shared/untouched.txt"), false);
+
+      const barrierGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: frontierDiff.unifiedDiff,
+        changedFiles: frontierDiff.changedFiles,
+        deletedFiles: frontierDiff.deletedFiles,
+        allowedScope: ["src/a/**", "src/b/**"],
+        config: DEFAULT_ANTI_GOODHART_CONFIG,
+      });
+      assert.equal(barrierGuard.passed, false);
+      assert.ok(
+        barrierGuard.violations.some(
+          (v) => v.ruleId === "out-of-scope" && v.file === "src/shared/core.ts",
+        ),
+      );
+      assert.ok(
+        barrierGuard.violations.some(
+          (v) => v.ruleId === "out-of-scope" && v.file === "src/shared/tampered.txt",
+        ),
+      );
+
+      // Revert tampered w1 files back for next checks
+      writeFileSync(path.join(repo, "src", "shared", "core.ts"), "export const v = 2;\n", "utf8");
+      writeFileSync(path.join(repo, "src", "shared", "tampered.txt"), "w1-orig\n", "utf8");
+
+      // 2. P2-2: Huge sibling diff in src/b/** MUST NOT trigger false diff-truncated on scopeFilter=["src/a/**"]
+      writeFileSync(path.join(repo, "src", "b", "huge.ts"), `${"x".repeat(40_000)}\n`, "utf8");
+      const scopedSmall = await readWorkspaceDiff({
+        cwd: repo,
+        baseSha: frontierCp.stashTreeSha,
+        scopeFilter: ["src/a/**"],
+        maxBytes: 4_096,
+      });
+      assert.equal(scopedSmall.truncated, false);
+      assert.deepEqual(scopedSmall.changedFiles, ["src/a/mod.ts"]);
+      rmSync(path.join(repo, "src", "b", "huge.ts"));
+
+      // 3. P2-1: restoreScopedFiles handles staged-new file + untracked symlink + tracked edit cleanly without touching sibling
+      const outsideSecret = path.join(outsideDir, "secret.txt");
+      writeFileSync(outsideSecret, "keep-secret", "utf8");
+      writeFileSync(path.join(repo, "src", "a", "staged-new.ts"), "export const staged = 1;\n", "utf8");
+      execFileSync("git", ["add", "src/a/staged-new.ts"], { cwd: repo });
+      symlinkSync(outsideSecret, path.join(repo, "src", "a", "bad-link.ts"));
+      writeFileSync(path.join(repo, "src", "b", "mod.ts"), "export const b = 99;\n", "utf8");
+
+      const restored = await restoreScopedFiles({
+        cwd: repo,
+        baseRef: frontierCp.stashTreeSha,
+        allowedScope: ["src/a/**"],
+        preserveUntrackedFiles: frontierCp.untrackedFiles,
+      });
+      assert.equal(restored.ok, true, restored.error ?? undefined);
+      assert.equal(existsSync(path.join(repo, "src", "a", "staged-new.ts")), false);
+      assert.equal(existsSync(path.join(repo, "src", "a", "bad-link.ts")), false);
+      assert.equal(readFileSync(outsideSecret, "utf8"), "keep-secret");
+      assert.equal(readFileSync(path.join(repo, "src", "a", "mod.ts"), "utf8"), "export const a = 1;\n");
+      assert.equal(readFileSync(path.join(repo, "src", "b", "mod.ts"), "utf8"), "export const b = 99;\n");
+
+      // 4. P1-7 & P1-9: Provenance trailer verification + unwindWipCommitsToBase + foreign commit Fail-Closed
+      const wip = await localCommitOnly({
+        cwd: repo,
+        message: "chore(spec-harness): wip foundation",
+        runId: "run_prov_1",
+      });
+      assert.equal(wip.ok, true);
+      const readyOk = await checkCommitReady({
+        cwd: repo,
+        squashToBaseSha: baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_prov_1",
+      });
+      assert.equal(readyOk.ok, true);
+
+      // Wrong expectedBranch -> Fail-Closed
+      const wrongBranch = await checkCommitReady({
+        cwd: repo,
+        squashToBaseSha: baseSha,
+        expectedBranch: "other-branch",
+        runId: "run_prov_1",
+      });
+      assert.equal(wrongBranch.ok, false);
+      assert.match(wrongBranch.error ?? "", /branch changed/i);
+
+      // External user commit without Spec-Harness-Run trailer -> Fail-Closed!
+      writeFileSync(path.join(repo, "user-manual.txt"), "manual user commit\n", "utf8");
+      execFileSync("git", ["add", "user-manual.txt"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "manual user edit"], { cwd: repo });
+      const foreignBlocked = await localCommitOnly({
+        cwd: repo,
+        message: "feat: archive",
+        squashToBaseSha: baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_prov_1",
+      });
+      assert.equal(foreignBlocked.ok, false);
+      assert.match(foreignBlocked.error ?? "", /not created by Spec Harness run/i);
+
+      // Reset back to harness-only WIP commit and test P1-7 unwindWipCommitsToBase (autoCommitOnArchive=false)
+      execFileSync("git", ["reset", "--hard", "HEAD~1"], { cwd: repo });
+      const unwound = await unwindWipCommitsToBase({
+        cwd: repo,
+        baseSha,
+        expectedBranch: baseBranch,
+        runId: "run_prov_1",
+      });
+      assert.equal(unwound.ok, true);
+      assert.equal(unwound.unwound, true);
+      assert.equal(
+        execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim(),
+        baseSha,
+      );
+      assert.equal(readFileSync(path.join(repo, "src", "b", "mod.ts"), "utf8"), "export const b = 99;\n");
+
+      // 5. P1-8: Idempotent archive retry returns passed=true & alreadyArchived=true when already archived
+      const extHost = mkdtempSync(path.join(os.tmpdir(), "sh-r1-spec-"));
+      try {
+        createOpenSpecChange({
+          cwd: repo,
+          hostDataDir: extHost,
+          projectKey: "proj_r1_archive",
+          storageMode: "external",
+          changeId: "retry-archive-demo",
+          title: "Retry Archive Demo",
+          proposal: "# Retry Archive Demo\n",
+          tasks: "- [x] 1. Done\n",
+        });
+        const firstArchive = await runOpenSpecArchive(
+          { cwd: repo, hostDataDir: extHost, projectKey: "proj_r1_archive", storageMode: "external" },
+          "retry-archive-demo",
+        );
+        assert.equal(firstArchive.passed, true);
+        const retryArchive = await runOpenSpecArchive(
+          { cwd: repo, hostDataDir: extHost, projectKey: "proj_r1_archive", storageMode: "external" },
+          "retry-archive-demo",
+          { allowAlreadyArchived: true },
+        );
+        assert.equal(retryArchive.passed, true);
+        assert.equal(retryArchive.alreadyArchived, true);
+      } finally {
+        rmSync(extHost, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
     }
   });
 });

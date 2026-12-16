@@ -79,7 +79,7 @@ export interface BudgetCheckResult {
 
 export function computeActiveDurationMs(
   run: Pick<RunRecord, "startedAt"> &
-    Partial<Pick<RunRecord, "status" | "activeDurationMs" | "activeSince">>,
+    Partial<Pick<RunRecord, "status" | "activeDurationMs" | "activeSince" | "updatedAt">>,
   now: number,
 ): number {
   const base = Math.max(0, run.activeDurationMs ?? 0);
@@ -87,13 +87,13 @@ export function computeActiveDurationMs(
   const isActive =
     status === undefined || status === "running" || status === "waiting_agent";
   if (!isActive) return base;
-  const since = run.activeSince ?? run.startedAt;
+  const since = run.activeSince ?? run.updatedAt ?? run.startedAt;
   return base + Math.max(0, now - since);
 }
 
 export function evaluateBudget(
   run: Pick<RunRecord, "tokensUsed" | "startedAt" | "reviewRound" | "premiseStrikes"> &
-    Partial<Pick<RunRecord, "status" | "activeDurationMs" | "activeSince">>,
+    Partial<Pick<RunRecord, "status" | "activeDurationMs" | "activeSince" | "updatedAt">>,
   budget: BudgetConfig,
   now: number,
 ): BudgetCheckResult {
@@ -200,7 +200,11 @@ function postReviewPassedStage(track: Track): RunStage {
 function postDiffGuardStage(
   run: RunRecord,
   waves: readonly WaveRecord[],
-): { readonly nextStage: RunStage; readonly nextWaveIndex: number } {
+): {
+  readonly nextStage: RunStage;
+  readonly nextWaveIndex: number;
+  readonly blockedReason: string | null;
+} {
   // Move to the next remaining pending/rolled_back wave before holdout/review.
   const nextPendingIndex = waves.findIndex(
     (w, idx) =>
@@ -208,12 +212,39 @@ function postDiffGuardStage(
       (w.status === "pending" || w.status === "rolled_back"),
   );
   if (nextPendingIndex >= 0) {
-    return { nextStage: "waves", nextWaveIndex: nextPendingIndex };
+    return { nextStage: "waves", nextWaveIndex: nextPendingIndex, blockedReason: null };
+  }
+  // Fail-Closed (P0-2): NEVER advance past `waves` if ANY wave is still `failed` or `running`!
+  const failedWaves = waves.filter(
+    (w, idx) => idx !== run.currentWaveIndex && w.status === "failed",
+  );
+  if (failedWaves.length > 0) {
+    const failedIdx = waves.findIndex((w) => w.id === failedWaves[0]?.id);
+    const failedKeys = failedWaves.map((w) => w.waveKey || `w${w.seq}`).join(", ");
+    return {
+      nextStage: "waves",
+      nextWaveIndex: failedIdx >= 0 ? failedIdx : run.currentWaveIndex,
+      blockedReason: `Fail-Closed: cannot advance past waves while failed wave(s) remain (${failedKeys}). Retry failed wave(s) via wave.retry before proceeding.`,
+    };
+  }
+  const runningWaves = waves.filter(
+    (w, idx) => idx !== run.currentWaveIndex && w.status === "running",
+  );
+  if (runningWaves.length > 0) {
+    return {
+      nextStage: "waves",
+      nextWaveIndex: run.currentWaveIndex,
+      blockedReason: `Fail-Closed: wave(s) still running (${runningWaves.map((w) => w.waveKey || `w${w.seq}`).join(", ")}). Wait for all waves to finish before advancing.`,
+    };
   }
   if (trackHasStage(run.track, "holdout_gate")) {
-    return { nextStage: "holdout_gate", nextWaveIndex: run.currentWaveIndex };
+    return {
+      nextStage: "holdout_gate",
+      nextWaveIndex: run.currentWaveIndex,
+      blockedReason: null,
+    };
   }
-  return { nextStage: "review", nextWaveIndex: run.currentWaveIndex };
+  return { nextStage: "review", nextWaveIndex: run.currentWaveIndex, blockedReason: null };
 }
 
 export function evaluateTransition(params: {
@@ -576,6 +607,18 @@ function evaluateStageTransition(params: {
         };
       }
       const next = postDiffGuardStage(run, waves);
+      if (next.blockedReason) {
+        return {
+          ...base,
+          nextStage: next.nextStage,
+          nextWaveIndex: next.nextWaveIndex,
+          nextStatus: "blocked",
+          nextPremiseStrikes: 0,
+          nextPremiseHash: null,
+          blockedReason: next.blockedReason,
+          auditMessage: `Diff Guard passed, but progression blocked: ${next.blockedReason}`,
+        };
+      }
       return {
         ...base,
         nextStage: next.nextStage,
