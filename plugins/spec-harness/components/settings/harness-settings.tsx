@@ -401,7 +401,7 @@ export function HarnessSettingsSection() {
                   </Button>
                 </CollapsibleTrigger>
               </div>
-              <CollapsibleContent className="border-t border-border">
+              <CollapsibleContent className="border-t border-border p-3.5">
                 <SettingsRowList>
                   <SettingsRow>
                     <SettingsWithControl
@@ -1222,7 +1222,7 @@ export function HarnessSettingsSection() {
                   </Button>
                 </CollapsibleTrigger>
               </div>
-              <CollapsibleContent className="border-t border-border">
+              <CollapsibleContent className="border-t border-border p-3.5">
                 <SettingsRowList>
                   <SettingsRow>
                     <SettingsWithControl

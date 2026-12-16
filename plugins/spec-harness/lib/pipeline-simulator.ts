@@ -14,12 +14,22 @@ export interface SimulatedFlowNode {
   readonly tone: "default" | "active" | "success" | "warning" | "danger" | "muted";
   readonly badge?: string;
   readonly skipped?: boolean;
+  readonly lane: "spine" | "branch";
+  readonly anchorId?: string;
+  readonly branchTag?: string;
   readonly explanation: string;
   readonly controlledBy: string;
 }
 
+export interface SimulatedGhostBranch {
+  readonly anchorId: string;
+  readonly targetScenario: SimulationScenarioId;
+  readonly label: string;
+}
+
 export interface SimulatedFlowResult {
   readonly nodes: readonly SimulatedFlowNode[];
+  readonly ghostBranches: readonly SimulatedGhostBranch[];
   readonly estimatedThreads: number;
   readonly humanStops: number;
   readonly tokenTier: "低（省额）" | "中（平衡）" | "高（冷审）";
@@ -117,6 +127,7 @@ export function buildSimulatedFlow(params: {
       label: "规格盲审",
       sublabel: "只读审 OpenSpec",
       tone: "default",
+      lane: "spine",
       explanation:
         "Strict 轨在写代码前先由独立只读线程核对 OpenSpec 契约、边界和仓库事实，避免带错开工。",
       controlledBy: "交付轨 = Strict 严苛轨",
@@ -127,6 +138,7 @@ export function buildSimulatedFlow(params: {
       sublabel: hasSeparatePreflight ? "多开 1 个探路线程" : "省 1 次全仓冷读",
       tone: hasSeparatePreflight ? "active" : "muted",
       skipped: !hasSeparatePreflight,
+      lane: "spine",
       badge: hasSeparatePreflight ? "独立" : "已合并",
       explanation: hasSeparatePreflight
         ? "开启「Strict 独立预检探路」后，会先单独派发只读 Preflight 线程摸底，再进 Plan。"
@@ -141,6 +153,7 @@ export function buildSimulatedFlow(params: {
       label: "Plan 拆波",
       sublabel: autoApprovePlan ? "拆完自动放行" : "暂停审阅 DAG",
       tone: autoApprovePlan ? "default" : "warning",
+      lane: "spine",
       badge: autoApprovePlan ? "免停" : "停 1 次",
       explanation: autoApprovePlan
         ? "已开启自动放行：Plan 生成无环 Wave DAG 后立即派发写线程，中途不暂停。"
@@ -154,6 +167,7 @@ export function buildSimulatedFlow(params: {
     label: isLite ? "单波实现" : "并行波次开发",
     sublabel: isolationDesc,
     tone: "default",
+    lane: "spine",
     explanation: isLite
       ? "Lite 轨跳过独立 Plan，直接按单波快速实现并提交验证。"
       : `按无环 DAG 并发推进波次（当前隔离策略：${isolationDesc}），每个切片严守允许修改路径。`,
@@ -165,6 +179,7 @@ export function buildSimulatedFlow(params: {
     label: "Host 硬门禁",
     sublabel: "快检 + Anti-Goodhart",
     tone: scenario === "gate_fail" ? "danger" : "success",
+    lane: "spine",
     badge: "零 Token",
     explanation:
       "Host 本地执行编译/单测与静态 Diff 防作弊扫描，任何预设下绝不弱化或跳过。",
@@ -181,6 +196,9 @@ export function buildSimulatedFlow(params: {
           ? "同目录并行不启用热修，走冷修复"
           : "不复用原线程，防惯性",
       tone: hasWarmFix ? "active" : "warning",
+      lane: "branch",
+      anchorId: "host_gate",
+      branchTag: "首败回路",
       badge: hasWarmFix ? "热修" : "冷起",
       explanation: hasWarmFix
         ? `首次未过门禁时直接唤醒原 Worker 热线程就地修（最多 ${efficiency.warmWorkerFixMaxAttempts} 次），省掉整轮冷读；若重复失败仍会切新线程并触发 2-Strike 熔断。`
@@ -198,6 +216,7 @@ export function buildSimulatedFlow(params: {
     label: "异构盲审",
     sublabel: `${panelDesc} · ${hasIncrementalReuse ? "增量复用" : "每轮冷审"}`,
     tone: scenario === "dispute" || scenario === "p0_waiver" ? "warning" : "default",
+    lane: "spine",
     badge: hasIncrementalReuse ? "复用" : "冷审",
     explanation: `Diff 投喂：${diffDesc}。Round 2+ ${
       hasIncrementalReuse
@@ -218,6 +237,9 @@ export function buildSimulatedFlow(params: {
         label: "无仲裁 · 直接修复",
         sublabel: "全按审查意见硬改再复验",
         tone: "warning",
+        lane: "branch",
+        anchorId: "review",
+        branchTag: "关闭仲裁",
         badge: "未开启仲裁",
         explanation:
           "当前关闭了 Review 单轮仲裁：即使出现疑似误报或面板分歧，也必须由 Remediation 修改代码后再走一轮复验。",
@@ -229,6 +251,9 @@ export function buildSimulatedFlow(params: {
         label: "主线程单轮仲裁",
         sublabel: "双审分歧即直接裁决",
         tone: "active",
+        lane: "branch",
+        anchorId: "review",
+        branchTag: "双审分歧",
         badge: "省 1 轮修复",
         explanation:
           "异构双审出现一 PASS 一 FAIL 分歧时，不急着派 Remediation，直接唤醒主线程单轮定案：误报立即豁免入账，真 Bug 才派修复。",
@@ -240,6 +265,9 @@ export function buildSimulatedFlow(params: {
         label: "Remediation 举证申诉",
         sublabel: "查证后单条限申诉 1 次",
         tone: "default",
+        lane: "branch",
+        anchorId: "review",
+        branchTag: "误报举证",
         explanation:
           "Remediation 先查代码与测试，确认是误报或违背既定决策后才附证据发起申诉（物理限 1 次，禁扯皮）。",
         controlledBy: "Review 仲裁时机 = 仅申诉/僵局时仲裁",
@@ -249,6 +277,9 @@ export function buildSimulatedFlow(params: {
         label: "主线程单轮定案",
         sublabel: "维持原判 或 豁免写入决策",
         tone: "active",
+        lane: "branch",
+        anchorId: "review",
+        branchTag: "误报举证",
         badge: "防复报",
         explanation:
           "主线程结合前期讨论背景一锤定音：P1/P2 豁免自动写入「已裁决豁免清单」透传下轮盲审防复报；驳回则锁死禁止二次申诉。",
@@ -266,6 +297,9 @@ export function buildSimulatedFlow(params: {
           ? "物理拦截 · 必须工作台/侧栏点确认"
           : "工作台确认或主对话明确授权",
       tone: "danger",
+      lane: "branch",
+      anchorId: "review",
+      branchTag: "发现 P0",
       badge: "人类硬锁",
       explanation:
         p0WaiverPolicy === "human_ui_only"
@@ -286,6 +320,7 @@ export function buildSimulatedFlow(params: {
           : `≥${efficiency.simplifyMinChangedLines} 行或 ≥${efficiency.simplifyMinChangedFiles} 文件触发`,
       tone: hasSimplify ? "default" : "muted",
       skipped: !hasSimplify,
+      lane: "spine",
       badge: hasSimplify
         ? efficiency.simplifyPolicy === "always"
           ? "必跑"
@@ -303,10 +338,27 @@ export function buildSimulatedFlow(params: {
     label: "归档 & 本地提交",
     sublabel: "绝不执行 git push",
     tone: "success",
+    lane: "spine",
     explanation:
       "Host 原子归档 OpenSpec 变更并执行本地 git commit，推送与建 PR 始终由你决定。",
     controlledBy: "Host 本地提交底线",
   });
+
+  const ghostBranches: SimulatedGhostBranch[] =
+    scenario === "happy"
+      ? [
+          {
+            anchorId: "host_gate",
+            targetScenario: "gate_fail",
+            label: "↺ 门禁首败时下挂修复回路",
+          },
+          {
+            anchorId: "review",
+            targetScenario: "dispute",
+            label: "↳ 分歧 / P0 时下挂仲裁与人类锁",
+          },
+        ]
+      : [];
 
   const baseThreads = isLite ? 2 : isStrict ? (hasSeparatePreflight ? 7 : 6) : 5;
   const scenarioDelta =
@@ -349,6 +401,7 @@ export function buildSimulatedFlow(params: {
 
   return {
     nodes,
+    ghostBranches,
     estimatedThreads,
     humanStops,
     tokenTier,

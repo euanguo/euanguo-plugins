@@ -826,6 +826,25 @@ describe("Review Single-Round Arbitration & P0 Waiver Guardrail", () => {
       inPlaceGateFail.estimatedThreads,
       worktreeGateFail.estimatedThreads + 1,
     );
+
+    // Main-spine + hanging-branch topology assertions
+    assert.equal(
+      balancedStrict.ghostBranches.length,
+      2,
+      "happy scenario exposes clickable ghost branch hints for gate_fail and review",
+    );
+    const gateRecoveryNode = worktreeGateFail.nodes.find((n) => n.id === "gate_recovery");
+    assert.equal(gateRecoveryNode?.lane, "branch");
+    assert.equal(gateRecoveryNode?.anchorId, "host_gate");
+    assert.equal(worktreeGateFail.ghostBranches.length, 0);
+
+    const splitArbNode = fastSplit.nodes.find((n) => n.id === "split_arb");
+    assert.equal(splitArbNode?.lane, "branch");
+    assert.equal(splitArbNode?.anchorId, "review");
+
+    const p0GuardNode = p0Sim.nodes.find((n) => n.id === "p0_guard");
+    assert.equal(p0GuardNode?.lane, "branch");
+    assert.equal(p0GuardNode?.anchorId, "review");
   });
 
   it("blocks handleTurnFailed, switchNextModel, retryFailedWave, and submitWave while pending arbitration or P0 waiver awaits approval (P0-1)", async () => {
