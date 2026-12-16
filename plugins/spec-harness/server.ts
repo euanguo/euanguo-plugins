@@ -338,7 +338,10 @@ export default function register(bb: BbPluginApi): void {
       });
     },
     async approvePlan(input) {
-      return runtime.approvePlan(input);
+      return runtime.approvePlan({
+        ...input,
+        callerSource: "human_ui",
+      });
     },
     async rejectPlan(input) {
       return runtime.rejectPlan(input);

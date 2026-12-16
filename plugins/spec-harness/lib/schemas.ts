@@ -610,12 +610,22 @@ export function getDisplayedTrackStages(
   ) {
     stages.unshift("plan");
   }
+  const specReviewRan =
+    run.stage === "spec_review" ||
+    Boolean(events?.some((e) => e.stage === "spec_review"));
+  const specReviewSkipped = Boolean(
+    events?.some((e) => e.kind === "spec_review.skipped"),
+  );
+  if (run.track === "strict" && specReviewSkipped && !specReviewRan) {
+    const idx = stages.indexOf("spec_review");
+    if (idx >= 0) stages.splice(idx, 1);
+  }
   const preflightStageRan =
     run.stage === "preflight" ||
     Boolean(events?.some((e) => e.stage === "preflight"));
   if (
     run.track === "strict" &&
-    !efficiency.strictSeparatePreflight &&
+    (!efficiency.strictSeparatePreflight || specReviewSkipped) &&
     !preflightStageRan
   ) {
     const idx = stages.indexOf("preflight");

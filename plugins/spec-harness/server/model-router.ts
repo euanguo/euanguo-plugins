@@ -186,6 +186,42 @@ const REVIEW_STAGES: ReadonlySet<ModelStage> = new Set(["diff_review", "spec_rev
  *   used by the last active worker whenever an alternative healthy candidate exists.
  * - Negotiates permissionMode against the live host provider catalog.
  */
+/**
+ * Returns the ordered candidate pool chain for a given ModelStage.
+ * - `worker_strong` always chains `worker_strong -> remediation -> worker` so runtime
+ *   exhaustion, cooldowns, or catalog unavailability on `worker_strong` transparently fall
+ *   back to `remediation` and then `worker` (P1-2).
+ * - Other stages use their configured pool, falling back to `worker` only when their own
+ *   cascade has no entries at all.
+ */
+export function resolveStageCandidatePools(
+  cascades: StageModelCascades,
+  stage: ModelStage,
+): ReadonlyArray<{ readonly stage: ModelStage; readonly candidates: readonly ModelCandidate[] }> {
+  if (stage === "worker_strong") {
+    const chain: Array<{ readonly stage: ModelStage; readonly candidates: readonly ModelCandidate[] }> =
+      [];
+    if (cascades.worker_strong.length > 0) {
+      chain.push({ stage: "worker_strong", candidates: cascades.worker_strong });
+    }
+    if (cascades.remediation.length > 0) {
+      chain.push({ stage: "remediation", candidates: cascades.remediation });
+    }
+    if (cascades.worker.length > 0) {
+      chain.push({ stage: "worker", candidates: cascades.worker });
+    }
+    return chain.length > 0 ? chain : [{ stage: "worker_strong", candidates: [] }];
+  }
+  const primary = cascades[stage] ?? [];
+  if (primary.length > 0) {
+    return [{ stage, candidates: primary }];
+  }
+  if (stage !== "worker" && cascades.worker.length > 0) {
+    return [{ stage: "worker", candidates: cascades.worker }];
+  }
+  return [{ stage, candidates: primary }];
+}
+
 export function selectModelCandidate(params: {
   readonly stage: ModelStage;
   readonly hostId: string;
@@ -227,86 +263,87 @@ export function selectModelCandidate(params: {
     };
   }
 
-  let sourceStage: ModelStage = stage;
-  let pool = cascades[stage] ?? [];
-  if (stage === "worker_strong" && !pool.some((c) => c.enabled)) {
-    if (cascades.remediation.some((c) => c.enabled)) {
-      sourceStage = "remediation";
-      pool = cascades.remediation;
-    } else if (cascades.worker.length > 0) {
-      sourceStage = "worker";
-      pool = cascades.worker;
-    }
-  } else if (pool.length === 0 && stage !== "worker" && cascades.worker.length > 0) {
-    sourceStage = "worker";
-    pool = cascades.worker;
-  }
-
+  const pools = resolveStageCandidatePools(cascades, stage);
   const catalogByProvider = new Map(
     (catalog ?? []).map((entry) => [entry.providerId, entry]),
   );
   const skippedReasons: Array<{ readonly candidateId: string; readonly reason: string }> = [];
-  const healthy: Array<{
+  const seenCandidateIds = new Set<string>();
+  let sourceStage: ModelStage = pools[0]?.stage ?? stage;
+  let healthy: Array<{
     readonly candidate: ModelCandidate;
     readonly permissionMode: PermissionMode | undefined;
   }> = [];
 
-  for (const candidate of pool) {
-    if (!candidate.enabled) {
-      skippedReasons.push({ candidateId: candidate.id, reason: "disabled" });
-      continue;
-    }
-    if (excludeCandidateIds?.has(candidate.id)) {
-      skippedReasons.push({ candidateId: candidate.id, reason: "already attempted" });
-      continue;
-    }
-    const providerEntry = catalogByProvider.get(candidate.providerId);
-    if (catalog && catalog.length > 0) {
-      if (!providerEntry) {
-        skippedReasons.push({
-          candidateId: candidate.id,
-          reason: `provider ${candidate.providerId} not found in live host catalog`,
-        });
+  for (const entry of pools) {
+    const poolHealthy: Array<{
+      readonly candidate: ModelCandidate;
+      readonly permissionMode: PermissionMode | undefined;
+    }> = [];
+    for (const candidate of entry.candidates) {
+      if (seenCandidateIds.has(candidate.id)) continue;
+      seenCandidateIds.add(candidate.id);
+      if (!candidate.enabled) {
+        skippedReasons.push({ candidateId: candidate.id, reason: "disabled" });
         continue;
       }
-      if (!providerEntry.available) {
-        skippedReasons.push({
-          candidateId: candidate.id,
-          reason: `provider ${candidate.providerId} unavailable`,
-        });
+      if (excludeCandidateIds?.has(candidate.id)) {
+        skippedReasons.push({ candidateId: candidate.id, reason: "already attempted" });
         continue;
       }
-      if (
-        providerEntry.models.length > 0 &&
-        !providerEntry.models.some((m) => m.model === candidate.model)
-      ) {
-        skippedReasons.push({
-          candidateId: candidate.id,
-          reason: `model ${candidate.model} not found in ${candidate.providerId} live catalog`,
-        });
-        continue;
+      const providerEntry = catalogByProvider.get(candidate.providerId);
+      if (catalog && catalog.length > 0) {
+        if (!providerEntry) {
+          skippedReasons.push({
+            candidateId: candidate.id,
+            reason: `provider ${candidate.providerId} not found in live host catalog`,
+          });
+          continue;
+        }
+        if (!providerEntry.available) {
+          skippedReasons.push({
+            candidateId: candidate.id,
+            reason: `provider ${candidate.providerId} unavailable`,
+          });
+          continue;
+        }
+        if (
+          providerEntry.models.length > 0 &&
+          !providerEntry.models.some((m) => m.model === candidate.model)
+        ) {
+          skippedReasons.push({
+            candidateId: candidate.id,
+            reason: `model ${candidate.model} not found in ${candidate.providerId} live catalog`,
+          });
+          continue;
+        }
       }
-    }
-    const cooldown = isCandidateInCooldown({
-      candidate,
-      hostId,
-      healthRecords,
-      now,
-    });
-    if (cooldown.inCooldown) {
-      skippedReasons.push({
-        candidateId: candidate.id,
-        reason: cooldown.reason ?? "cooldown",
+      const cooldown = isCandidateInCooldown({
+        candidate,
+        hostId,
+        healthRecords,
+        now,
       });
-      continue;
+      if (cooldown.inCooldown) {
+        skippedReasons.push({
+          candidateId: candidate.id,
+          reason: cooldown.reason ?? "cooldown",
+        });
+        continue;
+      }
+      poolHealthy.push({
+        candidate,
+        permissionMode: resolveEffectivePermissionMode(
+          candidate.permissionMode,
+          providerEntry,
+        ),
+      });
     }
-    healthy.push({
-      candidate,
-      permissionMode: resolveEffectivePermissionMode(
-        candidate.permissionMode,
-        providerEntry,
-      ),
-    });
+    if (poolHealthy.length > 0) {
+      sourceStage = entry.stage;
+      healthy = poolHealthy;
+      break;
+    }
   }
 
   if (healthy.length === 0) {

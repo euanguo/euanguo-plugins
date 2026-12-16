@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  DEFAULT_EFFICIENCY_CONFIG,
+  DEFAULT_FAILOVER_POLICY,
   type DifficultyTier,
   type EfficiencyConfig,
   type EfficiencyPatch,
@@ -56,20 +58,156 @@ export interface SanitizedEphemeralProfileResult {
   readonly mergedOptionsOverride: RunOptionsOverride | null;
 }
 
+export interface SafetyFloorClampResult {
+  readonly optionsOverride: RunOptionsOverride | null;
+  readonly floorClamps: readonly string[];
+}
+
+/**
+ * Unconditionally enforces Spec Harness's Host Safety Floor against the EFFECTIVE merged
+ * configuration (global + project defaults + existing run overrides + incoming patch).
+ *
+ * Applies regardless of caller source (`plan_agent`, `parent_chat`, `operator_override`,
+ * `run.update_options`, `startRun`) so neither an optimistic profile nor an inherited `fast`
+ * preset can silently bypass minimum verification rigor on `high_risk_arch` or `strict` runs.
+ */
+export function clampRunOptionsAgainstSafetyFloor(params: {
+  readonly track: Track;
+  readonly entryMode: EntryMode;
+  readonly currentTrack?: Track;
+  readonly difficultyTier?: DifficultyTier | null;
+  readonly optionsOverride: RunOptionsOverride | null | undefined;
+  readonly effectiveFailover?: FailoverPolicy;
+  readonly effectiveEfficiency?: EfficiencyConfig;
+}): SafetyFloorClampResult {
+  const {
+    track,
+    entryMode,
+    currentTrack = track,
+    difficultyTier = null,
+    optionsOverride,
+    effectiveFailover = DEFAULT_FAILOVER_POLICY,
+    effectiveEfficiency = DEFAULT_EFFICIENCY_CONFIG,
+  } = params;
+
+  const floorClamps: string[] = [];
+  const next: RunOptionsOverride = optionsOverride ? { ...optionsOverride } : {};
+  const nextEff: EfficiencyPatch = optionsOverride?.efficiency
+    ? { ...stripUndefinedFields(optionsOverride.efficiency) }
+    : {};
+
+  // 1. Always bound numeric knobs within valid Host ranges
+  if (next.parallelReviewers !== undefined) {
+    const clamped = Math.max(1, Math.min(3, Math.floor(next.parallelReviewers)));
+    if (clamped !== next.parallelReviewers) {
+      floorClamps.push(`parallelReviewers clamped ${next.parallelReviewers} -> ${clamped}`);
+    }
+    next.parallelReviewers = clamped;
+  }
+  if (next.maxWaveConcurrency !== undefined) {
+    const clamped = Math.max(1, Math.min(4, Math.floor(next.maxWaveConcurrency)));
+    if (clamped !== next.maxWaveConcurrency) {
+      floorClamps.push(`maxWaveConcurrency clamped ${next.maxWaveConcurrency} -> ${clamped}`);
+    }
+    next.maxWaveConcurrency = clamped;
+  }
+  if (next.maxReviewRounds !== undefined) {
+    const clamped = Math.max(1, Math.min(10, Math.floor(next.maxReviewRounds)));
+    if (clamped !== next.maxReviewRounds) {
+      floorClamps.push(`maxReviewRounds clamped ${next.maxReviewRounds} -> ${clamped}`);
+    }
+    next.maxReviewRounds = clamped;
+  }
+
+  // 2. Unconditional Safety Floor for high_risk_arch OR strict track against EFFECTIVE config
+  const requireHighRiskFloor =
+    difficultyTier === "high_risk_arch" ||
+    track === "strict" ||
+    (entryMode === "explicit" && currentTrack === "strict");
+
+  if (requireHighRiskFloor) {
+    const floorReason = difficultyTier === "high_risk_arch" ? "high_risk_arch" : "strict";
+
+    const effReviewers = next.parallelReviewers ?? effectiveFailover.parallelReviewers;
+    if (effReviewers < 2) {
+      floorClamps.push(
+        `parallelReviewers raised ${effReviewers} -> 2 (safety floor for ${floorReason})`,
+      );
+      next.parallelReviewers = 2;
+    }
+
+    const effIsolation = next.parallelIsolation ?? effectiveFailover.parallelIsolation;
+    if (effIsolation !== "worktree") {
+      floorClamps.push(
+        `parallelIsolation pinned "${effIsolation}" -> "worktree" (safety floor for ${floorReason})`,
+      );
+      next.parallelIsolation = "worktree";
+    }
+
+    const effRunWaveVerify =
+      nextEff.runWaveVerifyCommands ?? effectiveEfficiency.runWaveVerifyCommands;
+    if (effRunWaveVerify === false) {
+      nextEff.runWaveVerifyCommands = true;
+      floorClamps.push(`runWaveVerifyCommands forced true (safety floor for ${floorReason})`);
+    }
+
+    const effOutOfScope =
+      nextEff.outOfScopeReviewMode ?? effectiveEfficiency.outOfScopeReviewMode;
+    if (effOutOfScope !== "per_slice_judge") {
+      nextEff.outOfScopeReviewMode = "per_slice_judge";
+      floorClamps.push(
+        `outOfScopeReviewMode pinned "${effOutOfScope}" -> "per_slice_judge" (safety floor for ${floorReason})`,
+      );
+    }
+
+    const effSignOff =
+      nextEff.parentDeliverySignOff ?? effectiveEfficiency.parentDeliverySignOff;
+    if (effSignOff === "off") {
+      const targetSignOff = difficultyTier === "high_risk_arch" ? "always" : "non_lite";
+      nextEff.parentDeliverySignOff = targetSignOff;
+      floorClamps.push(
+        `parentDeliverySignOff pinned "off" -> "${targetSignOff}" (safety floor for ${floorReason})`,
+      );
+    }
+
+    const effOversight =
+      nextEff.parentMilestoneReviewMode ?? effectiveEfficiency.parentMilestoneReviewMode;
+    if (effOversight === "off") {
+      nextEff.parentMilestoneReviewMode = "advisory";
+      floorClamps.push(
+        `parentMilestoneReviewMode pinned "off" -> "advisory" (safety floor for ${floorReason})`,
+      );
+    }
+  }
+
+  if (Object.keys(nextEff).length > 0) {
+    next.efficiency = nextEff;
+  } else {
+    delete next.efficiency;
+  }
+
+  return {
+    optionsOverride: Object.keys(next).length > 0 ? next : null,
+    floorClamps,
+  };
+}
+
 /**
  * Validates and clamps an LLM- or operator-supplied ephemeral workflow profile against
  * Spec Harness's non-negotiable Host Safety Floor:
  *
- * Immutable Host Safety Floor:
+ * Immutable Host Safety Floor (enforced unconditionally across all sources):
  * 1. Host Fast Gates, Anti-Goodhart Diff Guard (Tier-1 protectedGlobs), physical read-only
  *    review fingerprinting, p0WaiverPolicy (default human_ui_only), and no-git-push can NEVER
  *    be disabled by any ephemeral profile.
  * 2. parallelReviewers is always clamped to [1, 3] (and >= 2 on high_risk_arch or strict).
  * 3. Explicit strict runs (`entryMode === "explicit" && currentTrack === "strict"`) cannot
- *    be silently downgraded by an agent-proposed ephemeral profile.
- * 4. `high_risk_arch` enforces minimum verification rigor (parallelReviewers >= 2,
+ *    be downgraded to lite/standard regardless of caller source.
+ * 4. `high_risk_arch` never runs on `lite` (raised to `standard` when track switching is
+ *    allowed, or rejected Fail-Closed when explicit `lite` forbids track change) and pins
+ *    effective rigor (parallelReviewers >= 2, parallelIsolation = "worktree",
  *    runWaveVerifyCommands = true, outOfScopeReviewMode = "per_slice_judge",
- *    parentDeliverySignOff !== "off").
+ *    parentDeliverySignOff !== "off", parentMilestoneReviewMode !== "off").
  * 5. Previously fired E3 ratchets are preserved monotonically across profile updates.
  */
 export function sanitizeAndClampEphemeralProfile(params: {
@@ -79,6 +217,8 @@ export function sanitizeAndClampEphemeralProfile(params: {
   readonly currentTrack: Track;
   readonly existingOptionsOverride?: RunOptionsOverride | null;
   readonly existingProfile?: EphemeralRunProfile | null;
+  readonly effectiveFailover?: FailoverPolicy;
+  readonly effectiveEfficiency?: EfficiencyConfig;
   readonly allowTrackChange: boolean;
   readonly now: number;
 }): SanitizedEphemeralProfileResult {
@@ -89,6 +229,8 @@ export function sanitizeAndClampEphemeralProfile(params: {
     currentTrack,
     existingOptionsOverride,
     existingProfile,
+    effectiveFailover = DEFAULT_FAILOVER_POLICY,
+    effectiveEfficiency = DEFAULT_EFFICIENCY_CONFIG,
     allowTrackChange,
     now,
   } = params;
@@ -101,16 +243,24 @@ export function sanitizeAndClampEphemeralProfile(params: {
     .slice(0, 8);
   const difficultyTier: DifficultyTier = input.difficultyTier;
 
-  // 1. Track resolution with explicit-entrypoint protection & safety-floor rules
+  // 1. Track resolution with unconditional explicit-strict & safety-floor rules
   let nextTrack: Track = currentTrack;
   const requestedTrack = rawOverrides.track;
   if (requestedTrack) {
     if (!allowTrackChange) {
       if (requestedTrack !== currentTrack) {
         floorClamps.push(
-          `track kept at "${currentTrack}" (stage already past planning; cannot switch to "${requestedTrack}")`,
+          `track kept at "${currentTrack}" (track switching disallowed; cannot switch to "${requestedTrack}")`,
         );
       }
+    } else if (
+      entryMode === "explicit" &&
+      currentTrack === "strict" &&
+      trackRank(requestedTrack) < trackRank(currentTrack)
+    ) {
+      floorClamps.push(
+        `explicit "strict" entrypoint cannot be downgraded to "${requestedTrack}" (${source})`,
+      );
     } else if (
       entryMode === "explicit" &&
       source !== "operator_override" &&
@@ -133,126 +283,79 @@ export function sanitizeAndClampEphemeralProfile(params: {
     }
   }
 
-  // high_risk_arch must never silently run on lite
+  // high_risk_arch must NEVER run on lite (P2-7 Fail-Closed when track cannot change)
   if (difficultyTier === "high_risk_arch" && nextTrack === "lite") {
-    nextTrack = allowTrackChange ? "standard" : currentTrack;
-    floorClamps.push(
-      `difficultyTier="high_risk_arch" cannot run on "lite" track; raised to "${nextTrack}"`,
-    );
-  }
-
-  // 2. Clamp bounded override knobs
-  let parallelReviewers = rawOverrides.parallelReviewers;
-  if (parallelReviewers !== undefined) {
-    const clamped = Math.max(1, Math.min(3, Math.floor(parallelReviewers)));
-    if (clamped !== parallelReviewers) {
-      floorClamps.push(`parallelReviewers clamped ${parallelReviewers} -> ${clamped}`);
-    }
-    parallelReviewers = clamped;
-  }
-
-  const requireDualReviewFloor =
-    source !== "operator_override" &&
-    (difficultyTier === "high_risk_arch" ||
-      (entryMode === "explicit" && currentTrack === "strict") ||
-      nextTrack === "strict");
-  if (requireDualReviewFloor && (parallelReviewers === undefined || parallelReviewers < 2)) {
-    if (parallelReviewers !== undefined && parallelReviewers < 2) {
-      floorClamps.push(
-        `parallelReviewers raised ${parallelReviewers} -> 2 (safety floor for ${difficultyTier === "high_risk_arch" ? "high_risk_arch" : "strict"})`,
+    if (!allowTrackChange) {
+      throw new Error(
+        'Cannot apply difficultyTier="high_risk_arch" on an explicit "lite" run where track switching is disallowed; start with entryMode="auto" or track="standard"/"strict".',
       );
     }
-    parallelReviewers = 2;
-  }
-
-  let parallelIsolation = rawOverrides.parallelIsolation;
-  if (
-    source !== "operator_override" &&
-    (nextTrack === "strict" || difficultyTier === "high_risk_arch") &&
-    parallelIsolation === "in_place"
-  ) {
-    parallelIsolation = "worktree";
+    nextTrack = "standard";
     floorClamps.push(
-      'parallelIsolation clamped "in_place" -> "worktree" (strict/high_risk_arch requires isolated slice worktrees)',
+      'difficultyTier="high_risk_arch" cannot run on "lite" track; raised to "standard"',
     );
   }
 
-  const maxWaveConcurrency =
-    rawOverrides.maxWaveConcurrency !== undefined
-      ? Math.max(1, Math.min(4, Math.floor(rawOverrides.maxWaveConcurrency)))
-      : undefined;
-
-  const maxReviewRounds =
-    rawOverrides.maxReviewRounds !== undefined
-      ? Math.max(1, Math.min(10, Math.floor(rawOverrides.maxReviewRounds)))
-      : undefined;
-
-  const cleanEff: EfficiencyPatch = rawOverrides.efficiency
+  // 2. Merge existing overrides + incoming profile overrides, then clamp against EFFECTIVE config
+  const incomingEff: EfficiencyPatch = rawOverrides.efficiency
     ? { ...stripUndefinedFields(rawOverrides.efficiency) }
     : {};
-
-  // High-risk / explicit-strict efficiency floor clamps
-  if (source !== "operator_override") {
-    if (difficultyTier === "high_risk_arch") {
-      if (cleanEff.runWaveVerifyCommands === false) {
-        cleanEff.runWaveVerifyCommands = true;
-        floorClamps.push("runWaveVerifyCommands forced true for high_risk_arch");
-      }
-      if (cleanEff.outOfScopeReviewMode === "review_panel") {
-        cleanEff.outOfScopeReviewMode = "per_slice_judge";
-        floorClamps.push('outOfScopeReviewMode clamped to "per_slice_judge" for high_risk_arch');
-      }
-      if (cleanEff.parentDeliverySignOff === "off") {
-        cleanEff.parentDeliverySignOff = "always";
-        floorClamps.push('parentDeliverySignOff clamped "off" -> "always" for high_risk_arch');
-      }
-      if (cleanEff.parentMilestoneReviewMode === "off") {
-        cleanEff.parentMilestoneReviewMode = "advisory";
-        floorClamps.push('parentMilestoneReviewMode clamped "off" -> "advisory" for high_risk_arch');
-      }
-    }
-    if (
-      entryMode === "explicit" &&
-      currentTrack === "strict" &&
-      cleanEff.parentDeliverySignOff === "off"
-    ) {
-      cleanEff.parentDeliverySignOff = "non_lite";
-      floorClamps.push(
-        'parentDeliverySignOff cannot be set to "off" on explicit strict run (clamped to "non_lite")',
-      );
-    }
-  }
-
-  // Build normalized overrides object
-  const clampedOverrides: EphemeralProfileOverrides = {
-    track: nextTrack,
-    ...(parallelReviewers !== undefined ? { parallelReviewers } : {}),
-    ...(parallelIsolation !== undefined ? { parallelIsolation } : {}),
-    ...(maxWaveConcurrency !== undefined ? { maxWaveConcurrency } : {}),
-    ...(maxReviewRounds !== undefined ? { maxReviewRounds } : {}),
-    ...(Object.keys(cleanEff).length > 0 ? { efficiency: cleanEff } : {}),
-  };
-
-  // Merge into existing RunOptionsOverride without clobbering unrelated fields (budgets, etc.)
   const mergedEff: EfficiencyPatch | undefined =
-    Object.keys(cleanEff).length > 0 || existingOptionsOverride?.efficiency
+    Object.keys(incomingEff).length > 0 || existingOptionsOverride?.efficiency
       ? {
           ...(existingOptionsOverride?.efficiency ?? {}),
-          ...cleanEff,
+          ...incomingEff,
         }
       : undefined;
 
-  const mergedOptionsRaw: RunOptionsOverride = {
+  const preClampOptions: RunOptionsOverride = {
     ...(existingOptionsOverride ?? {}),
-    ...(parallelReviewers !== undefined ? { parallelReviewers } : {}),
-    ...(parallelIsolation !== undefined ? { parallelIsolation } : {}),
-    ...(maxWaveConcurrency !== undefined ? { maxWaveConcurrency } : {}),
-    ...(maxReviewRounds !== undefined ? { maxReviewRounds } : {}),
+    ...(rawOverrides.parallelReviewers !== undefined
+      ? { parallelReviewers: rawOverrides.parallelReviewers }
+      : {}),
+    ...(rawOverrides.parallelIsolation !== undefined
+      ? { parallelIsolation: rawOverrides.parallelIsolation }
+      : {}),
+    ...(rawOverrides.maxWaveConcurrency !== undefined
+      ? { maxWaveConcurrency: rawOverrides.maxWaveConcurrency }
+      : {}),
+    ...(rawOverrides.maxReviewRounds !== undefined
+      ? { maxReviewRounds: rawOverrides.maxReviewRounds }
+      : {}),
     ...(mergedEff && Object.keys(mergedEff).length > 0 ? { efficiency: mergedEff } : {}),
   };
 
-  const mergedOptionsOverride =
-    Object.keys(mergedOptionsRaw).length > 0 ? mergedOptionsRaw : null;
+  const floorResult = clampRunOptionsAgainstSafetyFloor({
+    track: nextTrack,
+    entryMode,
+    currentTrack,
+    difficultyTier,
+    optionsOverride: Object.keys(preClampOptions).length > 0 ? preClampOptions : null,
+    effectiveFailover,
+    effectiveEfficiency,
+  });
+  floorClamps.push(...floorResult.floorClamps);
+
+  const mergedOptionsOverride = floorResult.optionsOverride;
+  const clampedEff: EfficiencyPatch | undefined = mergedOptionsOverride?.efficiency;
+
+  // Build normalized profileOverrides reflecting clamped safety-floor values
+  const clampedOverrides: EphemeralProfileOverrides = {
+    track: nextTrack,
+    ...(mergedOptionsOverride?.parallelReviewers !== undefined
+      ? { parallelReviewers: mergedOptionsOverride.parallelReviewers }
+      : {}),
+    ...(mergedOptionsOverride?.parallelIsolation !== undefined
+      ? { parallelIsolation: mergedOptionsOverride.parallelIsolation }
+      : {}),
+    ...(mergedOptionsOverride?.maxWaveConcurrency !== undefined
+      ? { maxWaveConcurrency: mergedOptionsOverride.maxWaveConcurrency }
+      : {}),
+    ...(mergedOptionsOverride?.maxReviewRounds !== undefined
+      ? { maxReviewRounds: mergedOptionsOverride.maxReviewRounds }
+      : {}),
+    ...(clampedEff && Object.keys(clampedEff).length > 0 ? { efficiency: clampedEff } : {}),
+  };
 
   const profile: EphemeralRunProfile = {
     source,
@@ -387,6 +490,14 @@ export function evaluateE3UpgradeRatchet(params: {
     }
   };
 
+  const ensureWorktreeIsolation = () => {
+    const curIso = nextOptions.parallelIsolation ?? effectiveFailover.parallelIsolation;
+    if (curIso === "in_place" && effectiveFailover.enableParallelWorktrees !== false) {
+      nextOptions.parallelIsolation = "worktree";
+      appliedChanges.push("parallelIsolation: in_place -> worktree");
+    }
+  };
+
   if (trigger === "diff_size_exceeded") {
     const crossedBase =
       changedFilesCount >= DIFF_RATCHET_FILES_THRESHOLD ||
@@ -411,14 +522,17 @@ export function evaluateE3UpgradeRatchet(params: {
   } else if (trigger === "tier2_out_of_scope" || trigger === "type_escape_detected") {
     ensureMilestoneAdvisory();
     ensureDualReview();
+    ensureWorktreeIsolation();
     const curOos = nextEff.outOfScopeReviewMode ?? effectiveEfficiency.outOfScopeReviewMode;
-    if (curOos === "review_panel" && effectiveFailover.parallelIsolation !== "in_place") {
+    const effectiveIsoAfter = nextOptions.parallelIsolation ?? effectiveFailover.parallelIsolation;
+    if (curOos === "review_panel" && effectiveIsoAfter !== "in_place") {
       nextEff.outOfScopeReviewMode = "per_slice_judge";
       appliedChanges.push("outOfScopeReviewMode: review_panel -> per_slice_judge");
     }
   } else if (trigger === "p0_finding_detected") {
     ensureDualReview();
     ensureDeliverySignOff();
+    ensureWorktreeIsolation();
     const curReverify =
       nextEff.reviewReverifyPanelMode ?? effectiveEfficiency.reviewReverifyPanelMode;
     if (curReverify === "single_primary") {

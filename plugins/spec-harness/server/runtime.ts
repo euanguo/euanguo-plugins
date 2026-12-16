@@ -79,6 +79,7 @@ import {
 import type { SpecHarnessStore } from "./db.ts";
 import {
   HANDOFF_CLIFF_WARNING_THRESHOLD,
+  clampRunOptionsAgainstSafetyFloor,
   evaluateE3UpgradeRatchet,
   resolveWaveModelStage,
   sanitizeAndClampEphemeralProfile,
@@ -105,6 +106,7 @@ import {
   reorderCandidates,
   resolveEffectiveCascades,
   resolveEffectiveStageSkills,
+  resolveStageCandidatePools,
   selectModelCandidate,
   selectParallelReviewPanel,
   selectParallelWaveCandidates,
@@ -297,14 +299,7 @@ function resolveCandidateLookupPool(
   cascades: StageModelCascades,
   stage: ModelStage,
 ): readonly ModelCandidate[] {
-  if (stage === "worker_strong") {
-    return cascades.worker_strong.length > 0
-      ? cascades.worker_strong
-      : cascades.remediation.length > 0
-        ? cascades.remediation
-        : cascades.worker;
-  }
-  return cascades[stage].length > 0 ? cascades[stage] : cascades.worker;
+  return resolveStageCandidatePools(cascades, stage).flatMap((entry) => entry.candidates);
 }
 
 function selectCandidatesForWaveBatch(params: {
@@ -2303,27 +2298,25 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
     const isDynamicEphemeralRun =
       run.entryMode === "auto" || Boolean(run.ephemeralProfile);
-    // Non-mutating handoff cliff warning emits an audit event once on ANY run; mutating E3 rigor
-    // ratchets apply strictly to dynamic/ephemeral runs so explicit manual optionsOverride (e.g.
-    // explicit lite or explicit parallelReviewers=1) is never silently overridden behind the operator's back.
-    if (params.trigger === "handoff_cliff_warning" && !isDynamicEphemeralRun) {
-      const alreadyWarned = store
-        .listEvents(run.id, 100)
-        .some((e) => e.kind === "handoff.cliff_warning");
-      if (alreadyWarned) {
+    // P2-9: Durable once-per-run deduplication for handoff_cliff_warning via indexed DB query
+    // (immune to the 100-event window limit on long runs, covering both dynamic and explicit runs).
+    if (params.trigger === "handoff_cliff_warning") {
+      if (store.hasEventKind(run.id, "handoff.cliff_warning")) {
         return { triggered: false, run };
       }
-      store.appendEvent({
-        runId: run.id,
-        kind: "handoff.cliff_warning",
-        stage: run.stage,
-        message: `Handoff cliff warning (${run.handoffCount ?? 0} spawns): ${params.reason}`,
-        payload: {
-          trigger: params.trigger,
-          handoffCount: run.handoffCount ?? 0,
-        },
-      });
-      return { triggered: true, run };
+      if (!isDynamicEphemeralRun) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "handoff.cliff_warning",
+          stage: run.stage,
+          message: `Handoff cliff warning (${run.handoffCount ?? 0} spawns): ${params.reason}`,
+          payload: {
+            trigger: params.trigger,
+            handoffCount: run.handoffCount ?? 0,
+          },
+        });
+        return { triggered: true, run };
+      }
     }
     if (!isDynamicEphemeralRun) {
       return { triggered: false, run };
@@ -3210,6 +3203,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         enableParallelWorktrees: effectiveFailover.enableParallelWorktrees,
         parallelIsolation: effectiveFailover.parallelIsolation,
         track: run.track,
+        difficultyTier: run.ephemeralProfile?.difficultyTier ?? null,
       });
 
       if (frontier.allPassed) {
@@ -4650,9 +4644,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       return { handled: false };
     }
 
+    const freshRun = store.getRun(run.id) ?? run;
     const now = Date.now();
     const elig = await evaluateWarmFixEligibility({
-      run,
+      run: freshRun,
       wave: activeWave,
       settings,
       project,
@@ -4666,8 +4661,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       return { handled: false };
     }
 
+    const latestBeforeWrite = store.getRun(run.id) ?? freshRun;
     const prevWave = { ...activeWave };
-    const prevRun = { ...run };
+    const prevMutatedRunFields = {
+      stage: latestBeforeWrite.stage,
+      status: latestBeforeWrite.status,
+      activeThreadId: latestBeforeWrite.activeThreadId,
+      activeModelStage: latestBeforeWrite.activeModelStage,
+      activeCandidateId: latestBeforeWrite.activeCandidateId,
+      activeProviderId: latestBeforeWrite.activeProviderId,
+      activeModel: latestBeforeWrite.activeModel,
+      premiseStrikes: latestBeforeWrite.premiseStrikes,
+      lastPremiseHash: latestBeforeWrite.lastPremiseHash,
+      blockedReason: latestBeforeWrite.blockedReason,
+      updatedAt: latestBeforeWrite.updatedAt,
+    };
 
     // Pre-register running wave & waiting_agent run state BEFORE threads.send so synchronous
     // configure / submitWave callbacks observe consistent wave & stage authorization.
@@ -4682,14 +4690,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       updatedAt: now,
     });
     const nextRun: RunRecord = {
-      ...run,
+      ...latestBeforeWrite,
       stage: "waves",
       status: "waiting_agent",
       activeThreadId: elig.threadId,
       activeModelStage: resolveWaveModelStage(activeWave),
-      activeCandidateId: activeWave.activeCandidateId ?? run.activeCandidateId,
-      activeProviderId: activeWave.activeProviderId ?? run.activeProviderId,
-      activeModel: activeWave.activeModel ?? run.activeModel,
+      activeCandidateId: activeWave.activeCandidateId ?? latestBeforeWrite.activeCandidateId,
+      activeProviderId: activeWave.activeProviderId ?? latestBeforeWrite.activeProviderId,
+      activeModel: activeWave.activeModel ?? latestBeforeWrite.activeModel,
       premiseStrikes: elig.nextStrikes,
       lastPremiseHash: elig.premiseHash,
       blockedReason: null,
@@ -4712,9 +4720,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         input: [{ type: "text", text: prompt, mentions: [] }],
       });
     } catch {
-      // Restore pre-attempt state so caller cleanly falls back to fresh remediation.
+      // Restore ONLY the fields mutated by this warm-fix attempt so any persisted E3 ratchets /
+      // ephemeralProfile / handoffCount updates are NEVER rolled back (P1-4).
       store.upsertWave(prevWave);
-      store.updateRun(prevRun);
+      const latestOnRollback = store.getRun(run.id) ?? nextRun;
+      store.updateRun({
+        ...latestOnRollback,
+        ...prevMutatedRunFields,
+      });
       return { handled: false };
     }
 
@@ -5139,21 +5152,23 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             files: serialJustifiedWarns.map((v) => v.file),
           },
         });
-        applyE3RatchetLocked({
+        const tier2Ratchet = applyE3RatchetLocked({
           runId: run.id,
           trigger: "tier2_out_of_scope",
           reason: `Declared Tier-2 out-of-scope edit(s): ${serialJustifiedWarns.map((v) => v.file).slice(0, 4).join(", ")}.`,
         });
+        if (tier2Ratchet.run) run = tier2Ratchet.run;
       }
       const serialTypeEscapes = report.violations.filter(
         (v) => v.ruleId === "type-escape-added",
       );
       if (serialTypeEscapes.length > 0) {
-        applyE3RatchetLocked({
+        const typeEscapeRatchet = applyE3RatchetLocked({
           runId: run.id,
           trigger: "type_escape_detected",
           reason: `Type-escape signal(s) detected in diff (${serialTypeEscapes.map((v) => v.file).slice(0, 4).join(", ")}).`,
         });
+        if (typeEscapeRatchet.run) run = typeEscapeRatchet.run;
       }
       // P1-R3-1: Consume frozen postSubmitFileHashes once Barrier diff_guard runs (or once serial
       // retry of a shared-checkpoint slice passes) so later remediation edits are never falsely blocked.
@@ -5638,6 +5653,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       (entryMode === "auto"
         ? "standard"
         : (resolved.project.defaultTrack ?? settings.defaultTrack));
+    const baseFailover = resolveEffectiveFailover(settings.failover, resolved.project, null);
+    const baseEfficiency = resolveEffectiveEfficiency(
+      settings.efficiency,
+      resolved.project?.efficiencyOverride,
+      null,
+    );
     let effectiveOptionsOverride: RunOptionsOverride | null = input.optionsOverride ?? null;
     let initialEphemeralProfile: EphemeralRunProfile | null = null;
     if (input.ephemeralProfile) {
@@ -5647,12 +5668,27 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         entryMode,
         currentTrack: track,
         existingOptionsOverride: effectiveOptionsOverride,
+        effectiveFailover: baseFailover,
+        effectiveEfficiency: baseEfficiency,
         allowTrackChange: entryMode === "auto" || !input.track,
         now,
       });
       track = sanitized.nextTrack;
       effectiveOptionsOverride = sanitized.mergedOptionsOverride;
       initialEphemeralProfile = sanitized.profile;
+    } else if (track === "strict" || entryMode === "auto") {
+      // P1-1: Unconditionally enforce Host Safety Floor on explicit strict or auto entrypoints
+      // even when caller passed optionsOverride or inherited a global/project fast preset.
+      const clamped = clampRunOptionsAgainstSafetyFloor({
+        track,
+        entryMode,
+        currentTrack: track,
+        difficultyTier: null,
+        optionsOverride: effectiveOptionsOverride,
+        effectiveFailover: baseFailover,
+        effectiveEfficiency: baseEfficiency,
+      });
+      effectiveOptionsOverride = clamped.optionsOverride;
     }
     const runId = `run_${randomUUID().slice(0, 10)}`;
 
@@ -6056,6 +6092,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       let nextMaxWaveConcurrency = run.maxWaveConcurrency;
       let nextEffectiveConcurrency = run.effectiveConcurrency;
       if (input.plan.ephemeralProfile) {
+        const planSettings = store.getSettings();
+        const planProject = store.getProject(run.projectKey);
         const sanitized = sanitizeAndClampEphemeralProfile({
           input: input.plan.ephemeralProfile,
           source: "plan_agent",
@@ -6063,6 +6101,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           currentTrack: run.track,
           existingOptionsOverride: run.optionsOverride,
           existingProfile: run.ephemeralProfile,
+          effectiveFailover: resolveEffectiveFailover(planSettings.failover, planProject, null),
+          effectiveEfficiency: resolveEffectiveEfficiency(
+            planSettings.efficiency,
+            planProject?.efficiencyOverride,
+            null,
+          ),
           allowTrackChange: true,
           now,
         });
@@ -6071,13 +6115,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         nextEphemeralProfile = sanitized.profile;
         if (nextOptionsOverride?.maxWaveConcurrency !== undefined) {
           nextMaxWaveConcurrency = nextOptionsOverride.maxWaveConcurrency;
-          nextEffectiveConcurrency = Math.min(
-            nextMaxWaveConcurrency,
-            nextOptionsOverride.maxWaveConcurrency,
-          );
+          // P2-6: Preserve active 429 concurrency backoff instead of resetting to maxWaveConcurrency.
+          nextEffectiveConcurrency = Math.min(run.effectiveConcurrency, nextMaxWaveConcurrency);
         }
       }
 
+      const upgradedToStrictAtPlan = run.track !== "strict" && nextTrack === "strict";
       const updated: RunRecord = {
         ...run,
         track: nextTrack,
@@ -6094,6 +6137,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       const nextWaves = buildWavesFromPlan(updated, validation.orderedWaves, now);
       store.replaceRunWaves(run.id, nextWaves);
       store.updateRun(updated);
+      if (upgradedToStrictAtPlan) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "spec_review.skipped",
+          stage: "plan",
+          message:
+            'Dynamic workflow upgraded track to "strict" during Plan stage; pre-plan spec_review did not run.',
+          payload: { reason: "dynamic_auto_upgraded_at_plan", fromTrack: run.track },
+        });
+      }
       if (input.plan.ephemeralProfile && nextEphemeralProfile) {
         store.appendEvent({
           runId: run.id,
@@ -6133,6 +6186,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly note?: string;
     readonly waves?: readonly PlannedWaveInput[];
     readonly ephemeralProfile?: EphemeralRunProfileInput;
+    readonly callerSource?: "human_ui" | "agent_tool" | "cli";
   }): Promise<RunDetail> {
     await withRunLock(input.runId, async () => {
       const run = store.getRun(input.runId);
@@ -6157,17 +6211,38 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
       const now = Date.now();
       let nextRun: RunRecord = { ...run };
+      let upgradedToStrictAtApproval = false;
       if (input.ephemeralProfile) {
+        const approveSettings = store.getSettings();
+        const approveProject = store.getProject(run.projectKey);
+        // P0-1: Only trusted BB App UI RPC receives source="operator_override"; agent tools and CLI
+        // remain tagged as "parent_chat", and Host Safety Floor clamps unconditionally across ALL sources.
+        const profileSource: EphemeralRunProfile["source"] =
+          input.callerSource === "human_ui" ? "operator_override" : "parent_chat";
         const sanitized = sanitizeAndClampEphemeralProfile({
           input: input.ephemeralProfile,
-          source: "operator_override",
+          source: profileSource,
           entryMode: run.entryMode ?? "explicit",
           currentTrack: run.track,
           existingOptionsOverride: run.optionsOverride,
           existingProfile: run.ephemeralProfile,
+          effectiveFailover: resolveEffectiveFailover(
+            approveSettings.failover,
+            approveProject,
+            null,
+          ),
+          effectiveEfficiency: resolveEffectiveEfficiency(
+            approveSettings.efficiency,
+            approveProject?.efficiencyOverride,
+            null,
+          ),
           allowTrackChange: true,
           now,
         });
+        upgradedToStrictAtApproval =
+          run.track !== "strict" &&
+          sanitized.nextTrack === "strict" &&
+          !store.hasEventKind(run.id, "spec_review.skipped");
         const nextMaxConc =
           sanitized.mergedOptionsOverride?.maxWaveConcurrency ?? run.maxWaveConcurrency;
         nextRun = {
@@ -6176,19 +6251,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           ephemeralProfile: sanitized.profile,
           optionsOverride: sanitized.mergedOptionsOverride,
           maxWaveConcurrency: nextMaxConc,
-          effectiveConcurrency: Math.max(
-            1,
-            sanitized.mergedOptionsOverride?.maxWaveConcurrency !== undefined
-              ? Math.min(nextMaxConc, sanitized.mergedOptionsOverride.maxWaveConcurrency)
-              : Math.min(run.effectiveConcurrency, nextMaxConc),
-          ),
+          // P2-6: Preserve active 429 concurrency backoff instead of resetting to maxWaveConcurrency.
+          effectiveConcurrency: Math.max(1, Math.min(run.effectiveConcurrency, nextMaxConc)),
         };
         store.appendEvent({
           runId: run.id,
           kind: "workflow.ephemeral_profile_updated",
           stage: "plan",
-          message: `Operator updated ephemeral workflow profile during plan approval (tier=${sanitized.profile.difficultyTier}, track=${sanitized.nextTrack}).`,
+          message: `Updated ephemeral workflow profile during plan approval (${profileSource}, tier=${sanitized.profile.difficultyTier}, track=${sanitized.nextTrack}).`,
           payload: {
+            source: profileSource,
             difficultyTier: sanitized.profile.difficultyTier,
             track: sanitized.nextTrack,
             floorClamps: sanitized.profile.floorClamps,
@@ -6207,6 +6279,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         planStatus: "approved",
         updatedAt: now,
       });
+      if (upgradedToStrictAtApproval) {
+        store.appendEvent({
+          runId: run.id,
+          kind: "spec_review.skipped",
+          stage: "plan",
+          message:
+            'Dynamic workflow upgraded track to "strict" during Plan approval; pre-plan spec_review did not run.',
+          payload: { reason: "dynamic_auto_upgraded_at_plan_approval", fromTrack: run.track },
+        });
+      }
       store.appendEvent({
         runId: run.id,
         kind: "plan.approved",
@@ -6660,6 +6742,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       enableParallelWorktrees: effFailover.enableParallelWorktrees,
       parallelIsolation: effFailover.parallelIsolation,
       track: run.track,
+      difficultyTier: run.ephemeralProfile?.difficultyTier ?? null,
     });
 
     if (nextFrontier.allPassed) {
@@ -6961,11 +7044,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const sliceWorktreePath = callerWave.worktreePath;
         const settings = store.getSettings();
         const project = store.getProject(run.projectKey);
-        const eff = resolveEffectiveEfficiency(
-          settings.efficiency,
-          project?.efficiencyOverride,
-          run.optionsOverride?.efficiency,
-        );
 
         store.upsertWave({
           ...callerWave,
@@ -7240,25 +7318,34 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         }
 
         // 3. Conditional Per-Slice Out-of-Scope Architectural Judge (ONLY when justified cross-boundary edits exist)
+        let latestWtRun: RunRecord = run;
         const wtTypeEscapes = diffGuard.violations.filter(
           (v) => v.ruleId === "type-escape-added",
         );
         if (wtTypeEscapes.length > 0) {
-          applyE3RatchetLocked({
+          const wtTypeRatchet = applyE3RatchetLocked({
             runId: run.id,
             trigger: "type_escape_detected",
             reason: `Slice ${waveKey} introduced type-escape signal(s) (${wtTypeEscapes.map((v) => v.file).slice(0, 4).join(", ")}).`,
           });
+          if (wtTypeRatchet.run) latestWtRun = wtTypeRatchet.run;
         }
         const justifiedViolations = diffGuard.violations.filter(
           (v) => v.ruleId === "out-of-scope-justified",
         );
         if (justifiedViolations.length > 0) {
-          applyE3RatchetLocked({
+          const wtTier2Ratchet = applyE3RatchetLocked({
             runId: run.id,
             trigger: "tier2_out_of_scope",
             reason: `Slice ${waveKey} declared Tier-2 out-of-scope edit(s): ${justifiedViolations.map((v) => v.file).slice(0, 4).join(", ")}.`,
           });
+          if (wtTier2Ratchet.run) latestWtRun = wtTier2Ratchet.run;
+          // P2-4: Recompute effective efficiency AFTER E3 ratchet so per_slice_judge activates immediately on this slice.
+          const effAfterRatchet = resolveEffectiveEfficiency(
+            settings.efficiency,
+            project?.efficiencyOverride,
+            latestWtRun.optionsOverride?.efficiency,
+          );
           const justifiedFilePaths = Array.from(
             new Set(justifiedViolations.map((v) => normalizeRepoRelativePath(v.file))),
           );
@@ -7278,18 +7365,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               waveKey,
               files: justifiedFilePaths,
               siblingOverlaps,
-              reviewMode: eff.outOfScopeReviewMode,
+              reviewMode: effAfterRatchet.outOfScopeReviewMode,
             },
           });
 
-          if (eff.outOfScopeReviewMode === "per_slice_judge") {
+          if (effAfterRatchet.outOfScopeReviewMode === "per_slice_judge") {
             const cascades = resolveEffectiveCascades(settings.cascades, project);
             const health = store.listModelHealth();
             const catalogRes = await fetchLiveCatalog(run.hostId);
             const effFailover = resolveEffectiveFailover(
               settings.failover,
               project,
-              run.optionsOverride,
+              latestWtRun.optionsOverride,
             );
             const workerSig =
               callerWave.activeProviderId && callerWave.activeModel
@@ -7769,7 +7856,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   }
 
   async function finalizeReviewPanelLocked(runId: string): Promise<void> {
-    const run = store.getRun(runId);
+    let run = store.getRun(runId);
     if (run?.stage !== "review") return;
     const targetRound = run.reviewRound + 1;
     const votes = store.listReviewVotesForRound(run.id, targetRound);
@@ -7814,11 +7901,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       .listFindings(run.id)
       .filter((f) => f.status === "open" && f.severity === "P0");
     if (openP0AfterPanel.length > 0) {
-      applyE3RatchetLocked({
+      const p0Ratchet = applyE3RatchetLocked({
         runId: run.id,
         trigger: "p0_finding_detected",
         reason: `Review panel #${targetRound} raised ${openP0AfterPanel.length} open P0 finding(s) (${openP0AfterPanel.map((f) => f.id).slice(0, 3).join(", ")}).`,
       });
+      // P1-3: Refresh local run immediately so split arbitration & simplify metrics never clobber E3 ratchets.
+      if (p0Ratchet.run) {
+        run = p0Ratchet.run;
+      }
     }
 
     store.appendEvent({
@@ -8073,16 +8164,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       for (const revokedId of applied.revokedWaiverIds) {
         store.deleteSettledDecisionBySourceId(run.id, revokedId);
       }
+      let latestReviewRun: RunRecord = run;
       if (run.stage === "review") {
         const openP0Single = store
           .listFindings(run.id)
           .filter((f) => f.status === "open" && f.severity === "P0");
         if (openP0Single.length > 0) {
-          applyE3RatchetLocked({
+          const singleP0Ratchet = applyE3RatchetLocked({
             runId: run.id,
             trigger: "p0_finding_detected",
             reason: `Review #${run.reviewRound + 1} raised ${openP0Single.length} open P0 finding(s) (${openP0Single.map((f) => f.id).slice(0, 3).join(", ")}).`,
           });
+          if (singleP0Ratchet.run) {
+            latestReviewRun = singleP0Ratchet.run;
+          }
         }
       }
 
@@ -8120,9 +8215,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         const diffMetrics =
           applied.effectivePassed && !treeTampered
             ? await computeSimplifyDiffMetrics(
-                run,
+                latestReviewRun,
                 store.getSettings(),
-                store.getProject(run.projectKey),
+                store.getProject(latestReviewRun.projectKey),
               )
             : null;
         await applyTransitionLocked(
@@ -11443,26 +11538,41 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         );
       }
 
+      const targetKeyForValidation = targetWave.waveKey || `w${targetWave.seq}`;
       const settings = store.getSettings();
       const project = store.getProject(run.projectKey);
-      const validateScopeList = (rawPaths: readonly string[]): string[] =>
-        rawPaths.length === 0
-          ? []
-          : sanitizeAndValidateScopeAdditions({
-              run,
-              project,
-              settings,
-              waves: existingWaves,
-              targetWave,
-              rawPaths,
-            });
+      const validateScopeList = (rawPaths: readonly string[], label: string): string[] => {
+        // P2-3: Never allow silently wiping a non-empty wave scope down to [] (which would bypass
+        // Anti-Goodhart nominal out-of-scope rules and protected/sibling checks).
+        if (rawPaths.length === 0) {
+          if (targetWave.allowedScope.length > 0) {
+            throw new Error(
+              `Cannot clear non-empty allowedScope to [] on ${label}: specify explicit repo-relative scope paths.`,
+            );
+          }
+          return [];
+        }
+        return sanitizeAndValidateScopeAdditions({
+          run,
+          project,
+          settings,
+          waves: existingWaves,
+          targetWave,
+          rawPaths,
+        });
+      };
 
       const validatedRevisionScope =
-        input.allowedScope !== undefined ? validateScopeList(input.allowedScope) : undefined;
+        input.allowedScope !== undefined
+          ? validateScopeList(input.allowedScope, `wave "${targetKeyForValidation}"`)
+          : undefined;
       const validatedSplitWaves: PlannedWaveInput[] | undefined = isSplit
         ? (input.splitIntoWaves ?? []).map((sw) => ({
             ...sw,
-            allowedScope: validateScopeList(sw.allowedScope),
+            allowedScope: validateScopeList(
+              sw.allowedScope,
+              `replacement wave "${sw.waveKey || targetKeyForValidation}"`,
+            ),
           }))
         : undefined;
 
@@ -11497,28 +11607,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
 
       const now = Date.now();
-      // Fail-Closed (P1-10): restore failed in-place slice files before mutating SQLite or dispatching.
-      if (targetWave.isolationMode === "in_place" && !targetWave.worktreePath) {
-        const restoreRes = await restoreInPlaceWaveFilesLocked(
-          run,
-          targetWave,
-          `replan of in-place wave ${targetWave.waveKey || `w${targetWave.seq}`}`,
-        );
-        if (!restoreRes.ok) {
-          const reason = `Cannot replan in-place wave ${targetWave.waveKey || `w${targetWave.seq}`}: scoped restore failed (${restoreRes.error ?? "unknown error"}). Clean workspace manually before replanning.`;
-          store.updateRun({
-            ...run,
-            status: "blocked",
-            activeThreadId: null,
-            blockedReason: reason,
-            updatedAt: now,
-          });
-          publishRunUpdate(run.id, "wave.scope_restore_failed");
-          return;
-        }
-      }
-
-      // If switching an existing worktree wave to in_place via in-place revision, clean the old worktree Fail-Closed.
+      // Step 1: Pre-flight worktree cleanup checks (targetWave is failed/rolled_back/pending, never
+      // running) BEFORE stopping any other active thread so a Fail-Closed dirty-worktree refusal
+      // leaves existing run state and active threads completely intact.
       let clearedWorktreeOnInPlaceRevision = false;
       if (!isSplit && targetWave.worktreePath && input.isolationHint === "in_place") {
         const cleanRes = await hostClient.call(
@@ -11533,16 +11624,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         );
         if (!cleanRes.ok) {
           throw new Error(
-            `Cannot switch worktree wave "${targetWave.waveKey || `w${targetWave.seq}`}" to isolationHint="in_place": existing slice worktree cleanup refused (${cleanRes.retainedReason ?? "dirty worktree"}). Clean or commit the slice worktree first.`,
+            `Cannot switch worktree wave "${targetKeyForValidation}" to isolationHint="in_place": existing slice worktree cleanup refused (${cleanRes.retainedReason ?? "dirty worktree"}). Clean or commit the slice worktree first.`,
           );
         }
         clearedWorktreeOnInPlaceRevision = true;
       }
 
-      // If splitting a failed worktree slice into brand-new slices, best-effort clean the old worktree.
+      // P2-2: Fail-Closed when splitting a worktree wave whose old slice worktree refuses safe cleanup,
+      // preventing orphaned worktree directories/branches from losing their sh_waves metadata.
       if (isSplit && targetWave.worktreePath) {
+        let cleanRes: { readonly ok: boolean; readonly retainedReason?: string | null };
         try {
-          await hostClient.call(
+          cleanRes = await hostClient.call(
             "cleanupSliceWorktree",
             {
               cwd: run.environmentPath,
@@ -11552,12 +11645,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             },
             { hostId: run.hostId, timeoutMs: 25_000 },
           );
-        } catch {
-          // Non-fatal: retain dirty worktree on disk if cleanup refuses
+        } catch (err) {
+          throw new Error(
+            `Cannot split worktree wave "${targetKeyForValidation}": failed to clean existing slice worktree (${err instanceof Error ? err.message : String(err)}). Clean or remove it via wave.cleanup first.`,
+          );
+        }
+        if (!cleanRes.ok) {
+          throw new Error(
+            `Cannot split worktree wave "${targetKeyForValidation}": existing slice worktree cleanup refused (${cleanRes.retainedReason ?? "dirty worktree"}). Commit or clean the slice worktree via wave.cleanup first.`,
+          );
         }
       }
 
-      // Stop any non-sibling active stage thread (e.g. an active remediation thread) before re-entering waves.
+      // Step 2 (P2-1): Stop any non-sibling active stage thread (e.g. an active remediation/review
+      // thread) BEFORE attempting workspace restore, so a restore-failed blocked return never
+      // leaves a stray thread writing to the shared workspace.
       const runningSiblingThreadIds = new Set(
         existingWaves
           .filter((w) => w.id !== targetWave.id && w.status === "running" && w.threadId)
@@ -11568,6 +11670,27 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           await bb.sdk.threads.stop({ threadId: run.activeThreadId });
         } catch {
           // Best-effort stop if thread already finished
+        }
+      }
+
+      // Step 3 (Fail-Closed P1-10): restore failed in-place slice files before mutating SQLite or dispatching.
+      if (targetWave.isolationMode === "in_place" && !targetWave.worktreePath) {
+        const restoreRes = await restoreInPlaceWaveFilesLocked(
+          run,
+          targetWave,
+          `replan of in-place wave ${targetKeyForValidation}`,
+        );
+        if (!restoreRes.ok) {
+          const reason = `Cannot replan in-place wave ${targetKeyForValidation}: scoped restore failed (${restoreRes.error ?? "unknown error"}). Clean workspace manually before replanning.`;
+          store.updateRun({
+            ...run,
+            status: "blocked",
+            activeThreadId: null,
+            blockedReason: reason,
+            updatedAt: now,
+          });
+          publishRunUpdate(run.id, "wave.scope_restore_failed");
+          return;
         }
       }
 
@@ -11955,7 +12078,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               ...stripUndefinedFields(input.options.efficiency),
             }
           : run.optionsOverride?.efficiency;
-        const merged: RunOptionsOverride = {
+        const mergedRaw: RunOptionsOverride = {
           ...(run.optionsOverride ?? {}),
           ...Object.fromEntries(
             Object.entries(input.options).filter(
@@ -11966,17 +12089,48 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             ? { efficiency: mergedEfficiency }
             : {}),
         };
+        const settingsForOpts = store.getSettings();
+        const projectForOpts = store.getProject(run.projectKey);
+        const clampedFloor = clampRunOptionsAgainstSafetyFloor({
+          track: run.track,
+          entryMode: run.entryMode ?? "explicit",
+          currentTrack: run.track,
+          difficultyTier: run.ephemeralProfile?.difficultyTier ?? null,
+          optionsOverride: mergedRaw,
+          effectiveFailover: resolveEffectiveFailover(
+            settingsForOpts.failover,
+            projectForOpts,
+            null,
+          ),
+          effectiveEfficiency: resolveEffectiveEfficiency(
+            settingsForOpts.efficiency,
+            projectForOpts?.efficiencyOverride,
+            null,
+          ),
+        });
+        const merged: RunOptionsOverride = clampedFloor.optionsOverride ?? {};
         const now = Date.now();
         const nextMaxConc = merged.maxWaveConcurrency ?? run.maxWaveConcurrency;
         // P2-6: Only reset effectiveConcurrency when the operator explicitly updates maxWaveConcurrency;
         // updating unrelated options (e.g. maxDurationMin) must preserve any active 429 backoff.
         const nextEffConc =
           input.options.maxWaveConcurrency !== undefined
-            ? Math.min(nextMaxConc, input.options.maxWaveConcurrency)
+            ? Math.min(nextMaxConc, merged.maxWaveConcurrency ?? input.options.maxWaveConcurrency)
             : Math.min(run.effectiveConcurrency, nextMaxConc);
+        const nextProfile =
+          run.ephemeralProfile && clampedFloor.floorClamps.length > 0
+            ? {
+                ...run.ephemeralProfile,
+                floorClamps: Array.from(
+                  new Set([...run.ephemeralProfile.floorClamps, ...clampedFloor.floorClamps]),
+                ),
+                updatedAt: now,
+              }
+            : run.ephemeralProfile;
         store.updateRun({
           ...run,
           optionsOverride: merged,
+          ephemeralProfile: nextProfile,
           maxWaveConcurrency: nextMaxConc,
           effectiveConcurrency: Math.max(1, nextEffConc),
           updatedAt: now,
@@ -11985,8 +12139,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           runId: run.id,
           kind: "run.options_updated",
           stage: run.stage,
-          message: `Updated per-run options override: ${JSON.stringify(merged)}.`,
-          payload: { optionsOverride: merged },
+          message: `Updated per-run options override: ${JSON.stringify(merged)}${clampedFloor.floorClamps.length ? ` (safety floor clamped: ${clampedFloor.floorClamps.join("; ")})` : ""}.`,
+          payload: {
+            optionsOverride: merged,
+            ...(clampedFloor.floorClamps.length > 0
+              ? { floorClamps: clampedFloor.floorClamps }
+              : {}),
+          },
         });
         publishRunUpdate(run.id, "run.options_updated");
       });

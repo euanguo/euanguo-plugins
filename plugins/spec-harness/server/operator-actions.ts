@@ -1588,6 +1588,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       const detail = await ctx.runtime.approvePlan({
         runId,
         note: input.note?.trim() || undefined,
+        callerSource: ctx.threadId ? "agent_tool" : "cli",
         ...(input.waves ? { waves: input.waves } : {}),
         ...(input.ephemeralProfile ? { ephemeralProfile: input.ephemeralProfile } : {}),
       });

@@ -6,9 +6,11 @@ import {
   DEFAULT_EFFICIENCY_CONFIG,
   DEFAULT_FAILOVER_POLICY,
   DEFAULT_GLOBAL_SETTINGS,
+  EFFICIENCY_PRESETS,
   type GlobalSettings,
   type ModelCandidate,
   type RunRecord,
+  getDisplayedTrackStages,
 } from "../lib/schemas.ts";
 import registerPlugin from "../server.ts";
 import {
@@ -16,6 +18,7 @@ import {
   createSpecHarnessStore,
 } from "../server/db.ts";
 import {
+  clampRunOptionsAgainstSafetyFloor,
   evaluateE3UpgradeRatchet,
   sanitizeAndClampEphemeralProfile,
 } from "../server/ephemeral-workflow.ts";
@@ -27,6 +30,7 @@ import {
 import { selectModelCandidate } from "../server/model-router.ts";
 import { executeOperatorAction } from "../server/operator-actions.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
+import { computeReadyWaveFrontier } from "../server/wave-dag.ts";
 
 function makeCandidate(
   id: string,
@@ -84,6 +88,8 @@ function createDynamicTestEnv(options?: {
   };
 
   let cleanupWorktreeOk = options?.cleanupWorktreeOk ?? true;
+  let restoreScopedOk = true;
+  let failNextThreadSend = false;
 
   const bb = {
     storage: {
@@ -164,16 +170,34 @@ function createDynamicTestEnv(options?: {
                 error: null,
               };
             case "restoreScopedFiles":
-              return {
-                ok: true,
-                restoredFiles: ["src/core.ts"],
-                removedUntrackedFiles: [],
-                error: null,
-              };
+              return restoreScopedOk
+                ? {
+                    ok: true,
+                    restoredFiles: ["src/core.ts"],
+                    removedUntrackedFiles: [],
+                    error: null,
+                  }
+                : {
+                    ok: false,
+                    restoredFiles: [],
+                    removedUntrackedFiles: [],
+                    error: "simulated restore failure",
+                  };
             case "cleanupSliceWorktree":
               return cleanupWorktreeOk
-                ? { ok: true, error: null }
-                : { ok: false, error: "dirty worktree refuses non-forced cleanup" };
+                ? { ok: true, removed: true, retainedReason: null }
+                : { ok: false, removed: false, retainedReason: "dirty worktree refuses non-forced cleanup" };
+            case "prepareAndReverseMergeSlice":
+              return {
+                ok: true,
+                sliceHeadSha: "sha_slice_1",
+                integrationHeadSha: "sha_base_0001",
+                hasConflicts: false,
+                conflictFiles: [],
+                error: null,
+              };
+            case "mergeSliceIntoIntegration":
+              return { ok: true, mergedSha: "sha_merged_1", conflicted: false, error: null };
             case "runGates":
               return {
                 kind: String(input.kind ?? "fast"),
@@ -272,6 +296,10 @@ function createDynamicTestEnv(options?: {
           threads: args.threadIds.map((tid) => ({ threadId: tid, ancestorIds: [] })),
         }),
         send: async (args: Record<string, unknown>) => {
+          if (failNextThreadSend) {
+            failNextThreadSend = false;
+            throw new Error("simulated thread send failure");
+          }
           sends.push(args);
           return { ok: true };
         },
@@ -335,6 +363,12 @@ function createDynamicTestEnv(options?: {
     },
     setCleanupWorktreeOk(ok: boolean) {
       cleanupWorktreeOk = ok;
+    },
+    setRestoreScopedOk(ok: boolean) {
+      restoreScopedOk = ok;
+    },
+    setFailNextThreadSend(fail: boolean) {
+      failNextThreadSend = fail;
     },
   };
 }
@@ -581,10 +615,11 @@ describe("M1 + M2: Unified Auto Entrypoint, Per-Wave worker_strong Tiering & Com
     assert.ok(planNoticeJson.includes("Ephemeral Profile"));
     assert.ok(planNoticeJson.includes("/strong"));
 
-    // Approve plan with optional operator ephemeralProfile override (maxReviewRounds: 4)
+    // Approve plan via trusted BB UI RPC with optional operator ephemeralProfile override (maxReviewRounds: 4)
     const approved = await env.runtime.approvePlan({
       runId: started.run.id,
       note: "Looks good",
+      callerSource: "human_ui",
       ephemeralProfile: {
         difficultyTier: "multi_module",
         difficultySignals: ["operator verified"],
@@ -1259,5 +1294,878 @@ describe("M2: 2-Strike Diagnostic Slice Replan (wave.replan_slice) & Zero-Trust"
     );
     assert.notEqual(cliRes.exitCode, 0);
     assert.match(`${cliRes.stdout}\n${cliRes.stderr ?? ""}`, /Zero-Trust|managed|permission/i);
+  });
+});
+
+describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
+  it("P0-1 & P1-1 & P2-7: enforces unconditional Safety Floor across plan.approve (agent/CLI/UI), effective fast presets, run.update_options, high_risk_arch frontier, and explicit lite refusal", async () => {
+    const env = createDynamicTestEnv();
+    // Configure global fast preset + in_place isolation to test EFFECTIVE config clamping (P1-1)
+    const curSettings = env.store.getSettings();
+    env.store.saveSettings({
+      ...curSettings,
+      failover: {
+        ...curSettings.failover,
+        parallelReviewers: 1,
+        parallelIsolation: "in_place",
+      },
+      efficiency: { ...EFFICIENCY_PRESETS.fast },
+    });
+
+    // P2-7: Explicit lite + high_risk_arch fails closed (never silently runs high_risk_arch on lite)
+    await assert.rejects(
+      () =>
+        env.runtime.startRun({
+          bbProjectId: "proj_sample01",
+          changeId: "dyn-change",
+          track: "lite",
+          entryMode: "explicit",
+          ephemeralProfile: {
+            difficultyTier: "high_risk_arch",
+            difficultySignals: ["core auth rewrite"],
+            rationale: "Attempting high_risk_arch on explicit lite",
+          },
+        }),
+      /Cannot apply difficultyTier="high_risk_arch" on an explicit "lite"/,
+    );
+
+    // P1-1: Global fast preset + empty profileOverrides on high_risk_arch MUST still clamp effective fields
+    const effectiveClamped = sanitizeAndClampEphemeralProfile({
+      input: {
+        difficultyTier: "high_risk_arch",
+        difficultySignals: ["security boundary"],
+        rationale: "Empty overrides inheriting fast preset",
+      },
+      source: "plan_agent",
+      entryMode: "auto",
+      currentTrack: "standard",
+      existingOptionsOverride: {
+        parallelIsolation: "in_place",
+        efficiency: {
+          runWaveVerifyCommands: false,
+          outOfScopeReviewMode: "review_panel",
+          parentDeliverySignOff: "off",
+          parentMilestoneReviewMode: "off",
+        },
+      },
+      effectiveFailover: { ...DEFAULT_FAILOVER_POLICY, parallelReviewers: 1, parallelIsolation: "in_place" },
+      effectiveEfficiency: { ...EFFICIENCY_PRESETS.fast },
+      allowTrackChange: true,
+      now: Date.now(),
+    });
+    assert.equal(effectiveClamped.mergedOptionsOverride?.parallelReviewers, 2);
+    assert.equal(effectiveClamped.mergedOptionsOverride?.parallelIsolation, "worktree");
+    assert.equal(effectiveClamped.mergedOptionsOverride?.efficiency?.runWaveVerifyCommands, true);
+    assert.equal(
+      effectiveClamped.mergedOptionsOverride?.efficiency?.outOfScopeReviewMode,
+      "per_slice_judge",
+    );
+    assert.equal(effectiveClamped.mergedOptionsOverride?.efficiency?.parentDeliverySignOff, "always");
+    assert.equal(
+      effectiveClamped.mergedOptionsOverride?.efficiency?.parentMilestoneReviewMode,
+      "advisory",
+    );
+    assert.ok(effectiveClamped.profile.floorClamps.length >= 6);
+
+    // P0-1: Explicit strict run cannot be downgraded via agent Tool `plan.approve` (OR even human_ui)
+    const strictRun = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      track: "strict",
+      entryMode: "explicit",
+      autoApprovePlan: false,
+    });
+    // Advance from spec_review -> plan
+    const afterSr = await env.runtime.submitReview({
+      runId: strictRun.run.id,
+      callerThreadId: strictRun.run.activeThreadId ?? undefined,
+      verdict: { verdict: "pass", summary: "Spec clean", findings: [], closures: [] },
+    });
+    assert.equal(afterSr.run.stage, "plan");
+    await env.runtime.submitPlan({
+      runId: strictRun.run.id,
+      callerThreadId: afterSr.run.activeThreadId ?? undefined,
+      plan: {
+        summary: "Strict plan",
+        waves: [
+          {
+            waveKey: "w1",
+            title: "Wave 1",
+            dependsOn: [],
+            executionMode: "serial",
+            maxConcurrency: 1,
+            taskItems: ["Do work"],
+            allowedScope: ["src/a.ts"],
+            exemplars: [],
+            negativeCases: [],
+            verifyCommands: [],
+          },
+        ],
+      },
+    });
+
+    // Agent chat calls `plan.approve` trying to downgrade strict -> lite and strip all guards
+    await executeOperatorAction({
+      action: "plan.approve",
+      params: {
+        runId: strictRun.run.id,
+        ephemeralProfile: {
+          difficultyTier: "focused",
+          difficultySignals: ["pretend small"],
+          rationale: "Attempt downgrade via plan.approve",
+          profileOverrides: {
+            track: "lite",
+            parallelReviewers: 1,
+            parallelIsolation: "in_place",
+            efficiency: {
+              runWaveVerifyCommands: false,
+              outOfScopeReviewMode: "review_panel",
+              parentDeliverySignOff: "off",
+              parentMilestoneReviewMode: "off",
+            },
+          },
+        },
+      },
+      ctx: {
+        bb: env.bb,
+        runtime: env.runtime,
+        projectId: "proj_sample01",
+        threadId: "thr_origin_main",
+      },
+    });
+    const afterAgentApprove = await env.runtime.getRunDetail(strictRun.run.id);
+    assert.equal(afterAgentApprove.run.track, "strict");
+    assert.equal(afterAgentApprove.run.ephemeralProfile?.source, "parent_chat");
+    assert.equal(afterAgentApprove.run.optionsOverride?.parallelReviewers, 2);
+    assert.equal(afterAgentApprove.run.optionsOverride?.parallelIsolation, "worktree");
+    assert.equal(afterAgentApprove.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+    assert.equal(
+      afterAgentApprove.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
+      "per_slice_judge",
+    );
+    assert.notEqual(afterAgentApprove.run.optionsOverride?.efficiency?.parentDeliverySignOff, "off");
+    assert.notEqual(
+      afterAgentApprove.run.optionsOverride?.efficiency?.parentMilestoneReviewMode,
+      "off",
+    );
+    assert.ok((afterAgentApprove.run.ephemeralProfile?.floorClamps.length ?? 0) >= 6);
+
+    // P1-1: `run.update_options` on strict run ALSO clamps attempts to weaken safety floor
+    const afterUpdateOpts = await env.runtime.updateRunOptions({
+      runId: strictRun.run.id,
+      options: {
+        parallelReviewers: 1,
+        parallelIsolation: "in_place",
+        efficiency: { runWaveVerifyCommands: false, parentDeliverySignOff: "off" },
+      },
+    });
+    assert.equal(afterUpdateOpts.run.optionsOverride?.parallelReviewers, 2);
+    assert.equal(afterUpdateOpts.run.optionsOverride?.parallelIsolation, "worktree");
+    assert.equal(afterUpdateOpts.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+    assert.notEqual(afterUpdateOpts.run.optionsOverride?.efficiency?.parentDeliverySignOff, "off");
+
+    // P1-1: `computeReadyWaveFrontier` refuses in_place on high_risk_arch even if track="standard" + isolationHint="in_place"
+    const now = Date.now();
+    const baseWave = {
+      runId: "run_hr",
+      dependsOn: [],
+      executionMode: "parallel_slices" as const,
+      isolationHint: "in_place" as const,
+      maxConcurrency: 2,
+      taskItems: ["task"],
+      exemplars: [],
+      negativeCases: [],
+      verifyCommands: [],
+      status: "pending" as const,
+      threadId: null,
+      checkpointId: null,
+      worktreePath: null,
+      branchName: null,
+      baseSha: null,
+      mergedSha: null,
+      mergeStatus: "none" as const,
+      isolationMode: null,
+      activeCandidateId: null,
+      activeProviderId: null,
+      activeModel: null,
+      attemptedCandidateIds: [],
+      lastActivityAt: null,
+      lastSideEffectHash: null,
+      stalledAt: null,
+      warmFixAttempts: 0,
+      postSubmitFileHashes: null,
+      outOfScopeJustifications: undefined,
+      scopeJudgeStatus: "none" as const,
+      scopeJudgeThreadId: null,
+      scopeJudgePreFingerprint: null,
+      workerTier: "standard" as const,
+      shapeReason: null,
+      replanCount: 0,
+      fastGate: null,
+      diffGuard: null,
+      summary: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const hrFrontier = computeReadyWaveFrontier({
+      waves: [
+        { ...baseWave, id: "w_a", seq: 1, waveKey: "w1", title: "A", allowedScope: ["src/a.ts"] },
+        { ...baseWave, id: "w_b", seq: 2, waveKey: "w2", title: "B", allowedScope: ["src/b.ts"] },
+      ],
+      effectiveConcurrency: 2,
+      enableParallelWorktrees: true,
+      parallelIsolation: "auto",
+      track: "standard",
+      difficultyTier: "high_risk_arch",
+    });
+    assert.equal(hrFrontier.useWorktree, true);
+    assert.equal(hrFrontier.useInPlaceParallel, false);
+
+    // Direct clampRunOptionsAgainstSafetyFloor smoke check
+    const directClamp = clampRunOptionsAgainstSafetyFloor({
+      track: "strict",
+      entryMode: "explicit",
+      difficultyTier: "focused",
+      optionsOverride: { parallelReviewers: 1 },
+    });
+    assert.equal(directClamp.optionsOverride?.parallelReviewers, 2);
+    env.runtime.dispose();
+  });
+
+  it("P1-2: chains worker_strong -> remediation -> worker dynamically on runtime exhaustion, cooldown, or disabled entries", () => {
+    const now = Date.now();
+    const s1 = makeCandidate("s1", "prov-a", "strong-1", "pool-s1");
+    const r1 = makeCandidate("r1", "prov-b", "rem-1", "pool-r1");
+    const w1 = makeCandidate("w1", "prov-c", "work-1", "pool-w1");
+    const cascades = {
+      ...DEFAULT_GLOBAL_SETTINGS.cascades,
+      worker_strong: [s1],
+      remediation: [r1],
+      worker: [w1],
+    };
+
+    // s1 attempted -> falls back to remediation r1
+    const afterS1 = selectModelCandidate({
+      stage: "worker_strong",
+      hostId: "host_local",
+      cascades,
+      healthRecords: [],
+      excludeCandidateIds: new Set(["s1"]),
+      now,
+    });
+    assert.equal(afterS1.candidate?.id, "r1");
+    assert.equal(afterS1.sourceStage, "remediation");
+
+    // s1 + r1 attempted -> falls back to worker w1
+    const afterR1 = selectModelCandidate({
+      stage: "worker_strong",
+      hostId: "host_local",
+      cascades,
+      healthRecords: [],
+      excludeCandidateIds: new Set(["s1", "r1"]),
+      now,
+    });
+    assert.equal(afterR1.candidate?.id, "w1");
+    assert.equal(afterR1.sourceStage, "worker");
+
+    // s1 in cooldown + r1 disabled -> skips directly to worker w1
+    const cooledCascades = {
+      ...cascades,
+      remediation: [{ ...r1, enabled: false }],
+    };
+    const afterCooldown = selectModelCandidate({
+      stage: "worker_strong",
+      hostId: "host_local",
+      cascades: cooledCascades,
+      healthRecords: [
+        {
+          key: "host_local::prov-a::strong-1",
+          hostId: "host_local",
+          providerId: "prov-a",
+          model: "strong-1",
+          quotaPoolKey: "pool-s1",
+          consecutiveFailures: 1,
+          cooldownUntil: now + 60_000,
+          lastError: "429",
+          updatedAt: now,
+        },
+      ],
+      now,
+    });
+    assert.equal(afterCooldown.candidate?.id, "w1");
+    assert.equal(afterCooldown.sourceStage, "worker");
+
+    // planFailover on worker_strong when s1 fails 429 hands off to r1 instead of pause_for_human
+    const dummyRun: RunRecord = {
+      id: "run_p12",
+      projectKey: "gitdir_sample0001",
+      projectName: "acme-app",
+      bbProjectId: "proj_sample01",
+      environmentId: "env_1",
+      environmentPath: "/repos/acme-app",
+      hostId: "host_local",
+      openspecRoot: null,
+      specLocation: null,
+      changeId: "dyn-change",
+      title: "Test",
+      track: "standard",
+      entryMode: "auto",
+      stage: "waves",
+      status: "waiting_agent",
+      baseSha: "sha_1",
+      currentWaveIndex: 0,
+      activeThreadId: "thr_s1",
+      originThreadId: null,
+      lastParentNoticeKey: null,
+      activeModelStage: "worker_strong",
+      activeCandidateId: "s1",
+      activeProviderId: "prov-a",
+      activeModel: "strong-1",
+      lastWorkerProviderId: "prov-a",
+      lastWorkerModel: "strong-1",
+      reviewPreFingerprint: null,
+      reviewRound: 0,
+      premiseStrikes: 0,
+      lastPremiseHash: null,
+      tokensUsed: 0,
+      attemptedCandidateIds: [],
+      compactedThreadIds: [],
+      autoApprovePlan: false,
+      planStatus: "approved",
+      planSummary: null,
+      maxWaveConcurrency: 2,
+      effectiveConcurrency: 2,
+      preflight: null,
+      holdoutGate: null,
+      milestoneGate: null,
+      commitSha: null,
+      blockedReason: null,
+      ephemeralProfile: null,
+      handoffCount: 1,
+      startedAt: now - 10_000,
+      updatedAt: now,
+      completedAt: null,
+    };
+    const fo = planFailover({
+      run: dummyRun,
+      stage: "worker_strong",
+      currentCandidate: s1,
+      signal: {
+        threadId: "thr_s1",
+        errorMessage: "429 rate limit exceeded",
+        inputAccepted: false,
+        attemptNumber: 1,
+      },
+      cascades,
+      healthRecords: [],
+      policy: DEFAULT_FAILOVER_POLICY,
+      attemptedCandidateIds: new Set(["s1"]),
+      now,
+    });
+    assert.equal(fo.action, "handoff_cross_provider_new_thread");
+    if (fo.action === "handoff_cross_provider_new_thread") {
+      assert.equal(fo.toCandidate.id, "r1");
+    }
+  });
+
+  it("P1-3: preserves p0_finding_detected E3 ratchet across split-panel arbitration in finalizeReviewPanelLocked", async () => {
+    const env = createDynamicTestEnv();
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      entryMode: "auto",
+      autoApprovePlan: true,
+      ephemeralProfile: {
+        difficultyTier: "focused",
+        difficultySignals: ["fast arbitration test"],
+        rationale: "Start on focused/lite with split_and_dispute + single_primary reverify",
+        profileOverrides: {
+          track: "lite",
+          parallelReviewers: 2,
+          efficiency: {
+            reviewArbitrationMode: "split_and_dispute",
+            reviewReverifyPanelMode: "single_primary",
+            parentDeliverySignOff: "non_lite",
+          },
+        },
+      },
+      waves: [
+        {
+          waveKey: "w1",
+          title: "Wave 1",
+          taskItems: ["Implement"],
+          allowedScope: ["src/a.ts"],
+        },
+      ],
+    });
+    const afterWave = await env.runtime.submitWave({
+      runId: started.run.id,
+      callerThreadId: started.waves[0]?.threadId ?? undefined,
+      summary: "Done",
+    });
+    assert.equal(afterWave.run.stage, "review");
+    assert.equal(afterWave.reviewVotes.length, 2);
+
+    // Slot 0 passes; Slot 1 fails with open P0 -> triggers p0_finding_detected ratchet AND split arbitration
+    await env.runtime.submitReview({
+      runId: started.run.id,
+      callerThreadId: afterWave.reviewVotes[0]?.threadId ?? undefined,
+      verdict: { verdict: "pass", summary: "Looks fine", findings: [], closures: [] },
+    });
+    const afterSplit = await env.runtime.submitReview({
+      runId: started.run.id,
+      callerThreadId: afterWave.reviewVotes[1]?.threadId ?? undefined,
+      verdict: {
+        verdict: "fail",
+        summary: "Critical P0 issue",
+        findings: [
+          {
+            severity: "P0",
+            dimension: "security",
+            file: "src/a.ts",
+            line: 10,
+            title: "Auth bypass",
+            detail: "Missing permission check",
+            fix: "Enforce permission check",
+          },
+        ],
+        closures: [],
+      },
+    });
+    assert.equal(afterSplit.run.status, "waiting_approval");
+    assert.ok(afterSplit.events.some((e) => e.kind === "review.split_arbitration"));
+    assert.ok(
+      afterSplit.run.ephemeralProfile?.ratchets.some((r) => r.trigger === "p0_finding_detected"),
+    );
+    assert.equal(afterSplit.run.optionsOverride?.efficiency?.reviewReverifyPanelMode, "full_panel");
+    assert.equal(afterSplit.run.optionsOverride?.efficiency?.parentDeliverySignOff, "always");
+    env.runtime.dispose();
+  });
+
+  it("P1-4: preserves type_escape_detected E3 ratchet across serial warm-fix dispatch AND warm-fix send failure rollback", async () => {
+    const env = createDynamicTestEnv({
+      antiGoodhartResult: {
+        passed: false,
+        scannedFiles: 1,
+        violations: [
+          {
+            ruleId: "type-escape-added",
+            severity: "warn",
+            file: "src/a.ts",
+            line: 5,
+            message: "as any added",
+          },
+          {
+            ruleId: "test-skip-added",
+            severity: "error",
+            file: "src/a.test.ts",
+            line: 12,
+            message: "it.skip added",
+          },
+        ],
+        ranAt: Date.now(),
+      },
+    });
+
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      entryMode: "auto",
+      autoApprovePlan: true,
+      ephemeralProfile: {
+        difficultyTier: "focused",
+        difficultySignals: ["small change"],
+        rationale: "Start light",
+        profileOverrides: {
+          track: "lite",
+          parallelReviewers: 1,
+          efficiency: {
+            parentMilestoneReviewMode: "off",
+            warmWorkerFixMode: "first_failure",
+            warmWorkerFixMaxAttempts: 2,
+          },
+        },
+      },
+      waves: [
+        {
+          waveKey: "w1",
+          title: "Wave 1",
+          taskItems: ["Implement"],
+          allowedScope: ["src/a.ts", "src/a.test.ts"],
+        },
+      ],
+    });
+
+    const afterWarm = await env.runtime.submitWave({
+      runId: started.run.id,
+      callerThreadId: started.waves[0]?.threadId ?? undefined,
+      summary: "First try",
+    });
+    assert.ok(afterWarm.events.some((e) => e.kind === "wave.warm_fix_dispatched"));
+    assert.equal(afterWarm.run.optionsOverride?.parallelReviewers, 2);
+    assert.equal(afterWarm.run.optionsOverride?.efficiency?.parentMilestoneReviewMode, "advisory");
+    assert.ok(
+      afterWarm.run.ephemeralProfile?.ratchets.some((r) => r.trigger === "type_escape_detected"),
+    );
+
+    // Also test warm-fix send failure rollback does NOT wipe persisted ratchet
+    const started2 = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      entryMode: "auto",
+      autoApprovePlan: true,
+      ephemeralProfile: {
+        difficultyTier: "focused",
+        difficultySignals: ["small change"],
+        rationale: "Start light 2",
+        profileOverrides: {
+          track: "lite",
+          parallelReviewers: 1,
+          efficiency: {
+            parentMilestoneReviewMode: "off",
+            warmWorkerFixMode: "first_failure",
+          },
+        },
+      },
+      waves: [
+        {
+          waveKey: "w1",
+          title: "Wave 1",
+          taskItems: ["Implement"],
+          allowedScope: ["src/a.ts", "src/a.test.ts"],
+        },
+      ],
+    });
+    env.setFailNextThreadSend(true);
+    const afterSendFail = await env.runtime.submitWave({
+      runId: started2.run.id,
+      callerThreadId: started2.waves[0]?.threadId ?? undefined,
+      summary: "Try with failing send",
+    });
+    assert.equal(afterSendFail.run.optionsOverride?.parallelReviewers, 2);
+    assert.ok(
+      afterSendFail.run.ephemeralProfile?.ratchets.some((r) => r.trigger === "type_escape_detected"),
+    );
+    env.runtime.dispose();
+  });
+
+  it("P2-1, P2-2, P2-3: hardens wave.replan_slice restore-stop order, dirty worktree split refusal, and empty allowedScope rejection", async () => {
+    const env = createDynamicTestEnv();
+    const started = await env.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      track: "standard",
+      skipPlan: true,
+      waves: [
+        {
+          waveKey: "w1",
+          title: "Wave 1",
+          taskItems: ["Do work"],
+          allowedScope: ["src/a.ts"],
+        },
+      ],
+    });
+    const w1 = started.waves[0];
+    assert.ok(w1);
+
+    // Put w1 into failed worktree state
+    env.store.upsertWave({
+      ...w1,
+      status: "failed",
+      worktreePath: "/tmp/wt/w1",
+      branchName: "spec-harness/run/w1",
+      threadId: null,
+    });
+    const runRec = env.store.getRun(started.run.id);
+    assert.ok(runRec);
+    env.store.updateRun({
+      ...runRec,
+      stage: "remediation",
+      status: "waiting_agent",
+      activeThreadId: "thr_stray_active",
+    });
+
+    // P2-3: Reject clearing non-empty allowedScope to []
+    await assert.rejects(
+      () =>
+        env.runtime.replanWaveSlice({
+          runId: started.run.id,
+          waveKey: "w1",
+          diagnosis: "Attempt to silently wipe wave scope to empty array",
+          allowedScope: [],
+        }),
+      /Cannot clear non-empty allowedScope/,
+    );
+
+    // P2-2: Dirty worktree refuses split Fail-Closed BEFORE stopping active thread or deleting wave metadata
+    env.setCleanupWorktreeOk(false);
+    await assert.rejects(
+      () =>
+        env.runtime.replanWaveSlice({
+          runId: started.run.id,
+          waveKey: "w1",
+          diagnosis: "Split dirty worktree slice into two smaller slices",
+          splitIntoWaves: [
+            {
+              waveKey: "w1a",
+              title: "Part A",
+              dependsOn: [],
+              executionMode: "serial",
+              maxConcurrency: 1,
+              taskItems: ["A"],
+              allowedScope: ["src/a.ts"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: [],
+            },
+            {
+              waveKey: "w1b",
+              title: "Part B",
+              dependsOn: ["w1a"],
+              executionMode: "serial",
+              maxConcurrency: 1,
+              taskItems: ["B"],
+              allowedScope: ["src/b.ts"],
+              exemplars: [],
+              negativeCases: [],
+              verifyCommands: [],
+            },
+          ],
+        }),
+      /existing slice worktree cleanup refused/,
+    );
+    assert.equal(env.stops.includes("thr_stray_active"), false);
+    assert.equal((await env.runtime.getRunDetail(started.run.id)).waves[0]?.worktreePath, "/tmp/wt/w1");
+
+    // P2-1: Failed in-place restore stops non-sibling active thread BEFORE returning blocked
+    env.store.upsertWave({
+      ...w1,
+      status: "failed",
+      isolationMode: "in_place",
+      worktreePath: null,
+      branchName: null,
+      threadId: null,
+    });
+    env.setRestoreScopedOk(false);
+    const blockedDetail = await env.runtime.replanWaveSlice({
+      runId: started.run.id,
+      waveKey: "w1",
+      diagnosis: "Replan in-place wave when scoped restore fails on disk",
+      workerTier: "strong",
+    });
+    assert.equal(blockedDetail.run.status, "blocked");
+    assert.equal(blockedDetail.run.activeThreadId, null);
+    assert.equal(env.stops.includes("thr_stray_active"), true);
+    env.runtime.dispose();
+  });
+
+  it("P2-4, P2-5, P2-6, P2-8, P2-9: immediate per_slice_judge activation, spec_review.skipped display, 429 backoff preservation, in_place->worktree ratchet, and durable handoff dedup", async () => {
+    // P2-8: E3 tier2_out_of_scope / p0_finding_detected upgrades in_place -> worktree + per_slice_judge
+    const isoRatchet = evaluateE3UpgradeRatchet({
+      trigger: "tier2_out_of_scope",
+      reason: "Tier-2 edit in in_place mode",
+      currentTrack: "standard",
+      existingProfile: null,
+      existingOptionsOverride: { parallelIsolation: "in_place", efficiency: { outOfScopeReviewMode: "review_panel" } },
+      effectiveFailover: { ...DEFAULT_FAILOVER_POLICY, parallelIsolation: "in_place", enableParallelWorktrees: true },
+      effectiveEfficiency: { ...DEFAULT_EFFICIENCY_CONFIG, outOfScopeReviewMode: "review_panel" },
+      now: Date.now(),
+    });
+    assert.equal(isoRatchet.triggered, true);
+    assert.equal(isoRatchet.nextOptionsOverride?.parallelIsolation, "worktree");
+    assert.equal(isoRatchet.nextOptionsOverride?.efficiency?.outOfScopeReviewMode, "per_slice_judge");
+
+    // P2-4: Worktree submit with review_panel immediately activates per_slice_judge on triggering slice
+    const envWt = createDynamicTestEnv({
+      antiGoodhartResult: {
+        passed: true,
+        scannedFiles: 2,
+        violations: [
+          {
+            ruleId: "out-of-scope-justified",
+            severity: "warn",
+            file: "src/shared-contract.ts",
+            line: 1,
+            message: "Justified cross-layer edit",
+          },
+        ],
+        ranAt: Date.now(),
+      },
+    });
+    const wtStarted = await envWt.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      entryMode: "auto",
+      skipPlan: true,
+      autoApprovePlan: true,
+      ephemeralProfile: {
+        difficultyTier: "multi_module",
+        difficultySignals: ["2 modules"],
+        rationale: "Start standard with review_panel",
+        profileOverrides: {
+          track: "standard",
+          parallelIsolation: "worktree",
+          efficiency: { outOfScopeReviewMode: "review_panel" },
+        },
+      },
+      waves: [
+        {
+          waveKey: "w1",
+          title: "Slice 1",
+          taskItems: ["Edit"],
+          allowedScope: ["src/a.ts"],
+        },
+      ],
+    });
+    const wtWave = wtStarted.waves[0];
+    assert.ok(wtWave);
+    envWt.store.upsertWave({
+      ...wtWave,
+      worktreePath: "/tmp/wt/w1",
+      branchName: "spec-harness/wt/w1",
+      isolationMode: "worktree",
+    });
+    const afterWtSubmit = await envWt.runtime.submitWave({
+      runId: wtStarted.run.id,
+      callerThreadId: wtWave.threadId ?? undefined,
+      summary: "Needed shared contract type update",
+      outOfScopeJustifications: [
+        {
+          file: "src/shared-contract.ts",
+          category: "shared_contract",
+          reason: "Added required payload field shared with consumer module",
+        },
+      ],
+    });
+    assert.equal(afterWtSubmit.waves[0]?.scopeJudgeStatus, "running");
+    assert.equal(
+      afterWtSubmit.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
+      "per_slice_judge",
+    );
+    const scopeEvent = afterWtSubmit.events.find((e) => e.kind === "wave.scope_justified");
+    assert.equal(scopeEvent?.payload?.reviewMode, "per_slice_judge");
+    envWt.runtime.dispose();
+
+    // P2-5 + P2-6: Auto run upgrading to strict at plan emits spec_review.skipped, hides unrun spec_review/preflight, and preserves 429 effectiveConcurrency backoff
+    const envPlan = createDynamicTestEnv();
+    const autoRun = await envPlan.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      entryMode: "auto",
+      autoApprovePlan: false,
+    });
+    // Simulate 429 backoff down to 1 before submitPlan & approvePlan
+    const r0 = envPlan.store.getRun(autoRun.run.id);
+    assert.ok(r0);
+    envPlan.store.updateRun({ ...r0, effectiveConcurrency: 1, maxWaveConcurrency: 4 });
+
+    const drafted = await envPlan.runtime.submitPlan({
+      runId: autoRun.run.id,
+      callerThreadId: autoRun.run.activeThreadId ?? undefined,
+      plan: {
+        summary: "Upgrade to strict high_risk_arch at plan",
+        ephemeralProfile: {
+          difficultyTier: "high_risk_arch",
+          difficultySignals: ["crypto auth state"],
+          rationale: "Upgrading to strict",
+          profileOverrides: { track: "strict", maxWaveConcurrency: 4 },
+        },
+        waves: [
+          {
+            waveKey: "w1",
+            title: "Wave 1",
+            dependsOn: [],
+            executionMode: "serial",
+            maxConcurrency: 1,
+            taskItems: ["Implement"],
+            allowedScope: ["src/a.ts"],
+            exemplars: [],
+            negativeCases: [],
+            verifyCommands: [],
+          },
+        ],
+      },
+    });
+    assert.equal(drafted.run.track, "strict");
+    assert.equal(drafted.run.effectiveConcurrency, 1);
+    assert.ok(drafted.events.some((e) => e.kind === "spec_review.skipped"));
+
+    const displayedStages = getDisplayedTrackStages(
+      drafted.run,
+      { ...DEFAULT_EFFICIENCY_CONFIG, strictSeparatePreflight: true },
+      drafted.events,
+    );
+    assert.equal(displayedStages.includes("spec_review"), false);
+    assert.equal(displayedStages.includes("preflight"), false);
+    assert.equal(displayedStages.includes("plan"), true);
+
+    const approvedStrict = await envPlan.runtime.approvePlan({
+      runId: autoRun.run.id,
+      callerSource: "human_ui",
+      ephemeralProfile: {
+        difficultyTier: "high_risk_arch",
+        difficultySignals: ["crypto auth state"],
+        rationale: "Keep strict with maxWaveConcurrency 4",
+        profileOverrides: { track: "strict", maxWaveConcurrency: 4 },
+      },
+    });
+    assert.equal(approvedStrict.run.effectiveConcurrency, 1);
+
+    // P2-9: Durable handoff_cliff_warning deduplication even after >100 subsequent audit events
+    const explicitRun = await envPlan.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+      track: "lite",
+      waves: [
+        { waveKey: "w1", title: "Wave 1", taskItems: ["Do"], allowedScope: ["src/a.ts"] },
+      ],
+    });
+    const er = envPlan.store.getRun(explicitRun.run.id);
+    assert.ok(er);
+    envPlan.store.updateRun({ ...er, handoffCount: 4 });
+    // Trigger 5th spawn (review) -> emits handoff.cliff_warning #1
+    await envPlan.runtime.submitWave({
+      runId: explicitRun.run.id,
+      callerThreadId: explicitRun.waves[0]?.threadId ?? undefined,
+      summary: "Done",
+    });
+    assert.equal(envPlan.store.hasEventKind(explicitRun.run.id, "handoff.cliff_warning"), true);
+
+    // Append 115 unrelated events to push handoff.cliff_warning past the 100-event window
+    for (let i = 0; i < 115; i += 1) {
+      envPlan.store.appendEvent({
+        runId: explicitRun.run.id,
+        kind: "test.noise",
+        stage: "review",
+        message: `Noise event ${i}`,
+      });
+    }
+    // Trigger another spawn (failover / remediation) -> MUST NOT emit a duplicate handoff.cliff_warning
+    const revDetail = await envPlan.runtime.getRunDetail(explicitRun.run.id);
+    await envPlan.runtime.submitReview({
+      runId: explicitRun.run.id,
+      callerThreadId: revDetail.run.activeThreadId ?? undefined,
+      verdict: {
+        verdict: "fail",
+        summary: "Fix P1",
+        findings: [
+          {
+            severity: "P1",
+            dimension: "code",
+            file: "src/a.ts",
+            line: 2,
+            title: "Bug",
+            detail: "Fix bug",
+            fix: "Patch it",
+          },
+        ],
+        closures: [],
+      },
+    });
+    const allCliffRows = envPlan.db
+      .prepare("SELECT COUNT(*) AS cnt FROM sh_events WHERE run_id = ? AND kind = ?")
+      .get(explicitRun.run.id, "handoff.cliff_warning") as { cnt: number };
+    assert.equal(allCliffRows.cnt, 1);
+    envPlan.runtime.dispose();
   });
 });

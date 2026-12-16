@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  type DifficultyTier,
   type EphemeralRunProfileInput,
   type ParallelIsolationMode,
   type PlanPreflightInput,
@@ -452,6 +453,7 @@ export function computeReadyWaveFrontier(params: {
   readonly enableParallelWorktrees: boolean;
   readonly parallelIsolation?: ParallelIsolationMode;
   readonly track?: Track;
+  readonly difficultyTier?: DifficultyTier | null;
 }): WaveFrontierResult {
   const {
     waves,
@@ -459,6 +461,7 @@ export function computeReadyWaveFrontier(params: {
     enableParallelWorktrees,
     parallelIsolation = "worktree",
     track,
+    difficultyTier = null,
   } = params;
   const runningWaves = waves.filter((w) => w.status === "running");
   const passedKeys = new Set(
@@ -614,11 +617,14 @@ export function computeReadyWaveFrontier(params: {
       //   on `strict` track when worktrees are enabled. Use `in_place` under `auto` on
       //   `standard`/`lite` only when Planner explicitly opts in via `isolationHint: "in_place"`
       //   (without any sibling requesting `worktree`) or when `enableParallelWorktrees` is off.
-      const chooseInPlace =
-        parallelIsolation === "in_place" ||
-        (parallelIsolation === "auto" &&
-          !anyHintsWorktree &&
-          ((track !== "strict" && anyHintsInPlace) || !enableParallelWorktrees));
+      const requireWorktreeFloor =
+        track === "strict" || difficultyTier === "high_risk_arch";
+      const chooseInPlace = requireWorktreeFloor && enableParallelWorktrees
+        ? false
+        : parallelIsolation === "in_place" ||
+          (parallelIsolation === "auto" &&
+            !anyHintsWorktree &&
+            ((track !== "strict" && anyHintsInPlace) || !enableParallelWorktrees));
       if (chooseInPlace) {
         return {
           runningWaves,

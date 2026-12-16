@@ -2144,6 +2144,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         .all(runId, limit) as RawEventRow[];
       return rows.map(mapEventRow);
     },
+
+    hasEventKind(runId: string, kind: string): boolean {
+      const row = db
+        .prepare("SELECT 1 AS found FROM sh_events WHERE run_id = ? AND kind = ? LIMIT 1")
+        .get(runId, kind) as { found?: number } | undefined;
+      return row?.found === 1;
+    },
   };
 }
 
