@@ -2308,6 +2308,32 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       now: Date.now() + 1000,
     });
     assert.equal(autoToWtRepeat.triggered, false);
+
+    // defaultEntryMode propagation: global default "auto" -> startRun omitting track/entryMode enters auto;
+    // project override "explicit" + defaultTrack "lite" switches default entrypoint cleanly without breaking explicit track.
+    const envEntry = createDynamicTestEnv();
+    assert.equal(envEntry.store.getSettings().defaultEntryMode, "auto");
+    const implicitAuto = await envEntry.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+    });
+    assert.equal(implicitAuto.run.entryMode, "auto");
+    assert.equal(implicitAuto.run.stage, "plan");
+
+    envEntry.runtime.updateProjectConfig({
+      projectKey: implicitAuto.project.projectKey,
+      defaultEntryMode: "explicit",
+      defaultTrack: "lite",
+    });
+    const implicitProjExplicit = await envEntry.runtime.startRun({
+      bbProjectId: "proj_sample01",
+      changeId: "dyn-change",
+    });
+    assert.equal(implicitProjExplicit.run.entryMode, "explicit");
+    assert.equal(implicitProjExplicit.run.track, "lite");
+    assert.equal(implicitProjExplicit.run.stage, "waves");
+
+    envEntry.runtime.dispose();
     env.runtime.dispose();
   });
 });

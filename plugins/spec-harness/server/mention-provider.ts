@@ -276,6 +276,8 @@ export function registerSpecHarnessMentionProvider(
         if (ctx.experimental_signal.aborted) return [];
         const settings = runtime.store.getSettings();
         const project = runtime.store.findProjectByBbProjectId(ctx.projectId);
+        const effectiveEntryMode =
+          project?.defaultEntryMode ?? settings.defaultEntryMode ?? "auto";
         const effectiveTrack = project?.defaultTrack ?? settings.defaultTrack;
 
         const matchedChanges = changes.filter(
@@ -295,7 +297,7 @@ export function registerSpecHarnessMentionProvider(
               changeId: ch.id,
             }),
             title: `Spec Harness · 交付 ${sanitizeSingleLine(ch.id, 80)}`,
-            subtitle: `OpenSpec Change${ch.tasksTotal > 0 ? ` (${ch.tasksCompleted}/${ch.tasksTotal} 任务)` : ""} · 默认 ${effectiveTrack} 轨`,
+            subtitle: `OpenSpec Change${ch.tasksTotal > 0 ? ` (${ch.tasksCompleted}/${ch.tasksTotal} 任务)` : ""} · ${effectiveEntryMode === "auto" ? "默认智能动态 (auto)" : `默认 ${effectiveTrack} 轨`}`,
             icon: SPEC_HARNESS_ICON_NAME,
           });
         }
@@ -388,6 +390,8 @@ export function registerSpecHarnessMentionProvider(
 
       if (decoded.kind === "change") {
         const project = runtime.store.findProjectByBbProjectId(decoded.bbProjectId);
+        const effectiveEntryMode =
+          project?.defaultEntryMode ?? settings.defaultEntryMode ?? "auto";
         const effectiveTrack = project?.defaultTrack ?? settings.defaultTrack;
         const effectiveCascades = resolveEffectiveCascades(settings.cascades, project);
         const configuredWorkerCount = effectiveCascades.worker.filter((c) => c.enabled).length;
@@ -396,18 +400,25 @@ export function registerSpecHarnessMentionProvider(
           params: {
             changeId: decoded.changeId,
             bbProjectId: decoded.bbProjectId,
+            ...(effectiveEntryMode === "auto"
+              ? { entryMode: "auto" }
+              : { entryMode: "explicit", track: effectiveTrack }),
           },
         });
+        const cliStartCmd =
+          effectiveEntryMode === "auto"
+            ? `bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --entry-mode auto --json`
+            : `bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --track ${effectiveTrack} --json`;
         return {
           context: [
             "[Spec Harness — Chat Delivery Invocation (Start OpenSpec Change)]",
             `- Target Project ID: ${decoded.bbProjectId}`,
             `- Target OpenSpec Change ID: ${decoded.changeId}`,
-            `- Effective Default Track: ${effectiveTrack} | Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage: ${settings.specStorageMode}`,
+            `- Effective Default Entry Mode: ${effectiveEntryMode}${effectiveEntryMode === "explicit" ? ` (track=${effectiveTrack})` : ` (dynamic EphemeralRunProfile + Host Safety Floor + E3 ratchets; baseline track=${effectiveTrack})`} | Auto-Approve Plan: ${settings.autoApprovePlan} | Spec Storage: ${settings.specStorageMode}`,
             `- Enabled Worker Candidates (effective): ${configuredWorkerCount}`,
             "",
             "Execution instructions:",
-            `1. If the user confirmed starting the flow (or said to start/run this change), immediately start it via \`bb spec-harness start ${decoded.changeId} --project ${decoded.bbProjectId} --json\` or \`spec_harness_call(${startCall})\` (honoring any track like \`lite\`/\`standard\`/\`strict\` or \`autoApprovePlan\` flag; on \`standard\`, if this chat already finalized the exact Wave DAG with the user, you may pass pre-validated \`waves[]\` + \`skipPlan: true\` to jump straight into \`waves\`).`,
+            `1. If the user confirmed starting the flow (or said to start/run this change), immediately start it via \`${cliStartCmd}\` or \`spec_harness_call(${startCall})\` (honoring any explicit user choice like \`--entry-mode auto\`, \`--track lite|standard|strict\`, \`ephemeralProfile\`, or \`autoApprovePlan\`; if this chat already finalized the exact Wave DAG with the user, you may also pass pre-validated \`waves[]\` + \`skipPlan: true\` on \`standard\` / \`auto\`).`,
             configuredWorkerCount === 0
               ? '2. NOTE: Effective worker model cascade is currently empty — run `bb spec-harness cascade seed --json` or `spec_harness_call({"action":"cascade.seed"})` first (or ask the user) so dispatch succeeds.'
               : "2. Report the created `runId`, current stage, external/in-repo OpenSpec path, spawned child `@thread:<activeThreadId>` link, and next expected gate.",

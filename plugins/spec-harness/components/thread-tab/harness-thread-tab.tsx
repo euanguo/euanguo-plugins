@@ -629,6 +629,7 @@ export function HarnessThreadTab({ threadId }: ExperimentalThreadTabProps) {
           globalEfficiency={dash?.settings.efficiency ?? null}
           p0WaiverPolicy={dash?.settings.p0WaiverPolicy ?? "human_ui_only"}
           defaultBbProjectId={data?.project?.bbProjectId ?? null}
+          defaultEntryMode={dash?.settings.defaultEntryMode ?? "auto"}
           defaultTrack={dash?.settings.defaultTrack ?? "standard"}
           defaultAutoApprovePlan={dash?.settings.autoApprovePlan ?? false}
           defaultOriginThreadId={threadId ?? null}

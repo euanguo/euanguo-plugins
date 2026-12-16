@@ -56,7 +56,7 @@ export default definePluginApp((app) => {
     composer.insert([
       {
         provider: "spec-harness",
-        id: "flow:standard",
+        id: "flow:auto",
         label: "Spec Harness",
       },
       " ",

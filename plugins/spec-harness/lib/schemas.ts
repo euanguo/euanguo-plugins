@@ -667,6 +667,7 @@ export function getDisplayedTrackStages(
 }
 
 export const globalSettingsSchema = z.object({
+  defaultEntryMode: entryModeSchema.default("auto"),
   defaultTrack: trackSchema.default("standard"),
   autoDispatch: z.boolean().default(true),
   autoAdvanceOnIdle: z.boolean().default(true),
@@ -739,6 +740,7 @@ export const projectConfigSchema = z.object({
   commonDir: z.string().nullable().default(null),
   workspacePath: z.string().nullable().default(null),
   hostId: z.string().nullable().default(null),
+  defaultEntryMode: entryModeSchema.nullable().optional(),
   defaultTrack: trackSchema.nullable().default(null),
   parallelIsolationOverride: parallelIsolationModeSchema.nullable().optional(),
   efficiencyOverride: efficiencyPatchSchema.nullable().optional(),
@@ -1448,6 +1450,7 @@ export const DEFAULT_STAGE_SKILLS: StageSkillsConfig = {
 };
 
 export const DEFAULT_GLOBAL_SETTINGS: GlobalSettings = {
+  defaultEntryMode: "auto",
   defaultTrack: "standard",
   autoDispatch: true,
   autoAdvanceOnIdle: true,

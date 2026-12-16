@@ -38,6 +38,7 @@ import {
   EFFICIENCY_PRESETS,
   EFFICIENCY_PRESET_IDS,
   type EfficiencyConfig,
+  type EntryMode,
   type GlobalSettings,
   OUT_OF_SCOPE_REVIEW_MODES,
   type OutOfScopeReviewMode,
@@ -256,8 +257,8 @@ export function HarnessSettingsSection() {
 
       {/* Section 1: Execution Strategy, Presets & Live Pipeline Simulator */}
       <SettingsSection
-        title="执行策略、仲裁护栏与动态流程预览"
-        description="先选一套推荐预设，下方动态流程图会随你的调整实时变化；所有策略均可在项目或单次交付中按需覆盖。"
+        title="执行策略、默认入口与动态流程预览"
+        description="默认启用「智能动态 (auto)」入口：强模型读完代码后按 4 档难度生成本次临时预设；下方三套效率预设作为起始默认基线，所有策略均可在项目或单次交付中覆盖。"
         action={
           <Button
             type="button"
@@ -271,6 +272,39 @@ export function HarnessSettingsSection() {
         }
       >
         <div className="space-y-4">
+          <SettingsRowList>
+            <SettingsRow>
+              <SettingsWithControl
+                label="默认启动入口模式"
+                labelBadge={
+                  (draft.defaultEntryMode ?? "auto") === "auto"
+                    ? "智能动态 (推荐)"
+                    : "显式固定轨道"
+                }
+                description={
+                  (draft.defaultEntryMode ?? "auto") === "auto"
+                    ? "推荐：由强模型读完代码后动态定级并生成本次临时工作流预设（随 Plan 一次确认），受 7 项 Host 安全底线与 E3 运行期棘轮自动兜底。"
+                    : "固定模式：每次启动按下方「默认交付轨」直接进入对应轨道，不启用动态临时预设与 E3 自动升档。"
+                }
+              >
+                <Select
+                  value={draft.defaultEntryMode ?? "auto"}
+                  onValueChange={(v) =>
+                    patchDraft({ ...draft, defaultEntryMode: v as EntryMode })
+                  }
+                >
+                  <SelectTrigger className="w-full sm:w-64">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent data-bb-plugin="spec-harness">
+                    <SelectItem value="auto">智能动态 (auto · 推荐)</SelectItem>
+                    <SelectItem value="explicit">显式固定交付轨</SelectItem>
+                  </SelectContent>
+                </Select>
+              </SettingsWithControl>
+            </SettingsRow>
+          </SettingsRowList>
+
           {/* 3 Visual Preset Cards */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {EFFICIENCY_PRESET_IDS.map((presetId) => {
@@ -912,7 +946,11 @@ export function HarnessSettingsSection() {
           <SettingsRow>
             <SettingsWithControl
               label="默认交付轨"
-              description="启动新交付时的默认严格程度，可按项目或按次覆写"
+              description={
+                (draft.defaultEntryMode ?? "auto") === "auto"
+                  ? "智能动态 (auto) 模式下的兜底基线 / 显式模式默认轨（实际按真实代码难度动态落档）"
+                  : "显式固定模式下启动新交付时的默认严格程度，可按项目或按次覆写"
+              }
             >
               <Select
                 value={draft.defaultTrack}

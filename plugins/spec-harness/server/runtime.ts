@@ -1899,7 +1899,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       commonDir: identity.commonDir ?? existing?.commonDir ?? null,
       workspacePath: identity.workspacePath ?? existing?.workspacePath ?? environmentPath,
       hostId,
+      defaultEntryMode: existing?.defaultEntryMode ?? null,
       defaultTrack: existing?.defaultTrack ?? null,
+      parallelIsolationOverride: existing?.parallelIsolationOverride ?? null,
+      efficiencyOverride: existing?.efficiencyOverride ?? null,
       // Strictly preserve explicit user override; null follows external-first auto-resolution.
       openspecRoot: existing?.openspecRoot ?? null,
       fastGates: existing?.fastGates ?? [],
@@ -5661,9 +5664,15 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     });
     const settings = store.getSettings();
     const now = Date.now();
+    const effectiveDefaultEntryMode: EntryMode =
+      resolved.project.defaultEntryMode ?? settings.defaultEntryMode ?? "auto";
     const entryMode: EntryMode =
       input.entryMode ??
-      (!input.track && input.ephemeralProfile ? "auto" : "explicit");
+      (input.track
+        ? "explicit"
+        : input.ephemeralProfile
+          ? "auto"
+          : effectiveDefaultEntryMode);
     let track: Track =
       input.track ??
       (entryMode === "auto"
@@ -12453,6 +12462,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     updateProjectConfig(input: {
       readonly projectKey: string;
+      readonly defaultEntryMode?: EntryMode | null;
       readonly defaultTrack?: Track | null;
       readonly parallelIsolationOverride?: ParallelIsolationMode | null;
       readonly efficiencyOverride?: EfficiencyPatch | null;
@@ -12500,6 +12510,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       }
       const updated: ProjectConfig = {
         ...existing,
+        ...(input.defaultEntryMode !== undefined
+          ? { defaultEntryMode: input.defaultEntryMode }
+          : {}),
         ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
         ...(input.parallelIsolationOverride !== undefined
           ? { parallelIsolationOverride: input.parallelIsolationOverride }

@@ -790,6 +790,7 @@ export async function runStatusInspection(
     mode: "project_overview",
     bbProjectId: targetProjectId,
     projectKey: resolvedProjectKey,
+    defaultEntryMode: project?.defaultEntryMode ?? settings.defaultEntryMode ?? "auto",
     defaultTrack: effectiveTrack,
     specStorageMode: settings.specStorageMode,
     openspecRoot: resolvedOpenspecRoot,
@@ -920,6 +921,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
                 projectKey: matchedProject.projectKey,
                 displayName: matchedProject.displayName,
                 bbProjectId: matchedProject.bbProjectId,
+                defaultEntryMode: matchedProject.defaultEntryMode ?? null,
                 defaultTrack: matchedProject.defaultTrack,
                 openspecRoot: matchedProject.openspecRoot,
                 fastGatesCount: matchedProject.fastGates.length,
@@ -930,6 +932,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         configuredProjectsCount: dash.projects.length,
         bbProjectsCount: dash.bbProjects.length,
         settingsSummary: {
+          defaultEntryMode: dash.settings.defaultEntryMode ?? "auto",
           defaultTrack: dash.settings.defaultTrack,
           specStorageMode: dash.settings.specStorageMode,
           externalSpecsBaseDir: dash.settings.externalSpecsBaseDir,
@@ -2933,10 +2936,11 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "config",
     mutating: true,
     summary:
-      "Update global Spec Harness settings (defaultTrack, specStorageMode, externalSpecsBaseDir, autoApprovePlan, failover, budget, efficiency/efficiencyPreset, antiGoodhart, stageSkills).",
+      "Update global Spec Harness settings (defaultEntryMode, defaultTrack, specStorageMode, externalSpecsBaseDir, autoApprovePlan, failover, budget, efficiency/efficiencyPreset, antiGoodhart, stageSkills).",
     cliHint:
-      "bb spec-harness settings set [--spec-storage-mode external|repo] [--max-review-rounds 3] [--efficiency-preset balanced|fast|strict_audit] --json",
+      "bb spec-harness settings set [--default-entry-mode auto|explicit] [--spec-storage-mode external|repo] [--max-review-rounds 3] [--efficiency-preset balanced|fast|strict_audit] --json",
     schema: z.object({
+      defaultEntryMode: entryModeSchema.optional(),
       defaultTrack: trackSchema.optional(),
       autoDispatch: z.boolean().optional(),
       autoAdvanceOnIdle: z.boolean().optional(),
@@ -2957,7 +2961,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       stageSkills: stageSkillsPatchSchema.optional(),
     }),
     paramsDoc: {
-      defaultTrack: "lite | standard | strict?",
+      defaultEntryMode: "auto (default dynamic workflow) | explicit (fixed defaultTrack)?",
+      defaultTrack: "lite | standard | strict? (baseline track when entryMode='explicit')",
       specStorageMode: "external | repo? — Default external (zero target repo intrusion).",
       externalSpecsBaseDir: "string | null? — Custom external base dir (null uses BB hostDataDir).",
       p0WaiverPolicy:
@@ -3012,6 +3017,9 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           : undefined;
       const saved = ctx.runtime.updateSettings({
         ...current,
+        ...(input.defaultEntryMode !== undefined
+          ? { defaultEntryMode: input.defaultEntryMode }
+          : {}),
         ...(input.defaultTrack !== undefined ? { defaultTrack: input.defaultTrack } : {}),
         ...(input.autoDispatch !== undefined ? { autoDispatch: input.autoDispatch } : {}),
         ...(input.autoAdvanceOnIdle !== undefined
@@ -3077,12 +3085,13 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "config",
     mutating: true,
     summary:
-      "Update per-project config: defaultTrack, openspecRoot override (external path / 'external' / 'repo' / null), parallelIsolationOverride, efficiencyOverride/efficiencyPreset, fastGates, milestoneGates, antiGoodhartOverride, stageSkillsOverrides.",
+      "Update per-project config: defaultEntryMode, defaultTrack, openspecRoot override (external path / 'external' / 'repo' / null), parallelIsolationOverride, efficiencyOverride/efficiencyPreset, fastGates, milestoneGates, antiGoodhartOverride, stageSkillsOverrides.",
     cliHint:
-      "bb spec-harness project update [--project <bbProjectId>] [--openspec-root <path>] [--efficiency-preset balanced|fast|strict_audit|inherit] --json",
+      "bb spec-harness project update [--project <bbProjectId>] [--default-entry-mode auto|explicit|inherit] [--openspec-root <path>] [--efficiency-preset balanced|fast|strict_audit|inherit] --json",
     schema: z.object({
       projectKey: z.string().optional(),
       bbProjectId: z.string().optional(),
+      defaultEntryMode: entryModeSchema.nullable().optional(),
       defaultTrack: trackSchema.nullable().optional(),
       openspecRoot: z.string().nullable().optional(),
       parallelIsolationOverride: parallelIsolationModeSchema.nullable().optional(),
@@ -3098,6 +3107,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     paramsDoc: {
       projectKey: "string? — Spec Harness projectKey.",
       bbProjectId: "string? — BB project ID (defaults to current thread project).",
+      defaultEntryMode: "auto | explicit | null? — Project-level default entry mode override (null inherits global).",
       defaultTrack: "lite | standard | strict | null?",
       openspecRoot: "string | null? — Absolute external path, 'external', 'repo', or null (auto).",
       parallelIsolationOverride:
@@ -3139,6 +3149,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       }
       const updated = ctx.runtime.updateProjectConfig({
         projectKey: project.projectKey,
+        defaultEntryMode: input.defaultEntryMode,
         defaultTrack: input.defaultTrack,
         openspecRoot: input.openspecRoot,
         parallelIsolationOverride: input.parallelIsolationOverride,

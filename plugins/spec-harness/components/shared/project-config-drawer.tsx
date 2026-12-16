@@ -46,6 +46,7 @@ import {
   EFFICIENCY_PRESET_IDS,
   type EfficiencyPatch,
   type EfficiencyPresetId,
+  type EntryMode,
   type GateCommand,
   type GlobalSettings,
   type HoldoutSlot,
@@ -835,6 +836,54 @@ export function ProjectConfigDrawer({
 
                         <div className={SETTINGS_CARD_CLASS}>
                           <SettingsRowList>
+                            <SettingsRow>
+                              <SettingsWithControl
+                                label="本项目默认启动入口模式"
+                                labelBadge={
+                                  info.project.defaultEntryMode
+                                    ? "本项目已覆盖"
+                                    : "继承全局"
+                                }
+                                description="选择「智能动态 (auto)」由强模型按真实代码难度动态定级；选继承全局则跟随设置页"
+                              >
+                                <Select
+                                  value={
+                                    info.project.defaultEntryMode ?? "__inherit__"
+                                  }
+                                  onValueChange={(v) =>
+                                    void runMutation("proj-entry-mode", () =>
+                                      rpc.call("updateProjectConfig", {
+                                        projectKey: info.project.projectKey,
+                                        defaultEntryMode:
+                                          v === "__inherit__"
+                                            ? null
+                                            : (v as EntryMode),
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <SelectTrigger className="w-full sm:w-60">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent data-bb-plugin="spec-harness">
+                                    <SelectItem value="__inherit__">
+                                      继承全局（
+                                      {(globalSettings?.defaultEntryMode ?? "auto") ===
+                                      "auto"
+                                        ? "智能动态 auto"
+                                        : "显式固定轨"}
+                                      ）
+                                    </SelectItem>
+                                    <SelectItem value="auto">
+                                      智能动态 (auto · 推荐)
+                                    </SelectItem>
+                                    <SelectItem value="explicit">
+                                      显式固定交付轨
+                                    </SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </SettingsWithControl>
+                            </SettingsRow>
                             <SettingsRow>
                               <SettingsWithControl
                                 label="本项目默认交付轨"

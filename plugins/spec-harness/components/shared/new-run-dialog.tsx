@@ -31,6 +31,7 @@ import {
   EFFICIENCY_PRESET_IDS,
   type EfficiencyConfig,
   type EfficiencyPresetId,
+  type EntryMode,
   type P0WaiverPolicy,
   type ProjectConfig,
   type StageModelCascades,
@@ -52,6 +53,7 @@ export interface NewRunDialogProps {
   readonly globalEfficiency?: EfficiencyConfig | null;
   readonly p0WaiverPolicy?: P0WaiverPolicy;
   readonly defaultBbProjectId?: string | null;
+  readonly defaultEntryMode?: EntryMode;
   readonly defaultTrack?: Track;
   readonly defaultAutoApprovePlan?: boolean;
   readonly defaultOriginThreadId?: string | null;
@@ -77,6 +79,7 @@ export function NewRunDialog({
   globalEfficiency = null,
   p0WaiverPolicy = "human_ui_only",
   defaultBbProjectId = null,
+  defaultEntryMode = "auto",
   defaultTrack = "standard",
   defaultAutoApprovePlan = false,
   defaultOriginThreadId = null,
@@ -113,7 +116,9 @@ export function NewRunDialog({
   const [changeId, setChangeId] = useState("");
   const [manualChangeInput, setManualChangeInput] = useState(false);
   const [title, setTitle] = useState("");
-  const [trackChoice, setTrackChoice] = useState<"auto" | Track>("auto");
+  const [trackChoice, setTrackChoice] = useState<"auto" | Track>(
+    defaultEntryMode === "auto" ? "auto" : defaultTrack,
+  );
   const [efficiencyChoice, setEfficiencyChoice] = useState<
     "inherit" | EfficiencyPresetId
   >("inherit");
@@ -131,13 +136,17 @@ export function NewRunDialog({
   const userEditedTitleRef = useRef(false);
   const defaultsRef = useRef({
     defaultBbProjectId,
+    defaultEntryMode,
     defaultTrack,
     defaultAutoApprovePlan,
+    projects,
   });
   defaultsRef.current = {
     defaultBbProjectId,
+    defaultEntryMode,
     defaultTrack,
     defaultAutoApprovePlan,
+    projects,
   };
 
   useEffect(() => {
@@ -146,9 +155,15 @@ export function NewRunDialog({
     if (!justOpened) return;
     const {
       defaultBbProjectId: initProj,
+      defaultEntryMode: initEntryMode,
+      defaultTrack: initTrack,
       defaultAutoApprovePlan: initAuto,
+      projects: initProjects,
     } = defaultsRef.current;
     const nextProj = initProj ?? choicesRef.current[0]?.id ?? "";
+    const matchedProj = initProjects.find((p) => p.bbProjectId === nextProj) ?? null;
+    const resolvedEntryMode = matchedProj?.defaultEntryMode ?? initEntryMode;
+    const resolvedTrack = matchedProj?.defaultTrack ?? initTrack;
     userEditedChangeRef.current = false;
     userEditedTitleRef.current = false;
     setBbProjectId(nextProj);
@@ -156,7 +171,7 @@ export function NewRunDialog({
     setManualChangeInput(false);
     setTitle("");
     setScopeText("");
-    setTrackChoice("auto");
+    setTrackChoice(resolvedEntryMode === "auto" ? "auto" : resolvedTrack);
     setEfficiencyChoice("inherit");
     setAutoApprovePlan(initAuto);
     setError(null);

@@ -449,6 +449,7 @@ export const specHarnessRpcContract = defineRpcContract({
   updateProjectConfig: {
     input: z.object({
       projectKey: z.string().min(1),
+      defaultEntryMode: entryModeSchema.nullable().optional(),
       defaultTrack: trackSchema.nullable().optional(),
       parallelIsolationOverride: parallelIsolationModeSchema.nullable().optional(),
       efficiencyOverride: efficiencyPatchSchema.nullable().optional(),

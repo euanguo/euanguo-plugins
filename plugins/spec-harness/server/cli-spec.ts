@@ -2133,6 +2133,11 @@ export function registerSpecHarnessCli(
         "settings set": cliCommand({
           summary: "Update global Spec Harness settings (flags and/or --params JSON)",
           options: {
+            "default-entry-mode": {
+              type: "enum",
+              values: ENTRY_MODES,
+              description: "Global default entry mode: auto (default dynamic workflow) | explicit",
+            },
             "default-track": { type: "enum", values: TRACKS, description: "Global default delivery track" },
             "spec-storage-mode": {
               type: "enum",
@@ -2240,6 +2245,9 @@ export function registerSpecHarnessCli(
             );
             const merged: Record<string, unknown> = {
               ...extra,
+              ...(input.options["default-entry-mode"]
+                ? { defaultEntryMode: input.options["default-entry-mode"] }
+                : {}),
               ...(input.options["default-track"]
                 ? { defaultTrack: input.options["default-track"] }
                 : {}),
@@ -2320,6 +2328,11 @@ export function registerSpecHarnessCli(
           options: {
             project: { type: "string", description: "Target BB project ID" },
             "project-key": { type: "string", description: "Target projectKey" },
+            "default-entry-mode": {
+              type: "enum",
+              values: [...ENTRY_MODES, "inherit"],
+              description: "Project default entry mode: auto | explicit | inherit",
+            },
             "default-track": { type: "enum", values: [...TRACKS, "inherit"], description: "Project default track or 'inherit'" },
             "openspec-root": {
               type: "string",
@@ -2353,6 +2366,14 @@ export function registerSpecHarnessCli(
               ...extra,
               ...(input.options.project ? { bbProjectId: input.options.project } : {}),
               ...(input.options["project-key"] ? { projectKey: input.options["project-key"] } : {}),
+              ...(input.options["default-entry-mode"]
+                ? {
+                    defaultEntryMode:
+                      input.options["default-entry-mode"] === "inherit"
+                        ? null
+                        : input.options["default-entry-mode"],
+                  }
+                : {}),
               ...(input.options["default-track"]
                 ? {
                     defaultTrack:

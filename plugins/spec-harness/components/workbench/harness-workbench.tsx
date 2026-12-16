@@ -2406,6 +2406,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
           globalCascades={dash?.settings.cascades ?? null}
           globalEfficiency={dash?.settings.efficiency ?? null}
           p0WaiverPolicy={dash?.settings.p0WaiverPolicy ?? "human_ui_only"}
+          defaultEntryMode={dash?.settings.defaultEntryMode ?? "auto"}
           defaultTrack={dash?.settings.defaultTrack ?? "standard"}
           defaultAutoApprovePlan={dash?.settings.autoApprovePlan ?? false}
           onSettingsChanged={() => {

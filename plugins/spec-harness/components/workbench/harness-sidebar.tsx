@@ -406,6 +406,7 @@ export function HarnessSidebar({ subPath }: PluginNavPanelProps) {
           globalCascades={data?.settings.cascades ?? null}
           globalEfficiency={data?.settings.efficiency ?? null}
           p0WaiverPolicy={data?.settings.p0WaiverPolicy ?? "human_ui_only"}
+          defaultEntryMode={data?.settings.defaultEntryMode ?? "auto"}
           defaultTrack={data?.settings.defaultTrack ?? "standard"}
           defaultAutoApprovePlan={data?.settings.autoApprovePlan ?? false}
           onSettingsChanged={refresh}
