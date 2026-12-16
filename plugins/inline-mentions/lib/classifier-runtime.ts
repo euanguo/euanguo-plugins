@@ -3,6 +3,7 @@ import {
   classifyMentionPillDetails,
   extractSkillNameFromPill,
   inspectMentionAncestors,
+  isNativeMentionIconName,
 } from "./classify.ts";
 import { SKILL_ICONS_STORAGE_KEY } from "./constants.ts";
 import { serializeSvgElementToMaskUrl, toSafeCssMaskUrl } from "./icons.ts";
@@ -148,6 +149,20 @@ function findMenuGroupLabel(buttonEl: Element): string | null {
   return null;
 }
 
+/**
+ * BB renders icons registered via `app.experimental_icons.register({ name, component })`
+ * as `<span data-icon="..." data-icon-root=""><svg class="size-full">...</svg></span>`
+ * (without `data-plugin-icon-asset`), whereas built-in icons render a direct `<svg data-icon-root>`.
+ */
+function isComponentRegisteredIconEl(el: Element): boolean {
+  return (
+    el.hasAttribute("data-icon-root") &&
+    el.tagName.toLowerCase() !== "svg" &&
+    !el.hasAttribute("data-plugin-icon-asset") &&
+    el.firstElementChild !== null
+  );
+}
+
 function extractLeadingPluginIconMaskUrl(iconEl: Element): string | null {
   const assetUrl = iconEl.getAttribute("data-plugin-icon-asset");
   if (assetUrl) {
@@ -155,6 +170,12 @@ function extractLeadingPluginIconMaskUrl(iconEl: Element): string | null {
   }
   if (iconEl.tagName.toLowerCase() === "svg") {
     return serializeSvgElementToMaskUrl(iconEl);
+  }
+  if (isComponentRegisteredIconEl(iconEl)) {
+    const innerSvg = iconEl.querySelector("svg");
+    if (innerSvg) {
+      return serializeSvgElementToMaskUrl(innerSvg);
+    }
   }
   return null;
 }
@@ -176,10 +197,20 @@ export function stampMentionPill(
   let iconEl: Element | null = null;
   let hasCustomIcon = false;
   for (const child of el.children) {
-    if (child.hasAttribute("data-plugin-icon-asset")) {
+    const childTag = child.tagName.toLowerCase();
+    if (
+      child.hasAttribute("data-plugin-icon-asset") ||
+      childTag === "img" ||
+      isComponentRegisteredIconEl(child)
+    ) {
       hasCustomIcon = true;
     }
-    if (!iconEl && (child.hasAttribute("data-icon-root") || child.tagName.toLowerCase() === "svg")) {
+    if (
+      !iconEl &&
+      (child.hasAttribute("data-icon-root") ||
+        childTag === "svg" ||
+        childTag === "img")
+    ) {
       iconEl = child;
     }
   }
@@ -195,6 +226,16 @@ export function stampMentionPill(
     title: el.getAttribute("title"),
     textContent: el.textContent,
   });
+
+  if (
+    !hasCustomIcon &&
+    category === "plugin" &&
+    iconEl &&
+    iconName &&
+    !isNativeMentionIconName(iconName)
+  ) {
+    hasCustomIcon = true;
+  }
 
   const tag = el.tagName.toLowerCase();
   const role = el.getAttribute("role");
@@ -270,6 +311,7 @@ export function stampMentionMenuRow(
   const primaryText = iconEl.nextElementSibling?.textContent?.trim() ?? "";
   const iconName = iconEl.getAttribute("data-icon");
   const hasPluginAsset = iconEl.hasAttribute("data-plugin-icon-asset");
+  const hasCustomComponentIcon = isComponentRegisteredIconEl(iconEl);
 
   const classified = classifyMentionMenuRowHints({
     groupLabel,
@@ -277,6 +319,7 @@ export function stampMentionMenuRow(
     primaryText,
     iconName,
     hasPluginAsset,
+    hasCustomComponentIcon,
     isSvg: iconTag === "svg",
     isImg: iconTag === "img",
   });
@@ -514,7 +557,8 @@ export function mountMentionClassifier(
           if (target.classList.contains(PILL_CLASS_NAME)) {
             enqueuePill(target);
           } else if (
-            mutation.attributeName === "data-plugin-icon-asset" &&
+            (mutation.attributeName === "data-plugin-icon-asset" ||
+              mutation.attributeName === "data-icon") &&
             target.parentElement?.classList.contains(PILL_CLASS_NAME)
           ) {
             enqueuePill(target.parentElement);
@@ -527,11 +571,15 @@ export function mountMentionClassifier(
         if (menuObservers.size > 0 && mutation.removedNodes.length > 0) {
           shouldPruneMenus = true;
         }
-        if (
-          mutation.target instanceof Element &&
-          mutation.target.classList.contains(PILL_CLASS_NAME)
-        ) {
-          enqueuePill(mutation.target);
+        if (mutation.target instanceof Element) {
+          if (mutation.target.classList.contains(PILL_CLASS_NAME)) {
+            enqueuePill(mutation.target);
+          } else if (
+            mutation.target.hasAttribute("data-icon-root") &&
+            mutation.target.parentElement?.classList.contains(PILL_CLASS_NAME)
+          ) {
+            enqueuePill(mutation.target.parentElement);
+          }
         }
         for (const node of mutation.addedNodes) {
           if (!(node instanceof Element)) continue;
@@ -575,6 +623,7 @@ export function mountMentionClassifier(
       "data-prompt-mention-resource",
       "data-prompt-mention-serialized-text",
       "data-plugin-icon-asset",
+      "data-icon",
       "role",
       "title",
     ],

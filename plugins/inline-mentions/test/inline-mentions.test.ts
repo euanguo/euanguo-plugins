@@ -1057,3 +1057,205 @@ test("single-line tab, workspace header, sidebar, and truncating ancestors class
     /body\.bb-app-shell \[data-tab-pill\] \.prompt-mention-pill:not\(\[data-im-has-custom-icon="true"\]\)::before[\s\S]*?\{[^}]*transform: none !important;/,
   );
 });
+
+test("component-registered icons (span[data-icon-root] > svg.size-full) are preserved, never hit by inner-span wrap rules, and work in menus", async () => {
+  const defaultCss = composeCss(createDefaultConfig(NOW));
+  assert.doesNotMatch(defaultCss, /> span\s*[,{]/);
+  assert.ok(
+    defaultCss.includes("> span:not([data-icon-root]):not([data-plugin-icon-asset])"),
+  );
+  assert.match(
+    defaultCss,
+    /body\.bb-app-shell \.prompt-mention-pill\[data-im-surface="timeline"\]\[data-im-has-custom-icon="true"\] > span\[data-icon-root\]:not\(\[data-plugin-icon-asset\]\)[\s\S]*?\{[^}]*display: inline-flex !important;/,
+  );
+
+  const noColoredIconsCss = composeCss({
+    ...createDefaultConfig(NOW),
+    coloredIcons: false,
+  });
+  assert.doesNotMatch(noColoredIconsCss, /> span\s*[,{]/);
+  assert.match(
+    noColoredIconsCss,
+    /body\.bb-app-shell \.prompt-mention-pill\[data-im-surface="timeline"\] > span\[data-icon-root\]:not\(\[data-plugin-icon-asset\]\)[\s\S]*?\{[^}]*display: inline-flex !important;/,
+  );
+
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Sample Plugin",
+      title: "Sample Plugin · Standard Flow",
+      primaryText: "Sample Plugin · Standard Flow",
+      iconName: "sample-mark",
+      hasCustomComponentIcon: true,
+      isSvg: false,
+      isImg: false,
+    }),
+    {
+      category: "plugin",
+      icon: "plugin",
+      preserveIcon: true,
+      learnSkillName: null,
+    },
+  );
+  assert.deepEqual(
+    classifyMentionMenuRowHints({
+      groupLabel: "Skills",
+      primaryText: "sample-skill",
+      iconName: "sample-mark",
+      hasCustomComponentIcon: true,
+      isSvg: false,
+      isImg: false,
+    }),
+    {
+      category: "skill",
+      icon: "skill",
+      preserveIcon: true,
+      learnSkillName: "sample-skill",
+    },
+  );
+
+  const dom = new JSDOM(`
+    <!doctype html>
+    <html>
+      <body class="bb-app-shell">
+        <div data-message-column="user">
+          <span id="component-plugin-pill" class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"plugin","pluginId":"sample-plugin","icon":"sample-mark","itemId":"sample-plugin:flow:standard","label":"Sample Plugin · Standard Flow"}'>
+            <span class="inline-flex size-3.5 shrink-0 self-center text-muted-foreground" aria-hidden="true" data-icon="sample-mark" data-icon-root="">
+              <svg class="size-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3L4 7v6c0 5 3.5 9 8 10 4.5-1 8-5 8-10V7l-8-4z"/></svg>
+            </span>
+            <span class="truncate">Sample Plugin · Standard Flow</span>
+          </span>
+          <span id="asset-plugin-pill" class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"plugin","pluginId":"sample-asset","itemId":"sample-asset:run","label":"Sample Asset"}'>
+            <span data-plugin-icon-asset="/api/v1/plugins/sample-asset/assets/icon" data-icon-root=""></span>
+            <span class="truncate">Sample Asset</span>
+          </span>
+          <span id="named-svg-plugin-pill" class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"plugin","pluginId":"sample-repeat","icon":"Repeat","itemId":"sample-repeat:job","label":"Sample Repeat"}'>
+            <svg data-icon="Repeat" data-icon-root=""></svg>
+            <span class="truncate">Sample Repeat</span>
+          </span>
+          <span id="fallback-zap-plugin-pill" class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"plugin","pluginId":"sample-plain","itemId":"sample-plain:item","label":"Sample Plain"}'>
+            <svg data-icon="Zap" data-icon-root=""></svg>
+            <span class="truncate">Sample Plain</span>
+          </span>
+          <span id="skill-pill" class="prompt-mention-pill"
+                data-prompt-mention-resource='{"kind":"command","trigger":"/","name":"sample-comp-skill","source":"skill","origin":"user","label":"sample-comp-skill","argumentHint":null}'>
+            <svg data-icon="Zap" data-icon-root=""></svg>
+            <span>sample-comp-skill</span>
+          </span>
+        </div>
+
+        <div class="@container/mention-menu flex flex-col">
+          <div class="overflow-y-auto">
+            <div class="pb-1">
+              <div>
+                <div class="sticky top-0"><span><span>Sample Plugin</span></span></div>
+                <div class="flex flex-col">
+                  <button type="button" id="menu-plugin-comp" title="Sample Plugin · Standard Flow">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span class="inline-flex size-4 shrink-0" data-icon="sample-mark" data-icon-root="">
+                        <svg class="size-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3L4 7v6c0 5 3.5 9 8 10 4.5-1 8-5 8-10V7l-8-4z"/></svg>
+                      </span>
+                      <span>Sample Plugin · Standard Flow</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div class="sticky top-0"><span><span>Skills</span></span></div>
+                <div class="flex flex-col">
+                  <button type="button" id="menu-skill-comp" title="sample-comp-skill desc">
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span class="inline-flex size-4 shrink-0" data-icon="sample-mark" data-icon-root="">
+                        <svg class="size-full" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3L4 7v6c0 5 3.5 9 8 10 4.5-1 8-5 8-10V7l-8-4z"/></svg>
+                      </span>
+                      <span>sample-comp-skill</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </body>
+    </html>
+  `);
+
+  const doc = dom.window.document;
+  // Before JS runs, inner-span wrap selector must only match text spans, never icon wrapper spans.
+  const wrappedSpansBefore = [
+    ...doc.querySelectorAll(
+      'body.bb-app-shell [data-message-column] .prompt-mention-pill > span:not([data-icon-root]):not([data-plugin-icon-asset])',
+    ),
+  ];
+  assert.equal(wrappedSpansBefore.length, 5);
+  for (const span of wrappedSpansBefore) {
+    assert.equal(span.hasAttribute("data-icon-root"), false);
+    assert.equal(span.hasAttribute("data-plugin-icon-asset"), false);
+  }
+
+  const prevDoc = globalThis.document;
+  const prevElement = globalThis.Element;
+  const prevObserver = globalThis.MutationObserver;
+  globalThis.document = doc;
+  globalThis.Element = dom.window.Element;
+  globalThis.MutationObserver = dom.window.MutationObserver;
+
+  try {
+    const registry = createSkillIconRegistry({ persist: false });
+    const controller = new AbortController();
+    mountMentionClassifier({
+      root: doc.body,
+      signal: controller.signal,
+      skillRegistry: registry,
+    });
+
+    const compPill = doc.getElementById("component-plugin-pill")!;
+    assert.equal(compPill.getAttribute("data-im-kind"), "plugin");
+    assert.equal(compPill.getAttribute("data-im-icon"), "plugin");
+    assert.equal(compPill.getAttribute("data-im-surface"), "timeline");
+    assert.equal(compPill.getAttribute("data-im-has-custom-icon"), "true");
+
+    const assetPill = doc.getElementById("asset-plugin-pill")!;
+    assert.equal(assetPill.getAttribute("data-im-has-custom-icon"), "true");
+
+    const namedSvgPill = doc.getElementById("named-svg-plugin-pill")!;
+    assert.equal(namedSvgPill.getAttribute("data-im-has-custom-icon"), "true");
+
+    const fallbackZapPill = doc.getElementById("fallback-zap-plugin-pill")!;
+    assert.equal(fallbackZapPill.getAttribute("data-im-has-custom-icon"), null);
+
+    // Menu rows carrying component-registered icons are preserved and tinted, and skill icons are learned from inner SVG.
+    const menuPluginBtn = doc.getElementById("menu-plugin-comp")!;
+    assert.equal(menuPluginBtn.getAttribute("data-im-menu-kind"), "plugin");
+    assert.equal(menuPluginBtn.getAttribute("data-im-menu-icon"), "plugin");
+    assert.equal(menuPluginBtn.getAttribute("data-im-menu-preserve-icon"), "true");
+
+    const menuSkillBtn = doc.getElementById("menu-skill-comp")!;
+    assert.equal(menuSkillBtn.getAttribute("data-im-menu-kind"), "skill");
+    assert.equal(menuSkillBtn.getAttribute("data-im-menu-preserve-icon"), "true");
+    const learnedMask = registry.get("sample-comp-skill");
+    assert.ok(learnedMask?.startsWith('url("data:image/svg+xml,'));
+
+    const skillPill = doc.getElementById("skill-pill")!;
+    assert.equal(skillPill.getAttribute("data-im-custom-skill-icon"), "true");
+    assert.equal(
+      (skillPill as HTMLElement).style.getPropertyValue("--im-custom-icon"),
+      learnedMask,
+    );
+
+    // Async plugin icon registration replacing Zap fallback with component icon upgrades the pill cleanly.
+    fallbackZapPill.firstElementChild!.outerHTML =
+      '<span data-icon="sample-mark" data-icon-root=""><svg class="size-full" viewBox="0 0 24 24"><path d="M4 12h16"/></svg></span>';
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(fallbackZapPill.getAttribute("data-im-has-custom-icon"), "true");
+
+    controller.abort();
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.Element = prevElement;
+    globalThis.MutationObserver = prevObserver;
+  }
+});

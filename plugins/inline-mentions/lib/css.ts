@@ -100,14 +100,14 @@ function buildLegacyIconHideSelectors(selectors: readonly string[]): string {
   return selectors
     .map(
       (sel) =>
-        `${sel}:not([data-im-has-custom-icon="true"]) > :is([data-icon-root], svg)`,
+        `${sel}:not([data-im-has-custom-icon="true"]) > :is([data-icon-root], svg, img)`,
     )
     .join(",\n");
 }
 
 function buildLegacyIconTintSelectors(selectors: readonly string[]): string {
   return selectors
-    .map((sel) => `${sel} > :is([data-icon-root], svg)`)
+    .map((sel) => `${sel} > :is([data-icon-root], svg, img)`)
     .join(",\n");
 }
 
@@ -115,13 +115,40 @@ function buildCustomIconTintSelectors(selectors: readonly string[]): string {
   return selectors
     .map(
       (sel) =>
-        `${sel}[data-im-has-custom-icon="true"] > :is([data-icon-root], svg)`,
+        `${sel}[data-im-has-custom-icon="true"] > :is([data-icon-root], svg, img)`,
+    )
+    .join(",\n");
+}
+
+function buildCustomComponentIconBoxSelectors(
+  selectors: readonly string[],
+): string {
+  return selectors
+    .map(
+      (sel) =>
+        `${sel}[data-im-has-custom-icon="true"] > span[data-icon-root]:not([data-plugin-icon-asset])`,
+    )
+    .join(",\n");
+}
+
+function buildLegacyComponentIconBoxSelectors(
+  selectors: readonly string[],
+): string {
+  return selectors
+    .map(
+      (sel) =>
+        `${sel} > span[data-icon-root]:not([data-plugin-icon-asset])`,
     )
     .join(",\n");
 }
 
 function buildInnerSpanSelectors(selectors: readonly string[]): string {
-  return selectors.map((sel) => `${sel} > span`).join(",\n");
+  return selectors
+    .map(
+      (sel) =>
+        `${sel} > span:not([data-icon-root]):not([data-plugin-icon-asset])`,
+    )
+    .join(",\n");
 }
 
 function emitPresetRules(
@@ -243,12 +270,39 @@ function emitInlineWrapLayoutRules(
   ];
 
   if (coloredIcons) {
-    rules.push(`${buildIconBeforeSelectors(selectors)} {
+    rules.push(
+      `${buildIconBeforeSelectors(selectors)} {
   margin-right: 0.26em !important;
   vertical-align: -0.17em !important;
   align-self: initial !important;
   transform: none !important;
-}`);
+}`,
+      `${buildCustomIconTintSelectors(selectors)} {
+  display: inline-block !important;
+  vertical-align: -0.15em !important;
+  align-self: initial !important;
+  margin-right: 0.26em !important;
+}`,
+      `${buildCustomComponentIconBoxSelectors(selectors)} {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}`,
+    );
+  } else {
+    rules.push(
+      `${buildLegacyIconTintSelectors(selectors)} {
+  display: inline-block !important;
+  vertical-align: -0.15em !important;
+  align-self: initial !important;
+  margin-right: 0.26em !important;
+}`,
+      `${buildLegacyComponentIconBoxSelectors(selectors)} {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}`,
+    );
   }
 
   return rules;
@@ -295,15 +349,29 @@ function emitTitleSingleLineRules(
       `${buildCustomIconTintSelectors(selectors)} {
   display: inline-block !important;
   vertical-align: -0.15em !important;
+  align-self: initial !important;
   margin-right: 0.24em !important;
+}`,
+      `${buildCustomComponentIconBoxSelectors(selectors)} {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
 }`,
     );
   } else {
-    rules.push(`${buildLegacyIconTintSelectors(selectors)} {
+    rules.push(
+      `${buildLegacyIconTintSelectors(selectors)} {
   display: inline-block !important;
   vertical-align: -0.15em !important;
+  align-self: initial !important;
   margin-right: 0.24em !important;
-}`);
+}`,
+      `${buildLegacyComponentIconBoxSelectors(selectors)} {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}`,
+    );
   }
 
   return rules;
@@ -323,6 +391,8 @@ function emitPillIconRules(
   color: var(--im-color, currentColor) !important;
   width: 1em !important;
   height: 1em !important;
+  flex: 0 0 auto !important;
+  align-self: center !important;
   margin-left: 0 !important;
 }`,
     ];
@@ -355,6 +425,8 @@ function emitPillIconRules(
   color: var(--im-color, currentColor) !important;
   width: 1em !important;
   height: 1em !important;
+  flex: 0 0 auto !important;
+  align-self: center !important;
   margin-left: 0 !important;
 }`,
   ];
@@ -362,7 +434,7 @@ function emitPillIconRules(
 
 function emitMentionMenuRules(): string[] {
   return [
-    `${MENU_SCOPE_PREFIX} button[data-im-menu-kind]:not([data-im-menu-preserve-icon="true"]) > div > :is([data-icon-root], svg) {
+    `${MENU_SCOPE_PREFIX} button[data-im-menu-kind]:not([data-im-menu-preserve-icon="true"]) > div > :is([data-icon-root], svg, img) {
   display: none !important;
 }`,
     `${MENU_SCOPE_PREFIX} button[data-im-menu-kind]:not([data-im-menu-preserve-icon="true"]) > div::before {
@@ -381,7 +453,7 @@ function emitMentionMenuRules(): string[] {
   -webkit-mask-size: contain !important;
   mask-size: contain !important;
 }`,
-    `${MENU_SCOPE_PREFIX} button[data-im-menu-kind][data-im-menu-preserve-icon="true"] > div > :is([data-icon-root], svg) {
+    `${MENU_SCOPE_PREFIX} button[data-im-menu-kind][data-im-menu-preserve-icon="true"] > div > :is([data-icon-root], svg, img) {
   color: var(--im-color, currentColor) !important;
   width: 0.9375rem !important;
   height: 0.9375rem !important;

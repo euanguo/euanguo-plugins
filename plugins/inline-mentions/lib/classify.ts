@@ -574,7 +574,7 @@ function parsePathMenuTitle(title: string): {
   return null;
 }
 
-const NATIVE_MENTION_ICON_NAMES = new Set([
+export const NATIVE_MENTION_ICON_NAMES = new Set([
   "File",
   "Folder",
   "UserRound",
@@ -587,12 +587,19 @@ const NATIVE_MENTION_ICON_NAMES = new Set([
   "Terminal",
 ]);
 
+export function isNativeMentionIconName(
+  iconName: string | null | undefined,
+): boolean {
+  return Boolean(iconName && NATIVE_MENTION_ICON_NAMES.has(iconName));
+}
+
 export function classifyMentionMenuRowHints(input: {
   groupLabel?: string | null;
   title?: string | null;
   primaryText?: string | null;
   iconName?: string | null;
   hasPluginAsset?: boolean;
+  hasCustomComponentIcon?: boolean;
   isSvg?: boolean;
   isImg?: boolean;
 }): MentionMenuRowClassification | null {
@@ -601,12 +608,16 @@ export function classifyMentionMenuRowHints(input: {
   const primaryText = input.primaryText?.trim() ?? "";
   const iconName = input.iconName?.trim() ?? "";
   const hasPluginAsset = Boolean(input.hasPluginAsset);
+  const hasCustomComponentIcon = Boolean(input.hasCustomComponentIcon);
   const isImg = Boolean(input.isImg);
   const isSvg = Boolean(input.isSvg);
 
   if (groupLabel === "Skills") {
     const isPluginCustomIcon =
-      hasPluginAsset || isImg || (isSvg && iconName !== "Zap");
+      hasPluginAsset ||
+      hasCustomComponentIcon ||
+      isImg ||
+      (isSvg && iconName !== "Zap");
     return {
       category: "skill",
       icon: "skill",
@@ -617,7 +628,7 @@ export function classifyMentionMenuRowHints(input: {
   }
 
   if (COMMAND_MENU_GROUPS.has(groupLabel)) {
-    if (hasPluginAsset || isImg) {
+    if (hasPluginAsset || hasCustomComponentIcon || isImg) {
       return {
         category: "command",
         icon: "command",
@@ -655,7 +666,10 @@ export function classifyMentionMenuRowHints(input: {
   const pathTitle = parsePathMenuTitle(title);
   if (
     pathTitle ||
-    (!hasPluginAsset && !isImg && PATH_MENU_GROUPS.has(groupLabel))
+    (!hasPluginAsset &&
+      !hasCustomComponentIcon &&
+      !isImg &&
+      PATH_MENU_GROUPS.has(groupLabel))
   ) {
     if (
       !pathTitle?.explicitFile &&
@@ -719,9 +733,12 @@ export function classifyMentionMenuRowHints(input: {
     };
   }
 
-  if (hasPluginAsset || isImg || isSvg) {
+  if (hasPluginAsset || hasCustomComponentIcon || isImg || isSvg) {
     const isCustomPluginIcon =
-      hasPluginAsset || isImg || (isSvg && iconName !== "" && !NATIVE_MENTION_ICON_NAMES.has(iconName));
+      hasPluginAsset ||
+      hasCustomComponentIcon ||
+      isImg ||
+      (isSvg && iconName !== "" && !NATIVE_MENTION_ICON_NAMES.has(iconName));
     return {
       category: "plugin",
       icon: "plugin",
