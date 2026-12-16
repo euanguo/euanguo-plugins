@@ -4212,6 +4212,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         typeof lastRejection?.payload?.feedback === "string"
           ? lastRejection.payload.feedback
           : null;
+      const antiGoodhartForPlan =
+        project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
       prompt = buildPlanPrompt({
         run,
         existingWaves: waves,
@@ -4221,6 +4223,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         builtInPlaybookEnabled: settings.enableBuiltInStagePlaybooks,
         fastGates: project?.fastGates ?? [],
         parallelIsolation: effectiveFailover.parallelIsolation,
+        scopeEnforcementMode: antiGoodhartForPlan.scopeEnforcementMode ?? "flexible",
       });
       threadTitle = `${titlePrefix} Wave DAG Plan`;
     } else if (run.stage === "waves") {
@@ -12578,6 +12581,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           currentTrack: run.track,
           difficultyTier: run.ephemeralProfile?.difficultyTier ?? null,
           optionsOverride: mergedRaw,
+          existingOptionsOverride: run.optionsOverride,
+          existingProfile: run.ephemeralProfile,
           effectiveFailover: resolveEffectiveFailover(
             settingsForOpts.failover,
             projectForOpts,
@@ -12828,7 +12833,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       for (const activeRun of store.listActiveRuns(200)) {
         if (
           activeRun.track !== "strict" &&
-          activeRun.ephemeralProfile?.difficultyTier !== "high_risk_arch"
+          activeRun.ephemeralProfile?.difficultyTier !== "high_risk_arch" &&
+          (activeRun.ephemeralProfile?.ratchets?.length ?? 0) === 0
         ) {
           continue;
         }
@@ -12839,6 +12845,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           currentTrack: activeRun.track,
           difficultyTier: activeRun.ephemeralProfile?.difficultyTier ?? null,
           optionsOverride: activeRun.optionsOverride,
+          existingOptionsOverride: activeRun.optionsOverride,
+          existingProfile: activeRun.ephemeralProfile,
           effectiveFailover: resolveEffectiveFailover(saved.failover, activeProj, null),
           effectiveEfficiency: resolveEffectiveEfficiency(
             saved.efficiency,
@@ -12935,7 +12943,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (activeRun.projectKey !== updated.projectKey) continue;
         if (
           activeRun.track !== "strict" &&
-          activeRun.ephemeralProfile?.difficultyTier !== "high_risk_arch"
+          activeRun.ephemeralProfile?.difficultyTier !== "high_risk_arch" &&
+          (activeRun.ephemeralProfile?.ratchets?.length ?? 0) === 0
         ) {
           continue;
         }
@@ -12945,6 +12954,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           currentTrack: activeRun.track,
           difficultyTier: activeRun.ephemeralProfile?.difficultyTier ?? null,
           optionsOverride: activeRun.optionsOverride,
+          existingOptionsOverride: activeRun.optionsOverride,
+          existingProfile: activeRun.ephemeralProfile,
           effectiveFailover: resolveEffectiveFailover(curSettings.failover, updated, null),
           effectiveEfficiency: resolveEffectiveEfficiency(
             curSettings.efficiency,

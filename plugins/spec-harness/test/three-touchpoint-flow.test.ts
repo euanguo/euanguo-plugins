@@ -15,6 +15,7 @@ import { registerSpecHarnessMentionProvider } from "../server/mention-provider.t
 import { OPERATOR_ACTIONS, executeOperatorAction } from "../server/operator-actions.ts";
 import {
   buildManagedThreadInstructions,
+  buildPlanPrompt,
   buildRemediationPrompt,
   buildWarmWorkerFixPrompt,
 } from "../server/prompts.ts";
@@ -1186,7 +1187,8 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       assert.equal(afterStdDowngrade.run.optionsOverride?.parallelIsolation, "worktree");
       assert.equal(afterStdDowngrade.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
 
-      // P1-1C: E3-ratcheted run cannot weaken ratcheted reviewers/sign-off
+      // P1-1C: E3-ratcheted run cannot weaken ratcheted reviewers/sign-off/oversight (including always->non_lite, checkpoint->advisory)
+      // via EITHER sanitizeAndClampEphemeralProfile OR runtime `run.update_options` / `efficiencyPreset: "fast"`!
       const ratchetedCheck = sanitizeAndClampEphemeralProfile({
         input: {
           difficultyTier: "focused",
@@ -1194,7 +1196,10 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
           rationale: "Attempt to drop ratcheted controls.",
           profileOverrides: {
             parallelReviewers: 1,
-            efficiency: { parentDeliverySignOff: "off" },
+            efficiency: {
+              parentDeliverySignOff: "non_lite",
+              parentMilestoneReviewMode: "advisory",
+            },
           },
         },
         source: "parent_chat",
@@ -1202,7 +1207,13 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         currentTrack: "lite",
         existingOptionsOverride: {
           parallelReviewers: 2,
-          efficiency: { parentDeliverySignOff: "always" },
+          parallelIsolation: "worktree",
+          efficiency: {
+            parentDeliverySignOff: "always",
+            parentMilestoneReviewMode: "checkpoint",
+            outOfScopeReviewMode: "per_slice_judge",
+            simplifyPolicy: "always",
+          },
         },
         existingProfile: {
           source: "parent_chat",
@@ -1228,7 +1239,104 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         now: Date.now(),
       });
       assert.equal(ratchetedCheck.mergedOptionsOverride?.parallelReviewers, 2);
+      assert.equal(ratchetedCheck.mergedOptionsOverride?.parallelIsolation, "worktree");
       assert.equal(ratchetedCheck.mergedOptionsOverride?.efficiency?.parentDeliverySignOff, "always");
+      assert.equal(
+        ratchetedCheck.mergedOptionsOverride?.efficiency?.parentMilestoneReviewMode,
+        "checkpoint",
+      );
+      assert.equal(ratchetedCheck.mergedOptionsOverride?.efficiency?.simplifyPolicy, "always");
+
+      // Also verify `run.update_options` (direct overrides + `efficiencyPreset: "fast"`) cannot strip E3 ratchets!
+      const ratchetedRun = await env.runtime.startRun({
+        bbProjectId: "proj_acme",
+        changeId: "chg-flow",
+        entryMode: "auto",
+        initialPlanDraft: true,
+        ephemeralProfile: {
+          difficultyTier: "focused",
+          difficultySignals: ["2 files"],
+          rationale: "Focused run later upgraded by E3 ratchet.",
+        },
+        waves: [{ waveKey: "w1", title: "Slice", taskItems: ["Implement"] }],
+      });
+      env.store.updateRun({
+        ...ratchetedRun.run,
+        ephemeralProfile: {
+          ...(ratchetedRun.run.ephemeralProfile ?? {
+            source: "parent_chat",
+            difficultyTier: "focused",
+            difficultySignals: ["2 files"],
+            rationale: "Focused",
+            recommendedDirectEdit: false,
+            profileOverrides: {},
+            floorClamps: [],
+            ratchets: [],
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          }),
+          ratchets: [
+            {
+              id: "rat_p0",
+              trigger: "p0_finding_detected",
+              reason: "P0 found in review",
+              appliedChanges: ["parallelReviewers -> 2", "parallelIsolation -> worktree"],
+              triggeredAt: Date.now(),
+            },
+          ],
+        },
+        optionsOverride: {
+          parallelReviewers: 2,
+          parallelIsolation: "worktree",
+          enableParallelWorktrees: true,
+          efficiency: {
+            parentDeliverySignOff: "always",
+            parentMilestoneReviewMode: "checkpoint",
+            outOfScopeReviewMode: "per_slice_judge",
+            reviewReverifyPanelMode: "full_panel",
+          },
+        },
+        updatedAt: Date.now(),
+      });
+      await executeOperatorAction({
+        action: "run.update_options",
+        params: {
+          runId: ratchetedRun.run.id,
+          efficiencyPreset: "fast",
+          parallelReviewers: 1,
+          parallelIsolation: "in_place",
+          efficiency: {
+            parentDeliverySignOff: "non_lite",
+            parentMilestoneReviewMode: "advisory",
+          },
+        },
+        ctx: {
+          bb: env.bb,
+          runtime: env.runtime,
+          threadId: "thr_parent_lead",
+          projectId: "proj_acme",
+          allowNoThread: false,
+        },
+      });
+      const afterFastPreset = await env.runtime.getRunDetail(ratchetedRun.run.id);
+      assert.equal(afterFastPreset.run.optionsOverride?.parallelReviewers, 2);
+      assert.equal(afterFastPreset.run.optionsOverride?.parallelIsolation, "worktree");
+      assert.equal(
+        afterFastPreset.run.optionsOverride?.efficiency?.parentDeliverySignOff,
+        "always",
+      );
+      assert.equal(
+        afterFastPreset.run.optionsOverride?.efficiency?.parentMilestoneReviewMode,
+        "checkpoint",
+      );
+      assert.equal(
+        afterFastPreset.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
+        "per_slice_judge",
+      );
+      assert.equal(
+        afterFastPreset.run.optionsOverride?.efficiency?.reviewReverifyPanelMode,
+        "full_panel",
+      );
 
       // P2-2: Archived origin parent thread updates blockedReason even for non-oversight plan:draft waiting_approval
       const parentMock = env.calls.mockThreads.thr_parent_lead;
@@ -1301,7 +1409,7 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       assert.doesNotMatch(strictWarm, /outOfScopeJustifications/);
 
       const strictManaged = buildManagedThreadInstructions({
-        run: refreshedArchivedDraft.run,
+        run: { ...refreshedArchivedDraft.run, stage: "waves" },
         wave: refreshedArchivedDraft.waves[0] ?? null,
         openBlockingCount: 0,
         pendingAmendmentsCount: 0,
@@ -1310,6 +1418,33 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       });
       assert.match(strictManaged, /Scope Enforcement Mode: strict/);
       assert.match(strictManaged, /Under `strict`/);
+
+      // P2-1 Round 2: strict scope parity across plan prompt, remediation playbook, and read-only scope_judge
+      const strictPlanPrompt = buildPlanPrompt({
+        run: refreshedArchivedDraft.run,
+        existingWaves: refreshedArchivedDraft.waves,
+        scopeEnforcementMode: "strict",
+      });
+      assert.match(strictPlanPrompt, /Scope Enforcement Mode: strict/);
+      assert.match(strictPlanPrompt, /STRICT SCOPE ENFORCEMENT ACTIVE/);
+
+      const remPlaybook = getBuiltInStagePlaybook("remediation", true);
+      assert.ok(remPlaybook);
+      assert.match(remPlaybook.content, /Reserve `spec_harness_propose_amendment` for: \(a\)/);
+      assert.doesNotMatch(
+        remPlaybook.content,
+        /Call `spec_harness_propose_amendment` ONLY if the root cause is an actual contradiction/,
+      );
+
+      const scopeJudgeInstructions = buildManagedThreadInstructions({
+        run: { ...refreshedArchivedDraft.run, stage: "waves" },
+        wave: refreshedArchivedDraft.waves[0] ?? null,
+        openBlockingCount: 0,
+        pendingAmendmentsCount: 0,
+        scopeEnforcementMode: "strict",
+        role: "scope_judge",
+      });
+      assert.doesNotMatch(scopeJudgeInstructions, /spec_harness_propose_amendment/);
 
       // P2-6 + P2-4: CLI `call --help` dynamically matches OPERATOR_ACTIONS.length (61) AND `clarify answer <runId> --id <clarId>` parses cleanly
       assert.ok(env.calls.cliHandler);

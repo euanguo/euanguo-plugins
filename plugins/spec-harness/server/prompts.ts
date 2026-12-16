@@ -276,6 +276,7 @@ export function buildPlanPrompt(params: {
   readonly builtInPlaybookEnabled?: boolean;
   readonly fastGates?: readonly GateCommand[];
   readonly parallelIsolation?: ParallelIsolationMode;
+  readonly scopeEnforcementMode?: ScopeEnforcementMode;
 }): string {
   const {
     run,
@@ -286,14 +287,20 @@ export function buildPlanPrompt(params: {
     builtInPlaybookEnabled = true,
     fastGates = [],
     parallelIsolation = "auto",
+    scopeEnforcementMode = "flexible",
   } = params;
 
   const enabledFastGates = fastGates.filter((g) => g.enabled);
   const lines: string[] = [
     `[Spec Harness — Stage: Wave DAG Planning (Read-Only)]`,
-    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Entry Mode: ${run.entryMode ?? "explicit"} | Max Parallel Slices: ${run.maxWaveConcurrency} | Parallel Isolation Policy: ${parallelIsolation}`,
+    `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Entry Mode: ${run.entryMode ?? "explicit"} | Max Parallel Slices: ${run.maxWaveConcurrency} | Parallel Isolation Policy: ${parallelIsolation} | Scope Enforcement Mode: ${scopeEnforcementMode}`,
     ``,
     `Decompose OpenSpec change "${run.changeId}" into a concrete, verifiable Wave DAG execution plan.`,
+    ...(scopeEnforcementMode === "strict"
+      ? [
+          `STRICT SCOPE ENFORCEMENT ACTIVE: Host Diff Guard hard-blocks ANY edit outside each wave's \`allowedScope\` (no \`outOfScopeJustifications\` escape hatch). List EVERY implementation file, test file, and affected compile-time caller explicitly inside the owning wave's \`allowedScope\`.`,
+        ]
+      : []),
     `CRITICAL READ-ONLY INVARIANT: Do NOT modify repository code or run mutations during planning.`,
     ...buildSpecLocationBlock(run),
   ];
@@ -1168,12 +1175,20 @@ export function buildManagedThreadInstructions(params: {
   const isExternalSpec =
     run.specLocation === "external_managed" ||
     run.specLocation === "external_custom";
+  const isWriteStage =
+    role !== "scope_judge" &&
+    (run.stage === "waves" || run.stage === "remediation" || run.stage === "simplify");
+  const scopeEnforcementLine = isWriteStage
+    ? `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — Host rejects ANY edit outside allowedScope; NEVER rely on outOfScopeJustifications; call spec_harness_propose_amendment with scopeAdditions[] when a missing file is needed)" : " (3-Tier Flexible Scope — declare justified non-protected cross-layer edits in outOfScopeJustifications)"}`
+    : role !== "scope_judge" && run.stage === "plan"
+      ? `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — every wave's allowedScope is hard-enforced by Host with zero outOfScopeJustifications; list all source, test, and caller files explicitly)" : " (3-Tier Flexible Scope — upfront scoping still prevents merge conflicts)"}`
+      : null;
   return [
     role === "scope_judge"
       ? `[Spec Harness Managed Thread Context — Per-Slice Scope Judge (STRICT READ-ONLY)]`
       : `[Spec Harness Managed Thread Context]`,
     `- Run ID: ${run.id} | Change: ${run.changeId} | Track: ${run.track} | Stage: ${run.stage}${role ? ` (${role})` : ""} | Status: ${run.status}`,
-    `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — Host rejects ANY edit outside allowedScope; NEVER rely on outOfScopeJustifications; call spec_harness_propose_amendment with scopeAdditions[] when a missing file is needed)" : " (3-Tier Flexible Scope — declare justified non-protected cross-layer edits in outOfScopeJustifications)"}`,
+    scopeEnforcementLine,
     specChangeDir
       ? `- OpenSpec Change Path (${isExternalSpec ? "EXTERNAL, do not create openspec/ in target repo" : "in-repo"}): ${sanitizePromptInline(specChangeDir)}`
       : null,

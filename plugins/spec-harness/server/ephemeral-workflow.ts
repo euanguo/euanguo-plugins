@@ -13,7 +13,10 @@ import {
   type EphemeralRunProfileInput,
   type FailoverPolicy,
   type ModelStage,
+  type ParentDeliverySignOffMode,
+  type ParentMilestoneReviewMode,
   type RunOptionsOverride,
+  type SimplifyPolicy,
   type Track,
   type WaveRecord,
   stripUndefinedFields,
@@ -65,6 +68,39 @@ function difficultyTierRank(tier: DifficultyTier): number {
   }
 }
 
+function deliverySignOffRank(mode: ParentDeliverySignOffMode | undefined): number {
+  switch (mode) {
+    case "always":
+      return 2;
+    case "non_lite":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function milestoneReviewRank(mode: ParentMilestoneReviewMode | undefined): number {
+  switch (mode) {
+    case "checkpoint":
+      return 2;
+    case "advisory":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function simplifyPolicyRank(mode: SimplifyPolicy | undefined): number {
+  switch (mode) {
+    case "always":
+      return 2;
+    case "conditional":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
 export interface SanitizedEphemeralProfileResult {
   readonly profile: EphemeralRunProfile;
   readonly nextTrack: Track;
@@ -90,6 +126,8 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
   readonly currentTrack?: Track;
   readonly difficultyTier?: DifficultyTier | null;
   readonly optionsOverride: RunOptionsOverride | null | undefined;
+  readonly existingOptionsOverride?: RunOptionsOverride | null;
+  readonly existingProfile?: EphemeralRunProfile | null;
   readonly effectiveFailover?: FailoverPolicy;
   readonly effectiveEfficiency?: EfficiencyConfig;
 }): SafetyFloorClampResult {
@@ -98,6 +136,8 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
     currentTrack = track,
     difficultyTier = null,
     optionsOverride,
+    existingOptionsOverride = null,
+    existingProfile = null,
     effectiveFailover = DEFAULT_FAILOVER_POLICY,
     effectiveEfficiency = DEFAULT_EFFICIENCY_CONFIG,
   } = params;
@@ -207,6 +247,99 @@ export function clampRunOptionsAgainstSafetyFloor(params: {
       );
     } else {
       nextEff.parentMilestoneReviewMode = effOversight;
+    }
+  }
+
+  // 3. Monotonic E3 Ratchet Non-Downgrade Floor (SSOT across plan updates, run.update_options, and settings re-pin):
+  // Once any E3 runtime ratchet has fired on a run, neither subsequent profile updates nor `run.update_options`
+  // (including `efficiencyPreset: "fast"`) may weaken any control previously raised/pinned by E3 ratchets.
+  if ((existingProfile?.ratchets?.length ?? 0) > 0 && existingOptionsOverride) {
+    if (existingOptionsOverride.parallelReviewers !== undefined) {
+      const effReviewers = next.parallelReviewers ?? effectiveFailover.parallelReviewers;
+      if (effReviewers < existingOptionsOverride.parallelReviewers) {
+        floorClamps.push(
+          `parallelReviewers kept at ${existingOptionsOverride.parallelReviewers} (cannot weaken E3-ratcheted reviewers to ${effReviewers})`,
+        );
+        next.parallelReviewers = existingOptionsOverride.parallelReviewers;
+      }
+    }
+    if (existingOptionsOverride.parallelIsolation === "worktree") {
+      const effIso = next.parallelIsolation ?? effectiveFailover.parallelIsolation;
+      if (effIso !== "worktree") {
+        floorClamps.push(
+          `parallelIsolation kept at "worktree" (cannot weaken E3-ratcheted isolation to "${effIso}")`,
+        );
+        next.parallelIsolation = "worktree";
+        next.enableParallelWorktrees = true;
+      } else if (next.enableParallelWorktrees === false) {
+        floorClamps.push("enableParallelWorktrees kept true (E3-ratcheted worktree isolation)");
+        next.enableParallelWorktrees = true;
+      }
+    }
+    const prevEff = existingOptionsOverride.efficiency;
+    if (prevEff) {
+      if (prevEff.outOfScopeReviewMode === "per_slice_judge") {
+        const effScopeReview =
+          nextEff.outOfScopeReviewMode ?? effectiveEfficiency.outOfScopeReviewMode;
+        if (effScopeReview !== "per_slice_judge") {
+          floorClamps.push(
+            `outOfScopeReviewMode kept at "per_slice_judge" (cannot weaken E3-ratcheted mode to "${effScopeReview}")`,
+          );
+          nextEff.outOfScopeReviewMode = "per_slice_judge";
+        }
+      }
+      if (prevEff.parentDeliverySignOff !== undefined) {
+        const effSignOff =
+          nextEff.parentDeliverySignOff ?? effectiveEfficiency.parentDeliverySignOff;
+        if (deliverySignOffRank(effSignOff) < deliverySignOffRank(prevEff.parentDeliverySignOff)) {
+          floorClamps.push(
+            `parentDeliverySignOff kept at "${prevEff.parentDeliverySignOff}" (cannot weaken E3-ratcheted sign-off to "${effSignOff}")`,
+          );
+          nextEff.parentDeliverySignOff = prevEff.parentDeliverySignOff;
+        }
+      }
+      if (prevEff.parentMilestoneReviewMode !== undefined) {
+        const effMilestone =
+          nextEff.parentMilestoneReviewMode ?? effectiveEfficiency.parentMilestoneReviewMode;
+        if (
+          milestoneReviewRank(effMilestone) <
+          milestoneReviewRank(prevEff.parentMilestoneReviewMode)
+        ) {
+          floorClamps.push(
+            `parentMilestoneReviewMode kept at "${prevEff.parentMilestoneReviewMode}" (cannot weaken E3-ratcheted oversight to "${effMilestone}")`,
+          );
+          nextEff.parentMilestoneReviewMode = prevEff.parentMilestoneReviewMode;
+        }
+      }
+      if (prevEff.simplifyPolicy !== undefined) {
+        const effSimplify = nextEff.simplifyPolicy ?? effectiveEfficiency.simplifyPolicy;
+        if (simplifyPolicyRank(effSimplify) < simplifyPolicyRank(prevEff.simplifyPolicy)) {
+          floorClamps.push(
+            `simplifyPolicy kept at "${prevEff.simplifyPolicy}" (cannot weaken E3-ratcheted simplify policy to "${effSimplify}")`,
+          );
+          nextEff.simplifyPolicy = prevEff.simplifyPolicy;
+        }
+      }
+      if (prevEff.reviewReverifyPanelMode === "full_panel") {
+        const effPanel =
+          nextEff.reviewReverifyPanelMode ?? effectiveEfficiency.reviewReverifyPanelMode;
+        if (effPanel !== "full_panel") {
+          floorClamps.push(
+            `reviewReverifyPanelMode kept at "full_panel" (cannot weaken E3-ratcheted reverify panel to "${effPanel}")`,
+          );
+          nextEff.reviewReverifyPanelMode = "full_panel";
+        }
+      }
+      if (prevEff.runWaveVerifyCommands === true) {
+        const effVerify =
+          nextEff.runWaveVerifyCommands ?? effectiveEfficiency.runWaveVerifyCommands;
+        if (effVerify === false) {
+          floorClamps.push(
+            "runWaveVerifyCommands kept true (cannot disable E3-ratcheted wave verification)",
+          );
+          nextEff.runWaveVerifyCommands = true;
+        }
+      }
     }
   }
 
@@ -379,59 +512,14 @@ export function sanitizeAndClampEphemeralProfile(params: {
     ...(mergedEff && Object.keys(mergedEff).length > 0 ? { efficiency: mergedEff } : {}),
   };
 
-  // Monotonic ratchet preservation: never let a profile update weaken controls already raised by E3 ratchets.
-  if (hasExistingRatchets && existingOptionsOverride) {
-    if (
-      existingOptionsOverride.parallelReviewers !== undefined &&
-      preClampOptions.parallelReviewers !== undefined &&
-      preClampOptions.parallelReviewers < existingOptionsOverride.parallelReviewers
-    ) {
-      floorClamps.push(
-        `parallelReviewers kept at ${existingOptionsOverride.parallelReviewers} (cannot weaken E3-ratcheted reviewers to ${preClampOptions.parallelReviewers})`,
-      );
-      preClampOptions.parallelReviewers = existingOptionsOverride.parallelReviewers;
-    }
-    if (
-      existingOptionsOverride.parallelIsolation === "worktree" &&
-      preClampOptions.parallelIsolation !== "worktree"
-    ) {
-      floorClamps.push('parallelIsolation kept at "worktree" (cannot weaken E3-ratcheted isolation)');
-      preClampOptions.parallelIsolation = "worktree";
-      preClampOptions.enableParallelWorktrees = true;
-    }
-    const prevEff = existingOptionsOverride.efficiency;
-    if (prevEff) {
-      const nextEffGuard: EfficiencyPatch = { ...(preClampOptions.efficiency ?? {}) };
-      if (prevEff.outOfScopeReviewMode === "per_slice_judge" && nextEffGuard.outOfScopeReviewMode !== "per_slice_judge") {
-        floorClamps.push('outOfScopeReviewMode kept at "per_slice_judge" (E3-ratcheted)');
-        nextEffGuard.outOfScopeReviewMode = "per_slice_judge";
-      }
-      if (prevEff.parentDeliverySignOff && prevEff.parentDeliverySignOff !== "off" && nextEffGuard.parentDeliverySignOff === "off") {
-        floorClamps.push(`parentDeliverySignOff kept at "${prevEff.parentDeliverySignOff}" (E3-ratcheted)`);
-        nextEffGuard.parentDeliverySignOff = prevEff.parentDeliverySignOff;
-      }
-      if (prevEff.parentMilestoneReviewMode && prevEff.parentMilestoneReviewMode !== "off" && nextEffGuard.parentMilestoneReviewMode === "off") {
-        floorClamps.push(`parentMilestoneReviewMode kept at "${prevEff.parentMilestoneReviewMode}" (E3-ratcheted)`);
-        nextEffGuard.parentMilestoneReviewMode = prevEff.parentMilestoneReviewMode;
-      }
-      if (prevEff.simplifyPolicy === "always" && nextEffGuard.simplifyPolicy !== "always") {
-        floorClamps.push('simplifyPolicy kept at "always" (E3-ratcheted)');
-        nextEffGuard.simplifyPolicy = "always";
-      }
-      if (prevEff.reviewReverifyPanelMode === "full_panel" && nextEffGuard.reviewReverifyPanelMode && nextEffGuard.reviewReverifyPanelMode !== "full_panel") {
-        floorClamps.push('reviewReverifyPanelMode kept at "full_panel" (E3-ratcheted)');
-        nextEffGuard.reviewReverifyPanelMode = "full_panel";
-      }
-      preClampOptions.efficiency = nextEffGuard;
-    }
-  }
-
   const floorResult = clampRunOptionsAgainstSafetyFloor({
     track: nextTrack,
     entryMode,
     currentTrack,
     difficultyTier,
     optionsOverride: Object.keys(preClampOptions).length > 0 ? preClampOptions : null,
+    existingOptionsOverride: existingOptionsOverride ?? null,
+    existingProfile: existingProfile ?? null,
     effectiveFailover,
     effectiveEfficiency,
   });
