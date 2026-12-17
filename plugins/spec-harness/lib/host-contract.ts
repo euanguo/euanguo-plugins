@@ -40,6 +40,7 @@ export const specHarnessHostContract = defineRpcContract({
       branch: z.string().nullable(),
       headSha: z.string().nullable(),
       branchMatches: z.boolean().optional(),
+      dirtyFiles: z.array(z.string()).optional(),
       openspecDetected: z.boolean(),
       openspecCliAvailable: z.boolean(),
       openspecRoot: z.string().nullable(),

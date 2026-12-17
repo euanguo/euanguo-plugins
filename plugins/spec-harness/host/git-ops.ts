@@ -248,9 +248,28 @@ function countPorcelainZEntries(raw: string): number {
   return count;
 }
 
+function parsePorcelainZDirtyFiles(raw: string): string[] {
+  const tokens = splitNulDelimited(raw);
+  const files: string[] = [];
+  for (let i = 0; i < tokens.length; ) {
+    const rec = tokens[i] ?? "";
+    i += 1;
+    if (!rec) continue;
+    const xy = rec.slice(0, 2);
+    const filePath = rec.slice(3).replace(/\\/g, "/");
+    if (filePath) files.push(filePath);
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      const oldPath = (tokens[i] ?? "").replace(/\\/g, "/");
+      i += 1;
+      if (oldPath) files.push(oldPath);
+    }
+  }
+  return Array.from(new Set(files)).sort();
+}
+
 export async function inspectGitWorkspace(
   cwd: string,
-  options?: { readonly expectedBranch?: string | null },
+  options?: { readonly expectedBranch?: string | null; readonly includeDirtyFiles?: boolean },
 ): Promise<{
   readonly exists: boolean;
   readonly isGit: boolean;
@@ -260,6 +279,7 @@ export async function inspectGitWorkspace(
   readonly branch: string | null;
   readonly headSha: string | null;
   readonly branchMatches?: boolean;
+  readonly dirtyFiles?: string[];
 }> {
   const expectedBranch = options?.expectedBranch?.trim() || null;
   if (!existsSync(cwd)) {
@@ -309,6 +329,11 @@ export async function inspectGitWorkspace(
       ? true
       : branch === expectedBranch
     : undefined;
+  let dirtyFiles: string[] | undefined;
+  if (options?.includeDirtyFiles) {
+    const statusRes = await runGit(cwd, ["status", "--porcelain=v1", "-z", "-uall"]);
+    dirtyFiles = statusRes.ok ? parsePorcelainZDirtyFiles(statusRes.stdout) : [];
+  }
 
   return {
     exists: true,
@@ -319,6 +344,7 @@ export async function inspectGitWorkspace(
     branch,
     headSha: headRes.ok ? headRes.stdout.trim() || null : null,
     ...(branchMatches !== undefined ? { branchMatches } : {}),
+    ...(dirtyFiles !== undefined ? { dirtyFiles } : {}),
   };
 }
 
@@ -331,6 +357,7 @@ export async function captureTreeFingerprint(cwd: string): Promise<TreeFingerpri
       branch: null,
       headSha: null,
       dirtyCount: 0,
+      dirtyFiles: [],
       statusHash: fallbackHash,
       diffHash: fallbackHash,
       combinedHash: fallbackHash,
@@ -346,6 +373,7 @@ export async function captureTreeFingerprint(cwd: string): Promise<TreeFingerpri
 
   const statusText = statusRes.stdout;
   const dirtyCount = countPorcelainZEntries(statusText);
+  const dirtyFiles = parsePorcelainZDirtyFiles(statusText);
   const statusHash = sha256(statusText);
   const diffHash = sha256(diffRes.stdout);
   const combinedHash = sha256(
@@ -357,6 +385,7 @@ export async function captureTreeFingerprint(cwd: string): Promise<TreeFingerpri
     branch: info.branch,
     headSha: info.headSha,
     dirtyCount,
+    dirtyFiles,
     statusHash,
     diffHash,
     combinedHash,

@@ -120,6 +120,7 @@ export function registerSpecHarnessToolsAndCli(
             threadId: ctx.threadId,
             projectId: ctx.projectId,
             allowNoThread: false,
+            callerSource: "agent_tool",
           },
         });
         return buildToolResult(result, {

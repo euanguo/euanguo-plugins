@@ -253,6 +253,7 @@ export const treeFingerprintSchema = z.object({
   branch: z.string().nullable(),
   headSha: z.string().nullable(),
   dirtyCount: z.number().int().nonnegative(),
+  dirtyFiles: z.array(z.string()).optional(),
   statusHash: z.string(),
   diffHash: z.string(),
   combinedHash: z.string(),

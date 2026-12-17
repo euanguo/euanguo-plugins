@@ -1443,12 +1443,18 @@ export function createTurnLifecycle(deps: TurnLifecycleDeps) {
       currentRun.stage === "simplify"
     ) {
       // Idempotency guard for parallel waves (worktree or in_place): if this wave thread already
-      // submitted and transitioned out of "running", its turn-end idle event MUST NOT double-submit.
+      // submitted and transitioned out of "running", or is already awaiting a running Scope Judge,
+      // its turn-end idle event MUST NOT double-submit or spawn a duplicate Scope Judge.
       if (currentRun.stage === "waves") {
         const waveForThread = store
           .listWaves(currentRun.id)
           .find((w) => w.threadId === params.threadId);
-        if (waveForThread && waveForThread.status !== "running") {
+        if (
+          waveForThread &&
+          (waveForThread.status !== "running" ||
+            waveForThread.scopeJudgeStatus === "running" ||
+            waveForThread.mergeStatus === "pending_scope_review")
+        ) {
           return;
         }
       }

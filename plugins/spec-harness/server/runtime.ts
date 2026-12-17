@@ -19,7 +19,6 @@ import {
   type AntiGoodhartReport,
   type AvailableSkillItem,
   type BbProjectOption,
-  type BudgetConfig,
   type CheckpointRecord,
   type ClarificationOption,
   type ClarificationRecord,
@@ -141,15 +140,18 @@ import {
   type TransitionEvent,
   computeActiveDurationMs,
   computePremiseHash,
+  detectHitBudgetCeilings,
   evaluateBudget,
   evaluateTransition,
   getInitialStage,
   isHostStage,
+  resolveEffectiveBudget,
   stageToModelStage,
   trackHasStage,
 } from "./state-machine.ts";
 import {
   createHostStageExecutor,
+  isPostWaveRemediationRun,
   normalizeHoldoutCommand,
   normalizeOutOfScopeJustifications,
 } from "./host-stage-executor.ts";
@@ -210,17 +212,48 @@ function defaultWaveM2Fields() {
   };
 }
 
-function resolveEffectiveBudget(
-  globalBudget: BudgetConfig,
-  override: RunOptionsOverride | null | undefined,
-): BudgetConfig {
-  if (!override) return globalBudget;
-  return {
-    maxTokens: override.maxTokens ?? globalBudget.maxTokens,
-    maxDurationMin: override.maxDurationMin ?? globalBudget.maxDurationMin,
-    maxReviewRounds: override.maxReviewRounds ?? globalBudget.maxReviewRounds,
-    maxPremiseStrikes: override.maxPremiseStrikes ?? globalBudget.maxPremiseStrikes,
-  };
+function resolveInRepoOwnChangePrefix(params: {
+  readonly environmentPath: string;
+  readonly openspecRoot: string | null | undefined;
+  readonly specLocation: SpecLocation | null | undefined;
+  readonly changeId: string;
+}): string | null {
+  if (params.specLocation === "external_managed") return null;
+  const envPath = params.environmentPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const rawRoot = (params.openspecRoot ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+  let relRoot = "openspec";
+  if (rawRoot === envPath) {
+    relRoot = "";
+  } else if (rawRoot.startsWith(`${envPath}/`)) {
+    relRoot = rawRoot.slice(envPath.length + 1);
+  } else if (rawRoot && !rawRoot.startsWith("/")) {
+    relRoot = rawRoot;
+  }
+  const cleanChangeId = params.changeId.trim();
+  if (!cleanChangeId) return null;
+  return normalizeRepoRelativePath(
+    relRoot ? `${relRoot}/changes/${cleanChangeId}` : `changes/${cleanChangeId}`,
+  );
+}
+
+function filterExternalDirtyFiles(params: {
+  readonly fp: TreeFingerprint;
+  readonly environmentPath: string;
+  readonly openspecRoot: string | null | undefined;
+  readonly specLocation: SpecLocation | null | undefined;
+  readonly changeId: string;
+}): { readonly dirtyCount: number; readonly dirtyFiles: string[] | null } {
+  if (!params.fp.isGit) return { dirtyCount: 0, dirtyFiles: [] };
+  if (!Array.isArray(params.fp.dirtyFiles)) {
+    return { dirtyCount: params.fp.dirtyCount ?? 0, dirtyFiles: null };
+  }
+  const ownPrefix = resolveInRepoOwnChangePrefix(params);
+  const filtered = params.fp.dirtyFiles
+    .map((p) => normalizeRepoRelativePath(p))
+    .filter(Boolean)
+    .filter((p) => !ownPrefix || (p !== ownPrefix && !p.startsWith(`${ownPrefix}/`)));
+  const unique = Array.from(new Set(filtered)).sort();
+  return { dirtyCount: unique.length, dirtyFiles: unique };
 }
 
 function resolveEffectiveFailover(
@@ -1235,9 +1268,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       Boolean(viewerThreadId) &&
       Boolean(run.originThreadId) &&
       viewerThreadId === run.originThreadId;
-    if (run.stage === "review" && viewerThreadId && !preserveParentViewer) {
-      reviewerSeatThreadIds.add(viewerThreadId);
-    }
     const blindProjection = redactBlindReview({
       votes: persistedVotes,
       events: persistedEvents,
@@ -2440,14 +2470,26 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       // Dirty-workspace protection at wave dispatch:
       // - auto + worktrees enabled -> auto-upgrade to isolated worktrees (avoid .git/index races).
       // - forced in_place / worktrees disabled on dirty strict tree before any wave passed -> block.
-      if (effectiveFailover.parallelIsolation === "auto" && effectiveFailover.enableParallelWorktrees !== false) {
+      if (
+        effectiveFailover.parallelIsolation === "auto" &&
+        effectiveFailover.enableParallelWorktrees !== false &&
+        !waves.some((w) => w.status === "passed") &&
+        store.listCheckpoints(run.id).length === 0
+      ) {
         try {
           const fp = await hostClient.call(
             "captureTreeFingerprint",
             { cwd: run.environmentPath },
             { hostId: run.hostId, timeoutMs: 20_000 },
           );
-          if (fp.isGit && fp.dirtyCount > 0) {
+          const dirtyInfo = filterExternalDirtyFiles({
+            fp,
+            environmentPath: run.environmentPath,
+            openspecRoot: run.openspecRoot ?? project?.openspecRoot,
+            specLocation: run.specLocation,
+            changeId: run.changeId,
+          });
+          if (fp.isGit && dirtyInfo.dirtyCount > 0) {
             effectiveFailover = { ...effectiveFailover, parallelIsolation: "worktree" };
             if (run.optionsOverride?.parallelIsolation !== "worktree") {
               run = {
@@ -2463,8 +2505,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 runId: run.id,
                 kind: "workspace.dirty_auto_worktree",
                 stage: "waves",
-                message: `检测到工作区有 ${fp.dirtyCount} 个未提交改动/未跟踪文件，已自动升级为 worktree 隔离以保护用户工作区（避免与用户争夺 .git/index）。`,
-                payload: { dirtyCount: fp.dirtyCount, branch: fp.branch },
+                message: `检测到工作区有 ${dirtyInfo.dirtyCount} 个未提交改动/未跟踪文件，已自动升级为 worktree 隔离以保护用户工作区（避免与用户争夺 .git/index）。`,
+                payload: {
+                  dirtyCount: dirtyInfo.dirtyCount,
+                  branch: fp.branch,
+                  ...(dirtyInfo.dirtyFiles && dirtyInfo.dirtyFiles.length > 0
+                    ? { dirtyFiles: dirtyInfo.dirtyFiles }
+                    : {}),
+                },
               });
             }
           }
@@ -2482,22 +2530,32 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             { cwd: run.environmentPath },
             { hostId: run.hostId, timeoutMs: 20_000 },
           );
-          if (fp.isGit && fp.dirtyCount > 0) {
+          const dirtyInfo = filterExternalDirtyFiles({
+            fp,
+            environmentPath: run.environmentPath,
+            openspecRoot: run.openspecRoot ?? project?.openspecRoot,
+            specLocation: run.specLocation,
+            changeId: run.changeId,
+          });
+          if (fp.isGit && dirtyInfo.dirtyCount > 0) {
             if (!store.hasEventKind(run.id, "workspace.dirty_at_start")) {
               store.appendEvent({
                 runId: run.id,
                 kind: "workspace.dirty_at_start",
                 stage: "waves",
-                message: `工作区存在 ${fp.dirtyCount} 个预置未提交改动/未跟踪文件，当前配置为 in_place / 禁用 worktree。`,
+                message: `工作区存在 ${dirtyInfo.dirtyCount} 个预置未提交改动/未跟踪文件，当前配置为 in_place / 禁用 worktree。`,
                 payload: {
-                  dirtyCount: fp.dirtyCount,
+                  dirtyCount: dirtyInfo.dirtyCount,
+                  ...(dirtyInfo.dirtyFiles && dirtyInfo.dirtyFiles.length > 0
+                    ? { dirtyFiles: dirtyInfo.dirtyFiles }
+                    : {}),
                   parallelIsolation: effectiveFailover.parallelIsolation,
                   enableParallelWorktrees: effectiveFailover.enableParallelWorktrees,
                 },
               });
             }
             if (run.track === "strict") {
-              const reason = `Fail-Closed: 工作区不干净（检测到 ${fp.dirtyCount} 个未提交改动或未跟踪文件），当前配置禁止 worktree / 强制 in_place 原地执行。strict 轨道拒绝在脏工作区原地派发，请先清理/提交工作区改动，或改用 worktree 隔离。`;
+              const reason = `Fail-Closed: 工作区不干净（检测到 ${dirtyInfo.dirtyCount} 个未提交改动或未跟踪文件），当前配置禁止 worktree / 强制 in_place 原地执行。strict 轨道拒绝在脏工作区原地派发，请先清理/提交工作区改动，或改用 worktree 隔离。`;
               run = {
                 ...run,
                 status: "blocked",
@@ -2510,7 +2568,12 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 kind: "workspace.dirty_blocked",
                 stage: "waves",
                 message: reason,
-                payload: { dirtyCount: fp.dirtyCount },
+                payload: {
+                  dirtyCount: dirtyInfo.dirtyCount,
+                  ...(dirtyInfo.dirtyFiles && dirtyInfo.dirtyFiles.length > 0
+                    ? { dirtyFiles: dirtyInfo.dirtyFiles }
+                    : {}),
+                },
               });
               publishRunUpdate(run.id, "workspace.dirty_blocked");
               return run;
@@ -3998,10 +4061,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       fastGateFailure,
       diffGuardFailure,
     } = params;
-    const isPostWaveRemediation =
-      waves.length > 0 &&
-      waves.every((w) => w.status === "passed") &&
-      (run.reviewRound > 0 || run.holdoutGate != null || run.milestoneGate != null);
+    const isPostWaveRemediation = isPostWaveRemediationRun({
+      run,
+      waves,
+      hasOversightRemediationEvent: store.hasEventKind(
+        run.id,
+        "oversight.remediation_requested",
+      ),
+    });
     // P1-1: Only allow serial warm fix when this gate run came directly from a running wave
     // submission — NEVER after remediation (where activeWave.status was already "failed").
     if (
@@ -4370,22 +4437,49 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     let baseSha: string | null = null;
     let baseBranch: string | null = null;
-    let startIsGit = false;
-    let startDirtyCount = 0;
+    let startFp: TreeFingerprint | null = null;
     try {
       const fp = await hostClient.call(
         "captureTreeFingerprint",
         { cwd: resolved.environmentPath },
         { hostId: resolved.hostId, timeoutMs: 20_000 },
       );
-      startIsGit = fp.isGit;
+      startFp = fp;
       baseSha = fp.headSha;
       baseBranch = fp.branch ?? null;
-      startDirtyCount = fp.dirtyCount ?? 0;
     } catch {
       baseSha = null;
       baseBranch = null;
     }
+
+    let changeInfo: OpenSpecChangeInfo | null = null;
+    let resolvedOpenspecRoot: string | null = resolved.project.openspecRoot ?? null;
+    let resolvedSpecLocation: SpecLocation | null = null;
+    try {
+      const listed = await hostClient.call(
+        "listOpenSpecChanges",
+        buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
+        { hostId: resolved.hostId, timeoutMs: 20_000 },
+      );
+      resolvedOpenspecRoot = listed.openspecRoot ?? resolvedOpenspecRoot;
+      resolvedSpecLocation = listed.specLocation ?? null;
+      changeInfo = listed.changes.find((c) => c.id === input.changeId) ?? null;
+    } catch {
+      changeInfo = null;
+    }
+
+    const startDirtyInfo = startFp
+      ? filterExternalDirtyFiles({
+          fp: startFp,
+          environmentPath: resolved.environmentPath,
+          openspecRoot: resolvedOpenspecRoot,
+          specLocation: resolvedSpecLocation,
+          changeId: input.changeId,
+        })
+      : { dirtyCount: 0, dirtyFiles: null };
+    const startIsGit = startFp?.isGit ?? false;
+    const startDirtyCount = startDirtyInfo.dirtyCount;
+    const startDirtyFiles = startDirtyInfo.dirtyFiles;
 
     const preClampFailover = resolveEffectiveFailover(
       settings.failover,
@@ -4422,22 +4516,6 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         };
         dirtyAutoUpgradedWorktree = true;
       }
-    }
-
-    let changeInfo: OpenSpecChangeInfo | null = null;
-    let resolvedOpenspecRoot: string | null = resolved.project.openspecRoot ?? null;
-    let resolvedSpecLocation: SpecLocation | null = null;
-    try {
-      const listed = await hostClient.call(
-        "listOpenSpecChanges",
-        buildOpenSpecHostInput(resolved.environmentPath, resolved.project),
-        { hostId: resolved.hostId, timeoutMs: 20_000 },
-      );
-      resolvedOpenspecRoot = listed.openspecRoot ?? resolvedOpenspecRoot;
-      resolvedSpecLocation = listed.specLocation ?? null;
-      changeInfo = listed.changes.find((c) => c.id === input.changeId) ?? null;
-    } catch {
-      changeInfo = null;
     }
 
     const autoApprovePlan = input.autoApprovePlan ?? settings.autoApprovePlan;
@@ -4647,7 +4725,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "workspace.dirty_auto_worktree",
         stage: initialStage,
         message: `检测到启动时工作区有 ${startDirtyCount} 个未提交改动/未跟踪文件，已自动升级为 worktree 隔离以保护用户工作区（避免与用户争夺 .git/index）。`,
-        payload: { dirtyCount: startDirtyCount, baseBranch },
+        payload: {
+          dirtyCount: startDirtyCount,
+          baseBranch,
+          ...(startDirtyFiles && startDirtyFiles.length > 0
+            ? { dirtyFiles: startDirtyFiles }
+            : {}),
+        },
       });
     } else if (dirtyAtStartForcedInPlace) {
       store.appendEvent({
@@ -4657,6 +4741,9 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         message: `启动时工作区存在 ${startDirtyCount} 个未提交改动/未跟踪文件，当前配置为 in_place / 禁用 worktree（进入 archive_commit 自动提交前将阻断以防夹带提交用户无关文件）。`,
         payload: {
           dirtyCount: startDirtyCount,
+          ...(startDirtyFiles && startDirtyFiles.length > 0
+            ? { dirtyFiles: startDirtyFiles }
+            : {}),
           parallelIsolation: failoverBeforeDirtyUpgrade.parallelIsolation,
           enableParallelWorktrees: failoverBeforeDirtyUpgrade.enableParallelWorktrees,
         },
@@ -6182,6 +6269,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         waves[run.currentWaveIndex] ??
         waves[0] ??
         null;
+      if (
+        run.stage === "waves" &&
+        callerWave?.status === "running" &&
+        callerWave.scopeJudgeStatus === "running" &&
+        callerWave.scopeJudgeThreadId
+      ) {
+        return;
+      }
       const normalizedJustifications = normalizeOutOfScopeJustifications(
         input.outOfScopeJustifications ?? callerWave?.outOfScopeJustifications,
       );
@@ -10111,6 +10206,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly runId: string;
       readonly options: RunOptionsOverride;
       readonly callerThreadId?: string | null;
+      readonly callerSource?: "human_ui" | "agent_tool" | "cli" | "internal";
       readonly humanConfirmed?: boolean;
     }): Promise<RunDetail> {
       await withRunLock(input.runId, async () => {
@@ -10127,8 +10223,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           run.optionsOverride,
         );
         const guardNow = Date.now();
-        const budgetEvalBefore = evaluateBudget(run, effBudgetBefore, guardNow);
-        const elapsedMinBefore = Math.floor(computeActiveDurationMs(run, guardNow) / 60_000);
+        const capsBefore = detectHitBudgetCeilings(run, effBudgetBefore, guardNow);
         const raisingReviewRounds =
           input.options.maxReviewRounds !== undefined &&
           input.options.maxReviewRounds > effBudgetBefore.maxReviewRounds;
@@ -10146,33 +10241,23 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           raisingDurationMin ||
           raisingTokens ||
           raisingPremiseStrikes;
-        if (callerThreadId && input.humanConfirmed !== true && raisingAnyBudget) {
-          const blockedByReviewCap =
-            run.reviewRound >= effBudgetBefore.maxReviewRounds ||
-            Boolean(
-              run.blockedReason &&
-                /maxReviewRounds|maximum review rounds/i.test(run.blockedReason),
-            );
-          const blockedByDurationCap =
-            elapsedMinBefore >= effBudgetBefore.maxDurationMin ||
-            Boolean(run.blockedReason && /duration ceiling/i.test(run.blockedReason));
-          const blockedByTokensCap =
-            run.tokensUsed >= effBudgetBefore.maxTokens ||
-            Boolean(run.blockedReason && /token budget/i.test(run.blockedReason));
-          const blockedByStrikesCap =
-            run.premiseStrikes >= effBudgetBefore.maxPremiseStrikes ||
-            Boolean(
-              run.blockedReason && /2-strike|premise circuit breaker/i.test(run.blockedReason),
-            );
+        const enforceBudgetGuard =
+          input.callerSource !== "human_ui" &&
+          input.humanConfirmed !== true &&
+          (input.callerSource === "agent_tool" ||
+            input.callerSource === "cli" ||
+            Boolean(callerThreadId));
+        if (enforceBudgetGuard && raisingAnyBudget) {
           if (
-            budgetEvalBefore.exceeded ||
-            (raisingReviewRounds && blockedByReviewCap) ||
-            (raisingDurationMin && blockedByDurationCap) ||
-            (raisingTokens && blockedByTokensCap) ||
-            (raisingPremiseStrikes && blockedByStrikesCap)
+            capsBefore.exceeded ||
+            (raisingReviewRounds && capsBefore.reviewCap) ||
+            (raisingDurationMin && capsBefore.durationCap) ||
+            (raisingTokens && capsBefore.tokensCap) ||
+            (raisingPremiseStrikes && capsBefore.strikesCap)
           ) {
+            const actorLabel = callerThreadId ?? input.callerSource ?? "cli";
             throw new Error(
-              `Fail-Closed: Run ${run.id} has hit a hard budget/round ceiling (${budgetEvalBefore.reason ?? run.blockedReason ?? "limit reached"}). Agent thread (${callerThreadId}) cannot self-approve raising budget limits via run.update_options; escalate to the user for UI confirmation or pass humanConfirmed: true after explicit user approval.`,
+              `Fail-Closed: Run ${run.id} has hit a hard budget/round ceiling (${capsBefore.reason ?? run.blockedReason ?? "limit reached"}). Caller (${actorLabel}) cannot self-approve raising budget limits via run.update_options; escalate to the user for UI confirmation or pass humanConfirmed: true after explicit user approval.`,
             );
           }
         }

@@ -242,6 +242,7 @@ function makeCliRunner(bb: BbPluginApi, runtime: SpecHarnessRuntime) {
       projectId: args.ctx.projectId,
       cwd: args.ctx.cwd,
       allowNoThread: true,
+      callerSource: "cli",
     };
     try {
       const result = await executeOperatorAction({

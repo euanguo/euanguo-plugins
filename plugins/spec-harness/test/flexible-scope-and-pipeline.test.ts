@@ -863,4 +863,118 @@ describe("3-Tier Flexible Scope, Per-Slice Scope Judge, Host VerifyCommands & Th
     assert.equal(probe.detail.waves.find((w) => w.id === "w_live_judging")?.stalledAt, null);
     assert.ok(probe.detail.waves.find((w) => w.id === "w_live_frozen")?.stalledAt);
   });
+
+  it("prevents duplicate Scope Judge spawns when worker thread goes idle or re-submits while Judge is running", async () => {
+    const env = createPipelineTestEnv();
+    const run = seedWorktreeRun(env.store, "run_scope_judge_idempotent");
+    env.store.updateRun({
+      ...run,
+      status: "waiting_agent",
+      activeThreadId: "thr_slice_worker_a",
+    });
+    env.store.replaceRunWaves(run.id, [
+      {
+        id: "w_sj_a",
+        runId: run.id,
+        seq: 1,
+        waveKey: "w1a",
+        title: "Slice A",
+        dependsOn: [],
+        executionMode: "parallel_slices",
+        isolationMode: "worktree",
+        maxConcurrency: 2,
+        taskItems: ["Implement slice A"],
+        allowedScope: ["packages/service/src/**"],
+        exemplars: [],
+        negativeCases: [],
+        verifyCommands: [],
+        status: "running",
+        threadId: "thr_slice_worker_a",
+        checkpointId: null,
+        worktreePath: "/work/sh-wt/run_scope_judge_idempotent/w1a",
+        branchName: "sh/run_scope_judge_idempotent/w1a",
+        baseSha: "abc1234",
+        mergedSha: null,
+        mergeStatus: "none",
+        activeCandidateId: null,
+        activeProviderId: null,
+        activeModel: null,
+        attemptedCandidateIds: [],
+        lastActivityAt: Date.now(),
+        lastSideEffectHash: null,
+        stalledAt: null,
+        fastGate: null,
+        diffGuard: null,
+        summary: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ]);
+    env.calls.mockThreads.thr_slice_worker_a = {
+      status: "active",
+      updatedAt: Date.now(),
+      archivedAt: null,
+    };
+
+    env.calls.nextScanReport = {
+      passed: true,
+      scannedFiles: 2,
+      violations: [
+        {
+          ruleId: "out-of-scope-justified",
+          severity: "warn",
+          file: "packages/db/src/document-ops.ts",
+          line: 10,
+          message: "Declared cross-layer edit",
+          excerpt: "packages/db/src/document-ops.ts",
+        },
+      ],
+      ranAt: Date.now(),
+    };
+
+    const spawnsBefore = env.calls.spawns.length;
+    const afterFirstSubmit = await env.runtime.submitWave({
+      runId: run.id,
+      callerThreadId: "thr_slice_worker_a",
+      summary: "Submitted slice A with justified cross-layer edit",
+      outOfScopeJustifications: [
+        {
+          file: "packages/db/src/document-ops.ts",
+          reason: "Expose shared helper in DB repository instead of duplicating logic",
+          category: "db_repository",
+        },
+      ],
+    });
+    const firstJudgeId = afterFirstSubmit.waves[0]?.scopeJudgeThreadId;
+    assert.equal(afterFirstSubmit.waves[0]?.scopeJudgeStatus, "running");
+    assert.ok(firstJudgeId);
+    assert.equal(
+      env.calls.spawns.slice(spawnsBefore).filter(
+        (s) => (s.pluginMetadata as Record<string, unknown> | undefined)?.role === "scope_judge",
+      ).length,
+      1,
+    );
+
+    // Worker finishes turn 10s later and fires handleThreadIdle -> MUST NOT spawn a second Scope Judge!
+    await env.runtime.handleThreadIdle({
+      threadId: "thr_slice_worker_a",
+      lastAssistantText: "Submitted slice A and waiting for review.",
+      threadUpdatedAt: Date.now(),
+    });
+    // Direct duplicate submitWave from worker while Judge is still running -> idempotent no-op!
+    const afterDupSubmit = await env.runtime.submitWave({
+      runId: run.id,
+      callerThreadId: "thr_slice_worker_a",
+      summary: "Duplicate submit while judge pending",
+    });
+
+    assert.equal(
+      env.calls.spawns.slice(spawnsBefore).filter(
+        (s) => (s.pluginMetadata as Record<string, unknown> | undefined)?.role === "scope_judge",
+      ).length,
+      1,
+    );
+    assert.equal(afterDupSubmit.waves[0]?.scopeJudgeStatus, "running");
+    assert.equal(afterDupSubmit.waves[0]?.scopeJudgeThreadId, firstJudgeId);
+  });
 });

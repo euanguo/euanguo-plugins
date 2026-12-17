@@ -95,6 +95,25 @@ export function normalizeHoldoutCommand(command: string): string {
   return command.replace(/(?<!["'])\$HOLDOUT_SCRIPT\b(?!["'])/g, '"$HOLDOUT_SCRIPT"');
 }
 
+export function isPostWaveRemediationRun(params: {
+  readonly run: Pick<
+    RunRecord,
+    "reviewRound" | "holdoutGate" | "milestoneGate" | "parentOversightStatus"
+  >;
+  readonly waves: readonly Pick<WaveRecord, "status">[];
+  readonly hasOversightRemediationEvent: boolean;
+}): boolean {
+  return (
+    params.waves.length > 0 &&
+    params.waves.every((w) => w.status === "passed") &&
+    (params.run.reviewRound > 0 ||
+      params.run.holdoutGate != null ||
+      params.run.milestoneGate != null ||
+      params.run.parentOversightStatus === "milestone_approved" ||
+      params.hasOversightRemediationEvent)
+  );
+}
+
 export interface HostStageExecutorDeps {
   readonly hostClient: SpecHarnessHostClient;
   readonly store: SpecHarnessStore;
@@ -243,12 +262,21 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
     const fastGateCommands = mergePendingCommands(pendingFast, enabledFastGates);
     const verifyGroupCommands = mergePendingCommands(pendingVerify, verifyGateCommands);
 
-    const allFastObligationGates = [...(project?.fastGates ?? []), ...verifyGateCommands];
+    const projectFastGates = project?.fastGates ?? [];
     const obligationResolved = resolveAndPersistGateObligation(params.run, "fast", {
-      configuredCount: allFastObligationGates.length,
-      requiredChecks: requiredChecksFromGates(allFastObligationGates),
+      configuredCount: projectFastGates.length,
+      requiredChecks: requiredChecksFromGates(projectFastGates),
     });
     const run = obligationResolved.run;
+    const localVerifyRequirements = requiredChecksFromGates(verifyGateCommands);
+    const effectiveObligation =
+      localVerifyRequirements.length > 0
+        ? augmentGateObligationRequiredChecks({
+            obligation: obligationResolved.obligation,
+            requiredChecks: localVerifyRequirements,
+            now: Date.now(),
+          }).obligation
+        : obligationResolved.obligation;
 
     if (verifyGroupCommands.length === 0 && fastGateCommands.length === 0) {
       const report = await hostClient.call(
@@ -262,7 +290,7 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
         },
         { hostId: run.hostId, timeoutMs: 600_000 },
       );
-      return { report, run, obligation: obligationResolved.obligation };
+      return { report, run, obligation: effectiveObligation };
     }
 
     let verifyReport: GateRunSummary | null = null;
@@ -279,13 +307,13 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
         { hostId: run.hostId, timeoutMs: 600_000 },
       );
       if (!verifyReport.passed || verifyReport.treeTampered) {
-        return { report: verifyReport, run, obligation: obligationResolved.obligation };
+        return { report: verifyReport, run, obligation: effectiveObligation };
       }
     }
 
     if (fastGateCommands.length === 0) {
       if (verifyReport) {
-        return { report: verifyReport, run, obligation: obligationResolved.obligation };
+        return { report: verifyReport, run, obligation: effectiveObligation };
       }
       const emptyReport: GateRunSummary = {
         kind: "fast",
@@ -298,7 +326,7 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
         results: [],
         ranAt: Date.now(),
       };
-      return { report: emptyReport, run, obligation: obligationResolved.obligation };
+      return { report: emptyReport, run, obligation: effectiveObligation };
     }
 
     const fastReport: GateRunSummary = await hostClient.call(
@@ -324,7 +352,7 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
       results: [...(verifyReport?.results ?? []), ...fastReport.results],
       ranAt: fastReport.ranAt,
     };
-    return { report: mergedReport, run, obligation: obligationResolved.obligation };
+    return { report: mergedReport, run, obligation: effectiveObligation };
   }
 
   async function executeHostStageLocked(runId: string): Promise<RunRecord> {
@@ -338,10 +366,14 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
 
     if (run.stage === "fast_gate") {
       const waveWasRunningBeforeGate = activeWave?.status === "running";
-      const isPostWaveRemediationFastGate =
-        waves.length > 0 &&
-        waves.every((w) => w.status === "passed") &&
-        (run.reviewRound > 0 || run.holdoutGate != null || run.milestoneGate != null);
+      const isPostWaveRemediationFastGate = isPostWaveRemediationRun({
+        run,
+        waves,
+        hasOversightRemediationEvent: store.hasEventKind(
+          run.id,
+          "oversight.remediation_requested",
+        ),
+      });
       const frontierVerifyCommands = waveWasRunningBeforeGate
         ? (activeWave?.verifyCommands ?? [])
         : !isPostWaveRemediationFastGate && activeWave?.isolationMode === "in_place"
@@ -446,10 +478,14 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
       // 3) Single serial wave (or serial retry of a failed slice) with preserved pre-wave checkpoint:
       //    diff strictly against that wave's original checkpoint baseline + its own allowedScope (plus
       //    any already-passed same-checkpoint in-place siblings verified via frozenSiblingScopes).
-      const isPostWaveRemediation =
-        waves.length > 0 &&
-        waves.every((w) => w.status === "passed") &&
-        (run.reviewRound > 0 || run.holdoutGate != null || run.milestoneGate != null);
+      const isPostWaveRemediation = isPostWaveRemediationRun({
+        run,
+        waves,
+        hasOversightRemediationEvent: store.hasEventKind(
+          run.id,
+          "oversight.remediation_requested",
+        ),
+      });
       let frozenSiblingScopes:
         | Array<{
             readonly waveKey: string;
@@ -944,20 +980,67 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
 
       if (
         settings.autoCommitOnArchive &&
-        store.hasEventKind(run.id, "workspace.dirty_at_start") &&
         (archiveFailover.parallelIsolation === "in_place" ||
           archiveFailover.enableParallelWorktrees === false)
       ) {
-        return applyTransitionLocked(
-          run.id,
-          {
-            type: "archive_commit_finished",
-            passed: false,
-            reason:
-              "Fail-Closed: 工作区在启动时已有未提交改动且处于 in_place / 禁用 worktree 模式，禁止自动提交以防夹带提交用户无关文件。请先清理/提交工作区改动，或改用 worktree 隔离。",
-          },
-          { autoDrive: false },
-        );
+        const dirtyAtStartEvent = store.getLatestEventByKind(run.id, "workspace.dirty_at_start");
+        if (dirtyAtStartEvent) {
+          const recordedDirtyFiles = Array.isArray(dirtyAtStartEvent.payload?.dirtyFiles)
+            ? dirtyAtStartEvent.payload.dirtyFiles.filter(
+                (f): f is string => typeof f === "string" && f.trim().length > 0,
+              )
+            : [];
+          let dirtyStillPresent = true;
+          let remainingDirtyFiles = recordedDirtyFiles;
+          if (recordedDirtyFiles.length > 0) {
+            try {
+              const ws = await hostClient.call(
+                "inspectWorkspace",
+                { cwd: run.environmentPath, expectedBranch: run.baseBranch ?? null },
+                { hostId: run.hostId, timeoutMs: 15_000 },
+              );
+              let currentDirtyList: string[] | undefined = Array.isArray(ws.dirtyFiles)
+                ? ws.dirtyFiles
+                : undefined;
+              if (currentDirtyList === undefined) {
+                const fp = await hostClient.call(
+                  "captureTreeFingerprint",
+                  { cwd: run.environmentPath },
+                  { hostId: run.hostId, timeoutMs: 20_000 },
+                );
+                if (Array.isArray(fp.dirtyFiles)) {
+                  currentDirtyList = fp.dirtyFiles;
+                }
+              }
+              if (currentDirtyList !== undefined) {
+                const currentSet = new Set(
+                  currentDirtyList.map((f) => normalizeRepoRelativePath(f)),
+                );
+                remainingDirtyFiles = recordedDirtyFiles.filter((f) =>
+                  currentSet.has(normalizeRepoRelativePath(f)),
+                );
+                dirtyStillPresent = remainingDirtyFiles.length > 0;
+              }
+            } catch {
+              dirtyStillPresent = true;
+            }
+          }
+          if (dirtyStillPresent) {
+            const detailSuffix =
+              remainingDirtyFiles.length > 0
+                ? ` 仍未清理的预置改动文件：${remainingDirtyFiles.slice(0, 5).join(", ")}${remainingDirtyFiles.length > 5 ? ` 等 ${remainingDirtyFiles.length} 项` : ""}。`
+                : "";
+            return applyTransitionLocked(
+              run.id,
+              {
+                type: "archive_commit_finished",
+                passed: false,
+                reason: `Fail-Closed: 工作区在启动时已有未提交改动且处于 in_place / 禁用 worktree 模式，禁止自动提交以防夹带提交用户无关文件。请先清理/提交工作区改动，或改用 worktree 隔离。${detailSuffix}`,
+              },
+              { autoDrive: false },
+            );
+          }
+        }
       }
 
       if (run.baseBranch) {
@@ -1114,7 +1197,24 @@ export function createHostStageExecutor(deps: HostStageExecutorDeps) {
       }
       if (!alreadyArchivedPreviously) {
         const archivedAt = Date.now();
-        run = { ...run, openspecArchivedAt: archivedAt, updatedAt: archivedAt };
+        let nextVerifiedFingerprint = run.verifiedFingerprint ?? null;
+        if (run.specLocation !== "external_managed") {
+          try {
+            nextVerifiedFingerprint = await hostClient.call(
+              "captureTreeFingerprint",
+              { cwd: run.environmentPath },
+              { hostId: run.hostId, timeoutMs: 20_000 },
+            );
+          } catch {
+            // Preserve prior verifiedFingerprint if capture fails; fail-closed retry check still applies.
+          }
+        }
+        run = {
+          ...run,
+          openspecArchivedAt: archivedAt,
+          verifiedFingerprint: nextVerifiedFingerprint,
+          updatedAt: archivedAt,
+        };
         store.updateRun(run);
         store.appendEvent({
           runId: run.id,

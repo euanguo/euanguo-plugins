@@ -24,8 +24,11 @@ interface MockEnvState {
   currentBranch: string;
   headSha: string;
   dirtyCount: number;
+  dirtyFiles?: string[];
   fingerprintHash: string;
   localCommitOk: boolean;
+  onArchiveOpenSpec?: () => void;
+  runGatesFromCommands?: boolean;
   scanAntiGoodhartPassed: boolean;
   mockThreadStatus: "idle" | "active" | "error";
   nextRunGatesQueue: Array<{
@@ -120,6 +123,7 @@ function createGuardMockEnv(projectOverrides?: Partial<ProjectConfig>) {
                 branch: state.currentBranch,
                 branchMatches: expectedBranch ? state.currentBranch === expectedBranch : true,
                 headSha: state.headSha,
+                ...(state.dirtyFiles !== undefined ? { dirtyFiles: state.dirtyFiles } : {}),
                 openspecDetected: true,
                 openspecCliAvailable: true,
                 openspecRoot: "/repos/acme-app/openspec",
@@ -144,7 +148,8 @@ function createGuardMockEnv(projectOverrides?: Partial<ProjectConfig>) {
                 isGit: true,
                 branch: state.currentBranch,
                 headSha: state.headSha,
-                dirtyCount: state.dirtyCount,
+                dirtyCount: state.dirtyFiles ? state.dirtyFiles.length : state.dirtyCount,
+                ...(state.dirtyFiles !== undefined ? { dirtyFiles: state.dirtyFiles } : {}),
                 statusHash: state.fingerprintHash,
                 diffHash: state.fingerprintHash,
                 combinedHash: state.fingerprintHash,
@@ -186,6 +191,30 @@ function createGuardMockEnv(projectOverrides?: Partial<ProjectConfig>) {
                   executedCount: queued.executedCount ?? queued.results.length,
                   unconfigured: queued.unconfigured ?? false,
                   executedAt: Date.now(),
+                };
+              }
+              if (state.runGatesFromCommands) {
+                const cmds = Array.isArray(input.commands)
+                  ? (input.commands as Array<{ id: string; name: string; command: string; required?: boolean }>)
+                  : [];
+                const results = cmds.map((c) => ({
+                  id: c.id,
+                  name: c.name,
+                  command: c.command,
+                  required: c.required !== false,
+                  passed: true,
+                  exitCode: 0,
+                  durationMs: 8,
+                  timedOut: false,
+                  outputTail: "ok",
+                }));
+                return {
+                  kind: input.kind ?? "fast",
+                  results,
+                  passed: true,
+                  executedCount: results.length,
+                  unconfigured: results.length === 0,
+                  ranAt: Date.now(),
                 };
               }
               return {
@@ -305,6 +334,7 @@ function createGuardMockEnv(projectOverrides?: Partial<ProjectConfig>) {
               return { passed: true, output: "valid" };
             }
             if (method === "archiveOpenSpec") {
+              state.onArchiveOpenSpec?.();
               return {
                 passed: true,
                 output: "archived",
@@ -522,6 +552,7 @@ function seedRun(
 function makeWave(overrides: Partial<WaveRecord> & Pick<WaveRecord, "id" | "runId" | "seq" | "waveKey" | "title">): WaveRecord {
   const now = Date.now();
   return waveRecordSchema.parse({
+    threadId: null,
     checkpointId: null,
     worktreePath: null,
     branchName: null,
@@ -1180,6 +1211,23 @@ describe("Route B Wave 2 guards", () => {
       });
       assert.equal(JSON.stringify(parentView).includes(BLIND_REVIEW_WITHHELD_MESSAGE), false);
 
+      // External unrelated inspector thread MUST NOT be treated as an unvoted reviewer seat
+      const externalDetail = await env.runtime.getRunDetail(blindRun.id, { callerThreadId: "thr_ops_inspector" });
+      assert.equal(
+        externalDetail?.reviewVotes.find((v) => v.slotIndex === 0)?.summary,
+        "Hidden blocker detail",
+      );
+      assert.equal(
+        externalDetail?.events.some((e) => e.message === BLIND_REVIEW_WITHHELD_MESSAGE),
+        false,
+      );
+      const externalView = await executeOperatorAction({
+        action: "status",
+        params: { runId: blindRun.id, detail: "detailed" },
+        ctx: { bb: env.mockBb, runtime: env.runtime, threadId: "thr_ops_inspector" },
+      });
+      assert.equal(JSON.stringify(externalView).includes(BLIND_REVIEW_WITHHELD_MESSAGE), false);
+
       // Delivery sign-off still triggers with originThreadId=null and parentMilestoneNotifications="off"
       const signOffRun = seedRun(env.store, {
         id: "run_signoff_decoupled",
@@ -1287,13 +1335,455 @@ describe("Route B Wave 2 guards", () => {
       });
       assert.equal(env.store.getRun(cappedRun.id)?.optionsOverride?.maxReviewRounds, 6);
 
-      // Allowed: UI direct call (callerThreadId omitted)
-      await executeOperatorAction({
-        action: "run.update_options",
-        params: { runId: cappedRun.id, options: { maxReviewRounds: 7 } },
-        ctx: { bb: env.mockBb, runtime: env.runtime, allowNoThread: true },
+      // CLI call without threadId & without humanConfirmed MUST ALSO be rejected (no BB_THREAD_ID bypass)
+      await assert.rejects(
+        () =>
+          executeOperatorAction({
+            action: "run.update_options",
+            params: { runId: cappedRun.id, options: { maxReviewRounds: 7 } },
+            ctx: { bb: env.mockBb, runtime: env.runtime, allowNoThread: true, callerSource: "cli" },
+          }),
+        /cannot self-approve raising budget limits/,
+      );
+
+      // Allowed: UI direct call (callerSource: "human_ui")
+      await env.runtime.updateRunOptions({
+        runId: cappedRun.id,
+        options: { maxReviewRounds: 7 },
+        callerSource: "human_ui",
       });
       assert.equal(env.store.getRun(cappedRun.id)?.optionsOverride?.maxReviewRounds, 7);
+
+      // Budget guard on settings.update: non-human_ui cannot raise global budget ceiling while an active/blocked run hits it
+      const globalCappedRun = seedRun(env.store, {
+        id: "run_global_budget_cap",
+        reviewRound: 4,
+        status: "blocked",
+        blockedReason: "Exceeded maxReviewRounds=4",
+      });
+      assert.equal(globalCappedRun.optionsOverride ?? null, null);
+      await assert.rejects(
+        () =>
+          executeOperatorAction({
+            action: "settings.update",
+            params: { budget: { maxReviewRounds: 8 } },
+            ctx: { bb: env.mockBb, runtime: env.runtime, threadId: parentId, callerSource: "agent_tool" },
+          }),
+        /cannot raise global budget limits/i,
+      );
+      await assert.rejects(
+        () =>
+          executeOperatorAction({
+            action: "settings.update",
+            params: { budget: { maxReviewRounds: 8 } },
+            ctx: { bb: env.mockBb, runtime: env.runtime, allowNoThread: true, callerSource: "cli" },
+          }),
+        /cannot raise global budget limits/i,
+      );
+      await executeOperatorAction({
+        action: "settings.update",
+        params: { budget: { maxReviewRounds: 8 } },
+        ctx: { bb: env.mockBb, runtime: env.runtime, allowNoThread: true, callerSource: "human_ui" },
+      });
+      assert.equal(env.store.getSettings().budget.maxReviewRounds, 8);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("6. isolates per-wave verifyCommands from persistent gateObligations[fast] across multi-wave runs and simplify/remediation returns", async () => {
+    const env = createGuardMockEnv({ fastGates: [] });
+    try {
+      env.state.runGatesFromCommands = true;
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "wk1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [{ id: "rev1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          simplify: [{ id: "sim1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      const multiRun = seedRun(env.store, {
+        id: "run_multi_wave_verify_isolation",
+        track: "standard",
+        stage: "waves",
+        status: "running",
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { parentDeliverySignOff: "off", simplifyPolicy: "always" },
+        },
+      });
+      env.store.replaceRunWaves(multiRun.id, [
+        makeWave({
+          id: "w_mw_1",
+          runId: multiRun.id,
+          seq: 1,
+          waveKey: "w1",
+          title: "Wave 1 with echo",
+          allowedScope: ["src/a/**"],
+          verifyCommands: ["echo w1"],
+          status: "pending",
+        }),
+        makeWave({
+          id: "w_mw_2",
+          runId: multiRun.id,
+          seq: 2,
+          waveKey: "w2",
+          title: "Wave 2 with different verifyCommands",
+          dependsOn: ["w1"],
+          allowedScope: ["src/b/**"],
+          verifyCommands: ["echo w2"],
+          status: "pending",
+        }),
+        makeWave({
+          id: "w_mw_3",
+          runId: multiRun.id,
+          seq: 3,
+          waveKey: "w3",
+          title: "Wave 3 without verifyCommands",
+          dependsOn: ["w2"],
+          allowedScope: ["src/c/**"],
+          verifyCommands: [],
+          status: "pending",
+        }),
+      ]);
+
+      // Wave 1 runs & passes with verifyCommands: ["echo w1"]
+      const d1 = await env.runtime.advanceRun(multiRun.id, true);
+      const w1Thread = d1.waves.find((w) => w.waveKey === "w1")?.threadId;
+      assert.ok(w1Thread);
+      const afterW1 = await env.runtime.submitWave({
+        runId: multiRun.id,
+        callerThreadId: w1Thread,
+        summary: "W1 done",
+      });
+      assert.equal(afterW1.waves.find((w) => w.waveKey === "w1")?.status, "passed");
+      assert.equal(afterW1.run.stage, "waves");
+      // Persistent gateObligations[fast] MUST NOT contain wave_verify_1
+      const persistedFastObl = afterW1.run.gateObligations?.find((o) => o.kind === "fast");
+      assert.equal(persistedFastObl?.required, false);
+      assert.deepEqual(persistedFastObl?.requiredChecks ?? [], []);
+
+      // Wave 2 (verifyCommands: ["echo w2"]) passes without requiring wave 1's "echo w1"
+      const w2Thread = afterW1.waves.find((w) => w.waveKey === "w2")?.threadId;
+      assert.ok(w2Thread);
+      const afterW2 = await env.runtime.submitWave({
+        runId: multiRun.id,
+        callerThreadId: w2Thread,
+        summary: "W2 done",
+      });
+      assert.equal(afterW2.waves.find((w) => w.waveKey === "w2")?.status, "passed");
+      assert.equal(afterW2.run.stage, "waves", `blockedReason=${afterW2.run.blockedReason}`);
+
+      // Wave 3 (verifyCommands: []) passes without blocked_unconfigured!
+      const w3Thread = afterW2.waves.find((w) => w.waveKey === "w3")?.threadId;
+      assert.ok(w3Thread);
+      const afterW3 = await env.runtime.submitWave({
+        runId: multiRun.id,
+        callerThreadId: w3Thread,
+        summary: "W3 done",
+      });
+      assert.equal(afterW3.run.stage, "review", `blockedReason=${afterW3.run.blockedReason}`);
+
+      // Review passes -> simplify edits code -> returns through fast_gate -> diff_guard -> review without blocked_unconfigured!
+      const revThread = afterW3.run.activeThreadId;
+      assert.ok(revThread);
+      const inSimplify = await env.runtime.submitReview({
+        runId: multiRun.id,
+        callerThreadId: revThread,
+        verdict: { verdict: "pass", summary: "OK", findings: [], closures: [] },
+      });
+      assert.equal(inSimplify.run.stage, "simplify");
+      env.state.fingerprintHash = "fp_simplify_changed";
+      const fastEventsBeforeSimplify = env.store
+        .listEvents(multiRun.id, 100)
+        .filter((e) => e.kind === "gate.fast").length;
+      const afterSimplify = await env.runtime.submitWave({
+        runId: multiRun.id,
+        callerThreadId: inSimplify.run.activeThreadId ?? undefined,
+        summary: "Refactored helper",
+      });
+      assert.equal(afterSimplify.run.stage, "review", `blockedReason=${afterSimplify.run.blockedReason}`);
+      assert.equal(afterSimplify.run.status, "waiting_agent");
+      const fastEventsAfterSimplify = afterSimplify.events.filter((e) => e.kind === "gate.fast");
+      assert.equal(fastEventsAfterSimplify.length, fastEventsBeforeSimplify + 1);
+      assert.equal(
+        (fastEventsAfterSimplify[0]?.payload as { verdict?: string } | undefined)?.verdict,
+        "not_applicable",
+      );
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("7. refreshes verifiedFingerprint on in_repo archiveOpenSpec for commit retry while blocking post-archive drift; keeps auto->in_place after serial wave dirty", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoCommitOnArchive: true,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          parallelIsolation: "auto",
+          enableParallelWorktrees: true,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "wk1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+
+      // Part A (Defect 3): in_repo archiveOpenSpec mutates tree fingerprint + first localCommit fails -> resume succeeds; drift after archive still blocks
+      env.state.fingerprintHash = "fp_pre_archive";
+      env.state.localCommitOk = false;
+      env.state.onArchiveOpenSpec = () => {
+        env.state.fingerprintHash = "fp_post_archive";
+      };
+      const archRetryRun = seedRun(env.store, {
+        id: "run_inrepo_arch_fp_sync",
+        track: "lite",
+        stage: "archive_commit",
+        status: "running",
+        specLocation: "in_repo",
+        verifiedFingerprint: {
+          isGit: true,
+          branch: "main",
+          headSha: "abc1234",
+          dirtyCount: 0,
+          statusHash: "fp_pre_archive",
+          diffHash: "fp_pre_archive",
+          combinedHash: "fp_pre_archive",
+        },
+        optionsOverride: { efficiency: { parentDeliverySignOff: "off" } },
+      });
+      const firstAttempt = await env.runtime.advanceRun(archRetryRun.id, true);
+      assert.equal(firstAttempt.run.status, "blocked");
+      assert.ok(firstAttempt.run.openspecArchivedAt);
+      assert.equal(firstAttempt.run.verifiedFingerprint?.combinedHash, "fp_post_archive");
+
+      // Post-archive external tampering MUST still be blocked on resume
+      env.state.fingerprintHash = "fp_post_archive_tampered";
+      env.state.localCommitOk = true;
+      const blockedDrift = await env.runtime.resumeRun(archRetryRun.id);
+      assert.equal(blockedDrift.run.status, "blocked");
+      assert.match(blockedDrift.run.blockedReason ?? "", /指纹.*漂移/);
+
+      // Restoring clean post-archive fingerprint allows resume to commit & complete idempotently
+      env.state.fingerprintHash = "fp_post_archive";
+      const completedAfterFix = await env.runtime.resumeRun(archRetryRun.id);
+      assert.equal(completedAfterFix.run.stage, "completed");
+      assert.equal(completedAfterFix.run.status, "completed");
+
+      // Part B (Defect 4): clean start + serial w1 passes leaving dirtyCount > 0 -> downstream parallel_slices(in_place) under auto MUST NOT upgrade to worktree
+      env.state.onArchiveOpenSpec = undefined;
+      env.state.dirtyCount = 0;
+      const autoInPlaceRun = await env.runtime.startRun({
+        bbProjectId: "proj_sample0001",
+        changeId: "order-guard-refactor",
+        track: "standard",
+        skipPlan: true,
+        autoDispatch: false,
+        optionsOverride: { parallelIsolation: "auto" },
+        waves: [
+          { waveKey: "w1", title: "Serial foundation", executionMode: "serial", allowedScope: ["src/core/**"] },
+          {
+            waveKey: "w2a",
+            title: "In-place slice A",
+            dependsOn: ["w1"],
+            executionMode: "parallel_slices",
+            isolationHint: "in_place",
+            allowedScope: ["src/a/**"],
+          },
+          {
+            waveKey: "w2b",
+            title: "In-place slice B",
+            dependsOn: ["w1"],
+            executionMode: "parallel_slices",
+            isolationHint: "in_place",
+            allowedScope: ["src/b/**"],
+          },
+        ],
+      });
+      const w1Disp = await env.runtime.advanceRun(autoInPlaceRun.run.id, true);
+      const w1 = w1Disp.waves.find((w) => w.waveKey === "w1");
+      assert.ok(w1?.threadId);
+      env.state.dirtyCount = 2; // Wave 1 leaves uncommitted edits in shared workspace
+      const afterW1 = await env.runtime.submitWave({
+        runId: autoInPlaceRun.run.id,
+        callerThreadId: w1.threadId,
+        summary: "Serial w1 edits complete",
+      });
+      assert.notEqual(afterW1.run.optionsOverride?.parallelIsolation, "worktree");
+      assert.equal(afterW1.waves.find((w) => w.waveKey === "w2a")?.isolationMode, "in_place");
+      assert.equal(afterW1.waves.find((w) => w.waveKey === "w2b")?.isolationMode, "in_place");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("8. recovers dirty_at_start in_place archive_commit after cleaning unrelated files and uses full union scope after awaiting_milestone_review remediation", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoCommitOnArchive: true,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "wk1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          remediation: [{ id: "rem1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [{ id: "rev1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+
+      // Part A (Defect 7): own in_repo openspec/changes/<changeId>/ is NOT flagged as dirty_at_start; unrelated.txt IS flagged and recovers once cleaned
+      env.state.dirtyFiles = ["openspec/changes/order-guard-refactor/proposal.md"];
+      const ownSpecOnly = await env.runtime.startRun({
+        bbProjectId: "proj_sample0001",
+        changeId: "order-guard-refactor",
+        track: "standard",
+        skipPlan: true,
+        autoDispatch: false,
+        optionsOverride: { parallelIsolation: "in_place" },
+        waves: [{ title: "Only own openspec dirty", allowedScope: ["src/**"] }],
+      });
+      assert.equal(ownSpecOnly.events.some((e) => e.kind === "workspace.dirty_at_start"), false);
+
+      env.state.dirtyFiles = [
+        "openspec/changes/order-guard-refactor/proposal.md",
+        "unrelated.txt",
+      ];
+      const dirtyStartRun = await env.runtime.startRun({
+        bbProjectId: "proj_sample0001",
+        changeId: "order-guard-refactor",
+        track: "standard",
+        skipPlan: true,
+        autoDispatch: false,
+        optionsOverride: {
+          parallelIsolation: "in_place",
+          efficiency: { parentDeliverySignOff: "off" },
+        },
+        waves: [{ title: "Dirty external file", allowedScope: ["src/**"] }],
+      });
+      const dirtyEvt = dirtyStartRun.events.find((e) => e.kind === "workspace.dirty_at_start");
+      assert.ok(dirtyEvt);
+      assert.deepEqual(dirtyEvt.payload?.dirtyFiles, ["unrelated.txt"]);
+
+      env.store.updateRun({
+        ...dirtyStartRun.run,
+        stage: "archive_commit",
+        status: "running",
+      });
+      const blockedDirty = await env.runtime.advanceRun(dirtyStartRun.run.id, true);
+      assert.equal(blockedDirty.run.status, "blocked");
+      assert.match(blockedDirty.run.blockedReason ?? "", /unrelated\.txt/);
+
+      // User cleans/commits unrelated.txt (run's own src/core.ts may remain dirty for localCommit)
+      env.state.dirtyFiles = ["src/core.ts"];
+      const recoveredArchive = await env.runtime.resumeRun(dirtyStartRun.run.id);
+      assert.equal(recoveredArchive.run.stage, "completed", `blockedReason=${recoveredArchive.run.blockedReason}`);
+      assert.equal(recoveredArchive.run.status, "completed");
+
+      // Part B (Defect 8): w1 (serial) + w2 (in_place) enter awaiting_milestone_review (reviewRound=0) -> oversight.request_remediation -> diff_guard uses run.baseSha + union allowedScope
+      env.state.dirtyFiles = [];
+      const milestoneRun = seedRun(env.store, {
+        id: "run_milestone_rem_union_scope",
+        track: "standard",
+        stage: "review",
+        status: "waiting_approval",
+        baseSha: "base_sha_root",
+        reviewRound: 0,
+        parentOversightStatus: "awaiting_milestone_review",
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { parentMilestoneReviewMode: "checkpoint", parentDeliverySignOff: "off" },
+        },
+      });
+      env.store.insertCheckpoint({
+        id: "cp_w1_root",
+        runId: milestoneRun.id,
+        waveId: "w_ms_1",
+        headSha: "base_sha_root",
+        stashTreeSha: "stash_w1_root",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: Date.now() - 2000,
+        restoredAt: null,
+      });
+      env.store.insertCheckpoint({
+        id: "cp_w2_inplace",
+        runId: milestoneRun.id,
+        waveId: "w_ms_2",
+        headSha: "after_w1_sha",
+        stashTreeSha: "stash_w2_inplace",
+        branchName: "main",
+        untrackedFiles: [],
+        untrackedHashes: {},
+        createdAt: Date.now() - 1000,
+        restoredAt: null,
+      });
+      env.store.replaceRunWaves(milestoneRun.id, [
+        makeWave({
+          id: "w_ms_1",
+          runId: milestoneRun.id,
+          seq: 1,
+          waveKey: "w1",
+          title: "Serial wave 1",
+          executionMode: "serial",
+          isolationMode: "serial",
+          allowedScope: ["src/a/**"],
+          checkpointId: "cp_w1_root",
+          status: "passed",
+        }),
+        makeWave({
+          id: "w_ms_2",
+          runId: milestoneRun.id,
+          seq: 2,
+          waveKey: "w2",
+          title: "In-place wave 2",
+          dependsOn: ["w1"],
+          executionMode: "parallel_slices",
+          isolationMode: "in_place",
+          allowedScope: ["src/b/**"],
+          checkpointId: "cp_w2_inplace",
+          status: "passed",
+        }),
+      ]);
+      env.store.updateRun({ ...milestoneRun, currentWaveIndex: 1 });
+
+      const afterReqRem = await env.runtime.requestParentRemediation({
+        runId: milestoneRun.id,
+        callerSource: "agent_tool",
+        summary: "Fix bug in w1 file",
+        findings: [
+          {
+            severity: "P1",
+            dimension: "convergence",
+            file: "src/a/foo.ts",
+            line: 5,
+            title: "Fix w1 validation",
+            detail: "Fix missing check in w1 file",
+            fix: "Update src/a/foo.ts",
+          },
+        ],
+      });
+      assert.equal(afterReqRem.run.stage, "remediation");
+      assert.ok(afterReqRem.run.activeThreadId);
+
+      const scansBefore = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart").length;
+      const afterRemSubmit = await env.runtime.submitWave({
+        runId: milestoneRun.id,
+        callerThreadId: afterReqRem.run.activeThreadId ?? undefined,
+        summary: "Fixed src/a/foo.ts",
+      });
+      assert.equal(afterRemSubmit.run.stage, "review", `blockedReason=${afterRemSubmit.run.blockedReason}`);
+      const scanCall = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBefore];
+      assert.equal(scanCall?.input.baseSha, "stash_w1_root");
+      assert.deepEqual(scanCall?.input.allowedScope, ["src/a/**", "src/b/**", "openspec/**"]);
     } finally {
       env.runtime.dispose();
       env.db.close();

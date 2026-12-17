@@ -141,6 +141,58 @@ export function evaluateBudget(
   return { exceeded: false, reason: null };
 }
 
+export function resolveEffectiveBudget(
+  globalBudget: BudgetConfig,
+  override: Pick<
+    import("../lib/schemas.ts").RunOptionsOverride,
+    "maxTokens" | "maxDurationMin" | "maxReviewRounds" | "maxPremiseStrikes"
+  > | null | undefined,
+): BudgetConfig {
+  if (!override) return globalBudget;
+  return {
+    maxTokens: override.maxTokens ?? globalBudget.maxTokens,
+    maxDurationMin: override.maxDurationMin ?? globalBudget.maxDurationMin,
+    maxReviewRounds: override.maxReviewRounds ?? globalBudget.maxReviewRounds,
+    maxPremiseStrikes: override.maxPremiseStrikes ?? globalBudget.maxPremiseStrikes,
+  };
+}
+
+export interface HitBudgetCeilings {
+  readonly exceeded: boolean;
+  readonly reason: string | null;
+  readonly reviewCap: boolean;
+  readonly durationCap: boolean;
+  readonly tokensCap: boolean;
+  readonly strikesCap: boolean;
+}
+
+/** Detects which budget/round ceilings an active or blocked run has already reached. */
+export function detectHitBudgetCeilings(
+  run: Pick<RunRecord, "tokensUsed" | "startedAt" | "reviewRound" | "premiseStrikes"> &
+    Partial<
+      Pick<RunRecord, "status" | "activeDurationMs" | "activeSince" | "updatedAt" | "blockedReason">
+    >,
+  budget: BudgetConfig,
+  now: number,
+): HitBudgetCeilings {
+  const evalResult = evaluateBudget(run, budget, now);
+  const elapsedMin = Math.floor(computeActiveDurationMs(run, now) / 60_000);
+  const blocked = run.blockedReason ?? "";
+  return {
+    exceeded: evalResult.exceeded,
+    reason: evalResult.reason,
+    reviewCap:
+      run.reviewRound >= budget.maxReviewRounds ||
+      /maxReviewRounds|maximum review rounds/i.test(blocked),
+    durationCap:
+      elapsedMin >= budget.maxDurationMin || /duration ceiling/i.test(blocked),
+    tokensCap: run.tokensUsed >= budget.maxTokens || /token budget/i.test(blocked),
+    strikesCap:
+      run.premiseStrikes >= budget.maxPremiseStrikes ||
+      /2-strike|premise circuit breaker/i.test(blocked),
+  };
+}
+
 export type TransitionEvent =
   | { readonly type: "spec_review_passed" }
   | { readonly type: "spec_review_failed"; readonly reason: string }

@@ -2212,6 +2212,15 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       return row?.found === 1;
     },
 
+    getLatestEventByKind(runId: string, kind: string): AuditEventRecord | null {
+      const row = db
+        .prepare(
+          "SELECT * FROM sh_events WHERE run_id = ? AND kind = ? ORDER BY created_at DESC LIMIT 1",
+        )
+        .get(runId, kind) as RawEventRow | undefined;
+      return row ? mapEventRow(row) : null;
+    },
+
     countEventKind(runId: string, kind: string): number {
       const row = db
         .prepare("SELECT COUNT(*) AS cnt FROM sh_events WHERE run_id = ? AND kind = ?")

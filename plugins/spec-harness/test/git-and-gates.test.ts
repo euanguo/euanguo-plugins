@@ -1271,9 +1271,14 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       writeFileSync(path.join(repo, specialName), "export const n = 1;\n", "utf8");
       const fp = await captureTreeFingerprint(repo);
       assert.equal(fp.dirtyCount, 1);
+      assert.deepEqual(fp.dirtyFiles, [specialName]);
 
-      const wsMatch = await inspectGitWorkspace(repo, { expectedBranch: "main" });
+      const wsMatch = await inspectGitWorkspace(repo, {
+        expectedBranch: "main",
+        includeDirtyFiles: true,
+      });
       assert.equal(wsMatch.branchMatches, true);
+      assert.deepEqual(wsMatch.dirtyFiles, [specialName]);
 
       // Same SHA branch switch: create `other` at same HEAD SHA without changing files
       execFileSync("git", ["checkout", "-b", "other"], { cwd: repo });

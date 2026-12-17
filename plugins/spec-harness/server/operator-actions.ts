@@ -76,7 +76,11 @@ import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
 import { BUILT_IN_STAGE_PLAYBOOKS } from "./stage-playbooks.ts";
-import { computeActiveDurationMs } from "./state-machine.ts";
+import {
+  computeActiveDurationMs,
+  detectHitBudgetCeilings,
+  resolveEffectiveBudget,
+} from "./state-machine.ts";
 import {
   type StructuredToolErrorIssue,
   type ToolDetailMode,
@@ -517,6 +521,8 @@ export function summarizeRunDetail(
   };
 }
 
+export type OperatorCallerSource = "human_ui" | "agent_tool" | "cli" | "internal";
+
 export interface OperatorCallContext {
   readonly bb: BbPluginApi;
   readonly runtime: SpecHarnessRuntime;
@@ -524,6 +530,7 @@ export interface OperatorCallContext {
   readonly projectId?: string | null;
   readonly cwd?: string;
   readonly allowNoThread?: boolean;
+  readonly callerSource?: OperatorCallerSource;
 }
 
 export type OperatorActionCategory = "inspect" | "spec" | "run" | "cascade" | "config";
@@ -2689,9 +2696,11 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
               ...(input.options.efficiency ? stripUndefinedFields(input.options.efficiency) : {}),
             }
           : undefined;
+      const callerSource = ctx.callerSource ?? (ctx.threadId ? "agent_tool" : "cli");
       const detail = await ctx.runtime.updateRunOptions({
         runId,
         callerThreadId: ctx.threadId ?? null,
+        callerSource,
         humanConfirmed: input.humanConfirmed === true,
         options: {
           ...input.options,
@@ -3059,6 +3068,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
       p0WaiverPolicy: p0WaiverPolicySchema.optional(),
+      humanConfirmed: z.boolean().optional(),
       budget: budgetPatchSchema.optional(),
       failover: failoverPatchSchema.optional(),
       efficiencyPreset: efficiencyPresetIdSchema.optional(),
@@ -3073,6 +3083,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       externalSpecsBaseDir: "string | null? — Custom external base dir (null uses BB hostDataDir).",
       p0WaiverPolicy:
         "'human_ui_only' (default tamper-proof guardrail: non-UI callers cannot waive P0 directly) | 'ui_or_explicit_chat' (relaxing from human_ui_only is restricted strictly to BB Settings UI RPC; blocked across agent tools and CLI).",
+      humanConfirmed:
+        "boolean? — Explicit confirmation after user approval when raising global budget limits while an active/blocked run has already hit its ceiling.",
       autoApprovePlan: "boolean?",
       enableBuiltInStagePlaybooks:
         "boolean? — Inject built-in Spec Harness stage playbooks (spec_review/preflight/plan/waves/review/remediation/simplify) into managed threads (default true).",
@@ -3114,6 +3126,48 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           "permission_denied",
           "Open Spec Harness Settings UI in BB to relax P0 waiver policy.",
         );
+      }
+      const callerSource = ctx.callerSource ?? (ctx.threadId ? "agent_tool" : "cli");
+      if (callerSource !== "human_ui" && input.humanConfirmed !== true && input.budget) {
+        const raisingReviewRounds =
+          input.budget.maxReviewRounds !== undefined &&
+          input.budget.maxReviewRounds > current.budget.maxReviewRounds;
+        const raisingDurationMin =
+          input.budget.maxDurationMin !== undefined &&
+          input.budget.maxDurationMin > current.budget.maxDurationMin;
+        const raisingTokens =
+          input.budget.maxTokens !== undefined &&
+          input.budget.maxTokens > current.budget.maxTokens;
+        const raisingStrikes =
+          input.budget.maxPremiseStrikes !== undefined &&
+          input.budget.maxPremiseStrikes > current.budget.maxPremiseStrikes;
+        if (raisingReviewRounds || raisingDurationMin || raisingTokens || raisingStrikes) {
+          const guardNow = Date.now();
+          for (const activeRun of ctx.runtime.store.listActiveRuns(200)) {
+            const effBudget = resolveEffectiveBudget(current.budget, activeRun.optionsOverride);
+            const caps = detectHitBudgetCeilings(activeRun, effBudget, guardNow);
+            const constrainedReview =
+              raisingReviewRounds && activeRun.optionsOverride?.maxReviewRounds === undefined;
+            const constrainedDuration =
+              raisingDurationMin && activeRun.optionsOverride?.maxDurationMin === undefined;
+            const constrainedTokens =
+              raisingTokens && activeRun.optionsOverride?.maxTokens === undefined;
+            const constrainedStrikes =
+              raisingStrikes && activeRun.optionsOverride?.maxPremiseStrikes === undefined;
+            if (
+              (constrainedReview && (caps.exceeded || caps.reviewCap)) ||
+              (constrainedDuration && (caps.exceeded || caps.durationCap)) ||
+              (constrainedTokens && (caps.exceeded || caps.tokensCap)) ||
+              (constrainedStrikes && (caps.exceeded || caps.strikesCap))
+            ) {
+              throw new OperatorActionError(
+                `Fail-Closed: Active/blocked run ${activeRun.id} has hit a budget/round ceiling (${caps.reason ?? activeRun.blockedReason ?? "limit reached"}) governed by global settings.budget. Caller (${callerSource}) cannot raise global budget limits via settings.update without human_ui or humanConfirmed: true.`,
+                "permission_denied",
+                "Ask the user to confirm in UI or pass humanConfirmed: true after explicit user approval.",
+              );
+            }
+          }
+        }
       }
       const nextEfficiency =
         input.efficiencyPreset || input.efficiency

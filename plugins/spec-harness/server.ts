@@ -486,7 +486,10 @@ export default function register(bb: BbPluginApi): void {
       return runtime.expandWaveScope(input);
     },
     async updateRunOptions(input) {
-      return runtime.updateRunOptions(input);
+      return runtime.updateRunOptions({
+        ...input,
+        callerSource: "human_ui",
+      });
     },
   });
 

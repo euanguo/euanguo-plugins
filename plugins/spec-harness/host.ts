@@ -55,6 +55,7 @@ export default experimental_defineHostEntry({
     async inspectWorkspace(input, context) {
       const git = await inspectGitWorkspace(input.cwd, {
         expectedBranch: input.expectedBranch,
+        includeDirtyFiles: true,
       });
       const resolvedSpec = git.exists
         ? resolveEffectiveOpenSpecRoot({
