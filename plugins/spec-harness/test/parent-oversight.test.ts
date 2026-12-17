@@ -6,6 +6,7 @@ import { buildSimulatedFlow } from "../lib/pipeline-simulator.ts";
 import {
   DEFAULT_GLOBAL_SETTINGS,
   EFFICIENCY_PRESETS,
+  type FindingRecord,
   type RunRecord,
 } from "../lib/schemas.ts";
 import { SPEC_HARNESS_MIGRATIONS, createSpecHarnessStore } from "../server/db.ts";
@@ -388,6 +389,33 @@ function extractAgentInstruction(entry: Record<string, unknown> | undefined): st
   return String(entry?.message ?? "");
 }
 
+function makeP2Finding(
+  runId: string,
+  id: string,
+  overrides: Partial<FindingRecord> = {},
+): FindingRecord {
+  const now = Date.now();
+  return {
+    id,
+    runId,
+    chainKey: `code:src/a.ts:${id}`,
+    severity: "P2",
+    maxSeverity: "P2",
+    dimension: "code",
+    file: "src/a.ts",
+    line: 10,
+    title: `Minor cleanup ${id}`,
+    detail: `Detail for ${id}`,
+    fix: "",
+    status: "open",
+    closureProof: null,
+    reviewRound: 1,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
 describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off", () => {
   it("enforces checkpoint milestone review, injects parent focus into Blind Review, pauses for final delivery sign-off, routes parent remediation, and enforces Zero-Trust", async () => {
     const env = createOversightTestEnv();
@@ -548,6 +576,9 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
       assert.match(deliveryInstruction, /oversight\.approve_delivery/);
       assert.match(deliveryInstruction, /oversight\.request_remediation/);
       assert.match(deliveryInstruction, /Touchpoint 3/);
+      assert.match(deliveryInstruction, /p2Dispositions/);
+      assert.match(deliveryInstruction, /deferAllOpenP2Reason/);
+      assert.match(JSON.stringify(deliveryNotice?.input ?? ""), /open P2=0/);
 
       // 4. Parent rejects delivery via oversight.request_remediation -> creates blocking P1 & routes to remediation!
       await executeOperatorAction({
@@ -988,6 +1019,292 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
           JSON.stringify(send.input).includes(riskyRun.id),
       );
       assert.ok(riskyAdvisory, "High-risk type-escape warn must still wake parent advisory");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("summarizes compact open P2 digest lines with cap and reports residual P2 in completed notices", async () => {
+    const env = createOversightTestEnv();
+    try {
+      const run = seedStandardRun(env.store, "run_digest_p2");
+      const findings: FindingRecord[] = [
+        ...Array.from({ length: 12 }, (_, index) =>
+          makeP2Finding(run.id, `fnd_p2_${index}`, {
+            line: 10 + index,
+            title: `Residual polish item ${index}`,
+            dimension: index % 2 === 0 ? "code" : "spec",
+          }),
+        ),
+        makeP2Finding(run.id, "fnd_p2_fixed", { status: "fixed" }),
+        makeP2Finding(run.id, "fnd_p2_waived", { status: "waived" }),
+      ];
+      const digestLines = buildCompactArchitecturalDigestLines({
+        run,
+        waves: [],
+        findings,
+        settledDecisions: [],
+        includeDeliveryDetails: true,
+      });
+      const digestText = digestLines.join("\n");
+      assert.match(digestText, /open P2=12/);
+      assert.match(digestText, /`fnd_p2_0` \(code @ src\/a\.ts:10\): Residual polish item 0/);
+      assert.match(digestText, /`fnd_p2_9` \(spec @ src\/a\.ts:19\): Residual polish item 9/);
+      assert.doesNotMatch(digestText, /`fnd_p2_10`/);
+      assert.match(digestText, /\.\.\. \(\+2 more\)/);
+
+      // Backward compatibility: no P2 triage inputs still approves and reports remaining open P2 IDs.
+      const legacyRun = seedStandardRun(env.store, "run_p2_legacy", {
+        stage: "archive_commit",
+        status: "waiting_approval",
+        parentOversightStatus: "awaiting_delivery_signoff",
+        blockedReason: "Awaiting final delivery sign-off.",
+      });
+      env.store.upsertFindings([
+        makeP2Finding(legacyRun.id, "fnd_legacy_b", { line: 30 }),
+        makeP2Finding(legacyRun.id, "fnd_legacy_a", { line: 28 }),
+      ]);
+      const legacyResult = await env.runtime.approveParentDelivery({
+        runId: legacyRun.id,
+        note: "Legacy sign-off without P2 triage",
+        callerSource: "human_ui",
+      });
+      assert.deepEqual([...legacyResult.p2Triage.waivedIds].sort(), []);
+      assert.deepEqual([...legacyResult.p2Triage.deferredIds].sort(), []);
+      assert.deepEqual(
+        [...legacyResult.p2Triage.remainingOpenP2Ids].sort(),
+        ["fnd_legacy_a", "fnd_legacy_b"],
+      );
+      await env.runtime.flushParentNotifications();
+      const legacyDetail = await env.runtime.getRunDetail(legacyRun.id);
+      assert.equal(legacyDetail.run.status, "completed");
+      const legacyFindings = legacyDetail.findings.filter((f) => f.status === "open");
+      assert.equal(legacyFindings.length, 2);
+      const legacyCompleted = env.calls.sends.find(
+        (send) =>
+          send.threadId === "thr_parent_chief" &&
+          JSON.stringify(send.input).includes("交付完成") &&
+          JSON.stringify(send.input).includes(legacyRun.id),
+      );
+      assert.ok(legacyCompleted, "Completed notice must still fire for non-origin callers");
+      assert.match(JSON.stringify(legacyCompleted.input), /Residual P2: deferred=0 \| open=2/);
+      assert.match(extractAgentInstruction(legacyCompleted), /0 deferred, 2 open/);
+
+      // Deferred P2 count also surfaces in completed notice.
+      const deferRun = seedStandardRun(env.store, "run_p2_defer_notice", {
+        stage: "archive_commit",
+        status: "waiting_approval",
+        parentOversightStatus: "awaiting_delivery_signoff",
+        blockedReason: "Awaiting final delivery sign-off.",
+      });
+      env.store.upsertFindings([
+        makeP2Finding(deferRun.id, "fnd_defer_notice_1", { line: 41 }),
+      ]);
+      const deferResult = await env.runtime.approveParentDelivery({
+        runId: deferRun.id,
+        note: "Deferred residual P2",
+        deferAllOpenP2Reason: "Non-blocking polish deferred to follow-up",
+        callerSource: "human_ui",
+      });
+      assert.deepEqual(deferResult.p2Triage.deferredIds, ["fnd_defer_notice_1"]);
+      assert.deepEqual(deferResult.p2Triage.remainingOpenP2Ids, []);
+      await env.runtime.flushParentNotifications();
+      const deferCompleted = env.calls.sends.find(
+        (send) =>
+          send.threadId === "thr_parent_chief" &&
+          JSON.stringify(send.input).includes("交付完成") &&
+          JSON.stringify(send.input).includes(deferRun.id),
+      );
+      assert.ok(deferCompleted);
+      assert.match(JSON.stringify(deferCompleted.input), /Residual P2: deferred=1 \| open=0/);
+      assert.match(extractAgentInstruction(deferCompleted), /1 deferred, 0 open/);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("applies P2 triage dispositions during approve_delivery and fails closed on P0/P1 or invalid inputs", async () => {
+    const env = createOversightTestEnv();
+    try {
+      const run = seedStandardRun(env.store, "run_p2_triage", {
+        stage: "archive_commit",
+        status: "waiting_approval",
+        parentOversightStatus: "awaiting_delivery_signoff",
+        blockedReason: "Awaiting final delivery sign-off.",
+      });
+      env.store.upsertFindings([
+        makeP2Finding(run.id, "fnd_p2_waive", { line: 12 }),
+        makeP2Finding(run.id, "fnd_p2_defer", { line: 14 }),
+        makeP2Finding(run.id, "fnd_p2_bulk_a", { line: 16 }),
+        makeP2Finding(run.id, "fnd_p2_bulk_b", { line: 18 }),
+        makeP2Finding(run.id, "fnd_p2_fixed", { line: 20, status: "fixed" }),
+        makeP2Finding(run.id, "fnd_p0_fixed", {
+          line: 22,
+          severity: "P0",
+          maxSeverity: "P0",
+          dimension: "security",
+          status: "fixed",
+        }),
+        makeP2Finding(run.id, "fnd_p1_fixed", {
+          line: 24,
+          severity: "P1",
+          maxSeverity: "P1",
+          status: "fixed",
+        }),
+      ]);
+
+      await assert.rejects(
+        () =>
+          executeOperatorAction({
+            action: "oversight.approve_delivery",
+            params: {
+              runId: run.id,
+              note: "Attempt P2 bypass on P1",
+              p2Dispositions: [
+                { findingId: "fnd_p1_fixed", action: "waive", reason: "bypass blocking" },
+              ],
+            },
+            ctx: {
+              bb: env.bb,
+              runtime: env.runtime,
+              threadId: "thr_parent_chief",
+              projectId: "proj_acme",
+              allowNoThread: false,
+            },
+          }),
+        /Fail-Closed|P2/i,
+      );
+      await assert.rejects(
+        () =>
+          env.runtime.approveParentDelivery({
+            runId: run.id,
+            p2Dispositions: [
+              { findingId: "fnd_p0_fixed", action: "defer", reason: "bypass p0" },
+            ],
+          }),
+        /Fail-Closed.*P2/i,
+      );
+      await assert.rejects(
+        () =>
+          env.runtime.approveParentDelivery({
+            runId: run.id,
+            p2Dispositions: [
+              { findingId: "fnd_unknown", action: "waive", reason: "unknown id" },
+            ],
+          }),
+        /does not belong to run/i,
+      );
+      await assert.rejects(
+        () =>
+          env.runtime.approveParentDelivery({
+            runId: run.id,
+            p2Dispositions: [
+              { findingId: "fnd_p2_waive", action: "waive", reason: "x" },
+            ],
+          }),
+        />= 3 chars/i,
+      );
+      await assert.rejects(
+        () =>
+          env.runtime.approveParentDelivery({
+            runId: run.id,
+            deferAllOpenP2Reason: "no",
+          }),
+        />= 3 chars/i,
+      );
+      const afterRejects = await env.runtime.getRunDetail(run.id);
+      assert.equal(afterRejects.run.parentOversightStatus, "awaiting_delivery_signoff");
+      assert.equal(afterRejects.run.status, "waiting_approval");
+      assert.equal(
+        afterRejects.findings.find((f) => f.id === "fnd_p2_waive")?.status,
+        "open",
+        "Rejected approvals must not partially mutate findings",
+      );
+
+      const result = (await executeOperatorAction({
+        action: "oversight.approve_delivery",
+        params: {
+          runId: run.id,
+          note: "Signed off with explicit P2 triage",
+          p2Dispositions: [
+            {
+              findingId: "fnd_p2_waive",
+              action: "waive",
+              reason: "Intentional compatibility tradeoff",
+            },
+            {
+              findingId: "fnd_p2_defer",
+              action: "defer",
+              reason: "Tracked for follow-up cleanup",
+            },
+          ],
+          deferAllOpenP2Reason: "Remaining non-blocking polish deferred",
+        },
+        ctx: {
+          bb: env.bb,
+          runtime: env.runtime,
+          threadId: "thr_parent_chief",
+          projectId: "proj_acme",
+          allowNoThread: false,
+        },
+      })) as {
+        ok: boolean;
+        status: string;
+        p2Triage: {
+          waivedIds: string[];
+          deferredIds: string[];
+          remainingOpenP2Ids: string[];
+        };
+      };
+      assert.equal(result.ok, true);
+      assert.equal(result.status, "completed");
+      assert.deepEqual(result.p2Triage.waivedIds, ["fnd_p2_waive"]);
+      assert.deepEqual(
+        [...result.p2Triage.deferredIds].sort(),
+        ["fnd_p2_bulk_a", "fnd_p2_bulk_b", "fnd_p2_defer"],
+      );
+      assert.deepEqual(result.p2Triage.remainingOpenP2Ids, []);
+
+      const detail = await env.runtime.getRunDetail(run.id);
+      assert.equal(detail.run.status, "completed");
+      const byId = new Map(detail.findings.map((f) => [f.id, f]));
+      assert.equal(byId.get("fnd_p2_waive")?.status, "waived");
+      assert.equal(
+        byId.get("fnd_p2_waive")?.arbitrationNote,
+        "[P2 triage: waive] Intentional compatibility tradeoff",
+      );
+      assert.equal(byId.get("fnd_p2_defer")?.status, "waived");
+      assert.equal(
+        byId.get("fnd_p2_defer")?.arbitrationNote,
+        "[P2 triage: defer] Tracked for follow-up cleanup",
+      );
+      assert.equal(byId.get("fnd_p2_bulk_a")?.status, "waived");
+      assert.equal(
+        byId.get("fnd_p2_bulk_b")?.arbitrationNote,
+        "[P2 triage: defer] Remaining non-blocking polish deferred",
+      );
+      assert.equal(byId.get("fnd_p2_fixed")?.status, "fixed");
+      assert.equal(byId.get("fnd_p0_fixed")?.status, "fixed");
+      assert.equal(byId.get("fnd_p1_fixed")?.status, "fixed");
+      const approvedEvent = detail.events.find((e) => e.kind === "oversight.delivery_approved");
+      assert.ok(approvedEvent);
+      const payload = approvedEvent.payload as
+        | {
+            p2Triage?: {
+              waivedIds?: string[];
+              deferredIds?: string[];
+              remainingOpenP2Ids?: string[];
+            };
+          }
+        | null;
+      assert.deepEqual(payload?.p2Triage?.waivedIds, ["fnd_p2_waive"]);
+      assert.deepEqual(
+        [...(payload?.p2Triage?.deferredIds ?? [])].sort(),
+        ["fnd_p2_bulk_a", "fnd_p2_bulk_b", "fnd_p2_defer"],
+      );
+      assert.deepEqual(payload?.p2Triage?.remainingOpenP2Ids, []);
     } finally {
       env.runtime.dispose();
       env.db.close();

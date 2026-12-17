@@ -579,6 +579,12 @@ function sanitizeAndValidateScopeAdditions(params: {
   return cleanPaths;
 }
 
+export interface P2DeliveryTriageSummary {
+  readonly waivedIds: string[];
+  readonly deferredIds: string[];
+  readonly remainingOpenP2Ids: string[];
+}
+
 export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
   const { bb, store } = deps;
   const hostClient = bb.hosts.experimental_client({
@@ -12350,9 +12356,20 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     async approveParentDelivery(input: {
       readonly runId: string;
       readonly note?: string;
+      readonly p2Dispositions?: ReadonlyArray<{
+        readonly findingId: string;
+        readonly action: "waive" | "defer";
+        readonly reason: string;
+      }>;
+      readonly deferAllOpenP2Reason?: string;
       readonly callerSource?: "human_ui" | "agent_tool" | "cli";
       readonly callerThreadId?: string | null;
-    }): Promise<RunDetail> {
+    }): Promise<RunDetail & { readonly p2Triage: P2DeliveryTriageSummary }> {
+      let p2Triage: P2DeliveryTriageSummary = {
+        waivedIds: [],
+        deferredIds: [],
+        remainingOpenP2Ids: [],
+      };
       await withRunLock(input.runId, async () => {
         const run = store.getRun(input.runId);
         if (!run) throw new Error(`Run not found: ${input.runId}`);
@@ -12370,7 +12387,98 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             `Fail-Closed: cannot approve delivery sign-off on run ${run.id} while open P0/P1 findings remain.`,
           );
         }
+
+        // P2 Triage-lite: validations run atomically BEFORE any finding/run mutation (Fail-Closed).
+        let deferAllReason: string | null = null;
+        if (input.deferAllOpenP2Reason !== undefined) {
+          const cleaned = input.deferAllOpenP2Reason.trim();
+          if (cleaned.length < 3) {
+            throw new Error(
+              "Fail-Closed: deferAllOpenP2Reason must be a non-empty reason (>= 3 chars).",
+            );
+          }
+          deferAllReason = cleaned;
+        }
+        const validatedDispositions: Array<{
+          readonly findingId: string;
+          readonly action: "waive" | "defer";
+          readonly reason: string;
+        }> = [];
+        for (const disposition of input.p2Dispositions ?? []) {
+          const findingId = disposition.findingId.trim();
+          if (!findingId) {
+            throw new Error("Fail-Closed: p2Dispositions requires a non-empty findingId.");
+          }
+          if (disposition.action !== "waive" && disposition.action !== "defer") {
+            throw new Error(
+              `Fail-Closed: p2Dispositions action must be 'waive' or 'defer' (got ${String(disposition.action)}).`,
+            );
+          }
+          const reason = disposition.reason.trim();
+          if (reason.length < 3) {
+            throw new Error(
+              `Fail-Closed: p2Dispositions for ${findingId} requires a non-empty reason (>= 3 chars).`,
+            );
+          }
+          const found = findings.find((f) => f.id === findingId);
+          if (!found) {
+            throw new Error(
+              `Fail-Closed: p2Dispositions references finding ${findingId} that does not belong to run ${run.id}.`,
+            );
+          }
+          if (found.severity !== "P2" || found.maxSeverity !== "P2") {
+            throw new Error(
+              `Fail-Closed: p2Dispositions only accepts P2 findings; ${found.id} is ${found.severity} (max ${found.maxSeverity}) and cannot be waived/deferred via P2 triage.`,
+            );
+          }
+          validatedDispositions.push({
+            findingId,
+            action: disposition.action,
+            reason,
+          });
+        }
+
         const now = Date.now();
+        const working = new Map<string, FindingRecord>(
+          findings.map((f) => [f.id, { ...f }]),
+        );
+        const touched = new Map<string, FindingRecord>();
+        const waivedSet = new Set<string>();
+        const deferredSet = new Set<string>();
+        for (const disposition of validatedDispositions) {
+          const record = working.get(disposition.findingId);
+          if (record?.status !== "open") continue;
+          record.status = "waived";
+          record.arbitrationNote = `[P2 triage: ${disposition.action}] ${disposition.reason}`;
+          record.updatedAt = now;
+          touched.set(record.id, record);
+          if (disposition.action === "waive") {
+            waivedSet.add(record.id);
+          } else {
+            deferredSet.add(record.id);
+          }
+        }
+        if (deferAllReason !== null) {
+          for (const record of working.values()) {
+            if (record.severity !== "P2" || record.status !== "open") continue;
+            record.status = "waived";
+            record.arbitrationNote = `[P2 triage: defer] ${deferAllReason}`;
+            record.updatedAt = now;
+            touched.set(record.id, record);
+            deferredSet.add(record.id);
+          }
+        }
+        if (touched.size > 0) {
+          store.upsertFindings(Array.from(touched.values()));
+        }
+        p2Triage = {
+          waivedIds: Array.from(waivedSet),
+          deferredIds: Array.from(deferredSet),
+          remainingOpenP2Ids: Array.from(working.values())
+            .filter((f) => f.severity === "P2" && f.status === "open")
+            .map((f) => f.id),
+        };
+
         const note = input.note?.trim() || "Final delivery sign-off approved.";
         store.setRunLastParentNoticeKey(run.id, null);
         store.updateRun({
@@ -12390,6 +12498,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           payload: {
             note,
             callerSource: input.callerSource ?? "agent_tool",
+            p2Triage,
           },
         });
         publishRunUpdate(run.id, "oversight.delivery_approved");
@@ -12404,7 +12513,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           () => driveRunLocked(run.id, { forceDispatch: true }),
         );
       });
-      return getRunDetail(input.runId);
+      const detail = await getRunDetail(input.runId);
+      return { ...detail, p2Triage };
     },
 
     async requestParentRemediation(input: {

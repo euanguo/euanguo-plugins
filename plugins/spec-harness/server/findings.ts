@@ -30,6 +30,102 @@ export function hasBlockingFindings(findings: readonly FindingRecord[]): boolean
   return listBlockingFindings(findings).length > 0;
 }
 
+export function normalizeFindingFile(file: string | null | undefined): string {
+  return (file ?? "").trim().replace(/\\/g, "/").toLowerCase();
+}
+
+function tokenizeFindingTitle(title: string): Set<string> {
+  const tokens = new Set<string>();
+  const lower = title.toLowerCase();
+  for (const run of lower.match(/[\u4e00-\u9fa5]+/g) ?? []) {
+    for (const ch of run) tokens.add(ch);
+  }
+  const asciiSide = lower.replace(/[\u4e00-\u9fa5]+/g, " ");
+  for (const word of asciiSide.split(/[^a-z0-9]+/g)) {
+    if (word) tokens.add(word);
+  }
+  return tokens;
+}
+
+function titleJaccardSimilarity(a: string, b: string): number {
+  const left = tokenizeFindingTitle(a);
+  const right = tokenizeFindingTitle(b);
+  if (left.size === 0 || right.size === 0) return 0;
+  let intersection = 0;
+  for (const token of left) {
+    if (right.has(token)) intersection += 1;
+  }
+  const union = left.size + right.size - intersection;
+  return union === 0 ? 0 : intersection / union;
+}
+
+export interface DuplicateFindingLookupInput {
+  readonly incoming: Pick<
+    IncomingFinding,
+    "findingId" | "chainKey" | "dimension" | "file" | "line" | "title"
+  >;
+  readonly existing: readonly FindingRecord[];
+}
+
+/**
+ * Pure cross-seat same-location dedupe helper. Only applies when the incoming finding has no
+ * explicit findingId / chainKey and carries a concrete file path and line number.
+ * Duplicate candidates share normalized file + dimension and either the exact same line or a
+ * +/-5 line neighborhood with high title token similarity (Jaccard >= 0.6).
+ */
+export function findDuplicateFindingCandidate(
+  params: DuplicateFindingLookupInput,
+): FindingRecord | undefined {
+  const { incoming, existing } = params;
+  if (incoming.findingId?.trim() || incoming.chainKey?.trim()) return undefined;
+  const file = normalizeFindingFile(incoming.file);
+  if (!file || incoming.line == null) return undefined;
+  let best:
+    | {
+        readonly record: FindingRecord;
+        readonly exactLine: boolean;
+        readonly similarity: number;
+        readonly lineDistance: number;
+      }
+    | undefined;
+  for (const record of existing) {
+    if (record.line == null) continue;
+    if (record.dimension !== incoming.dimension) continue;
+    if (normalizeFindingFile(record.file) !== file) continue;
+    const lineDistance = Math.abs(record.line - incoming.line);
+    const exactLine = lineDistance === 0;
+    const similarity = exactLine
+      ? 1
+      : lineDistance <= 5
+        ? titleJaccardSimilarity(record.title, incoming.title)
+        : 0;
+    if (!exactLine && similarity < 0.6) continue;
+    if (
+      !best ||
+      (exactLine && !best.exactLine) ||
+      (exactLine === best.exactLine &&
+        (similarity > best.similarity ||
+          (similarity === best.similarity && lineDistance < best.lineDistance)))
+    ) {
+      best = { record, exactLine, similarity, lineDistance };
+    }
+  }
+  return best?.record;
+}
+
+function mergeFindingDetailEvidence(previous: string, incoming: string): string {
+  const prev = previous.trim();
+  const next = incoming.trim();
+  if (!next) return previous;
+  if (!prev) return next;
+  const normalize = (value: string) => value.replace(/\s+/g, " ").toLowerCase();
+  const prevNorm = normalize(prev);
+  const nextNorm = normalize(next);
+  if (prevNorm === nextNorm || prevNorm.includes(nextNorm)) return prev;
+  if (nextNorm.includes(prevNorm)) return next;
+  return `${prev}\n\n${next}`;
+}
+
 export function normalizeChainKey(input: {
   readonly chainKey?: string | null;
   readonly dimension: FindingDimension;
@@ -40,7 +136,7 @@ export function normalizeChainKey(input: {
   if (explicit) {
     return explicit.toLowerCase().replace(/\s+/g, "-").slice(0, 96);
   }
-  const normalizedFile = (input.file ?? "global").trim().toLowerCase().replace(/\\/g, "/");
+  const normalizedFile = normalizeFindingFile(input.file) || "global";
   const normalizedTitle = input.title
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, " ")
@@ -205,7 +301,13 @@ export function applyReviewVerdict(params: {
           file: incoming.file ?? null,
           title: incoming.title,
         });
-    const prev = byExplicitId ?? byChain.get(chainKey);
+    let prev = byExplicitId ?? byChain.get(chainKey);
+    if (!prev) {
+      prev = findDuplicateFindingCandidate({
+        incoming,
+        existing: Array.from(byId.values()),
+      });
+    }
     if (prev) {
       const prevMax = prev.maxSeverity;
       const nextMax = strongerSeverity(prevMax, incoming.severity);
@@ -215,9 +317,12 @@ export function applyReviewVerdict(params: {
       prev.dimension = incoming.dimension;
       prev.file = incoming.file ?? prev.file;
       prev.line = incoming.line ?? prev.line;
-      prev.title = incoming.title;
-      prev.detail = incoming.detail;
-      prev.fix = incoming.fix || prev.fix;
+      const prevTitle = prev.title.trim();
+      if (!prevTitle || prevTitle.length < 8) {
+        prev.title = incoming.title;
+      }
+      prev.detail = mergeFindingDetailEvidence(prev.detail, incoming.detail);
+      prev.fix = prev.fix.trim() ? prev.fix : incoming.fix;
       // P0-2 Fail-Closed: If a previously waived finding escalates in severity
       // (e.g., AI-waived P1 re-raised as P0), revoke the waiver and reopen it so
       // P0 defects can NEVER inherit an earlier lower-severity waiver.

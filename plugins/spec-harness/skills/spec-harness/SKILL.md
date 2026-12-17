@@ -49,7 +49,7 @@ Default `specStorageMode: "external"` stores plans under BB host data (`<hostDat
 - **Clarify/Decisions**: `clarify.answer`, `clarify.dismiss`, `decision.add`.
 - **Amendments**: `amendment.approve` (optional `applyScopeAdditions[]`/`targetWaveKey`), `amendment.reject`, `wave.expand_scope`.
 - **Findings/Arbitration**: `finding.uphold`, `finding.waive` (P0 intercepted to human confirmation under `p0WaiverPolicy: "human_ui_only"`), `finding.approve_p0_waiver`, `finding.reject_p0_waiver`, `finding.reopen`.
-- **Oversight**: `oversight.add_focus|approve_milestone|approve_delivery|request_remediation`.
+- **Oversight**: `oversight.add_focus|approve_milestone|approve_delivery|request_remediation`. Before delivery sign-off, triage residual open P2 findings via `oversight.approve_delivery` `p2Dispositions` (`waive`/`defer` + reason) or `deferAllOpenP2Reason` (CLI `--defer-open-p2 <reason>`), or call `request_remediation` for real architectural defects.
 - **Wave/Run**: `wave.replan_slice` (prefer over blind `wave.retry` after failure/2-strike; root-cause `diagnosis`, revise brief/scope/`workerTier` or split 2–3 waves with `dependsOn` rewiring), `run.advance|pause|resume|update_options|switch_model|run_gates|probe_liveness|preview`, `wave.retry|cleanup`, `run.rollback|delete`.
 - **Config**: `cascade.*`, `settings.*`, `project.info|update|detect_gates`, `skills.list|set`, `holdout.*` (`help` lists variants).
 

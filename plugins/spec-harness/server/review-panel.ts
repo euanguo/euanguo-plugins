@@ -11,6 +11,7 @@ import {
   type IncomingFinding,
   type StructuredReviewVerdict,
   applyReviewVerdict,
+  findDuplicateFindingCandidate,
   normalizeChainKey,
 } from "./findings.ts";
 
@@ -219,6 +220,13 @@ export function aggregateReviewPanel(params: {
       if (explicitId) {
         raisedFindingIds.add(explicitId);
       }
+      const duplicateExisting = existingByExplicitId
+        ? undefined
+        : findDuplicateFindingCandidate({ incoming: f, existing: existingFindings });
+      if (duplicateExisting) {
+        raisedFindingIds.add(duplicateExisting.id);
+        raisedChainKeys.add(duplicateExisting.chainKey);
+      }
       const ck = existingByExplicitId
         ? existingByExplicitId.chainKey
         : normalizeChainKey({
@@ -228,9 +236,10 @@ export function aggregateReviewPanel(params: {
             title: f.title,
           });
       raisedChainKeys.add(ck);
+      const hasExplicitRef = Boolean(existingByExplicitId || f.chainKey?.trim());
       mergedFindings.push({
         ...f,
-        chainKey: ck,
+        ...(hasExplicitRef ? { chainKey: ck } : {}),
         detail: multiReviewer ? `[${tag}] ${f.detail}` : f.detail,
       });
     }

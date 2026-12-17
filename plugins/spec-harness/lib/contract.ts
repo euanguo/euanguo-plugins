@@ -412,6 +412,16 @@ export const specHarnessRpcContract = defineRpcContract({
     input: z.object({
       runId: z.string().min(1),
       note: z.string().optional(),
+      p2Dispositions: z
+        .array(
+          z.object({
+            findingId: z.string().min(1),
+            action: z.enum(["waive", "defer"]),
+            reason: z.string().trim().min(3),
+          }),
+        )
+        .optional(),
+      deferAllOpenP2Reason: z.string().trim().min(3).optional(),
     }),
     output: runDetailSchema,
   },

@@ -138,11 +138,23 @@ export function buildCompactArchitecturalDigestLines(params: {
 
   if (includeDeliveryDetails) {
     const openBlocking = listBlockingFindings(findings).length;
+    const openP2 = findings.filter((f) => f.status === "open" && f.severity === "P2");
     const waivedCount = findings.filter((f) => f.status === "waived").length;
     const fixedCount = findings.filter((f) => f.status === "fixed").length;
     lines.push(
-      `- Findings: open P0/P1=${openBlocking} | fixed=${fixedCount} | waived=${waivedCount} | Settled Decisions=${settledDecisions.length}`,
+      `- Findings: open P0/P1=${openBlocking} | open P2=${openP2.length} | fixed=${fixedCount} | waived=${waivedCount} | Settled Decisions=${settledDecisions.length}`,
     );
+    if (openP2.length > 0) {
+      for (const f of openP2.slice(0, 10)) {
+        const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ""}` : "global";
+        lines.push(
+          `  - \`${f.id}\` (${f.dimension} @ ${loc}): ${f.title.replace(/\s+/g, " ").slice(0, 120)}`,
+        );
+      }
+      if (openP2.length > 10) {
+        lines.push(`  - ... (+${openP2.length - 10} more)`);
+      }
+    }
     if (run.milestoneGate) {
       lines.push(
         `- Milestone Gate: ${run.milestoneGate.passed && !run.milestoneGate.treeTampered ? "PASSED" : "FAILED"} (${run.milestoneGate.results.length} check(s))`,
@@ -315,20 +327,37 @@ export function createParentOversight(deps: ParentOversightDeps) {
 
     if (run.status === "completed") {
       const noticeKey = `completed:${run.commitSha ?? run.completedAt ?? "done"}`;
+      const openP2 = findings.filter((f) => f.status === "open" && f.severity === "P2");
+      const deferredP2 = findings.filter(
+        (f) =>
+          f.severity === "P2" &&
+          f.status === "waived" &&
+          (f.arbitrationNote ?? "").startsWith("[P2 triage: defer]"),
+      );
+      const residualP2Line =
+        openP2.length > 0 || deferredP2.length > 0
+          ? `- Residual P2: deferred=${deferredP2.length} | open=${openP2.length} (include in Touchpoint 3 report)`
+          : "";
       const visibleLines = [
         `[Spec Harness · 交付完成]`,
         `- Run: \`${run.id}\` | Change: \`${run.changeId}\` | Track: \`${run.track}\``,
         `- Passed Waves: ${waves.filter((w) => w.status === "passed").length}/${waves.length} | Review Rounds: ${run.reviewRound} | Open P0/P1: ${openBlockingCount}`,
+        residualP2Line,
         run.commitSha
           ? `- Local Commit: \`${run.commitSha.slice(0, 12)}\` (archived cleanly; never pushed remotely)`
           : "- Archive completed (local commit skipped or clean tree).",
-      ];
+      ].filter(Boolean);
+      const residualP2Note =
+        openP2.length > 0 || deferredP2.length > 0
+          ? ` Mention residual P2 counts (${deferredP2.length} deferred, ${openP2.length} open) in the Touchpoint 3 report.`
+          : "";
       return {
         noticeKey,
         kind: "completed",
         visibleText: visibleLines.join("\n"),
         agentInstruction:
-          "Spec Harness agent directive (Touchpoint 3 — Final User Effect Inspection Report): Delivery complete. Reply with: (1) delivered capabilities, (2) concrete commands/routes/UI steps to inspect the live effect, (3) gates/review summary + residual P2 caveats, (4) local commitSha (never pushed). Ask whether to refine or push.",
+          "Spec Harness agent directive (Touchpoint 3 — Final User Effect Inspection Report): Delivery complete. Reply with: (1) delivered capabilities, (2) concrete commands/routes/UI steps to inspect the live effect, (3) gates/review summary + residual P2 caveats, (4) local commitSha (never pushed). Ask whether to refine or push." +
+          residualP2Note,
         senderThreadId: resolveNotificationSenderThreadId(run, waves),
       };
     }
@@ -509,7 +538,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
             `[Spec Harness · 主线程最终交付终验待签收]`,
             ...digestLines,
           ].join("\n"),
-          agentInstruction: `Spec Harness agent directive (Final Delivery Sign-Off): Read-only check against original requirements (no edits). If clean (no layer bypass, weakened check scripts, or open P0/P1), call \`oversight.approve_delivery\` with a brief note; then deliver the Touchpoint 3 report (capabilities, verification steps, gate/review summary, local commitSha never pushed) in the same reply. Otherwise call \`oversight.request_remediation\` with P0/P1 findings.`,
+          agentInstruction: `Spec Harness agent directive (Final Delivery Sign-Off): Read-only check against original requirements (no edits). If clean (no layer bypass, weakened checks, or open P0/P1), call \`oversight.approve_delivery\` with a brief note; if open P2 remain, triage them via \`p2Dispositions\` (waive/defer + reason) or \`deferAllOpenP2Reason\`. Then deliver the Touchpoint 3 report (capabilities, verification steps, gate/review summary, local commitSha never pushed) in the same reply. Otherwise call \`oversight.request_remediation\` with P0/P1 findings.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }

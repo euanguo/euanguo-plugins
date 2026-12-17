@@ -2199,26 +2199,67 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     category: "run",
     mutating: true,
     summary:
-      "Sign off final delivery intent & architectural quality after Blind Review/gates pass, unblocking OpenSpec archive & local commit.",
-    cliHint: "bb spec-harness oversight approve-delivery [runId] [--note <text>] --json",
+      "Sign off final delivery intent & architectural quality after Blind Review/gates pass, unblocking OpenSpec archive & local commit. Optional P2 triage-lite dispositions waive/defer residual P2 findings explicitly.",
+    cliHint:
+      "bb spec-harness oversight approve-delivery [runId] [--note <text>] [--defer-open-p2 <reason>] --json",
     schema: z.object({
       runId: z.string().optional(),
       note: z.string().optional().describe("Concise final delivery sign-off note."),
+      p2Dispositions: z
+        .array(
+          z.object({
+            findingId: z
+              .string()
+              .trim()
+              .min(1)
+              .describe("Open P2 finding ID (must belong to this run and have severity P2)."),
+            action: z
+              .enum(["waive", "defer"])
+              .describe("Triage action for this open P2: waive or defer."),
+            reason: z
+              .string()
+              .trim()
+              .min(3)
+              .describe("Concrete triage rationale (>= 3 chars)."),
+          }),
+        )
+        .max(50)
+        .optional()
+        .describe("Optional per-finding P2 triage dispositions (waive/defer + reason)."),
+      deferAllOpenP2Reason: z
+        .string()
+        .trim()
+        .min(3)
+        .optional()
+        .describe("Optional reason to defer all remaining open P2 findings in bulk."),
     }),
     paramsDoc: {
       runId: "string? — Run ID.",
       note: "string? — Optional final sign-off note.",
+      p2Dispositions: "Array<{ findingId, action: 'waive'|'defer', reason }>? — Explicit P2 triage dispositions.",
+      deferAllOpenP2Reason: "string? (min 3) — Defer all remaining open P2 findings with this reason.",
     },
-    example: { note: "All original requirements and P0/P1 items verified cleanly." },
+    example: {
+      note: "All original requirements and P0/P1 items verified cleanly.",
+      deferAllOpenP2Reason: "Residual non-blocking P2 items deferred to follow-up cleanup.",
+    },
     run: async (input, ctx) => {
       const runId = resolveOperatorTargetRunId(ctx.runtime, input.runId, ctx.projectId ?? undefined);
       const detail = await ctx.runtime.approveParentDelivery({
         runId,
         note: input.note?.trim() || undefined,
+        ...(input.p2Dispositions ? { p2Dispositions: input.p2Dispositions } : {}),
+        ...(input.deferAllOpenP2Reason
+          ? { deferAllOpenP2Reason: input.deferAllOpenP2Reason }
+          : {}),
         callerSource: ctx.threadId ? "agent_tool" : "cli",
         ...(ctx.threadId ? { callerThreadId: ctx.threadId } : {}),
       });
-      return { ok: true, ...summarizeRunDetail(detail) };
+      return {
+        ok: true,
+        ...summarizeRunDetail(detail),
+        p2Triage: detail.p2Triage,
+      };
     },
   }),
 

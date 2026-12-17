@@ -1410,6 +1410,10 @@ export function registerSpecHarnessCli(
           options: {
             run: { type: "string", description: "Explicit run ID" },
             note: { type: "string", description: "Final sign-off note" },
+            "defer-open-p2": {
+              type: "string",
+              description: "Defer all remaining open P2 findings with this reason (min 3 chars)",
+            },
             json: { type: "boolean", description: "Emit machine-readable JSON" },
           },
           async run(input, ctx) {
@@ -1420,6 +1424,9 @@ export function registerSpecHarnessCli(
                   ? { runId: input.options.run ?? input.positionals.runId }
                   : {}),
                 ...(input.options.note ? { note: input.options.note } : {}),
+                ...(input.options["defer-open-p2"]
+                  ? { deferAllOpenP2Reason: input.options["defer-open-p2"] }
+                  : {}),
               },
               ctx,
               asJson: input.options.json,

@@ -374,6 +374,131 @@ describe("vendor-family & parallel review panel", () => {
     }
   });
 
+  it("dedupes cross-seat same-location P2 findings and blocks closure consensus on location matches", () => {
+    const duplicatePanel = aggregateReviewPanel({
+      runId: "run_panel_1",
+      reviewRound: 1,
+      existingFindings: [],
+      votes: [
+        {
+          vote: makeVote(0),
+          payload: {
+            verdict: "pass",
+            summary: "Minor non-blocking note",
+            findings: [
+              {
+                severity: "P2",
+                dimension: "code",
+                file: "src/parser.ts",
+                line: 18,
+                title: "Missing null guard before parsing payload",
+                detail: "English seat evidence",
+                fix: "Add null guard",
+              },
+            ],
+            closures: [],
+          },
+        },
+        {
+          vote: makeVote(1),
+          payload: {
+            verdict: "pass",
+            summary: "Minor non-blocking note in Chinese",
+            findings: [
+              {
+                severity: "P2",
+                dimension: "code",
+                file: "src/parser.ts",
+                line: 18,
+                title: "解析载荷前缺少空值保护",
+                detail: "中文席位证据",
+                fix: "补充空值保护",
+              },
+            ],
+            closures: [],
+          },
+        },
+      ],
+      treeTampered: false,
+      now: NOW,
+    });
+    assert.equal(duplicatePanel.upserts.length, 1, "heterogeneous seats must merge same-location P2");
+    assert.equal(duplicatePanel.upserts[0]?.severity, "P2");
+    assert.match(duplicatePanel.upserts[0]?.detail ?? "", /English seat evidence/);
+    assert.match(duplicatePanel.upserts[0]?.detail ?? "", /中文席位证据/);
+    assert.equal(duplicatePanel.openBlockingCount, 0);
+    assert.equal(duplicatePanel.effectivePassed, true, "P2 must never block delivery");
+
+    const existingOpen: FindingRecord = {
+      id: "fnd_loc_consensus",
+      runId: "run_panel_1",
+      chainKey: "security:src/auth.ts:tokencheck",
+      severity: "P1",
+      maxSeverity: "P1",
+      dimension: "security",
+      file: "src/auth.ts",
+      line: 22,
+      title: "Missing token check",
+      detail: "Endpoint skips token verification",
+      fix: "Verify bearer token",
+      status: "open",
+      closureProof: null,
+      reviewRound: 1,
+      createdAt: NOW - 10_000,
+      updatedAt: NOW - 10_000,
+    };
+    const locationClosureConflict = aggregateReviewPanel({
+      runId: "run_panel_1",
+      reviewRound: 2,
+      existingFindings: [existingOpen],
+      votes: [
+        {
+          vote: makeVote(0),
+          payload: {
+            verdict: "pass",
+            summary: "Looks fixed",
+            findings: [],
+            closures: [
+              {
+                findingId: "fnd_loc_consensus",
+                proof: "Added verifyToken middleware on auth route line 24",
+              },
+            ],
+          },
+        },
+        {
+          vote: makeVote(1),
+          payload: {
+            verdict: "fail",
+            summary: "Auth check still bypassable",
+            findings: [
+              {
+                severity: "P1",
+                dimension: "security",
+                file: "src\\Auth.ts",
+                line: 22,
+                title: "令牌校验缺失，存在绕过路径",
+                detail: "中文席位证据：OPTIONS 请求仍绕过鉴权",
+                fix: "对所有方法统一校验令牌",
+              },
+            ],
+            closures: [],
+          },
+        },
+      ],
+      treeTampered: false,
+      now: NOW + 1000,
+    });
+    assert.equal(locationClosureConflict.effectivePassed, false);
+    assert.equal(locationClosureConflict.rejectedClosures.length, 1);
+    assert.match(locationClosureConflict.rejectedClosures[0]?.reason ?? "", /consensus/i);
+    assert.equal(locationClosureConflict.openBlockingCount, 1);
+    assert.equal(locationClosureConflict.upserts.length, 1);
+    assert.equal(locationClosureConflict.upserts[0]?.id, "fnd_loc_consensus");
+    assert.match(locationClosureConflict.upserts[0]?.detail ?? "", /Endpoint skips token verification/);
+    assert.match(locationClosureConflict.upserts[0]?.detail ?? "", /OPTIONS 请求仍绕过鉴权/);
+  });
+
   it("resolves effective per-stage skills with explicit empty project override", () => {
     const effective = resolveEffectiveStageSkills(
       {
