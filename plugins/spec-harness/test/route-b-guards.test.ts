@@ -17,8 +17,13 @@ import {
   createSpecHarnessStore,
 } from "../server/db.ts";
 import { executeOperatorAction } from "../server/operator-actions.ts";
+import {
+  buildDiffReviewPrompt,
+  buildIncrementalReverifyPrompt,
+} from "../server/prompts.ts";
 import { BLIND_REVIEW_WITHHELD_MESSAGE } from "../server/review-panel.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
+import { BUILT_IN_STAGE_PLAYBOOKS } from "../server/stage-playbooks.ts";
 
 interface MockEnvState {
   currentBranch: string;
@@ -38,6 +43,7 @@ interface MockEnvState {
     unconfigured?: boolean;
   }>;
   sideEffectHashByWorktree: Record<string, string>;
+  prepareConflictFiles: string[] | null;
   mockThreads: Record<
     string,
     {
@@ -92,6 +98,7 @@ function createGuardMockEnv(projectOverrides?: Partial<ProjectConfig>) {
     mockThreadStatus: "idle",
     nextRunGatesQueue: [],
     sideEffectHashByWorktree: {},
+    prepareConflictFiles: null,
     mockThreads: {},
   };
 
@@ -295,6 +302,17 @@ function createGuardMockEnv(projectOverrides?: Partial<ProjectConfig>) {
               };
             }
             if (method === "prepareAndReverseMergeSlice") {
+              if (state.prepareConflictFiles && state.prepareConflictFiles.length > 0) {
+                return {
+                  ok: false,
+                  sliceHeadSha: null,
+                  integrationHeadSha: state.headSha,
+                  reverseMerged: false,
+                  hasConflicts: true,
+                  conflictFiles: [...state.prepareConflictFiles],
+                  error: "Simulated reverse-merge conflict",
+                };
+              }
               return {
                 ok: true,
                 sliceHeadSha: "slice_sha_1",
@@ -1784,6 +1802,315 @@ describe("Route B Wave 2 guards", () => {
       const scanCall = env.calls.hostCalls.filter((c) => c.method === "scanAntiGoodhart")[scansBefore];
       assert.equal(scanCall?.input.baseSha, "stash_w1_root");
       assert.deepEqual(scanCall?.input.allowedScope, ["src/a/**", "src/b/**", "openspec/**"]);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("9. reconcileInterruptedRuns resumes interrupted Host stages and nudges stalled agent threads once before blocking with parent notice", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoDispatch: false,
+        parentMilestoneNotifications: "milestones",
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          plan: [{ id: "pl1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          worker: [{ id: "wk1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [{ id: "rv1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+
+      const hostRun = seedRun(env.store, {
+        id: "run_reconcile_host",
+        track: "lite",
+        stage: "fast_gate",
+        status: "running",
+        activeThreadId: null,
+      });
+      const agentRun = seedRun(env.store, {
+        id: "run_reconcile_agent",
+        track: "standard",
+        stage: "plan",
+        status: "waiting_agent",
+        activeThreadId: "thr_stalled_plan",
+        activeModelStage: "plan",
+        originThreadId: "thr_reconcile_parent",
+      });
+      env.state.mockThreads.thr_stalled_plan = { status: "idle", updatedAt: Date.now() };
+      env.state.mockThreads.thr_reconcile_parent = { status: "idle", updatedAt: Date.now() };
+
+      const first = await env.runtime.reconcileInterruptedRuns();
+      assert.ok(first.resumedHostRuns.includes(hostRun.id));
+      assert.ok(first.recoveredAgentRuns.includes(agentRun.id));
+      assert.equal(env.store.getRun(hostRun.id)?.stage, "review");
+      assert.ok(
+        env.store.listEvents(hostRun.id, 50).some((e) => e.kind === "run.reconciled_on_startup"),
+      );
+      const workerNudges = env.calls.sends.filter((send) => send.threadId === "thr_stalled_plan");
+      assert.equal(workerNudges.length, 1);
+      assert.match(JSON.stringify(workerNudges[0]?.input ?? ""), /Service Restart Recovery/);
+      assert.equal(env.store.getRun(agentRun.id)?.status, "waiting_agent");
+      assert.ok(
+        env.store
+          .listEvents(agentRun.id, 50)
+          .some((e) => e.kind === "run.reconciled_thread_nudged"),
+      );
+
+      // Second reconcile still sees the thread idle -> no second nudge, mark run blocked and notify parent.
+      const second = await env.runtime.reconcileInterruptedRuns();
+      assert.ok(second.blockedRuns.includes(agentRun.id));
+      assert.equal(
+        env.calls.sends.filter((send) => send.threadId === "thr_stalled_plan").length,
+        1,
+      );
+      const blockedRun = env.store.getRun(agentRun.id);
+      assert.equal(blockedRun?.status, "blocked");
+      assert.match(blockedRun?.blockedReason ?? "", /Service restart recovery/);
+      assert.ok(
+        env.store.listEvents(agentRun.id, 50).some((e) => e.kind === "run.reconciled_blocked"),
+      );
+      await env.runtime.flushParentNotifications();
+      assert.ok(
+        env.calls.sends.some(
+          (send) =>
+            send.threadId === "thr_reconcile_parent" &&
+            JSON.stringify(send.input ?? "").includes("运行阻塞"),
+        ),
+      );
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("10. defaults standard review to 1 seat, strict to 2 seats, respects explicit parallelReviewers, and injects Round 2+ anti-moving-goalposts discipline", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          diff_review: [
+            { id: "rv_pi", providerId: "pi", model: "deepseek-v4", enabled: true },
+            { id: "rv_codex", providerId: "codex", model: "gpt-5.4", enabled: true },
+          ],
+        },
+      });
+
+      const standardRun = seedRun(env.store, {
+        id: "run_review_default_standard",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 0,
+      });
+      const standardDispatched = await env.runtime.advanceRun(standardRun.id, true);
+      assert.equal(standardDispatched.reviewVotes.length, 1);
+
+      const strictRun = seedRun(env.store, {
+        id: "run_review_default_strict",
+        track: "strict",
+        stage: "review",
+        status: "running",
+        reviewRound: 0,
+      });
+      const strictDispatched = await env.runtime.advanceRun(strictRun.id, true);
+      assert.equal(strictDispatched.reviewVotes.length, 2);
+
+      const explicitTwoRun = seedRun(env.store, {
+        id: "run_review_explicit_two",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        reviewRound: 0,
+        optionsOverride: { parallelReviewers: 2 },
+      });
+      const explicitDispatched = await env.runtime.advanceRun(explicitTwoRun.id, true);
+      assert.equal(explicitDispatched.reviewVotes.length, 2);
+
+      const round1Prompt = buildDiffReviewPrompt({
+        run: standardRun,
+        findings: [],
+        diffStat: "",
+        unifiedDiff: "",
+        diffTruncated: false,
+      });
+      assert.doesNotMatch(round1Prompt, /Anti-Moving-Goalposts/);
+      const round2Run = env.store.getRun(standardRun.id);
+      assert.ok(round2Run);
+      const round2Prompt = buildDiffReviewPrompt({
+        run: { ...round2Run, reviewRound: 2 },
+        findings: [],
+        diffStat: "",
+        unifiedDiff: "",
+        diffTruncated: false,
+      });
+      assert.match(round2Prompt, /Anti-Moving-Goalposts/);
+      assert.match(round2Prompt, /untouched legacy code/);
+      const incrementalPrompt = buildIncrementalReverifyPrompt({
+        run: round2Run,
+        targetRound: 2,
+        reuseCount: 1,
+        findings: [],
+        deltaStat: "",
+        deltaUnifiedDiff: "",
+        deltaTruncated: false,
+        diffRenderMode: "inline",
+        deltaChangedFiles: [],
+        deltaDeletedFiles: [],
+        deltaUntrackedFiles: [],
+        deltaBaseSha: null,
+        waves: [],
+      });
+      assert.match(incrementalPrompt, /Anti-Moving-Goalposts/);
+      assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /Re-Verification Discipline \(Round 2\+ Anti-Moving-Goalposts\)/);
+      assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /high-fan-in shared files/i);
+      assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /Single-Run Scope Hygiene/i);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("11. worktree merge conflict self-heals twice on the original worker thread, then fails on the 3rd conflict preserving the worktree", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoDispatch: false,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "wk1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      const run = seedRun(env.store, {
+        id: "run_conflict_self_heal",
+        track: "standard",
+        stage: "waves",
+        status: "waiting_agent",
+        activeThreadId: "thr_conflict_worker",
+        activeModelStage: "worker",
+      });
+      env.store.replaceRunWaves(run.id, [
+        makeWave({
+          id: "wave_conflict_1",
+          runId: run.id,
+          seq: 1,
+          waveKey: "w1",
+          title: "Worktree slice",
+          executionMode: "parallel_slices",
+          isolationMode: "worktree",
+          worktreePath: "/work/spec-harness-worktrees/run_conflict_self_heal/w1",
+          branchName: "sh/run_conflict/w1",
+          allowedScope: ["src/core.ts"],
+          status: "running",
+          threadId: "thr_conflict_worker",
+        }),
+      ]);
+      env.state.mockThreads.thr_conflict_worker = { status: "idle", updatedAt: Date.now() };
+      env.state.prepareConflictFiles = ["src/shared.ts"];
+
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        const result = await env.runtime.submitWave({
+          runId: run.id,
+          callerThreadId: "thr_conflict_worker",
+          summary: `Attempt ${attempt}`,
+        });
+        assert.equal(result.run.status, "waiting_agent");
+        const wave = result.waves[0];
+        assert.equal(wave?.status, "running");
+        assert.equal(wave?.mergeStatus, "conflict");
+        const sends = env.calls.sends.filter((send) => send.threadId === "thr_conflict_worker");
+        assert.equal(sends.length, attempt);
+        const text = JSON.stringify(sends[attempt - 1]?.input ?? "");
+        assert.match(text, new RegExp(`Attempt ${attempt}/2`));
+        assert.match(text, /git merge/);
+        assert.match(text, /src\/shared\.ts/);
+        assert.match(text, /spec_harness_submit_wave/);
+      }
+
+      const third = await env.runtime.submitWave({
+        runId: run.id,
+        callerThreadId: "thr_conflict_worker",
+        summary: "Attempt 3",
+      });
+      assert.equal(third.run.status, "blocked");
+      assert.match(third.run.blockedReason ?? "", /self-heal limit \(3\/2\)/);
+      assert.equal(third.waves[0]?.status, "failed");
+      assert.equal(
+        third.waves[0]?.worktreePath,
+        "/work/spec-harness-worktrees/run_conflict_self_heal/w1",
+      );
+      assert.equal(
+        env.calls.sends.filter((send) => send.threadId === "thr_conflict_worker").length,
+        2,
+      );
+      const conflictAttempts = third.events
+        .filter((e) => e.kind === "wave.merge_conflict" && typeof e.payload?.attempt === "number")
+        .map((e) => e.payload?.attempt);
+      assert.deepEqual(conflictAttempts.sort(), [1, 2, 3]);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("12. startRun preflight health check records a non-blocking warning for cooled-down review candidates", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          plan: [{ id: "pl1", providerId: "codex", model: "gpt-5.4", enabled: true }],
+          worker: [{ id: "wk1", providerId: "codex", model: "gpt-5.4", enabled: true }],
+          remediation: [{ id: "rem1", providerId: "codex", model: "gpt-5.4", enabled: true }],
+          diff_review: [{ id: "rev1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      env.store.upsertModelHealth({
+        key: "host_local::pi::deepseek-v4",
+        hostId: "host_local",
+        providerId: "pi",
+        model: "deepseek-v4",
+        quotaPoolKey: null,
+        consecutiveFailures: 3,
+        cooldownUntil: Date.now() + 300_000,
+        lastError: "OAuth token expired",
+        updatedAt: Date.now(),
+      });
+
+      const started = await env.runtime.startRun({
+        bbProjectId: "proj_sample0001",
+        changeId: "order-guard-refactor",
+        track: "standard",
+        skipPlan: true,
+        autoDispatch: false,
+        waves: [{ title: "Health check slice", allowedScope: ["src/core.ts"] }],
+      });
+      assert.equal(started.run.status, "running");
+      const warning = started.events.find((e) => e.kind === "run.preflight_health_warning");
+      assert.ok(warning, "expected run.preflight_health_warning event");
+      const affectedStages = warning.payload?.affectedStages;
+      assert.ok(Array.isArray(affectedStages));
+      assert.ok((affectedStages as string[]).includes("diff_review"));
+      const warnings = warning.payload?.warnings as Array<Record<string, unknown>>;
+      assert.ok(
+        warnings.some(
+          (w) =>
+            w.stage === "diff_review" &&
+            w.model === "deepseek-v4" &&
+            String(w.reason).includes("OAuth token expired"),
+        ),
+      );
+      assert.match(warning.message, /bb spec-harness cascade upsert/);
+      assert.match(warning.message, /bb spec-harness doctor/);
+      assert.ok(
+        started.events.some((e) => e.kind === "project.gates_unconfigured_hint"),
+      );
     } finally {
       env.runtime.dispose();
       env.db.close();

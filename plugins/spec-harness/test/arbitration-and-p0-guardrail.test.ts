@@ -538,6 +538,7 @@ describe("Review Single-Round Arbitration & P0 Waiver Guardrail", () => {
       track: "standard",
       skipPlan: true,
       originThreadId: "thr_origin_main",
+      optionsOverride: { parallelReviewers: 2 },
       waves: [
         {
           waveKey: "w1",
@@ -1398,6 +1399,7 @@ describe("Review Single-Round Arbitration & P0 Waiver Guardrail", () => {
       track: "standard",
       skipPlan: true,
       originThreadId: "thr_origin_main",
+      optionsOverride: { parallelReviewers: 2 },
       waves: [
         {
           waveKey: "w1",
@@ -1485,6 +1487,7 @@ describe("Review Single-Round Arbitration & P0 Waiver Guardrail", () => {
       track: "standard",
       skipPlan: true,
       originThreadId: "thr_origin_main",
+      optionsOverride: { parallelReviewers: 2 },
       waves: [
         {
           waveKey: "w1",

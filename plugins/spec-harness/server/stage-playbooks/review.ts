@@ -48,7 +48,11 @@ Apply your assigned **Primary Lens** deeply (\`spec-and-edge\`, \`security-and-r
 #### 4. Noise Suppression
 Do NOT flag formatting/naming taste, provably unreachable defensive checks, untouched pre-existing debt, settled rulings in \`Arbitrated Waivers & Settled Rulings\`, or generic advice without a concrete diff defect.
 
-#### 5. Submission Checklist
+#### 5. Re-Verification Discipline (Round 2+ Anti-Moving-Goalposts)
+- Round 2+ re-reviews verify ONLY two things: (1) every prior open \`P0\`/\`P1\` finding is genuinely fixed with code + test evidence and explicit \`closures[]\`; (2) the remediation delta itself introduces zero new regressions, contract breaks, or security defects.
+- Never excavate new \`P1\`/\`P2\` findings on untouched legacy code to sustain an endless review loop; on untouched code, open a new finding ONLY for a real \`P0\` (crash, data loss/corruption, deadlock, or security bypass).
+
+#### 6. Submission Checklist
 - [ ] Workspace 100% unmodified; every prior open finding closed in \`closures[]\` (\`>= 8\` char proof) or re-raised with \`findingId\` & \`chainKey\`.
 - [ ] Findings include \`file\`, \`line\`, \`severity\`, \`dimension\`, concrete \`detail\`, and \`fix\`; factual read-only check results cited in \`summary\`; call \`spec_harness_submit_review\`.`;
 

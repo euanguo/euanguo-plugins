@@ -827,7 +827,7 @@ export function ProjectConfigDrawer({
                           }
                           defaultTrack={effectiveTrack}
                           parallelReviewers={
-                            globalSettings?.failover.parallelReviewers ?? 2
+                            globalSettings?.failover.parallelReviewers ?? 1
                           }
                           parallelIsolation={effectiveIsolation}
                           autoApprovePlan={globalSettings?.autoApprovePlan ?? false}

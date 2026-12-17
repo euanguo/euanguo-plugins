@@ -107,6 +107,7 @@ import {
 } from "./findings.ts";
 import {
   inferVendorFamily,
+  isCandidateInCooldown,
   makeModelHealthKey,
   makeModelSignature,
   reorderCandidates,
@@ -180,6 +181,11 @@ export interface SpecHarnessRuntimeDeps {
   readonly store: SpecHarnessStore;
   /** Optional base delay (ms) for bounded transient parent-notification retries (defaults to 1500ms). */
   readonly parentNoticeRetryDelayMs?: number;
+  /**
+   * Optional startup reconciliation delay (ms). When omitted, no timer is scheduled (safe for unit tests).
+   * The real plugin entrypoint passes 3_000 to run one non-blocking crash-recovery sweep after boot.
+   */
+  readonly startupReconcileDelayMs?: number;
 }
 
 function asPermissionModes(modes: readonly string[] | undefined): PermissionMode[] {
@@ -278,6 +284,18 @@ function resolveEffectiveFailover(
   };
 }
 
+function resolveDesiredReviewPanelSize(params: {
+  readonly run: Pick<RunRecord, "track" | "optionsOverride">;
+  readonly effectiveFailover: Pick<FailoverPolicy, "parallelReviewers">;
+}): number {
+  const configured = params.run.optionsOverride?.parallelReviewers;
+  if (configured !== undefined) return Math.max(1, Math.min(3, configured));
+  if (params.run.track === "lite") return 1;
+  const base = Math.max(1, Math.min(3, params.effectiveFailover.parallelReviewers));
+  if (params.run.track === "strict") return Math.max(2, base);
+  return base;
+}
+
 function resolveRequiredReviewSlots(params: {
   readonly run: Pick<RunRecord, "track" | "optionsOverride">;
   readonly settings: GlobalSettings;
@@ -288,10 +306,10 @@ function resolveRequiredReviewSlots(params: {
     params.project,
     params.run.optionsOverride,
   );
-  const configured = params.run.optionsOverride?.parallelReviewers;
-  if (configured !== undefined) return Math.max(1, Math.min(3, configured));
-  if (params.run.track === "lite") return 1;
-  return Math.max(1, Math.min(3, failover.parallelReviewers));
+  return resolveDesiredReviewPanelSize({
+    run: params.run,
+    effectiveFailover: failover,
+  });
 }
 
 function resolveCandidateLookupPool(
@@ -575,6 +593,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     string,
     { readonly runId: string; readonly stage: string; readonly waveId: string | null }
   >();
+  const reconciledThreadNudgeKeys = new Set<string>();
   const parentNoticeRetryBaseMs = Math.max(0, deps.parentNoticeRetryDelayMs ?? 1_500);
 
   function verifyPendingSpawnNonce(
@@ -1854,12 +1873,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
 
     // Parallel heterogeneous blind review panel for stage === "review"
     if (run.stage === "review") {
-      let desiredPanelSize =
-        run.optionsOverride?.parallelReviewers !== undefined
-          ? run.optionsOverride.parallelReviewers
-          : run.track === "lite"
-            ? 1
-            : effectiveFailover.parallelReviewers;
+      let desiredPanelSize = resolveDesiredReviewPanelSize({
+        run,
+        effectiveFailover,
+      });
       let panel = selectParallelReviewPanel({
         panelSize: desiredPanelSize,
         hostId: run.hostId,
@@ -1963,12 +1980,10 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
             project?.efficiencyOverride,
             reviewRun.optionsOverride?.efficiency,
           );
-          const upgradedPanelSize =
-            reviewRun.optionsOverride?.parallelReviewers !== undefined
-              ? reviewRun.optionsOverride.parallelReviewers
-              : reviewRun.track === "lite"
-                ? 1
-                : effectiveFailover.parallelReviewers;
+          const upgradedPanelSize = resolveDesiredReviewPanelSize({
+            run: reviewRun,
+            effectiveFailover,
+          });
           if (upgradedPanelSize > desiredPanelSize) {
             desiredPanelSize = upgradedPanelSize;
             const upgradedPanel = selectParallelReviewPanel({
@@ -4995,7 +5010,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "project.gates_unconfigured_hint",
         stage: initialStage,
         message:
-          "当前项目尚未配置任何 Fast Gate 或 Milestone Gate；可运行 `bb spec-harness project detect-gates` 配置真实编译/测试门禁。",
+          "当前项目尚未配置任何 Fast Gate 或 Milestone Gate（0 门禁）；可运行 `bb spec-harness project detect-gates` 配置项目级真实编译/测试门禁。",
         payload: {
           projectKey: resolved.project.projectKey,
           fastGatesCount: 0,
@@ -5003,6 +5018,86 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           hintCommand: "bb spec-harness project detect-gates",
         },
       });
+    }
+
+    // Non-blocking preflight health check: surface empty cascades / cooled-down primary
+    // candidates immediately instead of discovering them mid-run at dispatch time.
+    try {
+      const effectiveCascades = resolveEffectiveCascades(settings.cascades, resolved.project);
+      const healthRecords = store.listModelHealth();
+      const checkNow = Date.now();
+      const stagesToCheck: ModelStage[] = ["worker", "diff_review", "remediation"];
+      if (hasPlanStage && !expressSkipPlan && !isInitialPlanDraft) {
+        stagesToCheck.unshift("plan");
+      }
+      const preflightWarnings: Array<{
+        readonly stage: ModelStage;
+        readonly kind: "empty_cascade" | "candidate_cooldown";
+        readonly candidateId: string | null;
+        readonly providerId: string | null;
+        readonly model: string | null;
+        readonly reason: string;
+      }> = [];
+      for (const stage of stagesToCheck) {
+        const enabled = (effectiveCascades[stage] ?? []).filter((c) => c.enabled);
+        if (enabled.length === 0) {
+          preflightWarnings.push({
+            stage,
+            kind: "empty_cascade",
+            candidateId: null,
+            providerId: null,
+            model: null,
+            reason: `No enabled model candidate configured for stage "${stage}".`,
+          });
+          continue;
+        }
+        const cooled = enabled
+          .map((candidate) => ({
+            candidate,
+            cooldown: isCandidateInCooldown({
+              candidate,
+              hostId: resolved.hostId,
+              healthRecords,
+              now: checkNow,
+            }),
+          }))
+          .filter((entry) => entry.cooldown.inCooldown);
+        const primaryCooled = cooled.some((entry) => entry.candidate.id === enabled[0]?.id);
+        const allCooled = cooled.length === enabled.length;
+        if (primaryCooled || allCooled) {
+          for (const entry of cooled) {
+            preflightWarnings.push({
+              stage,
+              kind: "candidate_cooldown",
+              candidateId: entry.candidate.id,
+              providerId: entry.candidate.providerId,
+              model: entry.candidate.model,
+              reason: entry.cooldown.reason ?? "Model candidate is in cooldown.",
+            });
+          }
+        }
+      }
+      if (preflightWarnings.length > 0) {
+        const affectedStages = Array.from(new Set(preflightWarnings.map((w) => w.stage)));
+        const detailParts = preflightWarnings.slice(0, 8).map((w) =>
+          w.kind === "empty_cascade"
+            ? `${w.stage}: empty cascade`
+            : `${w.stage}: ${w.providerId ?? "?"}/${w.model ?? "?"} in cooldown (${w.reason})`,
+        );
+        store.appendEvent({
+          runId,
+          kind: "run.preflight_health_warning",
+          stage: initialStage,
+          message: `Preflight health warning (non-blocking): affected stage(s) [${affectedStages.join(", ")}] — ${detailParts.join("; ")}. Review cascades with \`bb spec-harness cascade upsert\` or run \`bb spec-harness doctor\`.`,
+          payload: {
+            affectedStages,
+            warnings: preflightWarnings,
+            suggestedCommands: ["bb spec-harness cascade upsert", "bb spec-harness doctor"],
+          },
+        });
+      }
+    } catch {
+      // Health check is advisory-only and must never block run start.
     }
     publishRunUpdate(runId, "run.started");
 
@@ -5658,6 +5753,98 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return getRunDetail(input.runId);
   }
 
+  async function handleSliceMergeConflictSelfHeal(params: {
+    readonly run: RunRecord;
+    readonly wave: WaveRecord;
+    readonly waveKey: string;
+    readonly sliceWorktreePath: string;
+    readonly conflictFiles: readonly string[];
+    readonly integrationRef: string | null;
+    readonly detail: string;
+    readonly conflictLabel: string;
+    readonly outOfScopeJustifications: readonly OutOfScopeJustification[];
+    readonly summary: string;
+    readonly onExhausted: (reason: string) => void;
+  }): Promise<"nudged" | "failed"> {
+    const ts = Date.now();
+    const conflictText =
+      params.conflictFiles.length > 0
+        ? params.conflictFiles.join(", ")
+        : "(inspect git status)";
+    const priorEvents = store.listEvents(params.run.id, 1_000);
+    let priorAttempts = 0;
+    for (const event of priorEvents) {
+      const payload = event.payload;
+      if (!payload || typeof payload !== "object") continue;
+      const record = payload as Record<string, unknown>;
+      const sameWave =
+        record.waveId === params.wave.id || record.waveKey === params.waveKey;
+      if (!sameWave) continue;
+      if (event.kind === "wave.retried" || event.kind === "wave.replanned") {
+        priorAttempts = 0;
+      } else if (event.kind === "wave.merge_conflict" && typeof record.attempt === "number") {
+        priorAttempts += 1;
+      }
+    }
+    const attempt = priorAttempts + 1;
+    const maxSelfHealAttempts = 2;
+    const latestWave =
+      store.listWaves(params.run.id).find((w) => w.id === params.wave.id) ?? params.wave;
+    const canSelfHeal =
+      attempt <= maxSelfHealAttempts && Boolean(latestWave.threadId);
+    store.upsertWave({
+      ...latestWave,
+      status: canSelfHeal ? "running" : latestWave.status,
+      mergeStatus: "conflict",
+      outOfScopeJustifications: [...params.outOfScopeJustifications],
+      scopeJudgeThreadId: null,
+      scopeJudgePreFingerprint: null,
+      summary: params.summary,
+      lastActivityAt: ts,
+      stalledAt: null,
+      updatedAt: ts,
+    });
+    store.appendEvent({
+      runId: params.run.id,
+      kind: "wave.merge_conflict",
+      stage: "waves",
+      message: canSelfHeal
+        ? `Slice ${params.waveKey} encountered ${params.conflictLabel} (${conflictText}); returning to slice worker for self-heal (attempt ${attempt}/${maxSelfHealAttempts}).`
+        : `Slice ${params.waveKey} encountered ${params.conflictLabel} (${conflictText}); self-heal limit reached (attempt ${attempt}/${maxSelfHealAttempts}) or worker thread unavailable.`,
+      payload: {
+        waveId: latestWave.id,
+        waveKey: params.waveKey,
+        conflictFiles: [...params.conflictFiles],
+        integrationRef: params.integrationRef,
+        attempt,
+        maxSelfHealAttempts,
+        ...(canSelfHeal ? {} : { exhausted: true }),
+      },
+    });
+    if (canSelfHeal && latestWave.threadId) {
+      try {
+        await bb.sdk.threads.send({
+          threadId: latestWave.threadId,
+          mode: "auto",
+          input: [
+            {
+              type: "text",
+              text: `[Spec Harness — ${params.conflictLabel} in Slice ${params.waveKey} (Attempt ${attempt}/${maxSelfHealAttempts})]\n${params.detail}\nConflicting file(s): ${conflictText}\nPlease run \`git merge ${params.integrationRef ?? "HEAD"}\` inside your worktree (\`${params.sliceWorktreePath}\`), resolve all conflict markers cleanly, run targeted local verification, and call \`spec_harness_submit_wave\` again.`,
+              mentions: [],
+            },
+          ],
+        });
+        publishRunUpdate(params.run.id, "wave.merge_conflict");
+        return "nudged";
+      } catch {
+        // Fall through to fail with preserved worktree when worker cannot be reached.
+      }
+    }
+    const reason = `Slice ${params.waveKey} ${params.conflictLabel} (${conflictText}) reached self-heal limit (${attempt}/${maxSelfHealAttempts}) or could not be delivered back to worker. Worktree preserved at ${params.sliceWorktreePath}.`;
+    params.onExhausted(reason);
+    return "failed";
+  }
+
   async function completeWorktreeSliceMergeLocked(params: {
     readonly runId: string;
     readonly waveId: string;
@@ -5743,58 +5930,24 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       readonly integrationRef: string | null;
       readonly detail: string;
     }): Promise<void> => {
-      const ts = Date.now();
-      const conflictText =
-        conflictParams.conflictFiles.length > 0
-          ? conflictParams.conflictFiles.join(", ")
-          : "(inspect git status)";
-      store.upsertWave({
-        ...callerWave,
-        status: "running",
-        mergeStatus: "conflict",
-        outOfScopeJustifications: [...params.outOfScopeJustifications],
-        scopeJudgeThreadId: null,
-        scopeJudgePreFingerprint: null,
+      await handleSliceMergeConflictSelfHeal({
+        run,
+        wave: callerWave,
+        waveKey,
+        sliceWorktreePath,
+        conflictFiles: conflictParams.conflictFiles,
+        integrationRef: conflictParams.integrationRef,
+        detail: conflictParams.detail,
+        conflictLabel: "Reverse-Merge Conflict",
+        outOfScopeJustifications: params.outOfScopeJustifications,
         summary: params.summary,
-        lastActivityAt: ts,
-        stalledAt: null,
-        updatedAt: ts,
-      });
-      store.appendEvent({
-        runId: run.id,
-        kind: "wave.merge_conflict",
-        stage: "waves",
-        message: `Slice ${waveKey} encountered merge conflict (${conflictText}); returning to slice worker to resolve inside worktree.`,
-        payload: {
-          waveId: callerWave.id,
-          waveKey,
-          conflictFiles: conflictParams.conflictFiles,
-          integrationRef: conflictParams.integrationRef,
-        },
-      });
-      if (callerWave.threadId) {
-        try {
-          await bb.sdk.threads.send({
-            threadId: callerWave.threadId,
-            mode: "auto",
-            input: [
-              {
-                type: "text",
-                text: `[Spec Harness — Reverse-Merge Conflict in Slice ${waveKey}]\n${conflictParams.detail}\nConflicting file(s): ${conflictText}\nPlease run \`git merge ${conflictParams.integrationRef ?? "HEAD"}\` inside your worktree (\`${sliceWorktreePath}\`), resolve conflicts cleanly, verify locally, and call \`spec_harness_submit_wave\` again.`,
-                mentions: [],
-              },
-            ],
+        onExhausted: (reason) => {
+          failSliceAndSyncRun({
+            mergeStatus: "conflict",
+            reason,
+            eventKind: "wave.merge_conflict",
           });
-          publishRunUpdate(run.id, "wave.merge_conflict");
-          return;
-        } catch {
-          // Fall through to mark failed with preserved worktree if thread cannot be messaged
-        }
-      }
-      failSliceAndSyncRun({
-        mergeStatus: "conflict",
-        reason: `Slice ${waveKey} merge conflict (${conflictText}) could not be delivered back to worker. Worktree preserved at ${sliceWorktreePath}.`,
-        eventKind: "wave.merge_conflict",
+        },
       });
     };
 
@@ -6508,54 +6661,26 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         );
         if (!prep.ok) {
           if (prep.hasConflicts || prep.conflictFiles.length > 0) {
-            const ts = Date.now();
-            const conflictText =
-              prep.conflictFiles.length > 0 ? prep.conflictFiles.join(", ") : "(inspect git status)";
-            store.upsertWave({
-              ...callerWave,
-              status: "running",
-              mergeStatus: "conflict",
+            await handleSliceMergeConflictSelfHeal({
+              run,
+              wave: callerWave,
+              waveKey,
+              sliceWorktreePath,
+              conflictFiles: prep.conflictFiles,
+              integrationRef: prep.integrationHeadSha ?? null,
+              detail:
+                prep.error ??
+                "Reverse-merging latest integration tip into slice worktree produced conflicts.",
+              conflictLabel: "Reverse-Merge Conflict",
               outOfScopeJustifications: normalizedJustifications,
               summary: input.summary,
-              lastActivityAt: ts,
-              stalledAt: null,
-              updatedAt: ts,
-            });
-            store.appendEvent({
-              runId: run.id,
-              kind: "wave.merge_conflict",
-              stage: "waves",
-              message: `Slice ${waveKey} encountered reverse-merge conflict (${conflictText}); returning to slice worker.`,
-              payload: {
-                waveId: callerWave.id,
-                waveKey,
-                conflictFiles: prep.conflictFiles,
-                integrationRef: prep.integrationHeadSha,
-              },
-            });
-            if (callerWave.threadId) {
-              try {
-                await bb.sdk.threads.send({
-                  threadId: callerWave.threadId,
-                  mode: "auto",
-                  input: [
-                    {
-                      type: "text",
-                      text: `[Spec Harness — Reverse-Merge Conflict in Slice ${waveKey}]\n${prep.error ?? "Reverse-merging latest integration tip into slice worktree produced conflicts."}\nConflicting file(s): ${conflictText}\nPlease run \`git merge ${prep.integrationHeadSha ?? "HEAD"}\` inside your worktree (\`${sliceWorktreePath}\`), resolve conflicts cleanly, verify locally, and call \`spec_harness_submit_wave\` again.`,
-                      mentions: [],
-                    },
-                  ],
+              onExhausted: (reason) => {
+                failSliceBeforeMerge({
+                  mergeStatus: "conflict",
+                  reason,
+                  eventKind: "wave.merge_conflict",
                 });
-                publishRunUpdate(run.id, "wave.merge_conflict");
-                return;
-              } catch {
-                // Fall through to mark failed
-              }
-            }
-            failSliceBeforeMerge({
-              mergeStatus: "conflict",
-              reason: `Slice ${waveKey} reverse-merge conflict (${conflictText}) could not be delivered back to worker. Worktree preserved at ${sliceWorktreePath}.`,
-              eventKind: "wave.merge_conflict",
+              },
             });
             return;
           }
@@ -9391,6 +9516,367 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     }
   }
 
+  async function reconcileInterruptedRuns(): Promise<{
+    readonly resumedHostRuns: string[];
+    readonly recoveredAgentRuns: string[];
+    readonly blockedRuns: string[];
+  }> {
+    const resumedHostRuns: string[] = [];
+    const recoveredAgentRuns: string[] = [];
+    const blockedRuns: string[] = [];
+    const addUnique = (list: string[], id: string): void => {
+      if (!list.includes(id)) list.push(id);
+    };
+    const hasReconciledNudgeEvent = (runId: string, threadId: string): boolean => {
+      const events = store.listEvents(runId, 1_000);
+      return events.some((e) => {
+        if (e.kind !== "run.reconciled_thread_nudged") return false;
+        const payload = e.payload;
+        return (
+          Boolean(payload) &&
+          typeof payload === "object" &&
+          (payload as Record<string, unknown>).threadId === threadId
+        );
+      });
+    };
+
+    type ReconcileTarget = {
+      readonly threadId: string;
+      readonly waveId: string | null;
+      readonly waveKey: string | null;
+      readonly reviewVoteId: string | null;
+      readonly label: string;
+    };
+
+    const markTargetBlocked = async (params: {
+      readonly runId: string;
+      readonly target: ReconcileTarget;
+      readonly reason: string;
+      readonly extraPayload?: Record<string, unknown>;
+    }): Promise<void> => {
+      await withRunLock(params.runId, async () => {
+        const latest = store.getRun(params.runId);
+        if (latest?.status !== "waiting_agent") return;
+        const ts = Date.now();
+        if (params.target.waveId) {
+          const wave = store.listWaves(latest.id).find((w) => w.id === params.target.waveId);
+          if (wave && wave.status === "running") {
+            store.upsertWave({
+              ...wave,
+              status: "failed",
+              summary: `Service restart recovery blocked wave ${params.target.waveKey ?? wave.waveKey ?? `w${wave.seq}`}.`,
+              stalledAt: ts,
+              updatedAt: ts,
+            });
+          }
+        }
+        if (params.target.reviewVoteId) {
+          const vote = store
+            .listReviewVotesForRound(latest.id, latest.reviewRound + 1)
+            .find((entry) => entry.vote.id === params.target.reviewVoteId)?.vote;
+          if (vote && vote.status === "running") {
+            store.upsertReviewVote(
+              {
+                ...vote,
+                status: "failed",
+                error: params.reason,
+                completedAt: ts,
+              },
+              null,
+            );
+          }
+        }
+        const remainingRunning = store.listWaves(latest.id).filter((w) => w.status === "running");
+        const remainingRunningVotes = params.target.reviewVoteId
+          ? store
+              .listReviewVotesForRound(latest.id, latest.reviewRound + 1)
+              .filter((entry) => entry.vote.status === "running")
+          : [];
+        const sliceOnly = Boolean(params.target.waveId);
+        const voteOnly = Boolean(params.target.reviewVoteId);
+        if (sliceOnly && remainingRunning.length > 0) {
+          const nextPrimary = remainingRunning[0];
+          if (nextPrimary && latest.activeThreadId === params.target.threadId) {
+            store.updateRun({
+              ...latest,
+              activeThreadId: nextPrimary.threadId ?? null,
+              activeCandidateId: nextPrimary.activeCandidateId ?? latest.activeCandidateId,
+              activeProviderId: nextPrimary.activeProviderId ?? latest.activeProviderId,
+              activeModel: nextPrimary.activeModel ?? latest.activeModel,
+              updatedAt: ts,
+            });
+          }
+        } else if (voteOnly && remainingRunningVotes.length > 0) {
+          const nextVote = remainingRunningVotes[0]?.vote;
+          if (nextVote && latest.activeThreadId === params.target.threadId) {
+            store.updateRun({
+              ...latest,
+              activeThreadId: nextVote.threadId ?? null,
+              updatedAt: ts,
+            });
+          }
+        } else {
+          store.updateRun({
+            ...latest,
+            status: "blocked",
+            activeThreadId: null,
+            blockedReason: params.reason,
+            updatedAt: ts,
+          });
+        }
+        store.appendEvent({
+          runId: latest.id,
+          kind: "run.reconciled_blocked",
+          stage: latest.stage,
+          message: params.reason,
+          payload: {
+            threadId: params.target.threadId,
+            waveId: params.target.waveId,
+            waveKey: params.target.waveKey,
+            reviewVoteId: params.target.reviewVoteId,
+            ...(params.extraPayload ?? {}),
+          },
+        });
+        publishRunUpdate(latest.id, "run.reconciled_blocked");
+        addUnique(blockedRuns, latest.id);
+      });
+    };
+
+    const isTargetStillOutstanding = async (
+      runId: string,
+      target: ReconcileTarget,
+    ): Promise<boolean> =>
+      withRunLock(runId, async () => {
+        const latest = store.getRun(runId);
+        if (
+          latest?.status !== "waiting_agent" ||
+          hasPendingParentOversight(latest) ||
+          hasPendingFindingApproval(latest.id)
+        ) {
+          return false;
+        }
+        if (target.reviewVoteId) {
+          const vote = store
+            .listReviewVotesForRound(latest.id, latest.reviewRound + 1)
+            .find((entry) => entry.vote.id === target.reviewVoteId)?.vote;
+          return Boolean(vote && vote.status === "running" && vote.threadId === target.threadId);
+        }
+        if (target.waveId) {
+          const wave = store.listWaves(latest.id).find((w) => w.id === target.waveId);
+          return Boolean(
+            wave &&
+              wave.status === "running" &&
+              wave.threadId === target.threadId &&
+              wave.scopeJudgeStatus !== "running" &&
+              wave.mergeStatus !== "pending_scope_review",
+          );
+        }
+        return latest.activeThreadId === target.threadId;
+      });
+
+    const runs = store.listRuns(50);
+    for (const run of runs) {
+      if (run.status === "running" && isHostStage(run.stage)) {
+        let resumed = false;
+        try {
+          await withRunLock(run.id, async () => {
+            const latest = store.getRun(run.id);
+            if (latest?.status !== "running" || !isHostStage(latest.stage)) return;
+            store.appendEvent({
+              runId: latest.id,
+              kind: "run.reconciled_on_startup",
+              stage: latest.stage,
+              message: `Service restart interrupted Host stage "${latest.stage}"; automatically resuming.`,
+              payload: { stage: latest.stage },
+            });
+            await driveRunLocked(latest.id);
+            resumed = true;
+          });
+        } catch {
+          // Leave untouched if host is still booting.
+        }
+        if (resumed) addUnique(resumedHostRuns, run.id);
+        continue;
+      }
+      if (run.status !== "waiting_agent") continue;
+      if (hasPendingParentOversight(run) || hasPendingFindingApproval(run.id)) continue;
+
+      const targets = new Map<string, ReconcileTarget>();
+      const addTarget = (target: ReconcileTarget): void => {
+        if (!targets.has(target.threadId)) targets.set(target.threadId, target);
+      };
+      const roundVotes =
+        run.stage === "review"
+          ? store.listReviewVotesForRound(run.id, run.reviewRound + 1)
+          : [];
+      const wavesForRun = run.stage === "waves" ? store.listWaves(run.id) : [];
+
+      if (run.activeThreadId) {
+        const tid = run.activeThreadId;
+        if (run.stage === "review") {
+          const matched = roundVotes.find((entry) => entry.vote.threadId === tid);
+          if (matched) {
+            if (matched.vote.status === "running") {
+              addTarget({
+                threadId: tid,
+                waveId: null,
+                waveKey: null,
+                reviewVoteId: matched.vote.id,
+                label: `review round #${run.reviewRound + 1} slot #${matched.vote.slotIndex + 1}`,
+              });
+            }
+          } else {
+            addTarget({
+              threadId: tid,
+              waveId: null,
+              waveKey: null,
+              reviewVoteId: null,
+              label: `stage "${run.stage}"`,
+            });
+          }
+        } else if (run.stage === "waves") {
+          const matchedWave = wavesForRun.find((w) => w.threadId === tid);
+          if (matchedWave) {
+            if (
+              matchedWave.status === "running" &&
+              matchedWave.scopeJudgeStatus !== "running" &&
+              matchedWave.mergeStatus !== "pending_scope_review"
+            ) {
+              addTarget({
+                threadId: tid,
+                waveId: matchedWave.id,
+                waveKey: matchedWave.waveKey || `w${matchedWave.seq}`,
+                reviewVoteId: null,
+                label: `wave ${matchedWave.waveKey || `w${matchedWave.seq}`}`,
+              });
+            }
+          } else {
+            addTarget({
+              threadId: tid,
+              waveId: null,
+              waveKey: null,
+              reviewVoteId: null,
+              label: `stage "${run.stage}"`,
+            });
+          }
+        } else {
+          addTarget({
+            threadId: tid,
+            waveId: null,
+            waveKey: null,
+            reviewVoteId: null,
+            label: `stage "${run.stage}"`,
+          });
+        }
+      }
+      if (run.stage === "waves") {
+        for (const w of wavesForRun) {
+          if (w.status !== "running" || !w.threadId) continue;
+          if (w.scopeJudgeStatus === "running" || w.mergeStatus === "pending_scope_review") continue;
+          addTarget({
+            threadId: w.threadId,
+            waveId: w.id,
+            waveKey: w.waveKey || `w${w.seq}`,
+            reviewVoteId: null,
+            label: `wave ${w.waveKey || `w${w.seq}`}`,
+          });
+        }
+      }
+      if (run.stage === "review") {
+        for (const entry of roundVotes) {
+          if (entry.vote.status !== "running" || !entry.vote.threadId) continue;
+          addTarget({
+            threadId: entry.vote.threadId,
+            waveId: null,
+            waveKey: null,
+            reviewVoteId: entry.vote.id,
+            label: `review round #${run.reviewRound + 1} slot #${entry.vote.slotIndex + 1}`,
+          });
+        }
+      }
+
+      for (const target of targets.values()) {
+        let threadStatus: string | null = null;
+        let displayStatus: string | null = null;
+        try {
+          const liveThread = (await bb.sdk.threads.get({ threadId: target.threadId })) as
+            | { readonly status?: unknown; readonly runtime?: { readonly displayStatus?: unknown } }
+            | null;
+          threadStatus = typeof liveThread?.status === "string" ? liveThread.status : null;
+          displayStatus =
+            typeof liveThread?.runtime?.displayStatus === "string"
+              ? liveThread.runtime.displayStatus
+              : null;
+        } catch {
+          continue;
+        }
+        if (
+          threadStatus === "active" ||
+          threadStatus === "starting" ||
+          displayStatus === "active" ||
+          displayStatus === "starting"
+        ) {
+          continue;
+        }
+        if (!(await isTargetStillOutstanding(run.id, target))) continue;
+
+        const nudgeKey = `${run.id}:${target.threadId}`;
+        const alreadyNudged =
+          reconciledThreadNudgeKeys.has(nudgeKey) ||
+          hasReconciledNudgeEvent(run.id, target.threadId);
+        if (alreadyNudged) {
+          await markTargetBlocked({
+            runId: run.id,
+            target,
+            reason: `Service restart recovery blocked ${target.label} (thread ${target.threadId}) after one automatic nudge did not resume work. Inspect the preserved workspace/worktree, then resume via \`run.resume\` / \`wave.retry\` or start targeted remediation.`,
+            extraPayload: { threadStatus, nudgedOnce: true },
+          });
+          continue;
+        }
+
+        try {
+          await bb.sdk.threads.send({
+            threadId: target.threadId,
+            mode: "auto",
+            input: [
+              {
+                type: "text",
+                text: `[Spec Harness — Service Restart Recovery]\nA service restart interrupted the previous turn for ${target.label}. Please check the current workspace progress, complete the current stage work, and submit via the required Spec Harness stage tool.`,
+                mentions: [],
+              },
+            ],
+          });
+          reconciledThreadNudgeKeys.add(nudgeKey);
+          store.appendEvent({
+            runId: run.id,
+            kind: "run.reconciled_thread_nudged",
+            stage: run.stage,
+            message: `Service restart interrupted ${target.label} thread ${target.threadId}; sent one recovery continuation nudge.`,
+            payload: {
+              threadId: target.threadId,
+              waveId: target.waveId,
+              waveKey: target.waveKey,
+              reviewVoteId: target.reviewVoteId,
+              threadStatus,
+              attempt: 1,
+            },
+          });
+          publishRunUpdate(run.id, "run.reconciled_thread_nudged");
+          addUnique(recoveredAgentRuns, run.id);
+        } catch (err) {
+          const sendError = err instanceof Error ? err.message : String(err);
+          await markTargetBlocked({
+            runId: run.id,
+            target,
+            reason: `Service restart recovery blocked ${target.label} (thread ${target.threadId}) because the recovery nudge failed (${sendError}). Inspect the preserved workspace/worktree, then resume via \`run.resume\` / \`wave.retry\`.`,
+            extraPayload: { threadStatus, sendError },
+          });
+        }
+      }
+    }
+    return { resumedHostRuns, recoveredAgentRuns, blockedRuns };
+  }
+
   async function probeWaveLivenessForRunLocked(
     runId: string,
   ): Promise<{ readonly checked: number; readonly stalledWaveIds: string[] }> {
@@ -10161,6 +10647,18 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     return getRunDetail(input.runId);
   }
 
+  // Optional startup crash-recovery sweep (unreffed; omitted in unit tests unless explicitly configured).
+  let startupReconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  if (deps.startupReconcileDelayMs !== undefined && deps.startupReconcileDelayMs >= 0) {
+    startupReconcileTimer = setTimeout(() => {
+      startupReconcileTimer = null;
+      void reconcileInterruptedRuns().catch(() => {});
+    }, deps.startupReconcileDelayMs);
+    if (typeof startupReconcileTimer.unref === "function") {
+      startupReconcileTimer.unref();
+    }
+  }
+
   // Periodic side-effect liveness sweep & throttled progress heartbeat every 60s (unreffed so tests exit cleanly).
   const livenessTimer = setInterval(() => {
     const activeRuns = store
@@ -10490,6 +10988,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     handleTurnFailed,
     handleThreadIdle,
     reconcileOnStartup,
+    reconcileInterruptedRuns,
     extractRateLimitResetMs,
 
     async advanceRun(runId: string, forceDispatch = true): Promise<RunDetail> {
@@ -12050,8 +12549,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       parentOversight.dispose();
       disposeTurnLifecycle();
       clearInterval(livenessTimer);
+      if (startupReconcileTimer) {
+        clearTimeout(startupReconcileTimer);
+        startupReconcileTimer = null;
+      }
       unsubGateSignal();
       pendingSpawnNonces.clear();
+      reconciledThreadNudgeKeys.clear();
     },
   };
 }

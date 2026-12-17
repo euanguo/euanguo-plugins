@@ -64,7 +64,11 @@ export default function register(bb: BbPluginApi): void {
   bb.storage.migrate(db, [...SPEC_HARNESS_MIGRATIONS]);
 
   const store = createSpecHarnessStore(db);
-  const runtime = createSpecHarnessRuntime({ bb, store });
+  const runtime = createSpecHarnessRuntime({
+    bb,
+    store,
+    startupReconcileDelayMs: 3_000,
+  });
 
   registerSpecHarnessToolsAndCli(bb, runtime);
   registerSpecHarnessMentionProvider(bb, runtime);
@@ -491,11 +495,6 @@ export default function register(bb: BbPluginApi): void {
         callerSource: "human_ui",
       });
     },
-  });
-
-  // Crash/restart recovery sweep without blocking plugin registration.
-  queueMicrotask(() => {
-    void runtime.reconcileOnStartup().catch(() => {});
   });
 
   bb.onDispose(() => {

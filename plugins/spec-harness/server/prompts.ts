@@ -172,6 +172,15 @@ function buildParentReviewFocusBlock(
 const REVIEW_SCHEMA_FALLBACK =
   "{ verdict: 'pass'|'fail', summary, findings: [{ severity: 'P0'|'P1'|'P2', dimension: 'spec'|'code'|'convergence'|'security'|'goodhart', file?, line?, title, detail, fix?, findingId?, chainKey? }], closures: [{ findingId, proof }] }";
 
+function buildRound2AntiMovingGoalpostsBlock(): string[] {
+  return [
+    "### Round 2+ Re-Verification Discipline (Anti-Moving-Goalposts)",
+    "- Verify ONLY: (1) every previously open P0/P1 finding is genuinely fixed with code + test evidence and explicit `closures[]`; (2) this remediation delta itself introduces zero new regressions, contract breaks, or security defects.",
+    "- Do NOT excavate new P1/P2 findings on untouched legacy code; on untouched code, open a new finding ONLY for a real P0 (crash, data loss/corruption, deadlock, or security bypass).",
+    "",
+  ];
+}
+
 function buildOpenFindingsBlock(
   openFindings: readonly FindingRecord[],
   heading: string,
@@ -697,6 +706,7 @@ export function buildDiffReviewPrompt(params: {
     `[Spec Harness — Stage: Independent Blind Diff Review (Round #${run.reviewRound + 1}${panelHeader}, STRICT READ-ONLY)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
+    ...(run.reviewRound >= 1 ? buildRound2AntiMovingGoalpostsBlock() : []),
     ...buildAutomatedAuditSignalsBlock(resolvedAuditSignals),
     `### Audit Scope`,
     ...describeReviewLens(lens, run.track),
@@ -797,6 +807,7 @@ export function buildIncrementalReverifyPrompt(params: {
     `[Spec Harness — Incremental Re-Verification (Round #${targetRound} | Reused Thread #${reuseCount}${panelHeader}, STRICT READ-ONLY)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
+    ...buildRound2AntiMovingGoalpostsBlock(),
     ...buildAutomatedAuditSignalsBlock(resolvedAuditSignals),
     `Re-verify ONLY changes since Round #${targetRound - 1}, touched seam regressions, and every open finding below (strict read-only).`,
     ...buildOpenFindingsBlock(

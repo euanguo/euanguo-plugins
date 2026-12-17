@@ -364,7 +364,7 @@ export function HarnessSettingsSection() {
             efficiency={eff}
             p0WaiverPolicy={draft.p0WaiverPolicy ?? "human_ui_only"}
             defaultTrack={draft.defaultTrack}
-            parallelReviewers={draft.failover.parallelReviewers ?? 2}
+            parallelReviewers={draft.failover.parallelReviewers ?? 1}
             parallelIsolation={draft.failover.parallelIsolation ?? "auto"}
             autoApprovePlan={draft.autoApprovePlan}
           />
@@ -1193,11 +1193,11 @@ export function HarnessSettingsSection() {
 
             <SettingsRow>
               <SettingsWithControl
-                label="并行异构盲审人数 (Standard / Strict)"
-                description="并发派发不同模型家族的审查者按全票聚合（Lite 轨固定 1 位）"
+                label="并行异构盲审人数（显式覆写）"
+                description="并发派发不同模型家族的审查者按全票聚合（Lite/Standard 默认 1 位，Strict 默认至少 2 位；显式设置优先）"
               >
                 <Select
-                  value={String(draft.failover.parallelReviewers ?? 2)}
+                  value={String(draft.failover.parallelReviewers ?? 1)}
                   onValueChange={(v) =>
                     patchDraft({
                       ...draft,
