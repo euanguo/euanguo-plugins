@@ -264,6 +264,7 @@ export async function runShellGateCommand(params: {
   readonly cwd: string;
   readonly timeoutSec: number;
   readonly required: boolean;
+  readonly cwdRelative?: string | null;
   readonly extraEnv?: Record<string, string>;
 }): Promise<GateCommandResult> {
   const start = Date.now();
@@ -294,6 +295,8 @@ export async function runShellGateCommand(params: {
         id: params.id,
         name: params.name,
         command: params.command,
+        cwdRelative: params.cwdRelative ?? null,
+        timeoutSec: params.timeoutSec,
         passed: !timedOut && exitCode === 0,
         required: params.required,
         exitCode: timedOut ? 124 : exitCode,
@@ -349,6 +352,24 @@ export async function executeHostGates(params: {
     ? await captureTreeFingerprint(params.cwd)
     : null;
 
+  // Zero executed checks is never a pass: report explicit unconfigured state.
+  if (active.length === 0) {
+    const afterFingerprintEmpty = params.verifyCleanTree !== false
+      ? await captureTreeFingerprint(params.cwd)
+      : null;
+    return {
+      kind: params.kind,
+      passed: false,
+      treeTampered: false,
+      executedCount: 0,
+      unconfigured: true,
+      beforeFingerprint,
+      afterFingerprint: afterFingerprintEmpty,
+      results: [],
+      ranAt: Date.now(),
+    };
+  }
+
   const results: GateCommandResult[] = [];
   for (const gate of active) {
     params.onProgress?.({
@@ -365,6 +386,8 @@ export async function executeHostGates(params: {
         id: gate.id,
         name: gate.name,
         command: gate.command,
+        cwdRelative: gate.cwdRelative ?? null,
+        timeoutSec: gate.timeoutSec,
         passed: false,
         required: gate.required,
         exitCode: 1,
@@ -389,6 +412,7 @@ export async function executeHostGates(params: {
       cwd: gateCwd,
       timeoutSec: gate.timeoutSec,
       required: gate.required,
+      cwdRelative: gate.cwdRelative ?? null,
     });
     results.push(res);
     params.onProgress?.({
@@ -416,6 +440,7 @@ export async function executeHostGates(params: {
     kind: params.kind,
     passed: requiredPassed && !treeTampered,
     treeTampered,
+    executedCount: results.length,
     beforeFingerprint,
     afterFingerprint,
     results,
@@ -442,6 +467,20 @@ export async function executeHostHoldouts(params: {
   const dir = getHoldoutDir(params.hostDataDir, params.projectKey);
   const beforeFingerprint = await captureTreeFingerprint(params.cwd);
   const results: GateCommandResult[] = [];
+
+  if (slots.length === 0) {
+    return {
+      kind: "holdout",
+      passed: false,
+      treeTampered: false,
+      executedCount: 0,
+      unconfigured: true,
+      beforeFingerprint,
+      afterFingerprint: await captureTreeFingerprint(params.cwd),
+      results: [],
+      ranAt: Date.now(),
+    };
+  }
 
   for (const slot of slots) {
     params.onProgress?.({
@@ -490,6 +529,7 @@ export async function executeHostHoldouts(params: {
     kind: "holdout",
     passed: allPassed && !treeTampered,
     treeTampered,
+    executedCount: results.length,
     beforeFingerprint,
     afterFingerprint,
     results,

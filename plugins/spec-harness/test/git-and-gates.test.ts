@@ -29,6 +29,7 @@ import {
   captureTreeFingerprint,
   checkCommitReady,
   createCheckpoint,
+  inspectGitWorkspace,
   listChangedPathsSinceBase,
   localCommitOnly,
   readWorkspaceDiff,
@@ -1187,6 +1188,120 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       assert.equal(matchesAnyGlob("src/foo.ts", ["src/**/*.ts"]), true);
       assert.equal(matchesAnyGlob("foo.ts", ["**/*.ts"]), true);
       assert.equal(matchesAnyGlob("src/barfoo.ts", ["src/**/foo.ts"]), false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it("gate-runner refuses zero-check runs (unconfigured) and keeps optional gate failures as non-blocking warnings", async () => {
+    const repo = initTempGitRepo();
+    const tmpHost = mkdtempSync(path.join(os.tmpdir(), "sh-empty-holdout-"));
+    try {
+      const emptyGates = await executeHostGates({
+        runId: "run_empty_gate",
+        cwd: repo,
+        kind: "fast",
+        commands: [
+          {
+            id: "disabled_1",
+            name: "Disabled",
+            command: "true",
+            timeoutSec: 15,
+            required: true,
+            enabled: false,
+          },
+        ],
+      });
+      assert.equal(emptyGates.passed, false);
+      assert.equal(emptyGates.executedCount, 0);
+      assert.equal(emptyGates.unconfigured, true);
+      assert.equal(emptyGates.results.length, 0);
+
+      const emptyHoldouts = await executeHostHoldouts({
+        hostDataDir: tmpHost,
+        runId: "run_empty_holdout",
+        projectKey: "gitdir_empty_holdout",
+        cwd: repo,
+      });
+      assert.equal(emptyHoldouts.passed, false);
+      assert.equal(emptyHoldouts.executedCount, 0);
+      assert.equal(emptyHoldouts.unconfigured, true);
+
+      const optionalFail = await executeHostGates({
+        runId: "run_opt_warn",
+        cwd: repo,
+        kind: "fast",
+        commands: [
+          {
+            id: "req_ok",
+            name: "Required check",
+            command: "test -f app.txt",
+            timeoutSec: 15,
+            required: true,
+            enabled: true,
+          },
+          {
+            id: "opt_fail",
+            name: "Optional lint",
+            command: "echo optional_fail_detail >&2 && exit 2",
+            timeoutSec: 15,
+            required: false,
+            enabled: true,
+          },
+        ],
+      });
+      assert.equal(optionalFail.passed, true);
+      assert.equal(optionalFail.executedCount, 2);
+      const optRes = optionalFail.results.find((r) => r.id === "opt_fail");
+      assert.equal(optRes?.passed, false);
+      assert.equal(optRes?.required, false);
+      assert.match(optRes?.outputTail ?? "", /optional_fail_detail/);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(tmpHost, { recursive: true, force: true });
+    }
+  });
+
+  it("handles NUL-delimited special filenames and blocks same-SHA branch switches via expectedBranch", async () => {
+    const repo = initTempGitRepo();
+    try {
+      // Special filenames: spaces, quotes, and non-ASCII characters
+      mkdirSync(path.join(repo, "src"), { recursive: true });
+      const specialName = 'src/订单通知改造 "draft".ts';
+      writeFileSync(path.join(repo, specialName), "export const n = 1;\n", "utf8");
+      const fp = await captureTreeFingerprint(repo);
+      assert.equal(fp.dirtyCount, 1);
+
+      const wsMatch = await inspectGitWorkspace(repo, { expectedBranch: "main" });
+      assert.equal(wsMatch.branchMatches, true);
+
+      // Same SHA branch switch: create `other` at same HEAD SHA without changing files
+      execFileSync("git", ["checkout", "-b", "other"], { cwd: repo });
+      const wsMismatch = await inspectGitWorkspace(repo, { expectedBranch: "main" });
+      assert.equal(wsMismatch.branchMatches, false);
+
+      const readyCheck = await checkCommitReady({ cwd: repo, expectedBranch: "main" });
+      assert.equal(readyCheck.ok, false);
+      assert.match(readyCheck.error ?? "", /branch changed/i);
+
+      const refusedCommit = await localCommitOnly({
+        cwd: repo,
+        message: "feat: should refuse wrong branch",
+        expectedBranch: "main",
+      });
+      assert.equal(refusedCommit.ok, false);
+      assert.match(refusedCommit.error ?? "", /branch changed/i);
+
+      // Switch back to main -> special filename commits cleanly with -z staging check
+      execFileSync("git", ["checkout", "main"], { cwd: repo });
+      const committed = await localCommitOnly({
+        cwd: repo,
+        message: "feat: commit special filename on expected branch",
+        expectedBranch: "main",
+      });
+      assert.equal(committed.ok, true);
+      assert.equal(committed.nothingToCommit, false);
+      assert.ok(committed.commitSha);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

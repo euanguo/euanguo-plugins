@@ -29,6 +29,7 @@ export const specHarnessHostContract = defineRpcContract({
       openspecRoot: z.string().nullable().optional(),
       specStorageMode: specStorageModeSchema.optional(),
       externalSpecsBaseDir: z.string().nullable().optional(),
+      expectedBranch: z.string().nullable().optional(),
     }),
     output: z.object({
       exists: z.boolean(),
@@ -38,6 +39,7 @@ export const specHarnessHostContract = defineRpcContract({
       remoteUrl: z.string().nullable(),
       branch: z.string().nullable(),
       headSha: z.string().nullable(),
+      branchMatches: z.boolean().optional(),
       openspecDetected: z.boolean(),
       openspecCliAvailable: z.boolean(),
       openspecRoot: z.string().nullable(),

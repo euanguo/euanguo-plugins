@@ -237,6 +237,8 @@ export const gateCommandResultSchema = z.object({
   id: z.string(),
   name: z.string(),
   command: z.string(),
+  cwdRelative: z.string().nullable().optional(),
+  timeoutSec: z.number().int().min(1).optional(),
   passed: z.boolean(),
   required: z.boolean(),
   exitCode: z.number().int(),
@@ -261,12 +263,80 @@ export const gateRunSummarySchema = z.object({
   kind: z.enum(["fast", "milestone", "holdout"]),
   passed: z.boolean(),
   treeTampered: z.boolean().default(false),
+  executedCount: z.number().int().nonnegative().optional(),
+  unconfigured: z.boolean().optional(),
+  notApplicableReason: z.string().nullable().optional(),
   beforeFingerprint: treeFingerprintSchema.nullable().default(null),
   afterFingerprint: treeFingerprintSchema.nullable().default(null),
   results: z.array(gateCommandResultSchema),
   ranAt: z.number().int(),
 });
 export type GateRunSummary = z.infer<typeof gateRunSummarySchema>;
+
+export const GATE_OBLIGATION_KINDS = ["fast", "milestone", "holdout"] as const;
+export const gateObligationKindSchema = z.enum(GATE_OBLIGATION_KINDS);
+export type GateObligationKind = z.infer<typeof gateObligationKindSchema>;
+
+export const gateCheckRequirementSchema = z.object({
+  id: z.string().min(1),
+  command: z.string().min(1),
+  cwdRelative: z.string().nullable().default(null),
+});
+export type GateCheckRequirement = z.infer<typeof gateCheckRequirementSchema>;
+
+export const gateObligationSchema = z.object({
+  kind: gateObligationKindSchema,
+  required: z.boolean(),
+  reason: z.string().nullable().default(null),
+  source: z.enum(["default", "declared"]).default("default"),
+  requiredChecks: z.array(gateCheckRequirementSchema).optional(),
+  updatedAt: z.number().int(),
+});
+export type GateObligation = z.infer<typeof gateObligationSchema>;
+
+export const gateNotApplicableDeclarationSchema = z.object({
+  kind: gateObligationKindSchema,
+  reason: z
+    .string()
+    .trim()
+    .min(4)
+    .describe("Concrete, verifiable reason this gate kind does not apply to this run."),
+});
+export type GateNotApplicableDeclaration = z.infer<typeof gateNotApplicableDeclarationSchema>;
+
+export const CHECK_LEDGER_KINDS = [
+  "fast",
+  "milestone",
+  "holdout",
+  "diff_guard",
+  "spec_review",
+  "plan",
+] as const;
+export const checkLedgerKindSchema = z.enum(CHECK_LEDGER_KINDS);
+export type CheckLedgerKind = z.infer<typeof checkLedgerKindSchema>;
+
+export const checkLedgerEntrySchema = z.object({
+  checkId: z.string().min(1),
+  kind: checkLedgerKindSchema,
+  label: z.string(),
+  scopeKey: z.string().nullable().optional(),
+  retired: z.boolean().optional(),
+  replacedBy: z.array(z.string()).optional(),
+  resolvedReplacementScopes: z.array(z.string()).optional(),
+  strikes: z.number().int().nonnegative().default(0),
+  reasonKey: z.string().nullable().default(null),
+  pending: z.boolean().default(false),
+  pendingCommand: gateCommandSchema.nullable().default(null),
+  lastReason: z.string().nullable().default(null),
+  lastFailedAt: z.number().int().nullable().default(null),
+  lastPassedAt: z.number().int().nullable().default(null),
+});
+export type CheckLedgerEntry = z.infer<typeof checkLedgerEntrySchema>;
+
+export const checkLedgerSchema = z.object({
+  entries: z.array(checkLedgerEntrySchema).default([]),
+});
+export type CheckLedger = z.infer<typeof checkLedgerSchema>;
 
 export const ANTI_GOODHART_RULE_IDS = [
   "test-skip-added",
@@ -1255,6 +1325,9 @@ export const runRecordSchema = z.object({
   maxWaveConcurrency: z.number().int().min(1).max(4).default(4),
   effectiveConcurrency: z.number().int().min(1).max(4).default(4),
   preflight: preflightReportSchema.nullable().default(null),
+  verifiedFingerprint: treeFingerprintSchema.nullable().optional(),
+  gateObligations: z.array(gateObligationSchema).optional(),
+  checkLedger: checkLedgerSchema.nullable().optional(),
   holdoutGate: gateRunSummarySchema.nullable().default(null),
   milestoneGate: gateRunSummarySchema.nullable().default(null),
   commitSha: z.string().nullable().default(null),
@@ -1321,6 +1394,7 @@ export const runThreadRecordSchema = z.object({
   stage: runStageSchema,
   providerId: z.string(),
   model: z.string(),
+  reviewRound: z.number().int().nullable().optional(),
   createdAt: z.number().int(),
 });
 export type RunThreadRecord = z.infer<typeof runThreadRecordSchema>;

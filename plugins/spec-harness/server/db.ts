@@ -5,6 +5,7 @@ import {
   type AmendmentStatus,
   type AntiGoodhartReport,
   type AuditEventRecord,
+  type CheckLedger,
   type CheckpointRecord,
   type ClarificationOption,
   type ClarificationRecord,
@@ -15,6 +16,7 @@ import {
   type EphemeralRunProfile,
   type FindingRecord,
   type FindingStatus,
+  type GateObligation,
   type GateRunSummary,
   type GlobalSettings,
   type ModelHealthRecord,
@@ -358,6 +360,11 @@ export const SPEC_HARNESS_MIGRATIONS: readonly string[] = [
   `ALTER TABLE sh_waves ADD COLUMN worker_tier TEXT NOT NULL DEFAULT 'standard'`,
   `ALTER TABLE sh_waves ADD COLUMN shape_reason TEXT`,
   `ALTER TABLE sh_waves ADD COLUMN replan_count INTEGER NOT NULL DEFAULT 0`,
+  // Route-B append-only migrations (never modify/insert before index 106).
+  `ALTER TABLE sh_runs ADD COLUMN verified_fingerprint_json TEXT`,
+  `ALTER TABLE sh_runs ADD COLUMN gate_obligations_json TEXT NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE sh_runs ADD COLUMN check_ledger_json TEXT NOT NULL DEFAULT '{"entries":[]}'`,
+  `ALTER TABLE sh_run_threads ADD COLUMN review_round INTEGER`,
 ];
 
 function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
@@ -415,6 +422,9 @@ interface RawRunRow {
   max_wave_concurrency?: number;
   effective_concurrency?: number;
   preflight_json: string | null;
+  verified_fingerprint_json?: string | null;
+  gate_obligations_json?: string | null;
+  check_ledger_json?: string | null;
   holdout_gate_json: string | null;
   milestone_gate_json: string | null;
   commit_sha: string | null;
@@ -483,6 +493,12 @@ function mapRunRow(row: RawRunRow): RunRecord {
     maxWaveConcurrency: row.max_wave_concurrency ?? 4,
     effectiveConcurrency: row.effective_concurrency ?? 4,
     preflight: safeParseJson<PreflightReport | null>(row.preflight_json, null),
+    verifiedFingerprint: safeParseJson<TreeFingerprint | null>(
+      row.verified_fingerprint_json,
+      null,
+    ),
+    gateObligations: safeParseJson<GateObligation[]>(row.gate_obligations_json, []),
+    checkLedger: safeParseJson<CheckLedger>(row.check_ledger_json, { entries: [] }),
     holdoutGate: safeParseJson<GateRunSummary | null>(row.holdout_gate_json, null),
     milestoneGate: safeParseJson<GateRunSummary | null>(row.milestone_gate_json, null),
     commitSha: row.commit_sha,
@@ -1003,13 +1019,13 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            attempted_candidates_json, compacted_threads_json,
            auto_approve_plan, plan_status, plan_summary,
            max_wave_concurrency, effective_concurrency,
-           preflight_json,
+           preflight_json, verified_fingerprint_json, gate_obligations_json, check_ledger_json,
            holdout_gate_json, milestone_gate_json, commit_sha, blocked_reason,
            active_duration_ms, active_since, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, skipped_stages_json, wip_commit_count,
            openspec_archived_at,
            started_at, updated_at, completed_at
          ) VALUES (
-           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
          )`,
       ).run(
         run.id,
@@ -1057,6 +1073,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.maxWaveConcurrency ?? 4,
         run.effectiveConcurrency ?? 4,
         run.preflight ? JSON.stringify(run.preflight) : null,
+        run.verifiedFingerprint ? JSON.stringify(run.verifiedFingerprint) : null,
+        JSON.stringify(run.gateObligations ?? []),
+        JSON.stringify(run.checkLedger ?? { entries: [] }),
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
         run.commitSha,
@@ -1079,7 +1098,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     updateRun(run: RunRecord): void {
       const prev = db
         .prepare(
-          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, skipped_stages_json, wip_commit_count, openspec_archived_at, last_review_snapshot_json, parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at FROM sh_runs WHERE id = ?",
+          "SELECT status, active_duration_ms, active_since, started_at, updated_at, base_branch, verified_fingerprint_json, gate_obligations_json, check_ledger_json, options_override_json, entry_mode, ephemeral_profile_json, handoff_count, skipped_stages_json, wip_commit_count, openspec_archived_at, last_review_snapshot_json, parent_oversight_status, parent_review_focus_json, parent_oversight_note, parent_oversight_updated_at FROM sh_runs WHERE id = ?",
         )
         .get(run.id) as
         | {
@@ -1089,6 +1108,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             started_at: number;
             updated_at: number;
             base_branch?: string | null;
+            verified_fingerprint_json?: string | null;
+            gate_obligations_json?: string | null;
+            check_ledger_json?: string | null;
             options_override_json?: string | null;
             entry_mode?: EntryMode | null;
             ephemeral_profile_json?: string | null;
@@ -1180,6 +1202,20 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.parentOversightUpdatedAt !== undefined
           ? run.parentOversightUpdatedAt
           : (prev?.parent_oversight_updated_at ?? null);
+      const nextVerifiedFingerprintJson =
+        run.verifiedFingerprint !== undefined
+          ? run.verifiedFingerprint
+            ? JSON.stringify(run.verifiedFingerprint)
+            : null
+          : (prev?.verified_fingerprint_json ?? null);
+      const nextGateObligationsJson =
+        run.gateObligations !== undefined
+          ? JSON.stringify(run.gateObligations)
+          : (prev?.gate_obligations_json ?? "[]");
+      const nextCheckLedgerJson =
+        run.checkLedger !== undefined
+          ? JSON.stringify(run.checkLedger ?? { entries: [] })
+          : (prev?.check_ledger_json ?? '{"entries":[]}');
 
       db.prepare(
         `UPDATE sh_runs SET
@@ -1216,6 +1252,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
            max_wave_concurrency = ?,
            effective_concurrency = ?,
            preflight_json = ?,
+           verified_fingerprint_json = ?,
+           gate_obligations_json = ?,
+           check_ledger_json = ?,
            holdout_gate_json = ?,
            milestone_gate_json = ?,
            commit_sha = ?,
@@ -1266,6 +1305,9 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         run.maxWaveConcurrency ?? 4,
         run.effectiveConcurrency ?? 4,
         run.preflight ? JSON.stringify(run.preflight) : null,
+        nextVerifiedFingerprintJson,
+        nextGateObligationsJson,
+        nextCheckLedgerJson,
         run.holdoutGate ? JSON.stringify(run.holdoutGate) : null,
         run.milestoneGate ? JSON.stringify(run.milestoneGate) : null,
         run.commitSha,
@@ -1351,7 +1393,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     getLatestRunThread(runId: string): RunThreadRecord | null {
       const r = db
         .prepare(
-          `SELECT thread_id, run_id, stage, provider_id, model, created_at
+          `SELECT thread_id, run_id, stage, provider_id, model, review_round, created_at
            FROM sh_run_threads
            WHERE run_id = ?
            ORDER BY created_at DESC LIMIT 1`,
@@ -1363,6 +1405,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             stage: RunStage;
             provider_id: string;
             model: string;
+            review_round?: number | null;
             created_at: number;
           }
         | undefined;
@@ -1373,6 +1416,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
             stage: r.stage,
             providerId: r.provider_id,
             model: r.model,
+            reviewRound: r.review_round ?? null,
             createdAt: r.created_at,
           }
         : null;
@@ -1468,21 +1512,24 @@ export function createSpecHarnessStore(db: SqlDatabase) {
       readonly stage: RunStage;
       readonly providerId: string;
       readonly model: string;
+      readonly reviewRound?: number | null;
     }): void {
       const now = Date.now();
       db.prepare(
-        `INSERT INTO sh_run_threads (thread_id, run_id, stage, provider_id, model, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO sh_run_threads (thread_id, run_id, stage, provider_id, model, review_round, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(thread_id) DO UPDATE SET
            stage = excluded.stage,
            provider_id = excluded.provider_id,
-           model = excluded.model`,
+           model = excluded.model,
+           review_round = COALESCE(excluded.review_round, sh_run_threads.review_round)`,
       ).run(
         input.threadId,
         input.runId,
         input.stage,
         input.providerId,
         input.model,
+        input.reviewRound ?? null,
         now,
       );
       db.prepare(
@@ -1521,7 +1568,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
     listRunThreads(runId: string): RunThreadRecord[] {
       const rows = db
         .prepare(
-          `SELECT thread_id, run_id, stage, provider_id, model, created_at
+          `SELECT thread_id, run_id, stage, provider_id, model, review_round, created_at
            FROM sh_run_threads
            WHERE run_id = ?
            ORDER BY created_at ASC`,
@@ -1532,6 +1579,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         stage: RunStage;
         provider_id: string;
         model: string;
+        review_round?: number | null;
         created_at: number;
       }>;
       return rows.map((r) => ({
@@ -1540,6 +1588,7 @@ export function createSpecHarnessStore(db: SqlDatabase) {
         stage: r.stage,
         providerId: r.provider_id,
         model: r.model,
+        reviewRound: r.review_round ?? null,
         createdAt: r.created_at,
       }));
     },

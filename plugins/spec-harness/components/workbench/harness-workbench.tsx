@@ -65,7 +65,6 @@ import { SPEC_HARNESS_PANEL_PATH } from "../../lib/realtime-channels.ts";
 import {
   type CheckpointRecord,
   type FindingRecord,
-  type GateRunSummary,
   type WaveRecord,
   getDisplayedTrackStages,
   resolveEffectiveEfficiency,
@@ -84,6 +83,7 @@ import {
   DifficultyTierBadge,
   FindingDisputeBadge,
   FindingStatusBadge,
+  GateResultCard,
   RATCHET_TRIGGER_LABELS,
   RUN_STAGE_LABELS,
   RunStatusBadge,
@@ -111,91 +111,6 @@ const SEVERITY_ORDER: Record<FindingRecord["severity"], number> = {
   P1: 1,
   P2: 2,
 };
-
-function GateResultCard({
-  title,
-  summary,
-}: {
-  readonly title: string;
-  readonly summary: GateRunSummary | null;
-}) {
-  if (!summary) {
-    return (
-      <Card className="min-w-0">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-sm">{title}</CardTitle>
-          <CardDescription>尚未执行</CardDescription>
-        </CardHeader>
-      </Card>
-    );
-  }
-  const ok = summary.passed && !summary.treeTampered;
-  return (
-    <Card className={`min-w-0 ${ok ? "sh-surface-success" : "sh-surface-danger"}`}>
-      <CardHeader className="pb-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-sm">{title}</CardTitle>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {summary.treeTampered ? (
-              <Pill variant="secondary" size="sm" className="sh-badge-danger">
-                工作区被篡改
-              </Pill>
-            ) : null}
-            <Pill
-              variant="secondary"
-              size="sm"
-              className={ok ? "sh-badge-success" : "sh-badge-danger"}
-            >
-              {ok ? "通过" : "失败"} · {formatRelativeTime(summary.ranAt)}
-            </Pill>
-          </div>
-        </div>
-      </CardHeader>
-      <CardContent className="min-w-0 space-y-2 pt-0">
-        {summary.results.length === 0 ? (
-          <div className="text-xs text-muted-foreground">
-            未配置检查命令（已验证工作区树完整性）。
-          </div>
-        ) : (
-          summary.results.map((r) => (
-            <Collapsible key={`${r.id}-${r.name}`} defaultOpen={!r.passed}>
-              <div className="min-w-0 space-y-1.5 rounded-md border border-border/70 bg-background/85 p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="sh-wrap-safe font-medium text-foreground">
-                    {r.name}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span className="sh-tabular text-muted-foreground">
-                      exit={r.exitCode} · {(r.durationMs / 1000).toFixed(1)}s
-                      {r.timedOut ? " [超时]" : ""}
-                    </span>
-                    {r.outputTail ? (
-                      <CollapsibleTrigger asChild>
-                        <Button type="button" size="sm" variant="ghost">
-                          输出日志
-                        </Button>
-                      </CollapsibleTrigger>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
-                  $ {r.command}
-                </div>
-                {r.outputTail ? (
-                  <CollapsibleContent>
-                    <pre className="mt-1.5 max-h-44 max-w-full overflow-auto rounded bg-muted/60 p-2.5 font-mono text-xs leading-relaxed">
-                      {r.outputTail}
-                    </pre>
-                  </CollapsibleContent>
-                ) : null}
-              </div>
-            </Collapsible>
-          ))
-        )}
-      </CardContent>
-    </Card>
-  );
-}
 
 function FindingCard({
   finding,
@@ -2138,16 +2053,85 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                         <GateResultCard
                           title="最新 Fast Gate 报告"
                           summary={activeWave?.fastGate ?? null}
+                          obligation={(run.gateObligations ?? []).find((o) => o.kind === "fast") ?? null}
                         />
                         <GateResultCard
                           title="最新外置 Holdout 报告"
                           summary={run.holdoutGate}
+                          obligation={(run.gateObligations ?? []).find((o) => o.kind === "holdout") ?? null}
                         />
                       </div>
                       <GateResultCard
                         title="最新 Milestone 里程碑验收报告"
                         summary={run.milestoneGate}
+                        obligation={(run.gateObligations ?? []).find((o) => o.kind === "milestone") ?? null}
                       />
+                      <Card className="min-w-0">
+                        <CardHeader className="pb-2">
+                          <CardTitle className="text-sm">验收义务清单</CardTitle>
+                          <CardDescription className="text-xs">
+                            必选项未执行任何检查会阻断；预声明不适用必须带理由，且零项永远不记为通过。
+                          </CardDescription>
+                        </CardHeader>
+                        <CardContent className="min-w-0 space-y-1.5 pt-0">
+                          {(run.gateObligations ?? []).length === 0 ? (
+                            <div className="text-xs text-muted-foreground">
+                              尚未登记义务（首次执行对应门禁时自动登记并保留）。
+                            </div>
+                          ) : (
+                            (run.gateObligations ?? []).map((obligation) => (
+                              <div
+                                key={obligation.kind}
+                                className="flex flex-wrap items-center gap-2 text-xs"
+                              >
+                                <span className="font-medium text-foreground">
+                                  {obligation.kind === "fast"
+                                    ? "Fast Gate"
+                                    : obligation.kind === "milestone"
+                                      ? "Milestone"
+                                      : "Holdout"}
+                                </span>
+                                <Pill
+                                  variant="secondary"
+                                  size="sm"
+                                  className={
+                                    obligation.required
+                                      ? "sh-badge-danger"
+                                      : "sh-badge-success"
+                                  }
+                                >
+                                  {obligation.required ? "必选" : "不适用"}
+                                </Pill>
+                                <span className="text-muted-foreground">
+                                  {obligation.reason ??
+                                    (obligation.required
+                                      ? "已配置检查，零项执行将阻断"
+                                      : "未配置检查命令")}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                          {(run.checkLedger?.entries ?? []).some(
+                            (entry) =>
+                              entry.pending &&
+                              entry.kind !== "spec_review" &&
+                              entry.kind !== "plan",
+                          ) ? (
+                            <div className="text-xs text-muted-foreground">
+                              待重跑失败项：
+                              {(run.checkLedger?.entries ?? [])
+                                .filter(
+                                  (entry) =>
+                                    entry.pending &&
+                                    entry.kind !== "spec_review" &&
+                                    entry.kind !== "plan",
+                                )
+                                .map((entry) => `${entry.label}（${entry.strikes} 次同因失败）`)
+                                .join("、")}
+                            </div>
+                          ) : null}
+                        </CardContent>
+                      </Card>
                     </div>
 
                     {/* Settled Decisions Ledger */}

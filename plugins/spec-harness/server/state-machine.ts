@@ -3,10 +3,12 @@ import {
   type AmendmentRecord,
   type AntiGoodhartReport,
   type BudgetConfig,
+  type CheckLedger,
   type ClarificationRecord,
   DEFAULT_EFFICIENCY_CONFIG,
   type EfficiencyConfig,
   type FindingRecord,
+  type GateObligation,
   type GateRunSummary,
   type ModelStage,
   type RunRecord,
@@ -16,6 +18,18 @@ import {
   type Track,
   type WaveRecord,
 } from "../lib/schemas.ts";
+import {
+  applyDiffGuardReport,
+  applyGateSummary,
+  applyReasonStrike,
+  checkLedgerOf,
+  evaluateGateOutcome,
+  markReasonCheckPassed,
+  maxLedgerStrikes,
+  resolveRetiredDiffGuardScopesForWaves,
+  trippedCheckIds,
+  unresolvedRetiredDiffGuardEntries,
+} from "./check-ledger.ts";
 import { hasBlockingFindings } from "./findings.ts";
 
 export function getTrackStages(track: Track): readonly RunStage[] {
@@ -136,9 +150,20 @@ export type TransitionEvent =
   | { readonly type: "plan_failed"; readonly reason: string }
   | { readonly type: "wave_submitted" }
   | { readonly type: "all_waves_passed" }
-  | { readonly type: "fast_gate_finished"; readonly report: GateRunSummary }
-  | { readonly type: "diff_guard_finished"; readonly report: AntiGoodhartReport }
-  | { readonly type: "holdout_gate_finished"; readonly report: GateRunSummary }
+  | {
+      readonly type: "fast_gate_finished";
+      readonly report: GateRunSummary;
+      readonly obligation?: GateObligation | null;
+    }
+  | {
+      readonly type: "diff_guard_finished";
+      readonly report: AntiGoodhartReport;
+    }
+  | {
+      readonly type: "holdout_gate_finished";
+      readonly report: GateRunSummary;
+      readonly obligation?: GateObligation | null;
+    }
   | {
       readonly type: "review_finished";
       readonly passed: boolean;
@@ -148,8 +173,12 @@ export type TransitionEvent =
       readonly fromArbitratedRemediation?: boolean;
     }
   | { readonly type: "remediation_submitted" }
-  | { readonly type: "simplify_completed" }
-  | { readonly type: "milestone_gate_finished"; readonly report: GateRunSummary }
+  | { readonly type: "simplify_completed"; readonly codeChanged?: boolean }
+  | {
+      readonly type: "milestone_gate_finished";
+      readonly report: GateRunSummary;
+      readonly obligation?: GateObligation | null;
+    }
   | {
       readonly type: "archive_commit_finished";
       readonly passed: boolean;
@@ -208,6 +237,7 @@ export interface TransitionDecision {
   readonly nextReviewRound: number;
   readonly nextPremiseStrikes: number;
   readonly nextPremiseHash: string | null;
+  readonly nextCheckLedger: CheckLedger;
   readonly blockedReason: string | null;
   readonly auditMessage: string;
   readonly simplifySkippedReason?: string | null;
@@ -215,20 +245,43 @@ export interface TransitionDecision {
 
 function recordFailureStrike(
   run: RunRecord,
-  budget: BudgetConfig,
+  kind: "spec_review" | "plan",
+  label: string,
   reason: string,
+  now: number,
+): { readonly ledger: CheckLedger; readonly strikes: number; readonly hash: string } {
+  const hash = computePremiseHash(run.stage, reason);
+  const applied = applyReasonStrike({
+    ledger: checkLedgerOf(run.checkLedger),
+    kind,
+    label,
+    reasonKey: hash,
+    reason,
+    now,
+  });
+  return { ledger: applied.ledger, strikes: applied.strikes, hash };
+}
+
+function ledgerProjection(
+  ledger: CheckLedger,
+  budget: BudgetConfig,
 ): {
   readonly strikes: number;
-  readonly hash: string;
-  readonly tripped: boolean;
+  readonly tripped: readonly string[];
 } {
-  const hash = computePremiseHash(run.stage, reason);
-  const strikes = run.lastPremiseHash === hash ? run.premiseStrikes + 1 : 1;
   return {
-    strikes,
-    hash,
-    tripped: strikes >= budget.maxPremiseStrikes,
+    strikes: maxLedgerStrikes(ledger),
+    tripped: trippedCheckIds(ledger, budget.maxPremiseStrikes),
   };
+}
+
+function resolveEffectiveGateObligation(params: {
+  readonly run: RunRecord;
+  readonly kind: "fast" | "milestone" | "holdout";
+  readonly explicitObligation?: GateObligation | null;
+}): GateObligation | null {
+  if (params.explicitObligation !== undefined) return params.explicitObligation;
+  return (params.run.gateObligations ?? []).find((o) => o.kind === params.kind) ?? null;
 }
 
 function hasPendingAmendments(amendments: readonly AmendmentRecord[]): boolean {
@@ -245,7 +298,14 @@ function postReviewPassedStage(
   track: Track,
   efficiency: EfficiencyConfig,
   diffMetrics?: DiffMetrics | null,
+  alreadySimplified = false,
 ): { readonly nextStage: RunStage; readonly simplifySkippedReason: string | null } {
+  if (alreadySimplified) {
+    if (trackHasStage(track, "milestone_gate")) {
+      return { nextStage: "milestone_gate", simplifySkippedReason: null };
+    }
+    return { nextStage: "archive_commit", simplifySkippedReason: null };
+  }
   const simplifyDecision = shouldRunSimplify(track, efficiency, diffMetrics);
   if (simplifyDecision.run) {
     return { nextStage: "simplify", simplifySkippedReason: null };
@@ -320,6 +380,7 @@ export function evaluateTransition(params: {
   readonly budget: BudgetConfig;
   readonly efficiency?: EfficiencyConfig;
   readonly diffMetrics?: DiffMetrics | null;
+  readonly alreadySimplified?: boolean;
   readonly event: TransitionEvent;
   readonly now: number;
 }): TransitionDecision {
@@ -332,6 +393,7 @@ export function evaluateTransition(params: {
     budget,
     efficiency = DEFAULT_EFFICIENCY_CONFIG,
     diffMetrics = null,
+    alreadySimplified = false,
     event,
     now,
   } = params;
@@ -341,6 +403,7 @@ export function evaluateTransition(params: {
     nextReviewRound: run.reviewRound,
     nextPremiseStrikes: run.premiseStrikes,
     nextPremiseHash: run.lastPremiseHash,
+    nextCheckLedger: checkLedgerOf(run.checkLedger),
   };
 
   if (run.stage === "completed") {
@@ -384,7 +447,9 @@ export function evaluateTransition(params: {
     budget,
     efficiency,
     diffMetrics,
+    alreadySimplified,
     event,
+    now,
     base,
   });
 
@@ -426,15 +491,29 @@ function evaluateStageTransition(params: {
   readonly budget: BudgetConfig;
   readonly efficiency: EfficiencyConfig;
   readonly diffMetrics: DiffMetrics | null;
+  readonly alreadySimplified: boolean;
   readonly event: TransitionEvent;
+  readonly now: number;
   readonly base: {
     readonly nextWaveIndex: number;
     readonly nextReviewRound: number;
     readonly nextPremiseStrikes: number;
     readonly nextPremiseHash: string | null;
+    readonly nextCheckLedger: CheckLedger;
   };
 }): TransitionDecision {
-  const { run, waves, findings, budget, efficiency, diffMetrics, event, base } = params;
+  const {
+    run,
+    waves,
+    findings,
+    budget,
+    efficiency,
+    diffMetrics,
+    alreadySimplified,
+    event,
+    base,
+    now,
+  } = params;
   switch (event.type) {
     case "spec_review_passed": {
       if (run.stage !== "spec_review") {
@@ -453,12 +532,18 @@ function evaluateStageTransition(params: {
         : trackHasStage(run.track, "plan")
           ? "plan"
           : "waves";
+      const clearedLedger = markReasonCheckPassed({
+        ledger: base.nextCheckLedger,
+        kind: "spec_review",
+        now,
+      });
       return {
         ...base,
         nextStage,
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(clearedLedger),
         nextPremiseHash: null,
+        nextCheckLedger: clearedLedger,
         blockedReason: null,
         auditMessage:
           nextStage === "plan" && trackHasStage(run.track, "preflight")
@@ -468,13 +553,14 @@ function evaluateStageTransition(params: {
     }
 
     case "spec_review_failed": {
-      const strike = recordFailureStrike(run, budget, event.reason);
+      const strike = recordFailureStrike(run, "spec_review", "Spec review", event.reason, now);
       return {
         ...base,
         nextStage: "spec_review",
         nextStatus: "blocked",
         nextPremiseStrikes: strike.strikes,
         nextPremiseHash: strike.hash,
+        nextCheckLedger: strike.ledger,
         blockedReason: `Spec review blocked: ${event.reason}`,
         auditMessage: `Spec review failed: ${event.reason}`,
       };
@@ -495,7 +581,7 @@ function evaluateStageTransition(params: {
         ...base,
         nextStage,
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(base.nextCheckLedger),
         nextPremiseHash: null,
         blockedReason: null,
         auditMessage:
@@ -515,14 +601,20 @@ function evaluateStageTransition(params: {
           auditMessage: `Rejected invalid transition plan_submitted from ${run.stage}.`,
         };
       }
+      const clearedPlanLedger = markReasonCheckPassed({
+        ledger: base.nextCheckLedger,
+        kind: "plan",
+        now,
+      });
       if (event.autoApprove) {
         return {
           ...base,
           nextStage: "waves",
           nextWaveIndex: 0,
           nextStatus: "running",
-          nextPremiseStrikes: 0,
+          nextPremiseStrikes: maxLedgerStrikes(clearedPlanLedger),
           nextPremiseHash: null,
+          nextCheckLedger: clearedPlanLedger,
           blockedReason: null,
           auditMessage: "Wave DAG plan validated and auto-approved; starting wave execution.",
         };
@@ -531,8 +623,9 @@ function evaluateStageTransition(params: {
         ...base,
         nextStage: "plan",
         nextStatus: "waiting_approval",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(clearedPlanLedger),
         nextPremiseHash: null,
+        nextCheckLedger: clearedPlanLedger,
         blockedReason:
           "Wave DAG execution plan is ready for operator review. Approve plan to start waves.",
         auditMessage: "Wave DAG plan validated; awaiting operator approval before wave execution.",
@@ -549,26 +642,33 @@ function evaluateStageTransition(params: {
           auditMessage: `Rejected invalid transition plan_approved from ${run.stage}.`,
         };
       }
+      const clearedPlanLedger = markReasonCheckPassed({
+        ledger: base.nextCheckLedger,
+        kind: "plan",
+        now,
+      });
       return {
         ...base,
         nextStage: "waves",
         nextWaveIndex: 0,
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(clearedPlanLedger),
         nextPremiseHash: null,
+        nextCheckLedger: clearedPlanLedger,
         blockedReason: null,
         auditMessage: "Operator approved Wave DAG plan; starting wave execution.",
       };
     }
 
     case "plan_failed": {
-      const strike = recordFailureStrike(run, budget, event.reason);
+      const strike = recordFailureStrike(run, "plan", "Wave DAG plan", event.reason, now);
       return {
         ...base,
         nextStage: "plan",
         nextStatus: "blocked",
         nextPremiseStrikes: strike.strikes,
         nextPremiseHash: strike.hash,
+        nextCheckLedger: strike.ledger,
         blockedReason: `Plan stage blocked: ${event.reason}`,
         auditMessage: `Plan stage failed: ${event.reason}`,
       };
@@ -612,13 +712,39 @@ function evaluateStageTransition(params: {
           auditMessage: "Fail-Closed: rejected all_waves_passed with incomplete waves.",
         };
       }
+      const resolvedLedger = resolveRetiredDiffGuardScopesForWaves({
+        ledger: base.nextCheckLedger,
+        waves,
+        now,
+      });
+      const unresolvedRetired = unresolvedRetiredDiffGuardEntries(resolvedLedger);
+      if (unresolvedRetired.length > 0) {
+        const reason = `Fail-Closed: retired slice obligation(s) remain unresolved after split [${unresolvedRetired
+          .map(
+            (entry) =>
+              `${entry.checkId}@${entry.scopeKey ?? "<scope>"} -> ${(entry.replacedBy ?? []).join(",")}`,
+          )
+          .slice(0, 4)
+          .join("; ")}]; all replacement slices must pass before advancing.`;
+        return {
+          ...base,
+          nextStage: "waves",
+          nextStatus: "blocked",
+          nextPremiseStrikes: maxLedgerStrikes(resolvedLedger),
+          nextPremiseHash: null,
+          nextCheckLedger: resolvedLedger,
+          blockedReason: reason,
+          auditMessage: reason,
+        };
+      }
       const nextStage = trackHasStage(run.track, "holdout_gate") ? "holdout_gate" : "review";
       return {
         ...base,
         nextStage,
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(resolvedLedger),
         nextPremiseHash: null,
+        nextCheckLedger: resolvedLedger,
         blockedReason: null,
         auditMessage: `All ${waves.length} DAG wave(s) merged and verified; advancing to ${nextStage}.`,
       };
@@ -634,36 +760,80 @@ function evaluateStageTransition(params: {
           auditMessage: `Rejected invalid fast_gate_finished from ${run.stage}.`,
         };
       }
-      if (!event.report.passed || event.report.treeTampered) {
-        const reason = event.report.treeTampered
+      const fastObligation = resolveEffectiveGateObligation({
+        run,
+        kind: "fast",
+        explicitObligation: event.obligation,
+      });
+      const gateOutcome = evaluateGateOutcome({
+        summary: event.report,
+        obligation: fastObligation,
+      });
+      if (gateOutcome.verdict === "blocked_unconfigured") {
+        return {
+          ...base,
+          nextStage: "fast_gate",
+          nextStatus: "blocked",
+          nextPremiseStrikes: maxLedgerStrikes(base.nextCheckLedger),
+          blockedReason: gateOutcome.reason,
+          auditMessage: `Fail-Closed: Fast Gate cannot pass on an empty check set. ${gateOutcome.reason}`,
+        };
+      }
+      const gateLedger = applyGateSummary({
+        ledger: base.nextCheckLedger,
+        kind: "fast",
+        summary: event.report,
+        now,
+      }).ledger;
+      if (gateOutcome.verdict === "failed" || event.report.treeTampered) {
+        const legacyReason = event.report.treeTampered
           ? "Workspace tree mutated unexpectedly during Fast Gate execution."
           : `Fast Gate failed (${event.report.results
               .filter((r) => r.required && !r.passed)
               .map((r) => `${r.name} exit=${r.exitCode}`)
               .join(", ") || "check failed"}).`;
-        const strike = recordFailureStrike(run, budget, reason);
+        const reason = event.report.treeTampered
+          ? legacyReason
+          : `Fast Gate failed (${gateOutcome.verdict === "failed" ? gateOutcome.reason : "check failed"}).`;
+        const projection = ledgerProjection(gateLedger, budget);
+        const tripped =
+          projection.tripped.length > 0 || projection.strikes >= budget.maxPremiseStrikes;
+        const failedWarningSuffix =
+          gateOutcome.warnings && gateOutcome.warnings.length > 0
+            ? ` 警告：${gateOutcome.warnings.join("；")}`
+            : "";
         return {
           ...base,
-          nextStage: strike.tripped ? "fast_gate" : "remediation",
-          nextStatus: strike.tripped ? "blocked" : "running",
-          nextPremiseStrikes: strike.strikes,
-          nextPremiseHash: strike.hash,
-          blockedReason: strike.tripped
-            ? `2-strike breaker tripped on Fast Gate: ${reason}`
+          nextStage: tripped ? "fast_gate" : "remediation",
+          nextStatus: tripped ? "blocked" : "running",
+          nextPremiseStrikes: projection.strikes,
+          nextPremiseHash: projection.tripped[0] ?? computePremiseHash(run.stage, legacyReason),
+          nextCheckLedger: gateLedger,
+          blockedReason: tripped
+            ? `2-strike breaker tripped on Fast Gate${projection.tripped.length > 0 ? ` (${projection.tripped.join(", ")})` : ""}: ${reason}`
             : null,
-          auditMessage: strike.tripped
-            ? `Blocked by 2-strike breaker on Fast Gate: ${reason}`
-            : `Fast Gate failed; routing to remediation. ${reason}`,
+          auditMessage:
+            (tripped
+              ? `Blocked by 2-strike breaker on Fast Gate: ${reason}`
+              : `Fast Gate failed; routing to remediation. ${reason}`) + failedWarningSuffix,
         };
       }
+      const fastWarnings =
+        gateOutcome.warnings && gateOutcome.warnings.length > 0
+          ? ` 警告：${gateOutcome.warnings.join("；")}`
+          : "";
       return {
         ...base,
         nextStage: "diff_guard",
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(gateLedger),
         nextPremiseHash: null,
+        nextCheckLedger: gateLedger,
         blockedReason: null,
-        auditMessage: "Fast Gates passed; running Anti-Goodhart Diff Guard.",
+        auditMessage:
+          (gateOutcome.verdict === "not_applicable"
+            ? `Fast Gate obligation not applicable (${gateOutcome.reason}); no checks executed, recorded as unproven instead of passed. Running Anti-Goodhart Diff Guard.`
+            : "Fast Gates passed; running Anti-Goodhart Diff Guard.") + fastWarnings,
       };
     }
 
@@ -677,21 +847,31 @@ function evaluateStageTransition(params: {
           auditMessage: `Rejected invalid diff_guard_finished from ${run.stage}.`,
         };
       }
+      const guardLedger = applyDiffGuardReport({
+        ledger: base.nextCheckLedger,
+        report: event.report,
+        now,
+      }).ledger;
       if (!event.report.passed) {
         const errorViolations = event.report.violations.filter((v) => v.severity === "error");
         const reason = `Anti-Goodhart Diff Guard blocked (${errorViolations.length} error violation(s): ${errorViolations
           .slice(0, 3)
           .map((v) => `${v.ruleId}@${v.file}`)
           .join(", ")}).`;
-        const strike = recordFailureStrike(run, budget, reason);
+        const projection = ledgerProjection(guardLedger, budget);
+        const tripped =
+          projection.tripped.length > 0 || projection.strikes >= budget.maxPremiseStrikes;
         return {
           ...base,
-          nextStage: strike.tripped ? "diff_guard" : "remediation",
-          nextStatus: strike.tripped ? "blocked" : "running",
-          nextPremiseStrikes: strike.strikes,
-          nextPremiseHash: strike.hash,
-          blockedReason: strike.tripped ? `2-strike breaker tripped on Diff Guard: ${reason}` : null,
-          auditMessage: strike.tripped
+          nextStage: tripped ? "diff_guard" : "remediation",
+          nextStatus: tripped ? "blocked" : "running",
+          nextPremiseStrikes: projection.strikes,
+          nextPremiseHash: projection.tripped[0] ?? computePremiseHash(run.stage, reason),
+          nextCheckLedger: guardLedger,
+          blockedReason: tripped
+            ? `2-strike breaker tripped on Diff Guard${projection.tripped.length > 0 ? ` (${projection.tripped.join(", ")})` : ""}: ${reason}`
+            : null,
+          auditMessage: tripped
             ? `Blocked by 2-strike breaker on Diff Guard: ${reason}`
             : `Anti-Goodhart Diff Guard detected violations; routing to remediation.`,
         };
@@ -703,8 +883,9 @@ function evaluateStageTransition(params: {
           nextStage: next.nextStage,
           nextWaveIndex: next.nextWaveIndex,
           nextStatus: "blocked",
-          nextPremiseStrikes: 0,
+          nextPremiseStrikes: maxLedgerStrikes(guardLedger),
           nextPremiseHash: null,
+          nextCheckLedger: guardLedger,
           blockedReason: next.blockedReason,
           auditMessage: `Diff Guard passed, but progression blocked: ${next.blockedReason}`,
         };
@@ -714,8 +895,9 @@ function evaluateStageTransition(params: {
         nextStage: next.nextStage,
         nextWaveIndex: next.nextWaveIndex,
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(guardLedger),
         nextPremiseHash: null,
+        nextCheckLedger: guardLedger,
         blockedReason: null,
         auditMessage:
           next.nextStage === "waves"
@@ -734,34 +916,81 @@ function evaluateStageTransition(params: {
           auditMessage: `Rejected invalid holdout_gate_finished from ${run.stage}.`,
         };
       }
-      if (!event.report.passed || event.report.treeTampered) {
-        const reason = event.report.treeTampered
+      const holdoutObligation = resolveEffectiveGateObligation({
+        run,
+        kind: "holdout",
+        explicitObligation: event.obligation,
+      });
+      const holdoutOutcome = evaluateGateOutcome({
+        summary: event.report,
+        obligation: holdoutObligation,
+      });
+      if (holdoutOutcome.verdict === "blocked_unconfigured") {
+        return {
+          ...base,
+          nextStage: "holdout_gate",
+          nextStatus: "blocked",
+          nextPremiseStrikes: maxLedgerStrikes(base.nextCheckLedger),
+          blockedReason: holdoutOutcome.reason,
+          auditMessage: `Fail-Closed: Holdout cannot pass on an empty slot set. ${holdoutOutcome.reason}`,
+        };
+      }
+      const holdoutLedger = applyGateSummary({
+        ledger: base.nextCheckLedger,
+        kind: "holdout",
+        summary: event.report,
+        now,
+      }).ledger;
+      if (holdoutOutcome.verdict === "failed" || event.report.treeTampered) {
+        const legacyReason = event.report.treeTampered
           ? "Workspace tree mutated unexpectedly during external Holdout verification."
           : `External Holdout verification failed (${event.report.results
               .filter((r) => !r.passed)
               .map((r) => `${r.name} exit=${r.exitCode}`)
               .join(", ") || "holdout failed"}).`;
-        const strike = recordFailureStrike(run, budget, reason);
+        const reason = event.report.treeTampered
+          ? legacyReason
+          : `External Holdout verification failed (${holdoutOutcome.verdict === "failed" ? holdoutOutcome.reason : "holdout failed"}).`;
+        const projection = ledgerProjection(holdoutLedger, budget);
+        const tripped =
+          projection.tripped.length > 0 || projection.strikes >= budget.maxPremiseStrikes;
+        const failedWarningSuffix =
+          holdoutOutcome.warnings && holdoutOutcome.warnings.length > 0
+            ? ` 警告：${holdoutOutcome.warnings.join("；")}`
+            : "";
         return {
           ...base,
-          nextStage: strike.tripped ? "holdout_gate" : "remediation",
-          nextStatus: strike.tripped ? "blocked" : "running",
-          nextPremiseStrikes: strike.strikes,
-          nextPremiseHash: strike.hash,
-          blockedReason: strike.tripped ? `2-strike breaker tripped on Holdout: ${reason}` : null,
-          auditMessage: strike.tripped
-            ? `Blocked by 2-strike breaker on Holdout: ${reason}`
-            : `External Holdout failed; routing to remediation.`,
+          nextStage: tripped ? "holdout_gate" : "remediation",
+          nextStatus: tripped ? "blocked" : "running",
+          nextPremiseStrikes: projection.strikes,
+          nextPremiseHash: projection.tripped[0] ?? computePremiseHash(run.stage, legacyReason),
+          nextCheckLedger: holdoutLedger,
+          blockedReason: tripped
+            ? `2-strike breaker tripped on Holdout${projection.tripped.length > 0 ? ` (${projection.tripped.join(", ")})` : ""}: ${reason}`
+            : null,
+          auditMessage:
+            (tripped
+              ? `Blocked by 2-strike breaker on Holdout: ${reason}`
+              : `External Holdout failed; routing to remediation.`) + failedWarningSuffix,
         };
       }
+      const holdoutWarnings =
+        holdoutOutcome.warnings && holdoutOutcome.warnings.length > 0
+          ? ` 警告：${holdoutOutcome.warnings.join("；")}`
+          : "";
       return {
         ...base,
         nextStage: "review",
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(holdoutLedger),
         nextPremiseHash: null,
+        nextCheckLedger: holdoutLedger,
         blockedReason: null,
-        auditMessage: "External Holdout slots passed; advancing to heterogeneous review.",
+        auditMessage:
+          (holdoutOutcome.verdict === "not_applicable"
+            ? `External Holdout obligation not applicable (${holdoutOutcome.reason}); no slots executed, recorded as unproven. Advancing to heterogeneous review.`
+            : "External Holdout slots passed; advancing to heterogeneous review.") +
+          holdoutWarnings,
       };
     }
 
@@ -823,13 +1052,18 @@ function evaluateStageTransition(params: {
         };
       }
 
-      const postReview = postReviewPassedStage(run.track, efficiency, diffMetrics);
+      const postReview = postReviewPassedStage(
+        run.track,
+        efficiency,
+        diffMetrics,
+        alreadySimplified,
+      );
       return {
         ...base,
         nextStage: postReview.nextStage,
         nextStatus: "running",
         nextReviewRound: nextRound,
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(base.nextCheckLedger),
         nextPremiseHash: null,
         blockedReason: null,
         simplifySkippedReason: postReview.simplifySkippedReason,
@@ -878,6 +1112,16 @@ function evaluateStageTransition(params: {
           auditMessage: "Blocking findings reopened before milestone gate; returning to remediation.",
         };
       }
+      if (event.codeChanged) {
+        return {
+          ...base,
+          nextStage: "fast_gate",
+          nextStatus: "running",
+          blockedReason: null,
+          auditMessage:
+            "Simplify pass modified code; cleared verifiedFingerprint and routed back to fast_gate for full re-verification.",
+        };
+      }
       const nextStage = trackHasStage(run.track, "milestone_gate")
         ? "milestone_gate"
         : "archive_commit";
@@ -909,34 +1153,81 @@ function evaluateStageTransition(params: {
           auditMessage: "Fail-Closed: open P0/P1 findings prohibit archive; returning to remediation.",
         };
       }
-      if (!event.report.passed || event.report.treeTampered) {
-        const reason = event.report.treeTampered
+      const milestoneObligation = resolveEffectiveGateObligation({
+        run,
+        kind: "milestone",
+        explicitObligation: event.obligation,
+      });
+      const milestoneOutcome = evaluateGateOutcome({
+        summary: event.report,
+        obligation: milestoneObligation,
+      });
+      if (milestoneOutcome.verdict === "blocked_unconfigured") {
+        return {
+          ...base,
+          nextStage: "milestone_gate",
+          nextStatus: "blocked",
+          nextPremiseStrikes: maxLedgerStrikes(base.nextCheckLedger),
+          blockedReason: milestoneOutcome.reason,
+          auditMessage: `Fail-Closed: Milestone Gate cannot pass on an empty check set. ${milestoneOutcome.reason}`,
+        };
+      }
+      const milestoneLedger = applyGateSummary({
+        ledger: base.nextCheckLedger,
+        kind: "milestone",
+        summary: event.report,
+        now,
+      }).ledger;
+      if (milestoneOutcome.verdict === "failed" || event.report.treeTampered) {
+        const legacyReason = event.report.treeTampered
           ? "Workspace tree mutated unexpectedly during Milestone Gate."
           : `Milestone Gate failed (${event.report.results
               .filter((r) => r.required && !r.passed)
               .map((r) => `${r.name} exit=${r.exitCode}`)
               .join(", ") || "milestone check failed"}).`;
-        const strike = recordFailureStrike(run, budget, reason);
+        const reason = event.report.treeTampered
+          ? legacyReason
+          : `Milestone Gate failed (${milestoneOutcome.verdict === "failed" ? milestoneOutcome.reason : "milestone check failed"}).`;
+        const projection = ledgerProjection(milestoneLedger, budget);
+        const tripped =
+          projection.tripped.length > 0 || projection.strikes >= budget.maxPremiseStrikes;
+        const failedWarningSuffix =
+          milestoneOutcome.warnings && milestoneOutcome.warnings.length > 0
+            ? ` 警告：${milestoneOutcome.warnings.join("；")}`
+            : "";
         return {
           ...base,
-          nextStage: strike.tripped ? "milestone_gate" : "remediation",
-          nextStatus: strike.tripped ? "blocked" : "running",
-          nextPremiseStrikes: strike.strikes,
-          nextPremiseHash: strike.hash,
-          blockedReason: strike.tripped ? `2-strike breaker tripped on Milestone Gate: ${reason}` : null,
-          auditMessage: strike.tripped
-            ? `Blocked by 2-strike breaker on Milestone Gate: ${reason}`
-            : `Milestone Gate failed; routing to remediation.`,
+          nextStage: tripped ? "milestone_gate" : "remediation",
+          nextStatus: tripped ? "blocked" : "running",
+          nextPremiseStrikes: projection.strikes,
+          nextPremiseHash: projection.tripped[0] ?? computePremiseHash(run.stage, legacyReason),
+          nextCheckLedger: milestoneLedger,
+          blockedReason: tripped
+            ? `2-strike breaker tripped on Milestone Gate${projection.tripped.length > 0 ? ` (${projection.tripped.join(", ")})` : ""}: ${reason}`
+            : null,
+          auditMessage:
+            (tripped
+              ? `Blocked by 2-strike breaker on Milestone Gate: ${reason}`
+              : `Milestone Gate failed; routing to remediation.`) + failedWarningSuffix,
         };
       }
+      const milestoneWarnings =
+        milestoneOutcome.warnings && milestoneOutcome.warnings.length > 0
+          ? ` 警告：${milestoneOutcome.warnings.join("；")}`
+          : "";
       return {
         ...base,
         nextStage: "archive_commit",
         nextStatus: "running",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(milestoneLedger),
         nextPremiseHash: null,
+        nextCheckLedger: milestoneLedger,
         blockedReason: null,
-        auditMessage: "Milestone Gates passed; advancing to OpenSpec archive and local commit.",
+        auditMessage:
+          (milestoneOutcome.verdict === "not_applicable"
+            ? `Milestone obligation not applicable (${milestoneOutcome.reason}); no checks executed, recorded as unproven. Advancing to OpenSpec archive and local commit.`
+            : "Milestone Gates passed; advancing to OpenSpec archive and local commit.") +
+          milestoneWarnings,
       };
     }
 
@@ -972,7 +1263,7 @@ function evaluateStageTransition(params: {
         ...base,
         nextStage: "completed",
         nextStatus: "completed",
-        nextPremiseStrikes: 0,
+        nextPremiseStrikes: maxLedgerStrikes(base.nextCheckLedger),
         nextPremiseHash: null,
         blockedReason: null,
         auditMessage: "OpenSpec archive validated and local Git commit completed.",

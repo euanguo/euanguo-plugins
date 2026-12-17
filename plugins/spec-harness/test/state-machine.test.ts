@@ -6,8 +6,10 @@ import {
   EFFICIENCY_PRESETS,
   type AmendmentRecord,
   type AntiGoodhartReport,
+  type AuditEventRecord,
   type FindingRecord,
   type GateRunSummary,
+  type ReviewVoteRecord,
   type RunRecord,
   type Track,
   type WaveRecord,
@@ -16,6 +18,22 @@ import {
   getDisplayedTrackStages,
   resolveEffectiveEfficiency,
 } from "../lib/schemas.ts";
+import {
+  applyDiffGuardReport,
+  applyGateSummary,
+  applyReasonStrike,
+  checkIdForGate,
+  evaluateGateOutcome,
+  markReasonCheckPassed,
+  mergePendingCommands,
+  pendingCommandsFor,
+} from "../server/check-ledger.ts";
+import {
+  BLIND_REVIEW_WITHHELD_MESSAGE,
+  aggregateReviewPanel,
+  checkReviewSeatSufficiency,
+  redactBlindReview,
+} from "../server/review-panel.ts";
 import {
   computeActiveDurationMs,
   computePremiseHash,
@@ -121,9 +139,22 @@ const PASS_GATE = (kind: "fast" | "milestone" | "holdout"): GateRunSummary => ({
   kind,
   passed: true,
   treeTampered: false,
+  executedCount: 1,
   beforeFingerprint: null,
   afterFingerprint: null,
-  results: [],
+  results: [
+    {
+      id: "g1",
+      name: "ok",
+      command: "true",
+      passed: true,
+      required: true,
+      exitCode: 0,
+      durationMs: 1,
+      timedOut: false,
+      outputTail: "",
+    },
+  ],
   ranAt: 1_700_000_001_000,
 });
 
@@ -409,6 +440,7 @@ describe("state-machine", () => {
       stage: "fast_gate",
       premiseStrikes: first.nextPremiseStrikes,
       lastPremiseHash: first.nextPremiseHash,
+      checkLedger: first.nextCheckLedger,
     };
     const second = evaluateTransition({
       run,
@@ -730,5 +762,382 @@ describe("state-machine", () => {
     );
     assert.ok(stdAlwaysSimplifyStages.includes("simplify"));
     assert.ok(stdAlwaysSimplifyStages.indexOf("simplify") > 0);
+  });
+
+  it("enforces check-ledger invariants: zero-item blocking, cwd-scoped check IDs, optional warnings, isolated Diff Guard scopes, and blocked duration exclusion", () => {
+    const now = 1_700_000_100_000;
+
+    // 1. checkIdForGate separates same gateId/command across different cwdRelative while preserving cwd-less compatibility
+    const rootId = checkIdForGate("fast", "unit", "npm test");
+    const rootIdNull = checkIdForGate("fast", "unit", "npm test", null);
+    const pkgId = checkIdForGate("fast", "unit", "npm test", "packages/core");
+    assert.equal(rootId, rootIdNull);
+    assert.notEqual(rootId, pkgId);
+
+    // 2. evaluateGateOutcome ALWAYS blocks zero executed checks when obligation is required/missing (even if legacy host says passed:true)
+    const legacyZeroPass: GateRunSummary = {
+      kind: "fast",
+      passed: true,
+      treeTampered: false,
+      beforeFingerprint: null,
+      afterFingerprint: null,
+      results: [],
+      ranAt: now,
+    };
+    assert.equal(evaluateGateOutcome({ summary: legacyZeroPass }).verdict, "blocked_unconfigured");
+    assert.equal(
+      evaluateGateOutcome({
+        summary: legacyZeroPass,
+        obligation: {
+          kind: "fast",
+          required: false,
+          reason: "docs-only change",
+          source: "declared",
+          updatedAt: now,
+        },
+      }).verdict,
+      "not_applicable",
+    );
+
+    // 3. state-machine blocks empty gate when executedCount=0 or obligation is required, and excludes blocked time from activeDurationMs
+    const blockedRun = makeRun({
+      stage: "fast_gate",
+      status: "blocked",
+      activeDurationMs: 60_000,
+      activeSince: now - 300_000,
+    });
+    assert.equal(computeActiveDurationMs(blockedRun, now), 60_000);
+
+    const emptyFastDec = evaluateTransition({
+      run: makeRun({ stage: "fast_gate" }),
+      waves: [makeWave(1, "running")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      event: {
+        type: "fast_gate_finished",
+        report: { ...legacyZeroPass, passed: false, executedCount: 0, unconfigured: true },
+      },
+      now,
+    });
+    assert.equal(emptyFastDec.nextStatus, "blocked");
+    assert.equal(emptyFastDec.nextStage, "fast_gate");
+
+    // 4. Optional gate failure emits warnings & passes without adding strikes or pendingCommands
+    const optionalSummary: GateRunSummary = {
+      kind: "fast",
+      passed: true,
+      treeTampered: false,
+      executedCount: 2,
+      beforeFingerprint: null,
+      afterFingerprint: null,
+      results: [
+        {
+          id: "req",
+          name: "typecheck",
+          command: "npm run typecheck",
+          passed: true,
+          required: true,
+          exitCode: 0,
+          durationMs: 100,
+          timedOut: false,
+          outputTail: "",
+        },
+        {
+          id: "opt",
+          name: "optional-lint",
+          command: "npm run lint",
+          passed: false,
+          required: false,
+          exitCode: 1,
+          durationMs: 50,
+          timedOut: false,
+          outputTail: "lint warning",
+        },
+      ],
+      ranAt: now,
+    };
+    const optOutcome = evaluateGateOutcome({ summary: optionalSummary });
+    assert.equal(optOutcome.verdict, "passed");
+    assert.ok(optOutcome.warnings && optOutcome.warnings.length === 1);
+    const afterOpt = applyGateSummary({
+      ledger: null,
+      kind: "fast",
+      summary: optionalSummary,
+      now,
+    });
+    assert.equal(afterOpt.failingCheckIds.length, 0);
+    assert.equal(pendingCommandsFor(afterOpt.ledger, "fast").length, 0);
+
+    // 5. Required failure retains pendingCommand, merges ahead of newly configured commands, and survives unrelated Fast Gate pass
+    const reqFailSummary = FAIL_GATE("fast", "csv-behavior");
+    const afterReqFail = applyGateSummary({
+      ledger: null,
+      kind: "fast",
+      summary: reqFailSummary,
+      now,
+    });
+    const mergedCmds = mergePendingCommands(pendingCommandsFor(afterReqFail.ledger, "fast"), [
+      {
+        id: "new-gate",
+        name: "lint",
+        command: "npm run lint",
+        timeoutSec: 60,
+        required: true,
+        enabled: true,
+      },
+    ]);
+    assert.equal(mergedCmds[0]?.command, "npm test");
+    assert.equal(mergedCmds[1]?.command, "npm run lint");
+
+    // Diff Guard scope isolation: Slice A failure is NOT cleared by Fast Gate pass or Slice B pass
+    const dgFailReport: AntiGoodhartReport = {
+      passed: false,
+      scannedFiles: 1,
+      violations: [
+        {
+          ruleId: "test-skip-added",
+          severity: "error",
+          file: "test/a.test.ts",
+          line: 3,
+          message: "skip added",
+          excerpt: "skip directive",
+        },
+      ],
+      ranAt: now,
+    };
+    const dgAfterA = applyDiffGuardReport({
+      ledger: afterReqFail.ledger,
+      report: dgFailReport,
+      scopeKey: "w1a",
+      now,
+    });
+    const dgAfterBPass = applyDiffGuardReport({
+      ledger: dgAfterA.ledger,
+      report: PASS_GUARD,
+      scopeKey: "w1b",
+      now: now + 100,
+    });
+    const sliceAEntry = dgAfterBPass.ledger.entries.find(
+      (e) => e.kind === "diff_guard" && e.scopeKey === "w1a",
+    );
+    assert.equal(sliceAEntry?.strikes, 1);
+    assert.equal(sliceAEntry?.pending, true);
+
+    // State machine: Fast Gate pass after Diff Guard failure #1 MUST NOT zero Diff Guard strike -> 2nd identical Diff Guard failure trips 2-strike!
+    let dgRun = makeRun({
+      stage: "diff_guard",
+      checkLedger: dgAfterBPass.ledger,
+    });
+    const afterFastPass = evaluateTransition({
+      run: { ...dgRun, stage: "fast_gate" },
+      waves: [makeWave(1, "running")],
+      findings: [],
+      amendments: [],
+      budget: { ...DEFAULT_BUDGET_CONFIG, maxPremiseStrikes: 2 },
+      event: {
+        type: "fast_gate_finished",
+        report: {
+          kind: "fast",
+          passed: true,
+          treeTampered: false,
+          executedCount: 1,
+          beforeFingerprint: null,
+          afterFingerprint: null,
+          results: [
+            {
+              id: "g1",
+              name: "typecheck",
+              command: "npm test",
+              passed: true,
+              required: true,
+              exitCode: 0,
+              durationMs: 10,
+              timedOut: false,
+              outputTail: "",
+            },
+          ],
+          ranAt: now + 200,
+        },
+      },
+      now: now + 200,
+    });
+    assert.equal(afterFastPass.nextStage, "diff_guard");
+    assert.equal(afterFastPass.nextPremiseStrikes, 1);
+
+    // Second un-scoped diff_guard failure on same rule increments to 2 and trips breaker
+    const unScopedDg1 = applyDiffGuardReport({
+      ledger: null,
+      report: dgFailReport,
+      now,
+    });
+    dgRun = makeRun({ stage: "fast_gate", checkLedger: unScopedDg1.ledger });
+    const fastBeforeDg2 = evaluateTransition({
+      run: dgRun,
+      waves: [makeWave(1, "running")],
+      findings: [],
+      amendments: [],
+      budget: { ...DEFAULT_BUDGET_CONFIG, maxPremiseStrikes: 2 },
+      event: {
+        type: "fast_gate_finished",
+        report: {
+          kind: "fast",
+          passed: true,
+          treeTampered: false,
+          executedCount: 1,
+          beforeFingerprint: null,
+          afterFingerprint: null,
+          results: [
+            {
+              id: "g_ok",
+              name: "ok",
+              command: "true",
+              passed: true,
+              required: true,
+              exitCode: 0,
+              durationMs: 1,
+              timedOut: false,
+              outputTail: "",
+            },
+          ],
+          ranAt: now + 300,
+        },
+      },
+      now: now + 300,
+    });
+    assert.equal(fastBeforeDg2.nextStage, "diff_guard");
+    const dg2 = evaluateTransition({
+      run: { ...dgRun, stage: fastBeforeDg2.nextStage, checkLedger: fastBeforeDg2.nextCheckLedger },
+      waves: [makeWave(1, "running")],
+      findings: [],
+      amendments: [],
+      budget: { ...DEFAULT_BUDGET_CONFIG, maxPremiseStrikes: 2 },
+      event: { type: "diff_guard_finished", report: dgFailReport },
+      now: now + 400,
+    });
+    assert.equal(dg2.nextStatus, "blocked");
+    assert.match(dg2.blockedReason ?? "", /2-strike/i);
+
+    // 6. markReasonCheckPassed clears only matching kind while preserving other pending entries
+    const withSpecStrike = applyReasonStrike({
+      ledger: dgAfterBPass.ledger,
+      kind: "spec_review",
+      label: "Spec review",
+      reasonKey: "hash_spec",
+      reason: "missing tasks",
+      now,
+    });
+    const clearedSpec = markReasonCheckPassed({
+      ledger: withSpecStrike.ledger,
+      kind: "spec_review",
+      now: now + 500,
+    });
+    assert.equal(
+      clearedSpec.entries.find((e) => e.kind === "spec_review")?.pending,
+      false,
+    );
+    assert.equal(
+      clearedSpec.entries.find((e) => e.kind === "diff_guard" && e.scopeKey === "w1a")?.pending,
+      true,
+    );
+  });
+
+  it("enforces strict review seat sufficiency, requiredSlots vote check, and blind-review redaction", () => {
+    const now = 1_700_000_200_000;
+    const shortCheck = checkReviewSeatSufficiency({
+      availableSeats: 1,
+      requiredSlots: 2,
+      track: "strict",
+    });
+    assert.equal(shortCheck.sufficient, false);
+    assert.match(shortCheck.reason ?? "", /never downgrades to a single reviewer/i);
+
+    const voteA: ReviewVoteRecord = {
+      id: "rv_a",
+      runId: "run_sample001",
+      reviewRound: 1,
+      slotIndex: 0,
+      threadId: "thr_rev_a",
+      candidateId: "c_a",
+      providerId: "pi",
+      model: "model-a",
+      vendorFamily: "deepseek",
+      lens: "spec-and-edge",
+      status: "running",
+      verdict: null,
+      summary: null,
+      findingsCount: 0,
+      error: null,
+      createdAt: now,
+      completedAt: null,
+    };
+    const voteB: ReviewVoteRecord = {
+      ...voteA,
+      id: "rv_b",
+      slotIndex: 1,
+      threadId: "thr_rev_b",
+      candidateId: "c_b",
+      providerId: "codex",
+      model: "gpt-5.4",
+      vendorFamily: "openai",
+      lens: "security-and-regressions",
+      status: "submitted",
+      verdict: "fail",
+      summary: "Secret P1 finding detail",
+      findingsCount: 1,
+      completedAt: now + 100,
+    };
+
+    // Required 2 seats with only 1 vote recorded fails closed
+    const singleVotePanel = aggregateReviewPanel({
+      runId: "run_sample001",
+      reviewRound: 1,
+      existingFindings: [],
+      votes: [
+        {
+          vote: { ...voteB, status: "submitted", verdict: "pass" },
+          payload: { verdict: "pass", summary: "Clean", findings: [], closures: [] },
+        },
+      ],
+      treeTampered: false,
+      requiredSlots: 2,
+      now,
+    });
+    assert.equal(singleVotePanel.effectivePassed, false);
+    assert.match(singleVotePanel.gapErrors.join(" "), /Insufficient qualified review seats: 1\/2/);
+
+    // Blind review redacts peer conclusions for an unvoted current-round reviewer
+    const events: AuditEventRecord[] = [
+      {
+        id: "evt_1",
+        runId: "run_sample001",
+        kind: "review.vote_received",
+        stage: "review",
+        message: "Reviewer #2 voted FAIL: Secret P1 finding detail",
+        payload: { reviewRound: 1, verdict: "fail" },
+        createdAt: now + 100,
+      },
+    ];
+    const unvotedView = redactBlindReview({
+      votes: [voteA, voteB],
+      events,
+      currentRound: 1,
+      callerThreadId: "thr_rev_a",
+      reviewerThreadIds: ["thr_rev_a", "thr_rev_b"],
+    });
+    assert.equal(unvotedView.redacted, true);
+    assert.equal(unvotedView.votes[1]?.verdict, null);
+    assert.equal(unvotedView.votes[1]?.summary, null);
+    assert.equal(unvotedView.events[0]?.message, BLIND_REVIEW_WITHHELD_MESSAGE);
+
+    const votedView = redactBlindReview({
+      votes: [voteA, voteB],
+      events,
+      currentRound: 1,
+      callerThreadId: "thr_rev_b",
+      reviewerThreadIds: ["thr_rev_a", "thr_rev_b"],
+    });
+    assert.equal(votedView.redacted, false);
+    assert.equal(votedView.votes[1]?.summary, "Secret P1 finding detail");
   });
 });

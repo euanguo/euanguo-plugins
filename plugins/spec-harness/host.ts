@@ -53,7 +53,9 @@ export default experimental_defineHostEntry({
   experimental_signals: specHarnessHostSignals,
   handlers: {
     async inspectWorkspace(input, context) {
-      const git = await inspectGitWorkspace(input.cwd);
+      const git = await inspectGitWorkspace(input.cwd, {
+        expectedBranch: input.expectedBranch,
+      });
       const resolvedSpec = git.exists
         ? resolveEffectiveOpenSpecRoot({
             cwd: input.cwd,

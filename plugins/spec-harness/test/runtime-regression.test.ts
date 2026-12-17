@@ -2226,6 +2226,7 @@ describe("runtime regression suite", () => {
         status: "running",
         reviewRound: 0,
         activeThreadId: null,
+        optionsOverride: { efficiency: { parentDeliverySignOff: "off" } },
       });
 
       // Pre-seed a stale vote row for round 1 to prove fresh dispatch clears stale round votes
@@ -3751,7 +3752,7 @@ describe("runtime regression suite", () => {
           enableParallelWorktrees: true,
           parallelIsolation: "auto",
         },
-        efficiency: { ...EFFICIENCY_PRESETS.balanced },
+        efficiency: { ...EFFICIENCY_PRESETS.balanced, parentDeliverySignOff: "off" },
         cascades: {
           ...DEFAULT_GLOBAL_SETTINGS.cascades,
           worker: [{ id: "w_ds", providerId: "pi", model: "deepseek-v4", enabled: true }],
@@ -4170,7 +4171,7 @@ describe("runtime regression suite", () => {
           enableParallelWorktrees: true,
           parallelIsolation: "auto",
         },
-        efficiency: { ...EFFICIENCY_PRESETS.balanced },
+        efficiency: { ...EFFICIENCY_PRESETS.balanced, parentDeliverySignOff: "off" },
         cascades: {
           ...DEFAULT_GLOBAL_SETTINGS.cascades,
           worker: [{ id: "w_ds", providerId: "pi", model: "deepseek-v4", enabled: true }],
@@ -4595,7 +4596,7 @@ describe("runtime regression suite", () => {
         reviewRound: 1,
         activeThreadId: null,
         lastReviewSnapshot: { round: 1, baseSha: "snap_r1", untrackedHashes: {}, capturedAt: now },
-        optionsOverride: { parallelReviewers: 1 },
+        optionsOverride: { parallelReviewers: 1, efficiency: { parentDeliverySignOff: "off" } },
       });
       env.calls.mockThreads.thr_p2n1_rev = {
         status: "idle",

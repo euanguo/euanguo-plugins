@@ -34,6 +34,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin sp
 
 ```sh
 bb spec-harness --help
+bb spec-harness route [--summary <text>] [--files <n>] [--lines <n>] [--cross-module] [--parallel] [--risk <signal>] [--track lite|standard|strict] [--force-harness] [--json]
 bb spec-harness status [runId] [--project <projectId>] [--json]
 bb spec-harness spec list|create|read|update|validate|archive ... [--json]
 bb spec-harness start <changeId> [--entry-mode auto|explicit] [--track lite|standard|strict] [--profile <json>] [--parallel-isolation auto|in_place|worktree] [--project <projectId>] [--auto-approve-plan] [--initial-plan-draft --waves-stdin | --skip-plan --waves-stdin] [--preflight-stdin] [--settled-decisions-stdin] [--parent-thread <threadId> | --no-bind-parent]
@@ -57,7 +58,7 @@ bb spec-harness settings get|set [--default-entry-mode auto|explicit] [--default
 bb spec-harness project info|update|detect-gates [--project <projectId>] [--default-entry-mode auto|explicit|inherit] [--efficiency-preset balanced|fast|strict_audit|inherit]
 bb spec-harness skills list|set --stage <stage> --skills a,b
 bb spec-harness holdout list|save|delete [--project <projectId>]
-bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 61 actions & nested JSON params (`call help` / `call schema`)
+bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 62 actions & nested JSON params (`call help` / `call schema`)
 bb spec-harness doctor
 ```
 

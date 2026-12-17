@@ -5,6 +5,7 @@ import {
   type DifficultyTier,
   type EfficiencyConfig,
   type EfficiencyPatch,
+  type EfficiencyPresetId,
   type EntryMode,
   type EphemeralProfileOverrides,
   type EphemeralRatchetEvent,
@@ -21,6 +22,222 @@ import {
   type WaveRecord,
   stripUndefinedFields,
 } from "../lib/schemas.ts";
+
+export type AutoRouteDecision = "direct" | "harness";
+export type AutoRouteTrack = "direct" | Track;
+
+export interface AssessAutoRouteInput {
+  readonly summary?: string;
+  readonly estimatedFiles?: number;
+  readonly estimatedLines?: number;
+  readonly crossModule?: boolean;
+  readonly needsParallel?: boolean;
+  readonly highRiskSignals?: readonly string[];
+  readonly explicitTrack?: Track | null;
+  readonly forceHarness?: boolean;
+}
+
+export interface AssessAutoRouteResult {
+  readonly decision: AutoRouteDecision;
+  readonly recommendedTrack: AutoRouteTrack;
+  readonly difficultyTier: DifficultyTier;
+  readonly reasons: readonly string[];
+  readonly suggestedEfficiencyPreset: EfficiencyPresetId;
+  readonly guidance: string;
+}
+
+const HIGH_RISK_SUMMARY_EN_RE =
+  /\b(?:migrations?|migrate|auth(?:entication|orization)?|rbac|acl|permissions?|security|crypto(?:graphy)?|secrets?|state[\s_-]*machines?|concurren(?:cy|t)|mutex|deadlock|race[\s_-]*condition|schema[\s_-]*change|db[\s_-]*schema|database[\s_-]*migration|public[\s_-]*contracts?|breaking[\s_-]*changes?|billing|payment)\b/gi;
+const HIGH_RISK_SUMMARY_CJK_RE =
+  /(?:迁移|鉴权|权限|安全漏洞|安全策略|加密|状态机|并发|死锁|竞态|锁机制|数据库结构|表结构|破坏性变更|公共契约|支付|结算核心)/g;
+
+/**
+ * Deterministic pre-OpenSpec task router ("Auto Direct" first-class citizenship).
+ * Evaluates whether a task should be handled directly in the main chat thread
+ * (no OpenSpec, no Harness) or routed into Spec Harness (`lite` / `standard` / `strict`).
+ */
+export function assessAutoRoute(
+  input: AssessAutoRouteInput = {},
+): AssessAutoRouteResult {
+  const summary = (input.summary ?? "").trim();
+  const estimatedFiles =
+    typeof input.estimatedFiles === "number" && Number.isFinite(input.estimatedFiles)
+      ? Math.max(0, Math.floor(input.estimatedFiles))
+      : 1;
+  const estimatedLines =
+    typeof input.estimatedLines === "number" && Number.isFinite(input.estimatedLines)
+      ? Math.max(0, Math.floor(input.estimatedLines))
+      : 80;
+  const crossModule = input.crossModule === true;
+  const needsParallel = input.needsParallel === true;
+  const cleanSignals = (input.highRiskSignals ?? [])
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const explicitTrack = input.explicitTrack ?? null;
+  const forceHarness = input.forceHarness === true;
+
+  const summaryKeywordMatches = Array.from(
+    new Set([
+      ...(summary.match(HIGH_RISK_SUMMARY_EN_RE) ?? []).map((m) => m.toLowerCase()),
+      ...(summary.match(HIGH_RISK_SUMMARY_CJK_RE) ?? []),
+    ]),
+  );
+  const hasHighRisk = cleanSignals.length > 0 || summaryKeywordMatches.length > 0;
+  const reasons: string[] = [];
+
+  if (cleanSignals.length > 0) {
+    reasons.push(`High-risk signal(s): ${cleanSignals.join(", ")}.`);
+  }
+  if (summaryKeywordMatches.length > 0) {
+    reasons.push(
+      `Summary matched high-risk keyword(s): ${summaryKeywordMatches.join(", ")}.`,
+    );
+  }
+  if (crossModule) {
+    reasons.push("Requires cross-module contract coordination.");
+  }
+  if (needsParallel) {
+    reasons.push("Benefits from multi-slice parallel execution.");
+  }
+
+  // 1. Respect explicit user track / forceHarness first while still surfacing risk floor
+  if (explicitTrack !== null || forceHarness) {
+    if (explicitTrack !== null) {
+      reasons.unshift(`Explicit track "${explicitTrack}" requested.`);
+    } else {
+      reasons.unshift("Harness execution explicitly forced (forceHarness=true).");
+    }
+
+    if (hasHighRisk) {
+      const safeTrack: Track =
+        explicitTrack === "standard" || explicitTrack === "strict"
+          ? explicitTrack
+          : "strict";
+      if (explicitTrack === "lite") {
+        reasons.push(
+          'High-risk tier ("high_risk_arch") cannot run on "lite" track; raised recommendation to "standard".',
+        );
+      }
+      return {
+        decision: "harness",
+        recommendedTrack: explicitTrack === "lite" ? "standard" : safeTrack,
+        difficultyTier: "high_risk_arch",
+        reasons,
+        suggestedEfficiencyPreset: "strict_audit",
+        guidance: `Run inside Spec Harness on "${explicitTrack === "lite" ? "standard" : safeTrack}" track (high_risk_arch safety floor active: >= 2 reviewers, worktree isolation, per-slice scope audit).`,
+      };
+    }
+
+    if (explicitTrack !== null) {
+      const tier: DifficultyTier =
+        explicitTrack === "strict"
+          ? "high_risk_arch"
+          : explicitTrack === "lite"
+            ? "focused"
+            : crossModule || needsParallel || estimatedFiles > 5
+              ? "multi_module"
+              : "focused";
+      const preset: EfficiencyPresetId =
+        explicitTrack === "strict"
+          ? "strict_audit"
+          : explicitTrack === "lite"
+            ? "fast"
+            : "balanced";
+      reasons.push(
+        `Estimated scope: ${estimatedFiles} file(s), ~${estimatedLines} line(s).`,
+      );
+      return {
+        decision: "harness",
+        recommendedTrack: explicitTrack,
+        difficultyTier: tier,
+        reasons,
+        suggestedEfficiencyPreset: preset,
+        guidance: `Honor explicit "${explicitTrack}" track via Spec Harness (spec.create -> run.start).`,
+      };
+    }
+
+    // forceHarness === true without explicitTrack and without high-risk signals
+    const isLiteScale = !crossModule && !needsParallel && estimatedFiles <= 5;
+    reasons.push(
+      `Estimated scope: ${estimatedFiles} file(s), ~${estimatedLines} line(s).`,
+    );
+    return {
+      decision: "harness",
+      recommendedTrack: isLiteScale ? "lite" : "standard",
+      difficultyTier: isLiteScale
+        ? estimatedFiles <= 2 && estimatedLines <= 120
+          ? "trivial_direct"
+          : "focused"
+        : "multi_module",
+      reasons,
+      suggestedEfficiencyPreset: isLiteScale ? "fast" : "balanced",
+      guidance: isLiteScale
+        ? 'Create external OpenSpec and start Spec Harness on "lite" (entryMode="auto") as forced by caller.'
+        : 'Create external OpenSpec and start Spec Harness on "standard" (entryMode="auto").',
+    };
+  }
+
+  // 2. High-risk keywords/signals unconditionally route to strict / high_risk_arch
+  if (hasHighRisk) {
+    reasons.push(
+      `Estimated scope: ${estimatedFiles} file(s), ~${estimatedLines} line(s).`,
+    );
+    return {
+      decision: "harness",
+      recommendedTrack: "strict",
+      difficultyTier: "high_risk_arch",
+      reasons,
+      suggestedEfficiencyPreset: "strict_audit",
+      guidance:
+        'High-risk surface detected: create external OpenSpec and start Spec Harness on "strict" (or entryMode="auto" with high_risk_arch safety floor: >= 2 blind reviewers, worktree isolation, wave verify + fast gates).',
+    };
+  }
+
+  // 3. Auto Direct first-class path: small, localized, zero-risk tasks skip OpenSpec & Harness
+  if (!crossModule && !needsParallel && estimatedFiles <= 2 && estimatedLines <= 120) {
+    reasons.push(
+      `Localized low-risk change (${estimatedFiles} file(s) <= 2, ~${estimatedLines} line(s) <= 120, no cross-module contract or parallel slice needs).`,
+    );
+    return {
+      decision: "direct",
+      recommendedTrack: "direct",
+      difficultyTier: "trivial_direct",
+      reasons,
+      suggestedEfficiencyPreset: "fast",
+      guidance:
+        "Direct mode: do NOT create an OpenSpec change or start Spec Harness. Implement directly in the main thread and run local verification checks (tests/typecheck/lint).",
+    };
+  }
+
+  // 4. Single-module focused work -> lite; multi-module / parallel / >5 files -> standard
+  if (!crossModule && !needsParallel && estimatedFiles <= 5) {
+    reasons.push(
+      `Single-module focused scope (${estimatedFiles} file(s) <= 5, ~${estimatedLines} line(s)) with no cross-module or parallel needs.`,
+    );
+    return {
+      decision: "harness",
+      recommendedTrack: "lite",
+      difficultyTier: "focused",
+      reasons,
+      suggestedEfficiencyPreset: "fast",
+      guidance:
+        'Create external OpenSpec and start Spec Harness with entryMode="auto" (resolves to "lite" track, single-pass fast review + fast gates).',
+    };
+  }
+
+  reasons.push(
+    `Multi-slice / broader scope (${estimatedFiles} file(s), ~${estimatedLines} line(s)${crossModule ? ", cross-module" : ""}${needsParallel ? ", parallelizable" : ""}).`,
+  );
+  return {
+    decision: "harness",
+    recommendedTrack: "standard",
+    difficultyTier: "multi_module",
+    reasons,
+    suggestedEfficiencyPreset: "balanced",
+    guidance:
+      'Create external OpenSpec and start Spec Harness with entryMode="auto" (resolves to "standard" track with Wave DAG + blind review).',
+  };
+}
 
 /**
  * Quesma Terminal-Bench (2026) observed a sharp cliff at >= 6 hand-offs

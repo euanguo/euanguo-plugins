@@ -1,7 +1,9 @@
 import type {
+  AuditEventRecord,
   FindingRecord,
   ReviewLens,
   ReviewVoteRecord,
+  Track,
 } from "../lib/schemas.ts";
 import {
   type ApplyVerdictResult,
@@ -11,6 +13,115 @@ import {
   applyReviewVerdict,
   normalizeChainKey,
 } from "./findings.ts";
+
+/**
+ * Blind-review projection: a reviewer that has not yet voted in the current round cannot read
+ * another slot's conclusion in either vote summaries or event payloads.
+ */
+export function blindReviewRedactionFor(params: {
+  readonly votes: readonly ReviewVoteRecord[];
+  readonly currentRound: number;
+  readonly callerThreadId?: string | null;
+  readonly reviewerThreadIds?: readonly string[];
+}): { readonly active: boolean; readonly ownVoteId: string | null } {
+  const caller = params.callerThreadId?.trim();
+  if (!caller) return { active: false, ownVoteId: null };
+  const ownVotes = params.votes.filter(
+    (vote) => vote.reviewRound === params.currentRound && vote.threadId === caller,
+  );
+  const ownSubmitted = ownVotes.find((vote) => vote.status === "submitted");
+  if (ownSubmitted) {
+    return { active: false, ownVoteId: ownSubmitted.id };
+  }
+  const roster = new Set(
+    (params.reviewerThreadIds ?? []).map((threadId) => threadId.trim()).filter(Boolean),
+  );
+  const isSeat = ownVotes.length > 0 || roster.has(caller);
+  if (!isSeat) return { active: false, ownVoteId: null };
+  return { active: true, ownVoteId: ownVotes[0]?.id ?? null };
+}
+
+export const BLIND_REVIEW_WITHHELD_MESSAGE =
+  "另一审查席位已提交（本轮投票前不展示其结论；有效票数仍可见）。";
+
+const BLIND_REDACTED_REVIEW_EVENT_KINDS = new Set([
+  "review.vote_received",
+  "review.verdict",
+  "review.vote_failed",
+  "review.split_arbitration",
+  "failover.review_slot",
+]);
+
+export function redactBlindReview(params: {
+  readonly votes: readonly ReviewVoteRecord[];
+  readonly events: readonly AuditEventRecord[];
+  readonly currentRound: number;
+  readonly callerThreadId?: string | null;
+  readonly reviewerThreadIds?: readonly string[];
+}): {
+  readonly votes: ReviewVoteRecord[];
+  readonly events: AuditEventRecord[];
+  readonly redacted: boolean;
+} {
+  const decision = blindReviewRedactionFor(params);
+  if (!decision.active) {
+    return { votes: [...params.votes], events: [...params.events], redacted: false };
+  }
+  const votes = params.votes.map((vote) => {
+    if (vote.reviewRound !== params.currentRound || vote.id === decision.ownVoteId) {
+      return vote;
+    }
+    return {
+      ...vote,
+      verdict: null,
+      summary: null,
+      findingsCount: 0,
+      error: null,
+      completedAt: null,
+    };
+  });
+  const events = params.events.map((event) => {
+    if (!BLIND_REDACTED_REVIEW_EVENT_KINDS.has(event.kind)) {
+      return event;
+    }
+    const payload =
+      event.payload && typeof event.payload === "object"
+        ? (event.payload as Record<string, unknown>)
+        : null;
+    const eventRound =
+      payload && typeof payload.reviewRound === "number" ? payload.reviewRound : null;
+    if (eventRound !== null && eventRound !== params.currentRound) {
+      return event;
+    }
+    return {
+      ...event,
+      message: BLIND_REVIEW_WITHHELD_MESSAGE,
+      payload: { withheld: true },
+    };
+  });
+  return { votes, events, redacted: true };
+}
+
+/**
+ * Ensures multi-seat / strict blind review never silently degrades when fewer qualified
+ * candidates are healthy than the configured panel size.
+ */
+export function checkReviewSeatSufficiency(params: {
+  readonly availableSeats: number;
+  readonly requiredSlots: number;
+  readonly track: Track;
+}): { readonly sufficient: boolean; readonly reason: string | null } {
+  const required = Math.max(1, params.requiredSlots);
+  if (params.availableSeats >= required) {
+    return { sufficient: true, reason: null };
+  }
+  const strictSuffix =
+    params.track === "strict" ? " Strict track never downgrades to a single reviewer." : "";
+  return {
+    sufficient: false,
+    reason: `Fail-Closed: blind review requires ${required} independent reviewer seat(s) but only ${params.availableSeats} healthy candidate(s) are available (missing ${required - params.availableSeats}). Enable another model in Spec Harness Model Cascades, clear reviewer cooldowns, or wait for quota reset.${strictSuffix}`,
+  };
+}
 
 export function assignReviewLenses(panelSize: number): ReviewLens[] {
   if (panelSize <= 1) return ["general"];
@@ -46,9 +157,11 @@ export function aggregateReviewPanel(params: {
   readonly existingFindings: readonly FindingRecord[];
   readonly votes: readonly ReviewVoteWithPayload[];
   readonly treeTampered: boolean;
+  readonly requiredSlots?: number;
   readonly now: number;
 }): AggregatedReviewPanelResult {
   const { runId, reviewRound, existingFindings, votes, treeTampered, now } = params;
+  const requiredSlots = Math.max(1, params.requiredSlots ?? 1);
 
   if (votes.length === 0) {
     return {
@@ -66,6 +179,11 @@ export function aggregateReviewPanel(params: {
   }
 
   const gapErrors: string[] = [];
+  if (votes.length < requiredSlots) {
+    gapErrors.push(
+      `Insufficient qualified review seats: ${votes.length}/${requiredSlots} independent reviewer(s) recorded for round #${reviewRound}.`,
+    );
+  }
   const mergedFindings: IncomingFinding[] = [];
   const raisedChainKeys = new Set<string>();
   const raisedFindingIds = new Set<string>();

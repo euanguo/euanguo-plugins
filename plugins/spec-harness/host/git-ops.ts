@@ -232,7 +232,26 @@ function classifyCommitProvenance(
   return "foreign";
 }
 
-export async function inspectGitWorkspace(cwd: string): Promise<{
+function countPorcelainZEntries(raw: string): number {
+  const tokens = splitNulDelimited(raw);
+  let count = 0;
+  for (let i = 0; i < tokens.length; ) {
+    const rec = tokens[i] ?? "";
+    i += 1;
+    if (!rec) continue;
+    const xy = rec.slice(0, 2);
+    if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+      i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+export async function inspectGitWorkspace(
+  cwd: string,
+  options?: { readonly expectedBranch?: string | null },
+): Promise<{
   readonly exists: boolean;
   readonly isGit: boolean;
   readonly repositoryRoot: string | null;
@@ -240,7 +259,9 @@ export async function inspectGitWorkspace(cwd: string): Promise<{
   readonly remoteUrl: string | null;
   readonly branch: string | null;
   readonly headSha: string | null;
+  readonly branchMatches?: boolean;
 }> {
+  const expectedBranch = options?.expectedBranch?.trim() || null;
   if (!existsSync(cwd)) {
     return {
       exists: false,
@@ -250,6 +271,7 @@ export async function inspectGitWorkspace(cwd: string): Promise<{
       remoteUrl: null,
       branch: null,
       headSha: null,
+      ...(expectedBranch ? { branchMatches: false } : {}),
     };
   }
 
@@ -263,6 +285,7 @@ export async function inspectGitWorkspace(cwd: string): Promise<{
       remoteUrl: null,
       branch: null,
       headSha: null,
+      ...(expectedBranch ? { branchMatches: false } : {}),
     };
   }
 
@@ -280,6 +303,12 @@ export async function inspectGitWorkspace(cwd: string): Promise<{
     : repositoryRoot
       ? path.join(repositoryRoot, ".git")
       : null;
+  const branch = branchRes.ok ? branchRes.stdout.trim() || null : null;
+  const branchMatches = expectedBranch
+    ? expectedBranch === "HEAD"
+      ? true
+      : branch === expectedBranch
+    : undefined;
 
   return {
     exists: true,
@@ -287,8 +316,9 @@ export async function inspectGitWorkspace(cwd: string): Promise<{
     repositoryRoot,
     commonDir,
     remoteUrl: remoteRes.ok ? remoteRes.stdout.trim() || null : null,
-    branch: branchRes.ok ? branchRes.stdout.trim() || null : null,
+    branch,
     headSha: headRes.ok ? headRes.stdout.trim() || null : null,
+    ...(branchMatches !== undefined ? { branchMatches } : {}),
   };
 }
 
@@ -308,17 +338,14 @@ export async function captureTreeFingerprint(cwd: string): Promise<TreeFingerpri
   }
 
   const [statusRes, diffRes] = await Promise.all([
-    runGit(cwd, ["status", "--porcelain=v1", "-uall"]),
+    runGit(cwd, ["status", "--porcelain=v1", "-z", "-uall"]),
     info.headSha
       ? runGit(cwd, ["diff", "--no-ext-diff", "HEAD"])
       : runGit(cwd, ["diff", "--no-ext-diff"]),
   ]);
 
   const statusText = statusRes.stdout;
-  const dirtyLines = statusText
-    .split(/\r?\n/)
-    .map((l) => l.trimEnd())
-    .filter((l) => l.length > 0);
+  const dirtyCount = countPorcelainZEntries(statusText);
   const statusHash = sha256(statusText);
   const diffHash = sha256(diffRes.stdout);
   const combinedHash = sha256(
@@ -329,7 +356,7 @@ export async function captureTreeFingerprint(cwd: string): Promise<TreeFingerpri
     isGit: true,
     branch: info.branch,
     headSha: info.headSha,
-    dirtyCount: dirtyLines.length,
+    dirtyCount,
     statusHash,
     diffHash,
     combinedHash,
@@ -1095,7 +1122,7 @@ export async function checkCommitReady(params: {
   readonly expectedBranch?: string | null;
   readonly runId?: string | null;
 }): Promise<{ readonly ok: boolean; readonly error: string | null }> {
-  const statusRes = await runGit(params.cwd, ["status", "--porcelain=v1"]);
+  const statusRes = await runGit(params.cwd, ["status", "--porcelain=v1", "-z"]);
   if (!statusRes.ok) {
     return { ok: false, error: statusRes.stderr };
   }
@@ -1109,6 +1136,16 @@ export async function checkCommitReady(params: {
     });
     if (!check.ok) {
       return { ok: false, error: check.error };
+    }
+  } else if (params.expectedBranch?.trim()) {
+    const branchInfo = await inspectGitWorkspace(params.cwd, {
+      expectedBranch: params.expectedBranch,
+    });
+    if (branchInfo.isGit && branchInfo.branchMatches === false) {
+      return {
+        ok: false,
+        error: `Refusing commit: workspace branch changed from "${params.expectedBranch.trim()}" to "${branchInfo.branch ?? "<detached>"}".`,
+      };
     }
   }
   return { ok: true, error: null };
@@ -1174,7 +1211,7 @@ export async function localCommitOnly(params: {
   readonly squashed: boolean;
   readonly error: string | null;
 }> {
-  const statusRes = await runGit(params.cwd, ["status", "--porcelain=v1"]);
+  const statusRes = await runGit(params.cwd, ["status", "--porcelain=v1", "-z"]);
   if (!statusRes.ok) {
     return {
       ok: false,
@@ -1207,9 +1244,22 @@ export async function localCommitOnly(params: {
       };
     }
     shouldSquash = check.needsSquash;
+  } else if (params.expectedBranch?.trim()) {
+    const branchInfo = await inspectGitWorkspace(params.cwd, {
+      expectedBranch: params.expectedBranch,
+    });
+    if (branchInfo.isGit && branchInfo.branchMatches === false) {
+      return {
+        ok: false,
+        commitSha: preHead,
+        nothingToCommit: false,
+        squashed: false,
+        error: `Refusing commit: workspace branch changed from "${params.expectedBranch.trim()}" to "${branchInfo.branch ?? "<detached>"}".`,
+      };
+    }
   }
 
-  if (!shouldSquash && !statusRes.stdout.trim()) {
+  if (!shouldSquash && countPorcelainZEntries(statusRes.stdout) === 0) {
     return {
       ok: true,
       commitSha: preHead,
@@ -1250,8 +1300,8 @@ export async function localCommitOnly(params: {
     };
   }
 
-  const stagedStatus = await runGit(params.cwd, ["diff", "--cached", "--name-only"]);
-  if (stagedStatus.ok && !stagedStatus.stdout.trim()) {
+  const stagedStatus = await runGit(params.cwd, ["diff", "-z", "--cached", "--name-only"]);
+  if (stagedStatus.ok && splitNulDelimited(stagedStatus.stdout).length === 0) {
     if (shouldSquash) {
       const headAfter = await runGit(params.cwd, ["rev-parse", "HEAD"]);
       return {

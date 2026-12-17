@@ -71,7 +71,7 @@ const stageSkillsPatchSchema = z.object({
   simplify: z.array(z.string().min(1)).optional(),
   remediation: z.array(z.string().min(1)).optional(),
 });
-import { HANDOFF_CLIFF_WARNING_THRESHOLD } from "./ephemeral-workflow.ts";
+import { HANDOFF_CLIFF_WARNING_THRESHOLD, assessAutoRoute } from "./ephemeral-workflow.ts";
 import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
@@ -627,18 +627,20 @@ export async function runStatusInspection(
           "Permission denied: managed execution threads and forks may only inspect their own bound Spec Harness run.",
         );
       }
-      const detail = await runtime.getRunDetail(explicitRunId);
+      const detail = await runtime.getRunDetail(explicitRunId, { callerThreadId: ctx.threadId });
       return summarizeRunDetail(detail, detailMode);
     }
     if (callerPriv.boundManagedRunId) {
-      const detail = await runtime.getRunDetail(callerPriv.boundManagedRunId);
+      const detail = await runtime.getRunDetail(callerPriv.boundManagedRunId, {
+        callerThreadId: ctx.threadId,
+      });
       return summarizeRunDetail(detail, detailMode);
     }
     throw new Error("No Spec Harness run is bound to this restricted thread.");
   }
 
   if (explicitRunId) {
-    const detail = await runtime.getRunDetail(explicitRunId);
+    const detail = await runtime.getRunDetail(explicitRunId, { callerThreadId: ctx.threadId });
     const allowedProject = input.bbProjectId?.trim() || ctx.projectId || undefined;
     if (allowedProject && detail.run.bbProjectId !== allowedProject) {
       throw new Error(
@@ -651,7 +653,7 @@ export async function runStatusInspection(
   if (ctx.threadId) {
     const boundRun = runtime.store.findRunByActiveThread(ctx.threadId);
     if (boundRun) {
-      const detail = await runtime.getRunDetail(boundRun.id);
+      const detail = await runtime.getRunDetail(boundRun.id, { callerThreadId: ctx.threadId });
       return summarizeRunDetail(detail, detailMode);
     }
   }
@@ -1110,6 +1112,42 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       });
       return { skills };
     },
+  }),
+
+  defineAction({
+    name: "run.assess_route",
+    category: "inspect",
+    mutating: false,
+    summary:
+      "Assess whether a task should execute directly in chat (Auto Direct) or enter Spec Harness (lite / standard / strict).",
+    cliHint:
+      "bb spec-harness route [--summary ...] [--files N] [--lines N] [--cross-module] [--parallel] [--risk ...] [--track lite|standard|strict] [--force-harness] --json",
+    schema: z.object({
+      summary: z.string().optional(),
+      estimatedFiles: z.number().int().min(0).optional(),
+      estimatedLines: z.number().int().min(0).optional(),
+      crossModule: z.boolean().optional(),
+      needsParallel: z.boolean().optional(),
+      highRiskSignals: z.array(z.string()).optional(),
+      explicitTrack: trackSchema.nullable().optional(),
+      forceHarness: z.boolean().optional(),
+    }),
+    paramsDoc: {
+      summary: "string? — Short task description (scanned for high-risk keywords).",
+      estimatedFiles: "number? — Estimated number of modified files (default 1).",
+      estimatedLines: "number? — Estimated net changed lines (default 80).",
+      crossModule: "boolean? — Whether task requires cross-module contract coordination.",
+      needsParallel: "boolean? — Whether task benefits from parallel slices.",
+      highRiskSignals: "string[]? — Explicit high-risk signals (migrations, auth, locks, etc.).",
+      explicitTrack: "'lite'|'standard'|'strict'|null? — User-requested track override.",
+      forceHarness: "boolean? — True if user explicitly wants Spec Harness orchestration.",
+    },
+    example: {
+      summary: "Fix typo in button label",
+      estimatedFiles: 1,
+      estimatedLines: 6,
+    },
+    run: (input) => assessAutoRoute(input),
   }),
 
   defineAction({
@@ -2629,12 +2667,15 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     schema: z.object({
       runId: z.string().optional(),
       efficiencyPreset: efficiencyPresetIdSchema.optional(),
+      humanConfirmed: z.boolean().optional(),
       options: runOptionsOverrideSchema.default({}),
     }),
     paramsDoc: {
       runId: "string? — Run ID (auto-selected if strictly one active run in project).",
       efficiencyPreset:
         "balanced | fast | strict_audit? — Apply a named efficiency preset to this run (overridden by explicit options.efficiency fields).",
+      humanConfirmed:
+        "boolean? — Explicit confirmation after user approval when raising budget/round ceilings already hit by an active run.",
       options:
         'object? — Partial run-scoped overrides: { maxTokens?, maxDurationMin?, maxReviewRounds?, maxPremiseStrikes?, parallelReviewers?, enableParallelWorktrees?, parallelIsolation?: "auto"|"in_place"|"worktree", maxWaveConcurrency?, efficiency?: EfficiencyPatch }.',
     },
@@ -2650,6 +2691,8 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
           : undefined;
       const detail = await ctx.runtime.updateRunOptions({
         runId,
+        callerThreadId: ctx.threadId ?? null,
+        humanConfirmed: input.humanConfirmed === true,
         options: {
           ...input.options,
           ...(nextEfficiency ? { efficiency: nextEfficiency } : {}),

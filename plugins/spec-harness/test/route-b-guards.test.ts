@@ -1,0 +1,1302 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it } from "node:test";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  DEFAULT_GLOBAL_SETTINGS,
+  type GateCommandResult,
+  type ProjectConfig,
+  type RunRecord,
+  type WaveRecord,
+  projectConfigSchema,
+  runRecordSchema,
+  waveRecordSchema,
+} from "../lib/schemas.ts";
+import {
+  SPEC_HARNESS_MIGRATIONS,
+  createSpecHarnessStore,
+} from "../server/db.ts";
+import { executeOperatorAction } from "../server/operator-actions.ts";
+import { BLIND_REVIEW_WITHHELD_MESSAGE } from "../server/review-panel.ts";
+import { createSpecHarnessRuntime } from "../server/runtime.ts";
+
+interface MockEnvState {
+  currentBranch: string;
+  headSha: string;
+  dirtyCount: number;
+  fingerprintHash: string;
+  localCommitOk: boolean;
+  scanAntiGoodhartPassed: boolean;
+  mockThreadStatus: "idle" | "active" | "error";
+  nextRunGatesQueue: Array<{
+    results: GateCommandResult[];
+    passed: boolean;
+    executedCount?: number;
+    unconfigured?: boolean;
+  }>;
+  sideEffectHashByWorktree: Record<string, string>;
+  mockThreads: Record<
+    string,
+    {
+      status?: string;
+      updatedAt?: number;
+      outputText?: string;
+      projectId?: string;
+      parentThreadId?: string | null;
+      deletedAt?: number | null;
+      archivedAt?: number | null;
+      pluginMetadata?: Record<string, unknown> | null;
+      failSendRemaining?: number;
+    }
+  >;
+}
+
+function createGuardMockEnv(projectOverrides?: Partial<ProjectConfig>) {
+  const db = new DatabaseSync(":memory:");
+  for (const sql of SPEC_HARNESS_MIGRATIONS) db.exec(sql);
+  const store = createSpecHarnessStore(db);
+
+  const now = Date.now();
+  const baseProject = projectConfigSchema.parse({
+    projectKey: "gitdir_sample0001",
+    bbProjectId: "proj_sample0001",
+    displayName: "acme-app",
+    identitySource: "git-common-dir",
+    normalizedRemote: "github.com/example/acme-app",
+    commonDir: "/repos/acme-app/.git",
+    workspacePath: "/repos/acme-app",
+    hostId: "host_local",
+    openspecRoot: "/repos/acme-app/openspec",
+    specLocation: "in_repo",
+    defaultTrack: "standard",
+    defaultEntryMode: "auto",
+    modelCascadeOverride: null,
+    fastGates: [],
+    milestoneGates: [],
+    createdAt: now,
+    updatedAt: now,
+    ...projectOverrides,
+  });
+  store.upsertProject(baseProject);
+
+  const state: MockEnvState = {
+    currentBranch: "main",
+    headSha: "abc1234",
+    dirtyCount: 0,
+    fingerprintHash: "fp_initial_01",
+    localCommitOk: true,
+    scanAntiGoodhartPassed: true,
+    mockThreadStatus: "idle",
+    nextRunGatesQueue: [],
+    sideEffectHashByWorktree: {},
+    mockThreads: {},
+  };
+
+  const calls = {
+    spawns: [] as Array<Record<string, unknown>>,
+    sends: [] as Array<Record<string, unknown>>,
+    hostCalls: [] as Array<{ method: string; input: Record<string, unknown> }>,
+  };
+
+  let spawnCounter = 0;
+  const mockBb = {
+    realtime: { publish() {} },
+    hosts: {
+      experimental_client() {
+        return {
+          experimental_onSignal() {
+            return () => {};
+          },
+          async call(method: string, input: Record<string, unknown> = {}) {
+            calls.hostCalls.push({ method, input });
+            if (method === "inspectWorkspace") {
+              const expectedBranch =
+                typeof input.expectedBranch === "string" ? input.expectedBranch : null;
+              return {
+                isGit: true,
+                commonDir: "/repos/acme-app/.git",
+                repositoryRoot: "/repos/acme-app",
+                remoteUrl: "https://github.com/example/acme-app.git",
+                branch: state.currentBranch,
+                branchMatches: expectedBranch ? state.currentBranch === expectedBranch : true,
+                headSha: state.headSha,
+                openspecDetected: true,
+                openspecCliAvailable: true,
+                openspecRoot: "/repos/acme-app/openspec",
+                specLocation: "in_repo",
+              };
+            }
+            if (method === "listOpenSpecChanges") {
+              return {
+                openspecRoot: "/repos/acme-app/openspec",
+                specLocation: "in_repo",
+                changes: [
+                  {
+                    id: "order-guard-refactor",
+                    title: "Order Guard Refactor",
+                    taskItems: ["Implement guard"],
+                  },
+                ],
+              };
+            }
+            if (method === "captureTreeFingerprint") {
+              return {
+                isGit: true,
+                branch: state.currentBranch,
+                headSha: state.headSha,
+                dirtyCount: state.dirtyCount,
+                statusHash: state.fingerprintHash,
+                diffHash: state.fingerprintHash,
+                combinedHash: state.fingerprintHash,
+              };
+            }
+            if (method === "captureScopedFileHashes") {
+              const scopeFilter = Array.isArray(input.scopeFilter)
+                ? input.scopeFilter.map(String)
+                : [];
+              return {
+                combinedHash: `scoped:${scopeFilter.join(",")}`,
+                fileHashes:
+                  scopeFilter.length > 0 ? { [`${scopeFilter[0]}/file.ts`]: "h1" } : {},
+              };
+            }
+            if (method === "readDiff") {
+              return {
+                baseSha: typeof input.baseSha === "string" ? input.baseSha : state.headSha,
+                headSha: state.headSha,
+                stat: "src/core.ts | 10 ++++++++++",
+                statusShort: " M src/core.ts",
+                changedFiles: ["src/core.ts"],
+                deletedFiles: [],
+                untrackedFiles: [],
+                addedLines: 10,
+                deletedLines: 0,
+                baseRefInvalid: false,
+                lineMetricsIncomplete: false,
+                unifiedDiff: "+export const ok = true;",
+                truncated: false,
+              };
+            }
+            if (method === "runGates") {
+              const queued = state.nextRunGatesQueue.shift();
+              if (queued) {
+                return {
+                  results: queued.results,
+                  passed: queued.passed,
+                  executedCount: queued.executedCount ?? queued.results.length,
+                  unconfigured: queued.unconfigured ?? false,
+                  executedAt: Date.now(),
+                };
+              }
+              return {
+                results: [
+                  {
+                    id: "gate_default",
+                    name: "unit",
+                    command: "npm test",
+                    required: true,
+                    passed: true,
+                    exitCode: 0,
+                    durationMs: 12,
+                    timedOut: false,
+                    outputTail: "ok",
+                  },
+                ],
+                passed: true,
+                executedCount: 1,
+                unconfigured: false,
+                executedAt: Date.now(),
+              };
+            }
+            if (method === "listHoldouts") {
+              return { slots: [] };
+            }
+            if (method === "runHoldouts") {
+              return {
+                results: [],
+                passed: true,
+                executedCount: 0,
+                unconfigured: true,
+                executedAt: Date.now(),
+              };
+            }
+            if (method === "scanAntiGoodhart") {
+              return {
+                passed: state.scanAntiGoodhartPassed,
+                changedFiles: ["src/core.ts"],
+                violations: state.scanAntiGoodhartPassed
+                  ? []
+                  : [
+                      {
+                        ruleId: "test-skip-added",
+                        severity: "error",
+                        file: "src/core.ts",
+                        message: "Skipped test assertion",
+                      },
+                    ],
+                summary: state.scanAntiGoodhartPassed ? "OK" : "Scope violation detected",
+              };
+            }
+            if (method === "verifyScopedFiles") {
+              return { passed: true, failedCommands: [], output: "verified" };
+            }
+            if (method === "createSliceWorktree") {
+              const runId = String(input.runId ?? "run");
+              const waveKey = String(input.waveKey ?? "w");
+              return {
+                ok: true,
+                worktreePath: `/work/spec-harness-worktrees/${runId}/${waveKey}`,
+                branchName: `sh/${runId}/${waveKey}`,
+                baseSha: state.headSha,
+                error: null,
+              };
+            }
+            if (method === "inspectSliceWorktree") {
+              const wp = String(input.worktreePath ?? "");
+              return {
+                exists: true,
+                branch: "sh/slice",
+                headSha: state.headSha,
+                dirtyCount: 0,
+                statusShort: "",
+                commitsAhead: 1,
+                sideEffectHash: state.sideEffectHashByWorktree[wp] ?? `se_${wp}`,
+                changedFiles: ["src/core.ts"],
+                error: null,
+              };
+            }
+            if (method === "prepareAndReverseMergeSlice") {
+              return {
+                ok: true,
+                sliceHeadSha: "slice_sha_1",
+                integrationHeadSha: state.headSha,
+                reverseMerged: true,
+                hasConflicts: false,
+                conflictFiles: [],
+                error: null,
+              };
+            }
+            if (method === "mergeSliceIntoIntegration") {
+              return {
+                ok: true,
+                beforeSha: state.headSha,
+                mergedSha: `merged_${String(input.waveKey ?? "w")}_sha`,
+                conflictFiles: [],
+                error: null,
+              };
+            }
+            if (method === "cleanupSliceWorktree") {
+              return { ok: true, removed: true, retainedReason: null };
+            }
+            if (method === "checkCommitReady") {
+              const expectedBranch =
+                typeof input.expectedBranch === "string" ? input.expectedBranch : null;
+              if (expectedBranch && expectedBranch !== state.currentBranch) {
+                return {
+                  ok: false,
+                  headSha: state.headSha,
+                  branch: state.currentBranch,
+                  error: `Branch mismatch: expected "${expectedBranch}", got "${state.currentBranch}"`,
+                };
+              }
+              return { ok: true, headSha: state.headSha, branch: state.currentBranch, error: null };
+            }
+            if (method === "validateOpenSpec") {
+              return { passed: true, output: "valid" };
+            }
+            if (method === "archiveOpenSpec") {
+              return {
+                passed: true,
+                output: "archived",
+                archivePath: "openspec/changes/archive/order-guard-refactor",
+              };
+            }
+            if (method === "localCommit") {
+              const expectedBranch =
+                typeof input.expectedBranch === "string" ? input.expectedBranch : null;
+              if (expectedBranch && expectedBranch !== state.currentBranch) {
+                return {
+                  committed: false,
+                  sha: null,
+                  message: `Branch mismatch: expected "${expectedBranch}", got "${state.currentBranch}"`,
+                  error: `Branch mismatch: expected "${expectedBranch}"`,
+                };
+              }
+              return {
+                ok: state.localCommitOk,
+                commitSha: state.localCommitOk ? "commit_final_sha" : null,
+                nothingToCommit: false,
+                error: state.localCommitOk ? null : "commit failed",
+              };
+            }
+            return { ok: true };
+          },
+        };
+      },
+    },
+    sdk: {
+      projects: {
+        async get() {
+          return {
+            id: "proj_sample0001",
+            name: "acme-app",
+            gitRemoteUrl: "https://github.com/example/acme-app.git",
+            sources: [
+              { id: "src_1", path: "/repos/acme-app", hostId: "host_local", isDefault: true },
+            ],
+          };
+        },
+      },
+      environments: {
+        async list() {
+          return [{ id: "env_primary", path: "/repos/acme-app", hostId: "host_local" }];
+        },
+      },
+      hosts: {
+        async list() {
+          return [{ id: "host_local", lifecycle: { phase: "active" } }];
+        },
+      },
+      skills: {
+        async list() {
+          return { skills: [] };
+        },
+      },
+      providers: {
+        async list() {
+          return [
+            {
+              id: "pi",
+              displayName: "Pi",
+              available: true,
+              capabilities: { permissionModes: ["full"] },
+            },
+            {
+              id: "codex",
+              displayName: "Codex",
+              available: true,
+              capabilities: { permissionModes: ["full"] },
+            },
+          ];
+        },
+        async models(args?: { providerId?: string }) {
+          if (args?.providerId === "pi") {
+            return { models: [{ model: "deepseek-v4" }], modelLoadError: null };
+          }
+          if (args?.providerId === "codex") {
+            return { models: [{ model: "gpt-5.4" }], modelLoadError: null };
+          }
+          return { models: [], modelLoadError: null };
+        },
+      },
+      threads: {
+        async get(args: { threadId: string }) {
+          const custom = state.mockThreads[args.threadId];
+          return {
+            id: args.threadId,
+            status: custom?.status ?? state.mockThreadStatus,
+            updatedAt: custom?.updatedAt ?? 1_700_000_000_000,
+            projectId: custom?.projectId ?? "proj_sample0001",
+            originKind: null,
+            deletedAt: custom?.deletedAt ?? null,
+            archivedAt: custom?.archivedAt ?? null,
+            parentThreadId: custom?.parentThreadId ?? null,
+            sourceThreadId: null,
+          };
+        },
+        async getPluginMetadata(args: { threadId: string }) {
+          return state.mockThreads[args.threadId]?.pluginMetadata ?? null;
+        },
+        async experimental_listAncestors(args?: { threadIds?: string[] }) {
+          const ids = Array.isArray(args?.threadIds) ? args.threadIds : [];
+          return {
+            threads: ids.map((tid) => {
+              const parentId = state.mockThreads[tid]?.parentThreadId;
+              return {
+                threadId: tid,
+                ancestorIds: parentId ? [parentId] : [],
+              };
+            }),
+          };
+        },
+        async send(args: Record<string, unknown>) {
+          const tid = typeof args.threadId === "string" ? args.threadId : "";
+          const custom = state.mockThreads[tid];
+          if (custom && (custom.failSendRemaining ?? 0) > 0) {
+            custom.failSendRemaining = (custom.failSendRemaining ?? 1) - 1;
+            throw new Error("Transient thread send failure");
+          }
+          calls.sends.push(args);
+          return { id: tid };
+        },
+        async spawn(args: Record<string, unknown>) {
+          spawnCounter += 1;
+          calls.spawns.push(args);
+          const id = `thr_guard_spawn_${spawnCounter}`;
+          state.mockThreads[id] = {
+            ...state.mockThreads[id],
+            parentThreadId:
+              typeof args.parentThreadId === "string" ? args.parentThreadId : null,
+            pluginMetadata:
+              args.pluginMetadata && typeof args.pluginMetadata === "object"
+                ? (args.pluginMetadata as Record<string, unknown>)
+                : null,
+          };
+          return { id };
+        },
+        async retry() {
+          return { ok: true };
+        },
+        async stop() {
+          return { ok: true };
+        },
+        async output(args?: { threadId?: string }) {
+          return {
+            output:
+              (args?.threadId ? state.mockThreads[args.threadId]?.outputText : undefined) ??
+              "Done",
+          };
+        },
+        async experimental_headState() {
+          return { contextWindowUsage: { usedTokens: 1000 } };
+        },
+      },
+    },
+  } as unknown as BbPluginApi;
+
+  const runtime = createSpecHarnessRuntime({
+    bb: mockBb,
+    store,
+    parentNoticeRetryDelayMs: 5,
+  });
+
+  return { db, store, runtime, mockBb, state, calls };
+}
+
+function seedRun(
+  store: ReturnType<typeof createSpecHarnessStore>,
+  overrides: Partial<RunRecord> = {},
+): RunRecord {
+  const now = Date.now();
+  const run = runRecordSchema.parse({
+    id: `run_guard_${Math.random().toString(36).slice(2, 8)}`,
+    projectKey: "gitdir_sample0001",
+    projectName: "acme-app",
+    bbProjectId: "proj_sample0001",
+    environmentId: "env_primary",
+    environmentPath: "/repos/acme-app",
+    hostId: "host_local",
+    openspecRoot: "/repos/acme-app/openspec",
+    specLocation: "in_repo",
+    changeId: "order-guard-refactor",
+    title: "Order Guard Refactor",
+    track: "standard",
+    stage: "waves",
+    status: "running",
+    baseSha: "abc1234",
+    baseBranch: "main",
+    currentWaveIndex: 0,
+    activeThreadId: null,
+    activeModelStage: "worker",
+    activeCandidateId: null,
+    activeProviderId: null,
+    activeModel: null,
+    lastWorkerProviderId: null,
+    lastWorkerModel: null,
+    reviewRound: 0,
+    premiseStrikes: 0,
+    lastPremiseHash: null,
+    tokensUsed: 0,
+    specStatus: "skipped",
+    planStatus: "approved",
+    planSummary: "Plan",
+    activeSince: now,
+    startedAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+  store.insertRun(run);
+  return run;
+}
+
+function makeWave(overrides: Partial<WaveRecord> & Pick<WaveRecord, "id" | "runId" | "seq" | "waveKey" | "title">): WaveRecord {
+  const now = Date.now();
+  return waveRecordSchema.parse({
+    checkpointId: null,
+    worktreePath: null,
+    branchName: null,
+    baseSha: "abc1234",
+    mergedSha: null,
+    lastActivityAt: now,
+    lastSideEffectHash: null,
+    stalledAt: null,
+    summary: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+}
+
+describe("Route B Wave 2 guards", () => {
+  it("1. dirty workspace auto-upgrades to worktree, blocks strict when worktree disabled, and blocks non-strict dirty archive_commit", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        autoCommitOnArchive: true,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          parallelIsolation: "auto",
+          enableParallelWorktrees: true,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          spec_review: [{ id: "sr1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          plan: [{ id: "pl1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          worker: [{ id: "wk1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      env.state.dirtyCount = 3;
+
+      const autoStarted = await env.runtime.startRun({
+        bbProjectId: "proj_sample0001",
+        changeId: "order-guard-refactor",
+        track: "standard",
+        skipPlan: true,
+        autoDispatch: false,
+        waves: [{ title: "Slice A", allowedScope: ["src/**"] }],
+      });
+      assert.equal(autoStarted.run.optionsOverride?.parallelIsolation, "worktree");
+      assert.ok(autoStarted.events.some((e) => e.kind === "workspace.dirty_auto_worktree"));
+
+      // Disabling worktrees forces in_place fallback -> strict track rejects dirty workspace at start
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        failover: {
+          ...env.store.getSettings().failover,
+          enableParallelWorktrees: false,
+          parallelIsolation: "in_place",
+        },
+      });
+      await assert.rejects(
+        () =>
+          env.runtime.startRun({
+            bbProjectId: "proj_sample0001",
+            changeId: "order-guard-refactor",
+            track: "strict",
+            autoDispatch: false,
+          }),
+        /工作区不干净.*strict/,
+      );
+
+      // Non-strict records dirty_at_start and blocks at archive_commit before committing user files
+      const nonStrictDirty = await env.runtime.startRun({
+        bbProjectId: "proj_sample0001",
+        changeId: "order-guard-refactor",
+        track: "standard",
+        skipPlan: true,
+        autoDispatch: false,
+        optionsOverride: {
+          parallelIsolation: "in_place",
+          efficiency: { parentDeliverySignOff: "off" },
+        },
+        waves: [{ title: "Slice B", allowedScope: ["src/**"] }],
+      });
+      assert.ok(nonStrictDirty.events.some((e) => e.kind === "workspace.dirty_at_start"));
+
+      env.store.updateRun({
+        ...nonStrictDirty.run,
+        stage: "archive_commit",
+        status: "running",
+      });
+      env.calls.hostCalls.length = 0;
+      const blockedArchive = await env.runtime.advanceRun(nonStrictDirty.run.id, true);
+      assert.equal(blockedArchive.run.status, "blocked");
+      assert.match(blockedArchive.run.blockedReason ?? "", /启动时已有未提交改动/);
+      assert.equal(
+        env.calls.hostCalls.some((c) => c.method === "localCommit" || c.method === "archiveOpenSpec"),
+        false,
+      );
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("2. simplify code change invalidates verifiedFingerprint -> routes to fast_gate without loop; archive_commit blocks branch switch & fingerprint drift", async () => {
+    const env = createGuardMockEnv({
+      fastGates: [
+        {
+          id: "fg_unit",
+          name: "unit",
+          command: "npm test",
+          enabled: true,
+          required: true,
+          timeoutSec: 60,
+        },
+      ],
+      milestoneGates: [
+        {
+          id: "mg_unit",
+          name: "milestone",
+          command: "npm test",
+          enabled: true,
+          required: true,
+          timeoutSec: 60,
+        },
+      ],
+    });
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          diff_review: [{ id: "rev1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          simplify: [{ id: "sim1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+      const simplifyRun = seedRun(env.store, {
+        id: "run_simplify_reverify",
+        track: "standard",
+        stage: "simplify",
+        status: "running",
+        verifiedFingerprint: {
+          isGit: true,
+          branch: "main",
+          headSha: "abc1234",
+          dirtyCount: 0,
+          statusHash: "fp_initial_01",
+          diffHash: "fp_initial_01",
+          combinedHash: "fp_initial_01",
+        },
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { parentDeliverySignOff: "off" },
+        },
+      });
+      const dispatched = await env.runtime.advanceRun(simplifyRun.id, true);
+      assert.ok(dispatched.run.activeThreadId);
+
+      // Simplify edits code -> fingerprint mutates before submit
+      env.state.fingerprintHash = "fp_after_simplify_02";
+      const afterSimplify = await env.runtime.submitWave({
+        runId: simplifyRun.id,
+        callerThreadId: dispatched.run.activeThreadId ?? undefined,
+        summary: "Simplified helpers",
+      });
+      assert.equal(afterSimplify.run.stage, "fast_gate");
+      assert.equal(afterSimplify.run.verifiedFingerprint, null);
+      assert.ok(afterSimplify.events.some((e) => e.kind === "simplify.completed"));
+
+      // Drive fast_gate -> review -> milestone_gate -> archive_commit -> completed without looping back into simplify
+      env.state.nextRunGatesQueue.push(
+        {
+          results: [
+            {
+              id: "fg_unit",
+              name: "unit",
+              command: "npm test",
+              required: true,
+              passed: true,
+              exitCode: 0,
+              durationMs: 10,
+              timedOut: false,
+              outputTail: "ok",
+            },
+          ],
+          passed: true,
+          executedCount: 1,
+        },
+        {
+          results: [
+            {
+              id: "mg_unit",
+              name: "milestone",
+              command: "npm test",
+              required: true,
+              passed: true,
+              exitCode: 0,
+              durationMs: 10,
+              timedOut: false,
+              outputTail: "ok",
+            },
+          ],
+          passed: true,
+          executedCount: 1,
+        },
+      );
+      const afterFast = await env.runtime.advanceRun(simplifyRun.id, true);
+      assert.equal(afterFast.run.stage, "review");
+      let afterComplete = await env.runtime.submitReview({
+        runId: simplifyRun.id,
+        callerThreadId: afterFast.run.activeThreadId ?? undefined,
+        verdict: { verdict: "pass", summary: "Clean", findings: [], closures: [] },
+      });
+      for (let i = 0; i < 4 && afterComplete.run.stage !== "completed" && afterComplete.run.status === "running"; i += 1) {
+        afterComplete = await env.runtime.advanceRun(simplifyRun.id, true);
+      }
+      assert.equal(afterComplete.run.stage, "completed", `blockedReason=${afterComplete.run.blockedReason}`);
+      assert.equal(
+        env.calls.spawns.filter(
+          (s) =>
+            String((s.pluginMetadata as Record<string, unknown> | undefined)?.stage ?? "") ===
+            "simplify",
+        ).length,
+        1,
+      );
+
+      // Archive anti-drift 1: branch switched (even with identical SHA/fingerprint)
+      const branchDriftRun = seedRun(env.store, {
+        id: "run_archive_branch_drift",
+        stage: "archive_commit",
+        status: "running",
+        baseBranch: "main",
+        verifiedFingerprint: {
+          isGit: true,
+          branch: "main",
+          headSha: "abc1234",
+          dirtyCount: 0,
+          statusHash: "fp_after_simplify_02",
+          diffHash: "fp_after_simplify_02",
+          combinedHash: "fp_after_simplify_02",
+        },
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { parentDeliverySignOff: "off" },
+        },
+      });
+      env.state.currentBranch = "hotfix-other";
+      env.calls.hostCalls.length = 0;
+      const blockedBranch = await env.runtime.advanceRun(branchDriftRun.id, true);
+      assert.equal(blockedBranch.run.status, "blocked");
+      assert.match(blockedBranch.run.blockedReason ?? "", /分支.*不一致/);
+      const inspectCall = env.calls.hostCalls.find((c) => c.method === "inspectWorkspace");
+      assert.equal(inspectCall?.input.expectedBranch, "main");
+      assert.equal(
+        env.calls.hostCalls.some((c) => c.method === "archiveOpenSpec" || c.method === "localCommit"),
+        false,
+      );
+
+      // Archive anti-drift 2: verifiedFingerprint mutated post-verification (branch restored to main)
+      env.state.currentBranch = "main";
+      env.state.fingerprintHash = "fp_drifted_untracked_03";
+      const fpDriftRun = seedRun(env.store, {
+        id: "run_archive_fp_drift",
+        stage: "archive_commit",
+        status: "running",
+        baseBranch: "main",
+        verifiedFingerprint: {
+          isGit: true,
+          branch: "main",
+          headSha: "abc1234",
+          dirtyCount: 0,
+          statusHash: "fp_after_simplify_02",
+          diffHash: "fp_after_simplify_02",
+          combinedHash: "fp_after_simplify_02",
+        },
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { parentDeliverySignOff: "off" },
+        },
+      });
+      env.calls.hostCalls.length = 0;
+      const blockedFp = await env.runtime.advanceRun(fpDriftRun.id, true);
+      assert.equal(blockedFp.run.status, "blocked");
+      assert.match(blockedFp.run.blockedReason ?? "", /指纹.*漂移/);
+      assert.equal(
+        env.calls.hostCalls.some((c) => c.method === "archiveOpenSpec" || c.method === "localCommit"),
+        false,
+      );
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("3. blocks empty required gates, keeps optional failures non-blocking, preserves & clears remediation commands, and isolates worktree Diff Guard by slice", async () => {
+    const env = createGuardMockEnv({
+      fastGates: [
+        {
+          id: "fg_csv",
+          name: "csv-spec",
+          command: "npm run test:csv",
+          enabled: true,
+          required: true,
+          timeoutSec: 60,
+        },
+        {
+          id: "fg_opt",
+          name: "lint-advisory",
+          command: "npm run lint:advisory",
+          enabled: true,
+          required: false,
+          timeoutSec: 60,
+        },
+      ],
+    });
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          enableParallelWorktrees: true,
+          parallelIsolation: "worktree",
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          worker: [{ id: "wk1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          remediation: [{ id: "rem1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+          diff_review: [{ id: "rev1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+
+      // Case A: Required gate configured, 0 checks executed -> blocked_unconfigured
+      const emptyGateRun = seedRun(env.store, {
+        id: "run_empty_required_gate",
+        stage: "fast_gate",
+        status: "running",
+      });
+      env.state.nextRunGatesQueue.push({
+        results: [],
+        passed: true,
+        executedCount: 0,
+        unconfigured: true,
+      });
+      const blockedEmpty = await env.runtime.advanceRun(emptyGateRun.id, true);
+      assert.equal(blockedEmpty.run.status, "blocked");
+      assert.ok(blockedEmpty.events.some((e) => e.kind === "gate.fast"));
+
+      // Case B: Optional gate fails while required gate passes -> passes with warning, no pending entries
+      const optWarnRun = seedRun(env.store, {
+        id: "run_optional_gate_warn",
+        stage: "fast_gate",
+        status: "running",
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { parentDeliverySignOff: "off" },
+        },
+      });
+      env.state.nextRunGatesQueue.push({
+        results: [
+          {
+            id: "fg_csv",
+            name: "csv-spec",
+            command: "npm run test:csv",
+            required: true,
+            passed: true,
+            exitCode: 0,
+            durationMs: 10,
+            timedOut: false,
+            outputTail: "csv ok",
+          },
+          {
+            id: "fg_opt",
+            name: "lint-advisory",
+            command: "npm run lint:advisory",
+            required: false,
+            passed: false,
+            exitCode: 1,
+            durationMs: 5,
+            timedOut: false,
+            outputTail: "advisory warning",
+          },
+        ],
+        passed: false,
+        executedCount: 2,
+      });
+      const warnPassed = await env.runtime.advanceRun(optWarnRun.id, true);
+      assert.equal(warnPassed.run.stage, "review");
+      const warnEvent = warnPassed.events.find((e) => e.kind === "gate.fast");
+      assert.ok((warnEvent?.payload?.warnings as string[] | undefined)?.length);
+      assert.equal(
+        warnPassed.run.checkLedger?.entries.filter((e) => e.pending).length ?? 0,
+        0,
+      );
+
+      // Case C: always_fresh remediation retains failing CSV command and clears after fast_gate passes
+      const freshRun = seedRun(env.store, {
+        id: "run_fresh_pending_cmd",
+        stage: "fast_gate",
+        status: "running",
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { warmWorkerFixMode: "always_fresh", parentDeliverySignOff: "off" },
+        },
+      });
+      env.state.nextRunGatesQueue.push({
+        results: [
+          {
+            id: "fg_csv",
+            name: "csv-spec",
+            command: "npm run test:csv",
+            required: true,
+            passed: false,
+            exitCode: 1,
+            durationMs: 25,
+            timedOut: false,
+            outputTail: "CSV assertion failed",
+          },
+        ],
+        passed: false,
+        executedCount: 1,
+      });
+      const afterCsvFail = await env.runtime.advanceRun(freshRun.id, true);
+      assert.equal(afterCsvFail.run.stage, "remediation");
+      assert.ok(afterCsvFail.run.activeThreadId);
+      assert.ok(
+        afterCsvFail.run.checkLedger?.entries.some(
+          (e) => e.pending && e.pendingCommand?.command.includes("npm run test:csv"),
+        ),
+      );
+      const afterRem = await env.runtime.submitWave({
+        runId: freshRun.id,
+        callerThreadId: afterCsvFail.run.activeThreadId ?? undefined,
+        summary: "Fixed CSV edge case",
+      });
+      assert.equal(afterRem.run.stage, "fast_gate");
+      env.state.nextRunGatesQueue.push({
+        results: [
+          {
+            id: "fg_csv",
+            name: "csv-spec",
+            command: "npm run test:csv",
+            required: true,
+            passed: true,
+            exitCode: 0,
+            durationMs: 12,
+            timedOut: false,
+            outputTail: "CSV passed",
+          },
+        ],
+        passed: true,
+        executedCount: 1,
+      });
+      const afterReGate = await env.runtime.advanceRun(freshRun.id, true);
+      assert.equal(afterReGate.run.stage, "review");
+      assert.equal(
+        afterReGate.run.checkLedger?.entries.filter((e) => e.pending).length ?? 0,
+        0,
+      );
+
+      // Case D: Worktree Diff Guard isolates 2-strike by scopeKey: waveKey & avoids double-count on send rollback
+      const dgRun = seedRun(env.store, {
+        id: "run_dg_scope_isolation",
+        track: "standard",
+        stage: "waves",
+        status: "waiting_agent",
+      });
+      env.store.replaceRunWaves(dgRun.id, [
+        makeWave({
+          id: "w_dg_a",
+          runId: dgRun.id,
+          seq: 1,
+          waveKey: "wa",
+          title: "Slice A",
+          executionMode: "parallel_slices",
+          isolationHint: "worktree",
+          maxConcurrency: 2,
+          taskItems: ["a"],
+          allowedScope: ["src/a/**"],
+          worktreePath: "/work/spec-harness-worktrees/run_dg_scope_isolation/wa",
+          branchName: "sh/run_dg_scope_isolation/wa",
+          baseSha: "abc1234",
+          mergeStatus: "none",
+          status: "running",
+          threadId: "thr_wa",
+          activeCandidateId: "wk1",
+          activeProviderId: "pi",
+          activeModel: "deepseek-v4",
+          attemptedCandidateIds: ["wk1"],
+        }),
+        makeWave({
+          id: "w_dg_b",
+          runId: dgRun.id,
+          seq: 2,
+          waveKey: "wb",
+          title: "Slice B",
+          executionMode: "parallel_slices",
+          isolationHint: "worktree",
+          maxConcurrency: 2,
+          taskItems: ["b"],
+          allowedScope: ["src/b/**"],
+          worktreePath: "/work/spec-harness-worktrees/run_dg_scope_isolation/wb",
+          branchName: "sh/run_dg_scope_isolation/wb",
+          baseSha: "abc1234",
+          mergeStatus: "none",
+          status: "running",
+          threadId: "thr_wb",
+          activeCandidateId: "wk1",
+          activeProviderId: "pi",
+          activeModel: "deepseek-v4",
+          attemptedCandidateIds: ["wk1"],
+        }),
+      ]);
+
+      // First failure on wa + transient send failure rollback -> falls back cleanly with strikes=1 (NO double-count!)
+      env.state.scanAntiGoodhartPassed = false;
+      env.state.mockThreads.thr_wa = { failSendRemaining: 1 };
+      await env.runtime.submitWave({
+        runId: dgRun.id,
+        callerThreadId: "thr_wa",
+        summary: "wa attempt 1 (send fails)",
+      });
+      const afterSendRollback = env.store.getRun(dgRun.id);
+      const waEntryAfter1 = afterSendRollback?.checkLedger?.entries.find((e) => e.scopeKey === "wa");
+      assert.equal(waEntryAfter1?.strikes, 1);
+
+      // Sibling wb passes Diff Guard & fast_gate -> must NOT wipe wa's strike counter
+      env.state.scanAntiGoodhartPassed = true;
+      await env.runtime.submitWave({
+        runId: dgRun.id,
+        callerThreadId: "thr_wb",
+        summary: "wb ok",
+      });
+      const afterWbPass = env.store.getRun(dgRun.id);
+      assert.equal(
+        afterWbPass?.checkLedger?.entries.find((e) => e.scopeKey === "wa")?.strikes,
+        1,
+      );
+
+      // Retry wa with identical Diff Guard failure -> trips 2-strike breaker ONLY for wa
+      const failedWa = env.store.listWaves(dgRun.id).find((w) => w.waveKey === "wa");
+      const currentDgRun = env.store.getRun(dgRun.id);
+      assert.ok(failedWa && currentDgRun);
+      env.store.upsertWave({ ...failedWa, status: "running", mergeStatus: "none" });
+      env.store.updateRun({ ...currentDgRun, status: "waiting_agent", blockedReason: null });
+      env.state.scanAntiGoodhartPassed = false;
+      const afterWa2 = await env.runtime.submitWave({
+        runId: dgRun.id,
+        callerThreadId: "thr_wa",
+        summary: "wa attempt 2",
+      });
+      assert.equal(afterWa2.run.status, "blocked");
+      assert.equal(afterWa2.run.premiseStrikes, 2);
+      assert.equal(
+        afterWa2.run.checkLedger?.entries.find((e) => e.scopeKey === "wa")?.strikes,
+        2,
+      );
+      assert.match(afterWa2.run.blockedReason ?? "", /failed pre-merge Diff Guard/);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("4. strict review enforces seat sufficiency (review.seats_short), redacts unvoted peer votes, and decouples delivery signoff from notifications", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        parentMilestoneNotifications: "off",
+        failover: {
+          ...DEFAULT_GLOBAL_SETTINGS.failover,
+          parallelReviewers: 2,
+          heterogeneousReview: false,
+        },
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          diff_review: [{ id: "rev1", providerId: "pi", model: "deepseek-v4", enabled: true }],
+        },
+      });
+
+      const shortRun = seedRun(env.store, {
+        id: "run_strict_seats_short",
+        track: "strict",
+        stage: "review",
+        status: "running",
+      });
+      const shortRes = await env.runtime.advanceRun(shortRun.id, true);
+      assert.equal(shortRes.run.status, "blocked");
+      assert.ok(shortRes.events.some((e) => e.kind === "review.seats_short"));
+      assert.equal(env.calls.spawns.length, 0);
+
+      // Add second review candidate and test blind-review redaction
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        cascades: {
+          ...DEFAULT_GLOBAL_SETTINGS.cascades,
+          diff_review: [
+            { id: "rev1", providerId: "pi", model: "deepseek-v4", enabled: true },
+            { id: "rev2", providerId: "codex", model: "gpt-5.4", enabled: true },
+          ],
+        },
+      });
+      const blindRun = seedRun(env.store, {
+        id: "run_blind_review_iso",
+        track: "strict",
+        stage: "review",
+        status: "running",
+        originThreadId: "thr_parent_lead",
+      });
+      const dispatched = await env.runtime.advanceRun(blindRun.id, true);
+      const slot0 = dispatched.reviewVotes.find((v) => v.slotIndex === 0);
+      const slot1 = dispatched.reviewVotes.find((v) => v.slotIndex === 1);
+      assert.ok(slot0 && slot1);
+
+      await env.runtime.submitReview({
+        runId: blindRun.id,
+        callerThreadId: slot0.threadId,
+        verdict: {
+          verdict: "fail",
+          summary: "Hidden blocker detail",
+          findings: [
+            {
+              severity: "P1",
+              dimension: "code",
+              file: "src/core.ts",
+              line: 10,
+              title: "Secret flaw",
+              detail: "Should stay hidden from unvoted peer",
+              fix: "Fix it",
+            },
+          ],
+          closures: [],
+        },
+      });
+
+      const peerDetail = await env.runtime.getRunDetail(blindRun.id, { callerThreadId: slot1.threadId });
+      assert.equal(peerDetail?.reviewVotes.find((v) => v.slotIndex === 0)?.summary, null);
+      assert.ok(
+        peerDetail?.events.some(
+          (e) => e.kind === "review.vote_received" && e.message === BLIND_REVIEW_WITHHELD_MESSAGE,
+        ),
+      );
+      const unvotedPeerView = await executeOperatorAction({
+        action: "status",
+        params: { runId: blindRun.id, detail: "detailed" },
+        ctx: { bb: env.mockBb, runtime: env.runtime, threadId: slot1.threadId },
+      });
+      assert.equal(JSON.stringify(unvotedPeerView).includes("Hidden blocker detail"), false);
+
+      const parentDetail = await env.runtime.getRunDetail(blindRun.id, { callerThreadId: "thr_parent_lead" });
+      assert.equal(
+        parentDetail?.reviewVotes.find((v) => v.slotIndex === 0)?.summary,
+        "Hidden blocker detail",
+      );
+      const parentView = await executeOperatorAction({
+        action: "status",
+        params: { runId: blindRun.id, detail: "detailed" },
+        ctx: { bb: env.mockBb, runtime: env.runtime, threadId: "thr_parent_lead" },
+      });
+      assert.equal(JSON.stringify(parentView).includes(BLIND_REVIEW_WITHHELD_MESSAGE), false);
+
+      // Delivery sign-off still triggers with originThreadId=null and parentMilestoneNotifications="off"
+      const signOffRun = seedRun(env.store, {
+        id: "run_signoff_decoupled",
+        track: "standard",
+        stage: "milestone_gate",
+        status: "running",
+        originThreadId: null,
+      });
+      const afterMilestone = await env.runtime.advanceRun(signOffRun.id, true);
+      assert.equal(afterMilestone.run.stage, "archive_commit");
+      assert.equal(afterMilestone.run.status, "waiting_approval");
+      assert.equal(afterMilestone.run.parentOversightStatus, "awaiting_delivery_signoff");
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("5. enforces parentLeadAutonomy blocked directives and blocks agent threads from raising hit budget caps without humanConfirmed", async () => {
+    const env = createGuardMockEnv();
+    try {
+      env.store.saveSettings({
+        ...DEFAULT_GLOBAL_SETTINGS,
+        parentMilestoneNotifications: "milestones",
+        parentLeadAutonomy: "conservative",
+        budget: {
+          ...DEFAULT_GLOBAL_SETTINGS.budget,
+          maxReviewRounds: 4,
+          maxDurationMin: 30,
+          maxTokens: 100_000,
+        },
+      });
+      const parentId = "thr_parent_lead";
+      const noticeRun = seedRun(env.store, {
+        id: "run_autonomy_directive",
+        originThreadId: parentId,
+        status: "running",
+        stage: "archive_commit",
+        optionsOverride: { efficiency: { parentDeliverySignOff: "off" } },
+      });
+      env.state.localCommitOk = false;
+      const blocked1 = await env.runtime.advanceRun(noticeRun.id, true);
+      assert.equal(blocked1.run.status, "blocked");
+      await new Promise((r) => setTimeout(r, 40));
+      const extractSendText = (entry: Record<string, unknown> | undefined): string => {
+        const input = entry?.input;
+        if (Array.isArray(input)) {
+          return input.map((p) => String((p as Record<string, unknown>)?.text ?? "")).join("\n");
+        }
+        return String(entry?.message ?? "");
+      };
+      const conservativeMsg = extractSendText(env.calls.sends.at(-1));
+      assert.match(conservativeMsg, /parentLeadAutonomy=conservative/);
+      assert.match(conservativeMsg, /STOP and wait/);
+
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        parentLeadAutonomy: "autonomous",
+      });
+      const noticeRun2 = seedRun(env.store, {
+        id: "run_autonomy_directive_2",
+        originThreadId: parentId,
+        status: "running",
+        stage: "archive_commit",
+        optionsOverride: { efficiency: { parentDeliverySignOff: "off" } },
+      });
+      const blocked2 = await env.runtime.advanceRun(noticeRun2.id, true);
+      assert.equal(blocked2.run.status, "blocked");
+      await new Promise((r) => setTimeout(r, 40));
+      const autonomousMsg = extractSendText(env.calls.sends.at(-1));
+      assert.match(autonomousMsg, /Chief Architect First-Line Recovery/);
+      assert.match(autonomousMsg, /NEVER call `run\.update_options` on your own/);
+      assert.match(autonomousMsg, /NEVER run `bb thread update --parent-notifications auto`/);
+
+      // Budget guard on run.update_options: ceiling reached -> agent call rejected, humanConfirmed/UI allowed
+      const cappedRun = seedRun(env.store, {
+        id: "run_budget_cap_guard",
+        reviewRound: 4,
+        blockedReason: "Exceeded maxReviewRounds=4",
+      });
+
+      await assert.rejects(
+        () =>
+          executeOperatorAction({
+            action: "run.update_options",
+            params: { runId: cappedRun.id, options: { maxReviewRounds: 8 } },
+            ctx: { bb: env.mockBb, runtime: env.runtime, threadId: parentId },
+          }),
+        /cannot self-approve raising budget limits/,
+      );
+
+      // Allowed: non-budget option from agent thread
+      await executeOperatorAction({
+        action: "run.update_options",
+        params: { runId: cappedRun.id, options: { parallelIsolation: "worktree" } },
+        ctx: { bb: env.mockBb, runtime: env.runtime, threadId: parentId },
+      });
+      assert.equal(env.store.getRun(cappedRun.id)?.optionsOverride?.parallelIsolation, "worktree");
+
+      // Allowed: humanConfirmed: true from agent thread
+      await executeOperatorAction({
+        action: "run.update_options",
+        params: { runId: cappedRun.id, options: { maxReviewRounds: 6 }, humanConfirmed: true },
+        ctx: { bb: env.mockBb, runtime: env.runtime, threadId: parentId },
+      });
+      assert.equal(env.store.getRun(cappedRun.id)?.optionsOverride?.maxReviewRounds, 6);
+
+      // Allowed: UI direct call (callerThreadId omitted)
+      await executeOperatorAction({
+        action: "run.update_options",
+        params: { runId: cappedRun.id, options: { maxReviewRounds: 7 } },
+        ctx: { bb: env.mockBb, runtime: env.runtime, allowNoThread: true },
+      });
+      assert.equal(env.store.getRun(cappedRun.id)?.optionsOverride?.maxReviewRounds, 7);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+});

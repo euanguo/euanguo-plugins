@@ -1,3 +1,10 @@
+import { Button } from "@bb-ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@bb-ui/card";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@bb-ui/collapsible";
 import { Pill } from "@bb-ui/pill";
 import type {
   DifficultyTier,
@@ -7,6 +14,8 @@ import type {
   FindingDisputeStatus,
   FindingSeverity,
   FindingStatus,
+  GateObligation,
+  GateRunSummary,
   ModelStage,
   P0WaiverPolicy,
   ReviewArbitrationMode,
@@ -324,6 +333,200 @@ export function SeverityBadge({ severity }: { readonly severity: FindingSeverity
     >
       {severity}
     </Pill>
+  );
+}
+
+type GateResultStatus =
+  | "not_executed"
+  | "unconfigured"
+  | "not_applicable"
+  | "passed"
+  | "failed"
+  | "tampered";
+
+export interface GateResultPresentation {
+  readonly status: GateResultStatus;
+  readonly label: string;
+  readonly surfaceClass: string;
+  readonly badgeClass: string;
+  readonly description: string | null;
+  readonly warnings: readonly string[];
+  readonly executedCount: number;
+}
+
+export function describeGateResultCard(
+  summary: GateRunSummary,
+  obligation?: GateObligation | null,
+): GateResultPresentation {
+  const executedCount = summary.executedCount ?? summary.results.length;
+  const failingRequired = summary.results.filter((r) => !r.passed && r.required);
+  const failingOptional = summary.results.filter((r) => !r.passed && !r.required);
+  const warnings = failingOptional.map(
+    (r) => `可选检查未通过（仅警告，不阻断）：${r.name} exit=${r.exitCode}`,
+  );
+
+  if (summary.treeTampered) {
+    return {
+      status: "tampered",
+      label: "工作区被篡改",
+      surfaceClass: "sh-surface-danger",
+      badgeClass: "sh-badge-danger",
+      description: "执行期间工作区树被篡改，本次结果无效。",
+      warnings,
+      executedCount,
+    };
+  }
+  if (executedCount === 0) {
+    const notApplicableReason = summary.notApplicableReason ?? obligation?.reason ?? null;
+    if (notApplicableReason || obligation?.required === false) {
+      return {
+        status: "not_applicable",
+        label: "不适用",
+        surfaceClass: "",
+        badgeClass: "sh-badge-info",
+        description: `不适用：${notApplicableReason ?? "未配置检查命令"}（零项不计为通过）`,
+        warnings: [],
+        executedCount,
+      };
+    }
+    if (summary.unconfigured === true) {
+      return {
+        status: "unconfigured",
+        label: "未配置",
+        surfaceClass: "sh-surface-warning",
+        badgeClass: "sh-badge-warning",
+        description: "未配置检查命令 — 本次执行了 0 项检查，零项不计为通过。",
+        warnings: [],
+        executedCount,
+      };
+    }
+    return {
+      status: "not_executed",
+      label: "未执行",
+      surfaceClass: "sh-surface-warning",
+      badgeClass: "sh-badge-warning",
+      description: "未执行任何检查 — 零项不计为通过。",
+      warnings: [],
+      executedCount,
+    };
+  }
+  if (failingRequired.length > 0) {
+    return {
+      status: "failed",
+      label: `失败 ${executedCount} 项`,
+      surfaceClass: "sh-surface-danger",
+      badgeClass: "sh-badge-danger",
+      description: `必选检查失败：${failingRequired.map((r) => `${r.name} exit=${r.exitCode}`).join(", ")}`,
+      warnings,
+      executedCount,
+    };
+  }
+  if (!summary.passed && failingOptional.length === 0) {
+    return {
+      status: "failed",
+      label: `失败 ${executedCount} 项`,
+      surfaceClass: "sh-surface-danger",
+      badgeClass: "sh-badge-danger",
+      description: "检查未通过（零项必选失败证据缺失，按失败处理）。",
+      warnings: [],
+      executedCount,
+    };
+  }
+  return {
+    status: "passed",
+    label: `通过 ${executedCount} 项`,
+    surfaceClass: "sh-surface-success",
+    badgeClass: "sh-badge-success",
+    description: warnings.length > 0 ? "必选检查通过；可选检查存在警告。" : null,
+    warnings,
+    executedCount,
+  };
+}
+
+export function GateResultCard({
+  title,
+  summary,
+  obligation,
+}: {
+  readonly title: string;
+  readonly summary: GateRunSummary | null;
+  readonly obligation?: GateObligation | null;
+}) {
+  if (!summary) {
+    return (
+      <Card className="min-w-0">
+        <CardHeader className="pb-3">
+          <CardTitle className="text-sm">{title}</CardTitle>
+          <CardDescription>尚未执行</CardDescription>
+        </CardHeader>
+      </Card>
+    );
+  }
+  const view = describeGateResultCard(summary, obligation);
+  return (
+    <Card className={`min-w-0 ${view.surfaceClass}`.trim()}>
+      <CardHeader className="pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-sm">{title}</CardTitle>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Pill variant="secondary" size="sm" className={view.badgeClass}>
+              {view.label} · {formatRelativeTime(summary.ranAt)}
+            </Pill>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="min-w-0 space-y-2 pt-0">
+        {view.description ? (
+          <div className="sh-wrap-safe text-xs text-muted-foreground">
+            {view.description}
+          </div>
+        ) : null}
+        {view.warnings.length > 0 ? (
+          <div className="sh-wrap-safe sh-surface-warning rounded-md border px-2.5 py-1.5 text-xs text-muted-foreground">
+            {view.warnings.join("；")}
+          </div>
+        ) : null}
+        {summary.results.length === 0
+          ? null
+          : summary.results.map((r) => (
+              <Collapsible key={`${r.id}-${r.name}`} defaultOpen={!r.passed}>
+                <div className="min-w-0 space-y-1.5 rounded-md border border-border/70 bg-background/85 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="sh-wrap-safe font-medium text-foreground">
+                      {r.name}
+                      {r.required ? null : (
+                        <span className="ml-1.5 text-muted-foreground">（可选）</span>
+                      )}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="sh-tabular text-muted-foreground">
+                        exit={r.exitCode} · {(r.durationMs / 1000).toFixed(1)}s
+                        {r.timedOut ? " [超时]" : ""}
+                      </span>
+                      {r.outputTail ? (
+                        <CollapsibleTrigger asChild>
+                          <Button type="button" size="sm" variant="ghost">
+                            输出日志
+                          </Button>
+                        </CollapsibleTrigger>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="sh-wrap-safe font-mono text-xs text-muted-foreground">
+                    $ {r.command}
+                  </div>
+                  {r.outputTail ? (
+                    <CollapsibleContent>
+                      <pre className="mt-1.5 max-h-44 max-w-full overflow-auto rounded bg-muted/60 p-2.5 font-mono text-xs leading-relaxed">
+                        {r.outputTail}
+                      </pre>
+                    </CollapsibleContent>
+                  ) : null}
+                </div>
+              </Collapsible>
+            ))}
+      </CardContent>
+    </Card>
   );
 }
 

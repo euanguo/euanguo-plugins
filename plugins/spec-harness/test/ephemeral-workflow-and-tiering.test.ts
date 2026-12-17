@@ -13,11 +13,13 @@ import {
   getDisplayedTrackStages,
 } from "../lib/schemas.ts";
 import registerPlugin from "../server.ts";
+import { registerSpecHarnessCli } from "../server/cli-spec.ts";
 import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
 } from "../server/db.ts";
 import {
+  assessAutoRoute,
   clampRunOptionsAgainstSafetyFloor,
   evaluateE3UpgradeRatchet,
   sanitizeAndClampEphemeralProfile,
@@ -2335,5 +2337,235 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
 
     envEntry.runtime.dispose();
     env.runtime.dispose();
+  });
+});
+
+describe("Wave 3: Auto Direct Routing (assessAutoRoute, run.assess_route & CLI route)", () => {
+  it("routes trivial localized changes to direct, single-module <=5 files to lite, cross-module/parallel/>5 files to standard, high-risk to strict, and respects explicitTrack/forceHarness", async () => {
+    // 1. Auto Direct: small, single-module, no risk signals
+    const directRes = assessAutoRoute({
+      summary: "Fix typo in button label and align padding",
+      estimatedFiles: 1,
+      estimatedLines: 18,
+    });
+    assert.equal(directRes.decision, "direct");
+    assert.equal(directRes.recommendedTrack, "direct");
+    assert.equal(directRes.difficultyTier, "trivial_direct");
+    assert.equal(directRes.suggestedEfficiencyPreset, "fast");
+    assert.match(directRes.guidance, /Direct mode/i);
+    assert.ok(directRes.reasons.length >= 1);
+
+    // Boundary check: <= 2 files & <= 120 lines -> direct; > 120 lines -> lite
+    const boundaryDirect = assessAutoRoute({
+      summary: "Add helper validation",
+      estimatedFiles: 2,
+      estimatedLines: 120,
+    });
+    assert.equal(boundaryDirect.decision, "direct");
+
+    const overLines = assessAutoRoute({
+      summary: "Refactor single-module form handler",
+      estimatedFiles: 2,
+      estimatedLines: 180,
+    });
+    assert.equal(overLines.decision, "harness");
+    assert.equal(overLines.recommendedTrack, "lite");
+    assert.equal(overLines.difficultyTier, "focused");
+    assert.equal(overLines.suggestedEfficiencyPreset, "fast");
+
+    // 2. Focused single-module (<= 5 files) -> lite
+    const liteRes = assessAutoRoute({
+      summary: "Add search filter to local settings panel",
+      estimatedFiles: 4,
+      estimatedLines: 220,
+      crossModule: false,
+      needsParallel: false,
+    });
+    assert.equal(liteRes.decision, "harness");
+    assert.equal(liteRes.recommendedTrack, "lite");
+    assert.equal(liteRes.difficultyTier, "focused");
+
+    // 3. Cross-module / needsParallel / > 5 files -> standard (multi_module)
+    const crossModRes = assessAutoRoute({
+      summary: "Propagate locale format to API client",
+      estimatedFiles: 2,
+      estimatedLines: 60,
+      crossModule: true,
+    });
+    assert.equal(crossModRes.decision, "harness");
+    assert.equal(crossModRes.recommendedTrack, "standard");
+    assert.equal(crossModRes.difficultyTier, "multi_module");
+    assert.equal(crossModRes.suggestedEfficiencyPreset, "balanced");
+
+    const parallelRes = assessAutoRoute({
+      summary: "Build independent exporters",
+      estimatedFiles: 2,
+      estimatedLines: 80,
+      needsParallel: true,
+    });
+    assert.equal(parallelRes.decision, "harness");
+    assert.equal(parallelRes.recommendedTrack, "standard");
+    assert.equal(parallelRes.difficultyTier, "multi_module");
+
+    const largeScaleRes = assessAutoRoute({
+      summary: "Update 7 UI cards",
+      estimatedFiles: 7,
+      estimatedLines: 190,
+    });
+    assert.equal(largeScaleRes.decision, "harness");
+    assert.equal(largeScaleRes.recommendedTrack, "standard");
+    assert.equal(largeScaleRes.difficultyTier, "multi_module");
+
+    // 4. High-risk keywords & explicit highRiskSignals -> strict (high_risk_arch)
+    const migrationRes = assessAutoRoute({
+      summary: "数据库表结构迁移与订单通知改造",
+      estimatedFiles: 1,
+      estimatedLines: 40,
+    });
+    assert.equal(migrationRes.decision, "harness");
+    assert.equal(migrationRes.recommendedTrack, "strict");
+    assert.equal(migrationRes.difficultyTier, "high_risk_arch");
+    assert.equal(migrationRes.suggestedEfficiencyPreset, "strict_audit");
+
+    const authSignalRes = assessAutoRoute({
+      summary: "Adjust middleware check",
+      estimatedFiles: 1,
+      estimatedLines: 25,
+      highRiskSignals: ["auth permission boundary"],
+    });
+    assert.equal(authSignalRes.decision, "harness");
+    assert.equal(authSignalRes.recommendedTrack, "strict");
+    assert.equal(authSignalRes.difficultyTier, "high_risk_arch");
+
+    const lockKeywordRes = assessAutoRoute({
+      summary: "Fix state machine concurrency mutex",
+      estimatedFiles: 1,
+      estimatedLines: 30,
+    });
+    assert.equal(lockKeywordRes.decision, "harness");
+    assert.equal(lockKeywordRes.recommendedTrack, "strict");
+    assert.equal(lockKeywordRes.difficultyTier, "high_risk_arch");
+
+    // Neutral words like "author" or "tokenizer" must NOT false-trigger auth/token high-risk
+    const neutralWordRes = assessAutoRoute({
+      summary: "Format author name in tokenizer comment",
+      estimatedFiles: 1,
+      estimatedLines: 12,
+    });
+    assert.equal(neutralWordRes.decision, "direct");
+    assert.equal(neutralWordRes.recommendedTrack, "direct");
+
+    // 5. Explicit overrides: forceHarness & explicitTrack always route to harness
+    const forcedSmall = assessAutoRoute({
+      summary: "Fix typo in button label",
+      estimatedFiles: 1,
+      estimatedLines: 5,
+      forceHarness: true,
+    });
+    assert.equal(forcedSmall.decision, "harness");
+    assert.equal(forcedSmall.recommendedTrack, "lite");
+
+    const explicitStd = assessAutoRoute({
+      summary: "Small change with explicit standard track",
+      estimatedFiles: 1,
+      estimatedLines: 20,
+      explicitTrack: "standard",
+    });
+    assert.equal(explicitStd.decision, "harness");
+    assert.equal(explicitStd.recommendedTrack, "standard");
+
+    const explicitLiteHighRisk = assessAutoRoute({
+      summary: "Schema migration",
+      estimatedFiles: 1,
+      estimatedLines: 20,
+      explicitTrack: "lite",
+    });
+    assert.equal(explicitLiteHighRisk.decision, "harness");
+    assert.equal(explicitLiteHighRisk.recommendedTrack, "standard");
+    assert.equal(explicitLiteHighRisk.difficultyTier, "high_risk_arch");
+
+    // 6. Operator action `run.assess_route` & CLI `bb spec-harness route`
+    const env = createDynamicTestEnv();
+    const cliCapture: {
+      handler: {
+        run: (
+          argv: readonly string[],
+          ctx: Record<string, unknown>,
+        ) => Promise<{ exitCode: number; stdout?: string; stderr?: string }>;
+      } | null;
+    } = { handler: null };
+    const cliBb = {
+      ...env.bb,
+      cli: {
+        register(spec: NonNullable<typeof cliCapture.handler>) {
+          cliCapture.handler = spec;
+        },
+      },
+    } as unknown as BbPluginApi;
+    registerSpecHarnessCli(cliBb, env.runtime);
+
+    try {
+      const actionDirect = (await executeOperatorAction({
+        action: "run.assess_route",
+        params: {
+          summary: "Update copy text",
+          estimatedFiles: 1,
+          estimatedLines: 10,
+        },
+        ctx: {
+          bb: env.bb,
+          runtime: env.runtime,
+          threadId: "thr_operator_chat",
+          projectId: "proj_sample01",
+          allowNoThread: false,
+        },
+      })) as { decision: string; recommendedTrack: string; difficultyTier: string };
+      assert.equal(actionDirect.decision, "direct");
+      assert.equal(actionDirect.recommendedTrack, "direct");
+      assert.equal(actionDirect.difficultyTier, "trivial_direct");
+
+      assert.ok(cliCapture.handler);
+      const cliStrict = await cliCapture.handler.run(
+        [
+          "route",
+          "--summary",
+          "Update token verification",
+          "--files",
+          "2",
+          "--lines",
+          "50",
+          "--risk",
+          "auth-policy",
+          "--json",
+        ],
+        {
+          threadId: "thr_operator_chat",
+          projectId: "proj_sample01",
+        },
+      );
+      assert.equal(cliStrict.exitCode, 0);
+      const parsedCli = JSON.parse(cliStrict.stdout ?? "{}") as {
+        decision: string;
+        recommendedTrack: string;
+        difficultyTier: string;
+      };
+      assert.equal(parsedCli.decision, "harness");
+      assert.equal(parsedCli.recommendedTrack, "strict");
+      assert.equal(parsedCli.difficultyTier, "high_risk_arch");
+
+      const cliDirectText = await cliCapture.handler.run(
+        ["route", "--summary", "Fix typo", "--files", "1", "--lines", "4"],
+        {
+          threadId: "thr_operator_chat",
+          projectId: "proj_sample01",
+        },
+      );
+      assert.equal(cliDirectText.exitCode, 0);
+      assert.match(cliDirectText.stdout ?? "", /decision=direct/);
+      assert.match(cliDirectText.stdout ?? "", /track=direct/);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
   });
 });
