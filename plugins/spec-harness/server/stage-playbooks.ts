@@ -1,4 +1,4 @@
-import type { RunStage } from "../lib/schemas.ts";
+import type { ReviewLens, RunStage } from "../lib/schemas.ts";
 import { PLAN_STAGE_PLAYBOOK } from "./stage-playbooks/plan.ts";
 import {
   REMEDIATION_STAGE_PLAYBOOK,
@@ -7,6 +7,7 @@ import {
 import {
   REVIEW_STAGE_PLAYBOOK,
   SPEC_REVIEW_STAGE_PLAYBOOK,
+  buildReviewStagePlaybook,
 } from "./stage-playbooks/review.ts";
 import {
   PREFLIGHT_STAGE_PLAYBOOK,
@@ -76,11 +77,24 @@ export const BUILT_IN_STAGE_PLAYBOOKS: Readonly<
   },
 };
 
+export { buildReviewStagePlaybook };
+
+export interface BuiltInStagePlaybookOptions {
+  readonly reviewLens?: ReviewLens;
+}
+
 export function getBuiltInStagePlaybook(
   stage: RunStage,
   enabled = true,
+  options?: BuiltInStagePlaybookOptions,
 ): BuiltInStagePlaybook | null {
   if (!enabled) return null;
+  if (stage === "review" && options?.reviewLens && options.reviewLens !== "general") {
+    return {
+      ...BUILT_IN_STAGE_PLAYBOOKS.review,
+      content: buildReviewStagePlaybook(options.reviewLens),
+    };
+  }
   if (stage in BUILT_IN_STAGE_PLAYBOOKS) {
     return BUILT_IN_STAGE_PLAYBOOKS[stage as BuiltInPlaybookStage];
   }

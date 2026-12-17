@@ -1300,6 +1300,9 @@ describe("Route B Wave 2 guards", () => {
       const conservativeMsg = extractSendText(env.calls.sends.at(-1));
       assert.match(conservativeMsg, /parentLeadAutonomy=conservative/);
       assert.match(conservativeMsg, /STOP and wait/);
+      assert.match(conservativeMsg, /Do NOT autonomously run mutating recovery/);
+      assert.match(conservativeMsg, /Spec Amendments/);
+      assert.ok(conservativeMsg.length < 900, `conservative directive too long: ${conservativeMsg.length}`);
 
       env.store.saveSettings({
         ...env.store.getSettings(),
@@ -1316,9 +1319,11 @@ describe("Route B Wave 2 guards", () => {
       assert.equal(blocked2.run.status, "blocked");
       await new Promise((r) => setTimeout(r, 40));
       const autonomousMsg = extractSendText(env.calls.sends.at(-1));
-      assert.match(autonomousMsg, /Chief Architect First-Line Recovery/);
-      assert.match(autonomousMsg, /NEVER call `run\.update_options` on your own/);
-      assert.match(autonomousMsg, /NEVER run `bb thread update --parent-notifications auto`/);
+      assert.match(autonomousMsg, /parentLeadAutonomy=autonomous/);
+      assert.match(autonomousMsg, /wave\.replan_slice/);
+      assert.match(autonomousMsg, /NEVER self-raise budgets\/rounds via `run\.update_options`/);
+      assert.match(autonomousMsg, /change child `parentNotifications`/);
+      assert.ok(autonomousMsg.length < 950, `autonomous directive too long: ${autonomousMsg.length}`);
 
       // Budget guard on run.update_options: ceiling reached -> agent call rejected, humanConfirmed/UI allowed
       const cappedRun = seedRun(env.store, {

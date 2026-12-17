@@ -837,8 +837,11 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       });
       await env.runtime.flushParentNotifications();
       const planNotice1 = JSON.stringify(env.calls.sends.at(-1)?.input ?? "");
-      assert.match(planNotice1, /Plan Revision #1/);
-      assert.match(planNotice1, /auto-rejection cap: 2 rounds/i);
+      assert.match(planNotice1, /Revision #1/);
+      assert.match(planNotice1, /cap 2 rounds/i);
+      assert.match(planNotice1, /plan\.update_draft/);
+      assert.match(planNotice1, /交付物 \/ 不做项 \/ 验证条件/);
+      assert.ok(planNotice1.length < 1400, `plan notice too large: ${planNotice1.length}`);
 
       // Two rejections -> Round 3 stops looping with plan.reject
       await env.runtime.rejectPlan({ runId: started.run.id, feedback: "Add missing test files to scope" });
@@ -891,8 +894,8 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       });
       await env.runtime.flushParentNotifications();
       const planNotice3 = JSON.stringify(env.calls.sends.at(-1)?.input ?? "");
-      assert.match(planNotice3, /Plan Revision #3/);
-      assert.match(planNotice3, /do NOT loop further with `plan\.reject`/i);
+      assert.match(planNotice3, /Revision #3/);
+      assert.match(planNotice3, /after 2\+ revisions craft revised `waves\[\]`/i);
 
       // 2. Clarification triage instructs checking Touchpoint 1 history before asking user
       await env.runtime.approvePlan({ runId: started.run.id });
@@ -938,8 +941,8 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       });
       await env.runtime.flushParentNotifications();
       const clrNotice = JSON.stringify(env.calls.sends.at(-1)?.input ?? "");
-      assert.match(clrNotice, /Touchpoint 1 discussion history/i);
-      assert.match(clrNotice, /do NOT re-ask the user/i);
+      assert.match(clrNotice, /Touchpoint 1 history/i);
+      assert.match(clrNotice, /without re-asking/i);
       assert.match(
         clrNotice,
         new RegExp(`bb spec-harness clarify answer ${started.run.id} --id clr_test_1 --answer`),
@@ -963,7 +966,9 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       await env.runtime.flushParentNotifications();
       const amdAutonomous = JSON.stringify(env.calls.sends.at(-1)?.input ?? "");
       assert.match(amdAutonomous, /parentLeadAutonomy=autonomous/);
-      assert.match(amdAutonomous, /Mechanical \/ Scope-Alignment Amendment/i);
+      assert.match(amdAutonomous, /Mechanical\/scope-alignment amendments/i);
+      assert.match(amdAutonomous, /amendment\.approve/);
+      assert.ok(amdAutonomous.length < 1200, `amendment notice too large: ${amdAutonomous.length}`);
 
       // Switch to conservative via settings.update and verify amendment directive switches cleanly
       await executeOperatorAction({
@@ -987,6 +992,7 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       const amdConservative = JSON.stringify(env.calls.sends.at(-1)?.input ?? "");
       assert.match(amdConservative, /parentLeadAutonomy=conservative/);
       assert.match(amdConservative, /await their explicit decision/i);
+      assert.match(amdConservative, /amendment\.reject/);
 
       // Reject pending amendment first so delivery_signoff branch matches
       const pendingAmds = (await env.runtime.getRunDetail(started.run.id)).amendments.filter(
@@ -1030,8 +1036,10 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       const autoMention = await env.calls.mentionProvider.resolve("flow:auto");
       assert.match(autoMention.context, /Touchpoint 1/i);
       assert.match(autoMention.context, /initialPlanDraft: true/);
+      assert.ok(autoMention.context.length <= 1150, `flow:auto mention too large: ${autoMention.context.length}`);
       const overviewMention = await env.calls.mentionProvider.resolve("overview");
       assert.match(overviewMention.context, /all 61 actions/);
+      assert.ok(overviewMention.context.length <= 600, `overview mention too large: ${overviewMention.context.length}`);
 
       const remPrompt = buildRemediationPrompt({
         run: archivedDetail.run,

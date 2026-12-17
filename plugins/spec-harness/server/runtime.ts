@@ -51,6 +51,7 @@ import {
   type PreflightReport,
   type ProjectConfig,
   type ProviderCatalogEntry,
+  type ReviewLens,
   type ReviewSnapshot,
   type ReviewVoteRecord,
   type RunDetail,
@@ -1635,6 +1636,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
     readonly waveId?: string | null;
     readonly reviewRound?: number | null;
     readonly role?: "scope_judge";
+    readonly reviewLens?: ReviewLens;
   }): Promise<string> {
     const {
       run,
@@ -1646,6 +1648,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       waveId,
       reviewRound,
       role,
+      reviewLens,
     } = params;
     const settings = store.getSettings();
     const latestRun = store.getRun(run.id) ?? run;
@@ -1697,6 +1700,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         spawnNonce: nonce,
         ...(waveId ? { waveId } : {}),
         ...(role ? { role } : {}),
+        ...(reviewLens ? { reviewLens } : {}),
       },
       prompt,
     });
@@ -2298,6 +2302,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               prompt: fullPrompt,
               title: threadTitle,
               reviewRound: targetRound,
+              reviewLens: plan.lens,
             });
             return {
               ok: true as const,
@@ -2381,6 +2386,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               prompt: failedRes.fullPrompt,
               title: backfillTitle,
               reviewRound: targetRound,
+              reviewLens: failedRes.lens,
             });
             spawnResults[i] = {
               ok: true as const,
@@ -4966,8 +4972,8 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         kind: "spec_review.skipped",
         stage: initialStage,
         message: expressSkipPlan
-          ? 'Dynamic auto high_risk_arch run started via parent Express Handoff; pre-plan spec_review did not run (7-key Safety Floor pinned).'
-          : 'Dynamic auto high_risk_arch run started with parent-authored Wave DAG draft; pre-plan spec_review did not run (7-key Safety Floor pinned).',
+          ? 'Dynamic auto high_risk_arch run started via parent Express Handoff; pre-plan spec_review did not run (Host numeric bounds enforced).'
+          : 'Dynamic auto high_risk_arch run started with parent-authored Wave DAG draft; pre-plan spec_review did not run (Host numeric bounds enforced).',
         payload: {
           reason: expressSkipPlan ? "auto_parent_express_handoff" : "auto_parent_initial_draft",
           track,
@@ -11661,6 +11667,13 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           maxTranscriptChars: settings.failover.handoffTranscriptMaxChars,
         });
 
+        const switchThreadId = run.activeThreadId;
+        const switchReviewLens =
+          run.stage === "review"
+            ? store
+                .listReviewVotes(run.id)
+                .find((vote) => vote.threadId === switchThreadId)?.lens
+            : undefined;
         const newThreadId = await spawnStageThread({
           run,
           candidate: nextCandidate,
@@ -11669,6 +11682,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           title: `[SH:${run.changeId}] Switch -> ${nextCandidate.providerId}/${nextCandidate.model}`,
           worktreePath: run.stage === "waves" ? (activeWave?.worktreePath ?? null) : null,
           waveId: run.stage === "waves" ? (activeWave?.id ?? null) : null,
+          ...(switchReviewLens ? { reviewLens: switchReviewLens } : {}),
         });
         run = store.getRun(run.id) ?? run;
 

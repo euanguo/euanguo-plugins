@@ -10,7 +10,10 @@ import {
 } from "../lib/schemas.ts";
 import { SPEC_HARNESS_MIGRATIONS, createSpecHarnessStore } from "../server/db.ts";
 import { executeOperatorAction } from "../server/operator-actions.ts";
-import { buildCompactArchitecturalDigestLines } from "../server/parent-oversight.ts";
+import {
+  buildCompactArchitecturalDigestLines,
+  hasWaveRiskSignal,
+} from "../server/parent-oversight.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
 
 function createOversightTestEnv() {
@@ -22,6 +25,7 @@ function createOversightTestEnv() {
     spawns: [] as Array<Record<string, unknown>>,
     sends: [] as Array<Record<string, unknown>>,
     hostCalls: [] as Array<{ readonly method: string; readonly input: Record<string, unknown> }>,
+    scanViolations: [] as Array<Record<string, unknown>>,
     mockThreads: {
       thr_parent_chief: {
         status: "idle",
@@ -105,9 +109,9 @@ function createOversightTestEnv() {
             }
             if (method === "scanAntiGoodhart") {
               return {
-                passed: true,
+                passed: !calls.scanViolations.some((v) => v.severity === "error"),
                 scannedFiles: 1,
-                violations: [],
+                violations: [...calls.scanViolations],
                 ranAt: Date.now(),
               };
             }
@@ -328,6 +332,62 @@ function seedStandardRun(
   return run;
 }
 
+function makeOversightWave(
+  runId: string,
+  id: string,
+  overrides: Partial<import("../lib/schemas.ts").WaveRecord> = {},
+): import("../lib/schemas.ts").WaveRecord {
+  const now = Date.now();
+  return {
+    id,
+    runId,
+    seq: 1,
+    waveKey: "w1",
+    title: "Oversight wave",
+    dependsOn: [],
+    executionMode: "serial",
+    maxConcurrency: 1,
+    taskItems: ["Implement"],
+    allowedScope: ["src/service.ts"],
+    exemplars: [],
+    negativeCases: [],
+    verifyCommands: [],
+    status: "pending",
+    threadId: null,
+    checkpointId: null,
+    worktreePath: null,
+    branchName: null,
+    baseSha: null,
+    mergedSha: null,
+    mergeStatus: "none",
+    activeCandidateId: null,
+    activeProviderId: null,
+    activeModel: null,
+    attemptedCandidateIds: [],
+    lastActivityAt: null,
+    lastSideEffectHash: null,
+    stalledAt: null,
+    fastGate: null,
+    diffGuard: null,
+    summary: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function extractAgentInstruction(entry: Record<string, unknown> | undefined): string {
+  const input = entry?.input;
+  if (Array.isArray(input)) {
+    const agentOnly = input.find(
+      (part) => (part as Record<string, unknown> | undefined)?.visibility === "agent-only",
+    ) as Record<string, unknown> | undefined;
+    if (agentOnly) return String(agentOnly.text ?? "");
+    return input.map((p) => String((p as Record<string, unknown>)?.text ?? "")).join("\n");
+  }
+  return String(entry?.message ?? "");
+}
+
 describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off", () => {
   it("enforces checkpoint milestone review, injects parent focus into Blind Review, pauses for final delivery sign-off, routes parent remediation, and enforces Zero-Trust", async () => {
     const env = createOversightTestEnv();
@@ -402,6 +462,10 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
           JSON.stringify(s.input).includes("主线程里程碑架构复核待放行"),
       );
       assert.ok(milestoneNotice, "Origin parent thread must receive compact milestone digest");
+      const milestoneInstruction = extractAgentInstruction(milestoneNotice);
+      assert.ok(milestoneInstruction.length <= 650, `milestone directive too long: ${milestoneInstruction.length}`);
+      assert.match(milestoneInstruction, /oversight\.approve_milestone/);
+      assert.match(milestoneInstruction, /oversight\.request_remediation/);
 
       // Advance/resume MUST NOT bypass pending parent oversight
       await assert.rejects(() => env.runtime.advanceRun(run.id, true), /parent oversight/i);
@@ -473,13 +537,17 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
         archiveCallsBeforeSignOff,
         "Host must NOT archive or commit before parent delivery sign-off",
       );
-      assert.ok(
-        env.calls.sends.some(
-          (s) =>
-            s.threadId === "thr_parent_chief" &&
-            JSON.stringify(s.input).includes("主线程最终交付终验待签收"),
-        ),
+      const deliveryNotice = env.calls.sends.find(
+        (s) =>
+          s.threadId === "thr_parent_chief" &&
+          JSON.stringify(s.input).includes("主线程最终交付终验待签收"),
       );
+      assert.ok(deliveryNotice);
+      const deliveryInstruction = extractAgentInstruction(deliveryNotice);
+      assert.ok(deliveryInstruction.length <= 650, `delivery directive too long: ${deliveryInstruction.length}`);
+      assert.match(deliveryInstruction, /oversight\.approve_delivery/);
+      assert.match(deliveryInstruction, /oversight\.request_remediation/);
+      assert.match(deliveryInstruction, /Touchpoint 3/);
 
       // 4. Parent rejects delivery via oversight.request_remediation -> creates blocking P1 & routes to remediation!
       await executeOperatorAction({
@@ -702,6 +770,10 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
         advisoryMsg,
         "Balanced advisory mode must emit compact architectural digest when a real risk signal exists",
       );
+      const advisoryInstruction = extractAgentInstruction(advisoryMsg);
+      assert.ok(advisoryInstruction.length <= 550, `advisory directive too long: ${advisoryInstruction.length}`);
+      assert.match(advisoryInstruction, /oversight\.add_focus/);
+      assert.match(advisoryInstruction, /oversight\.request_remediation/);
 
       // Parent pins focus item mid-run via oversight.add_focus
       await executeOperatorAction({
@@ -818,6 +890,104 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
       assert.match(digestText, /Automated Audit Signals \(2\)/);
       assert.match(digestText, /test-skip-added×1.*test\/foo\.test\.ts:9/);
       assert.match(digestText, /out-of-scope×1.*src\/shared\.ts/);
+    } finally {
+      env.runtime.dispose();
+      env.db.close();
+    }
+  });
+
+  it("hasWaveRiskSignal wakes only on declared/high-risk signals and stays silent for ordinary audit_warn static signals", async () => {
+    const baseWave = makeOversightWave("run_signal_unit", "w_signal");
+    const warn = (ruleId: string) => ({
+      ruleId,
+      severity: "warn" as const,
+      file: "src/a.ts",
+      line: 1,
+      message: ruleId,
+      excerpt: "",
+    });
+    for (const ruleId of [
+      "out-of-scope",
+      "out-of-scope-justified",
+      "assertion-drop",
+      "test-skip-added",
+      "test-file-deleted",
+      "threshold-downgrade",
+      "diff-truncated",
+    ]) {
+      assert.equal(
+        hasWaveRiskSignal({ ...baseWave, diffGuard: { passed: true, scannedFiles: 1, violations: [warn(ruleId)], ranAt: Date.now() } }),
+        false,
+        `${ruleId} warn must not wake parent advisory`,
+      );
+    }
+    assert.equal(
+      hasWaveRiskSignal({ ...baseWave, diffGuard: { passed: true, scannedFiles: 1, violations: [warn("type-escape-added")], ranAt: Date.now() } }),
+      true,
+    );
+    assert.equal(
+      hasWaveRiskSignal({ ...baseWave, diffGuard: { passed: false, scannedFiles: 1, violations: [{ ...warn("assertion-drop"), severity: "error" }], ranAt: Date.now() } }),
+      true,
+    );
+    assert.equal(
+      hasWaveRiskSignal({ ...baseWave, outOfScopeJustifications: [{ file: "src/a.ts", reason: "clean cross-layer fix", category: "cross_layer_fix" }] }),
+      true,
+    );
+    assert.equal(hasWaveRiskSignal({ ...baseWave, replanCount: 1 }), true);
+    assert.equal(hasWaveRiskSignal({ ...baseWave, scopeJudgeStatus: "approved" }), true);
+    assert.equal(hasWaveRiskSignal({ ...baseWave, scopeJudgeStatus: "rejected" }), true);
+
+    const env = createOversightTestEnv();
+    try {
+      // Ordinary audit_warn static signals (out-of-scope / assertion-drop / diff-truncated) stay silent.
+      const quietRun = seedStandardRun(env.store, "run_advisory_audit_warn_quiet");
+      env.store.replaceRunWaves(quietRun.id, [makeOversightWave(quietRun.id, "w_quiet")]);
+      const quietDispatched = await env.runtime.advanceRun(quietRun.id, true);
+      assert.ok(quietDispatched.run.activeThreadId);
+      env.calls.scanViolations = [
+        { ruleId: "out-of-scope", severity: "warn", file: "src/shared.ts", line: null, message: "outside scope", excerpt: "" },
+        { ruleId: "assertion-drop", severity: "warn", file: "test/a.test.ts", line: 3, message: "dropped assertion", excerpt: "" },
+        { ruleId: "diff-truncated", severity: "warn", file: "src/a.ts", line: null, message: "truncated", excerpt: "" },
+      ];
+      const quietAfter = await env.runtime.submitWave({
+        runId: quietRun.id,
+        callerThreadId: quietDispatched.run.activeThreadId,
+        summary: "Implemented cleanly",
+      });
+      await env.runtime.flushParentNotifications();
+      assert.equal(quietAfter.run.stage, "review");
+      assert.equal(quietAfter.run.status, "waiting_agent");
+      const quietAdvisory = env.calls.sends.find(
+        (send) =>
+          send.threadId === "thr_parent_chief" &&
+          JSON.stringify(send.input).includes("架构巡检简报") &&
+          JSON.stringify(send.input).includes(quietRun.id),
+      );
+      assert.equal(quietAdvisory, undefined, "Ordinary audit_warn signals must not wake parent advisory");
+
+      // High-risk type-escape warn still wakes parent advisory.
+      env.calls.scanViolations = [];
+      const riskyRun = seedStandardRun(env.store, "run_advisory_type_escape");
+      env.store.replaceRunWaves(riskyRun.id, [makeOversightWave(riskyRun.id, "w_risky")]);
+      const riskyDispatched = await env.runtime.advanceRun(riskyRun.id, true);
+      assert.ok(riskyDispatched.run.activeThreadId);
+      env.calls.scanViolations = [
+        { ruleId: "type-escape-added", severity: "warn", file: "src/adapter.ts", line: 12, message: "as any", excerpt: "x as any" },
+      ];
+      const riskyAfter = await env.runtime.submitWave({
+        runId: riskyRun.id,
+        callerThreadId: riskyDispatched.run.activeThreadId,
+        summary: "Implemented with type escape signal",
+      });
+      await env.runtime.flushParentNotifications();
+      assert.equal(riskyAfter.run.stage, "review");
+      const riskyAdvisory = env.calls.sends.find(
+        (send) =>
+          send.threadId === "thr_parent_chief" &&
+          JSON.stringify(send.input).includes("架构巡检简报") &&
+          JSON.stringify(send.input).includes(riskyRun.id),
+      );
+      assert.ok(riskyAdvisory, "High-risk type-escape warn must still wake parent advisory");
     } finally {
       env.runtime.dispose();
       env.db.close();

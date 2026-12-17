@@ -258,7 +258,7 @@ export function buildPreflightPrompt(params: {
     `[Spec Harness — Stage: Preflight Exploration (Read-Only)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
-    `Perform read-only preflight for "${run.changeId}": read OpenSpec, pick 2–4 real exemplars, trace callers/state writers, and list slice-specific negative cases.`,
+    `Perform read-only preflight for "${run.changeId}": read OpenSpec, pick real repo exemplars, trace callers/state writers, and list slice-specific negative cases.`,
     ...buildSpecLocationBlock(run),
     ...buildSettledDecisionsBlock(settledDecisions),
     ...buildParentReviewFocusBlock(run.parentReviewFocus),
@@ -375,7 +375,7 @@ export function buildPlanPrompt(params: {
       : [
           "### Wave DAG Design Rules",
           "1. **1 Wave = 1 Fresh Thread (3–6 Cohesive Waves)**: Sibling `parallel_slices` waves share `dependsOn` and need disjoint non-empty `allowedScope` (impl + tests, <= 4 concurrent).",
-          "2. **Isolation (`isolationHint`) & Singletons**: Default `worktree` (mandatory on `strict`); use `in_place` on `standard`/`lite` only for strictly disjoint files + fast slice tests. Quarantine shared contracts/barrels in `serial` and migrations/lockfiles/E2E in `exclusive_singleton`.",
+          "2. **Isolation (`isolationHint`) & Singletons**: Default `worktree` (recommended on `strict` when worktrees are enabled); use `in_place` on `standard`/`lite` only for strictly disjoint files + fast slice tests. Quarantine shared contracts/barrels in `serial` and migrations/lockfiles/E2E in `exclusive_singleton`.",
           "3. **Shape `workerTier` & `ephemeralProfile`**: Use `workerTier: 'strong'` only for complex contracts/locks/refactors; ground `ephemeralProfile` (`difficultyTier`, `difficultySignals[]`, `rationale`).",
           "4. **Facts vs Decisions**: Verify real symbols yourself; call `spec_harness_ask_clarification` only for unresolvable product/contract decisions.",
         ]),
@@ -495,7 +495,7 @@ export function buildWaveWorkerPrompt(params: {
     `Wave Title: ${wave.title} | Mode: ${wave.executionMode}${wave.isolationMode ? ` (${wave.isolationMode})` : ""}`,
     workerTier === "strong"
       ? "Posture (Strong-Shape): Inspect cross-module seams, concurrency/lock ordering, and callers before editing."
-      : "Posture (Standard): Follow brief, Settled Decisions, and exemplars faithfully without unsolicited refactors.",
+      : "Posture (Standard): Fulfill the wave deliverables faithfully; cleanly fix obvious adjacent defects or type hazards with a brief note, avoiding unnecessary refactors.",
   ];
 
   if (wave.dependsOn.length > 0) {
@@ -508,7 +508,7 @@ export function buildWaveWorkerPrompt(params: {
       "### Isolated Slice Worktree",
       `- Worktree: \`${wave.worktreePath}\`${wave.branchName ? ` (branch \`${wave.branchName}\`)` : ""}`,
       isFlexibleScope
-        ? "- Work inside this worktree (never touch main checkout); declare any non-protected cross-layer edits outside nominal scope in `outOfScopeJustifications` on `spec_harness_submit_wave`."
+        ? "- Work inside this worktree (never touch main checkout); declare non-protected cross-layer edits in `outOfScopeJustifications` on `spec_harness_submit_wave` for blind review (hard-blocked only under `strict_block` / `strict`)."
         : "- Work inside this worktree strictly within your Allowed File Scope (never touch main checkout).",
     );
   } else if (inPlaceParallel) {
@@ -576,7 +576,7 @@ export function buildWaveWorkerPrompt(params: {
     "",
     "### Submission",
     isFlexibleScope
-      ? "Run local verification checks, then call `spec_harness_submit_wave` with a factual summary (plus `outOfScopeJustifications` for any non-protected cross-layer edits; use `spec_harness_propose_amendment` only for OpenSpec contradictions/product decisions)."
+      ? "Run local verification checks, then call `spec_harness_submit_wave` with a factual summary (declare non-protected cross-layer edits in `outOfScopeJustifications` for blind review; use `spec_harness_propose_amendment` only for OpenSpec contradictions/product decisions)."
       : "Run local verification checks, then call `spec_harness_submit_wave` with a factual summary (or `spec_harness_propose_amendment` with `scopeAdditions[]` + `targetWaveKey` if an additional file is required).",
   );
 
@@ -586,7 +586,7 @@ export function buildWaveWorkerPrompt(params: {
 function describeReviewLens(lens: ReviewLens, track: RunRecord["track"]): string[] {
   if (lens === "spec-and-edge") {
     return [
-      "- Primary Lens (Spec Completeness & Edge Cases): verify OpenSpec requirements/tasks have real implementations + tests, flag unrequested external behavior rules as `P2` (`dimension: 'spec'`), and check boundary/error/assertion strength.",
+      "- Primary Lens (Spec Completeness & Edge Cases): verify OpenSpec requirements/tasks have real implementations + tests, flag only genuine OpenSpec contract deviations, and check boundary/error/assertion strength.",
     ];
   }
   if (lens === "security-and-regressions") {
@@ -605,7 +605,7 @@ function describeReviewLens(lens: ReviewLens, track: RunRecord["track"]): string
   return [
     isLite
       ? "- Single-pass review: verify spec adherence, correctness, edge cases, and test quality."
-      : "- Stage A (Bidirectional Spec): verify OpenSpec requirements and flag unrequested external behavior rules as `P2` (`dimension: 'spec'`).",
+      : "- Stage A (Spec): verify OpenSpec requirements are implemented/tested and flag only genuine contract deviations.",
     !isLite
       ? "- Stage B (Code & Caller Safety): inspect diff + surrounding callers for regressions, error gaps, and weak assertions."
       : "",
@@ -750,7 +750,7 @@ export function buildDiffReviewPrompt(params: {
     "",
     "### Submission Protocol",
     builtInPlaybookEnabled
-      ? "Keep workspace strictly read-only. Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY with zero open P0/P1 defects; re-raise unresolved findings with `findingId` & `chainKey`, close fixed ones in `closures` with `proof`)."
+      ? "Keep the tree unmodified. Call `spec_harness_submit_review` (`verdict: 'pass'` ONLY with zero open P0/P1 defects; re-raise unresolved findings with `findingId` & `chainKey`, close fixed ones in `closures` with `proof`)."
       : `Keep workspace strictly read-only. Call \`spec_harness_submit_review\` with \`${REVIEW_SCHEMA_FALLBACK}\` (\`verdict: 'pass'\` ONLY if zero open P0/P1 defects remain; silence never closes an open finding).`,
   );
 
@@ -909,8 +909,8 @@ export function buildWarmWorkerFixPrompt(params: {
     ``,
     `Host verification failed right after wave submission. Fix root cause(s) in-place, re-verify locally, and call \`spec_harness_submit_wave\`.`,
     isFlexibleScope
-      ? `Hard Rules: No \`.skip\`/\`.only\`, weakened thresholds, mutated read-only check scripts, Tier 1 edits, or \`git push\`. Declare non-protected cross-layer edits in \`outOfScopeJustifications\`.`
-      : `Hard Rules: No \`.skip\`/\`.only\`, weakened thresholds, mutated read-only check scripts, edits outside strict Allowed File Scope, or \`git push\`. Call \`spec_harness_propose_amendment\` with \`scopeAdditions[]\` if a missing file is required.`,
+      ? "Fix the root cause without weakening tests/gates or editing Tier-1 protected paths; declare non-protected cross-layer edits in `outOfScopeJustifications` (hard-blocked only under `strict_block`)."
+      : "Fix the root cause without weakening tests/gates or editing Tier-1 protected paths; stay within strict Allowed File Scope and call `spec_harness_propose_amendment` with `scopeAdditions[]` if a missing file is required.",
   ];
 
   if (worktreePath) {
@@ -973,7 +973,7 @@ export function buildWarmWorkerFixPrompt(params: {
     "",
     "### Submission",
     isFlexibleScope
-      ? "Run local verification checks and call `spec_harness_submit_wave` with a brief fix summary (plus `outOfScopeJustifications` if applicable)."
+      ? "Run local verification checks and call `spec_harness_submit_wave` with a brief fix summary (declare non-protected cross-layer edits in `outOfScopeJustifications` for blind review)."
       : "Run local verification checks and call `spec_harness_submit_wave` strictly within Allowed Wave Scope.",
   );
 
@@ -1009,12 +1009,12 @@ export function buildRemediationPrompt(params: {
     ``,
     ...(run.premiseStrikes > 0
       ? [
-          `WARNING (${run.premiseStrikes} prior Host gate/guard strike(s)): Falsify the premise first — inspect all callers/writers, rank 3–5 hypotheses, and reproduce red before patching.`,
+          `WARNING (${run.premiseStrikes} prior Host gate/guard strike(s)): Stop patching the failed premise — verify prior assumptions and all callers/state writers before changing code.`,
           ``,
         ]
       : run.reviewRound >= 2
         ? [
-            `WARNING (Review Round #${run.reviewRound} repeat remediation): Falsify prior assumptions, check all callers/writers, and add a real-seam regression test.`,
+            `WARNING (Review Round #${run.reviewRound} repeat remediation): Verify prior assumptions and all callers/state writers; avoid patching on an unproven premise.`,
             ``,
           ]
         : []),
@@ -1068,7 +1068,7 @@ export function buildRemediationPrompt(params: {
     lines.push(
       "",
       scopeEnforcementMode === "flexible"
-        ? `Nominal Allowed Wave Scope (3-Tier Flexible Scope — declare cross-layer edits in \`outOfScopeJustifications\`): ${wave.allowedScope.join(", ")}`
+        ? `Nominal Allowed Wave Scope (3-Tier Flexible Scope — declare non-protected cross-layer edits in \`outOfScopeJustifications\`; hard-blocked only under strict_block/strict): ${wave.allowedScope.join(", ")}`
         : `Allowed Wave Scope (Strict): ${wave.allowedScope.join(", ")}`,
     );
   }
@@ -1143,9 +1143,9 @@ export function buildManagedThreadInstructions(params: {
     role !== "scope_judge" &&
     (run.stage === "waves" || run.stage === "remediation" || run.stage === "simplify");
   const scopeEnforcementLine = isWriteStage
-    ? `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — edits outside allowedScope rejected; use scopeAdditions[] amendment)" : " (3-Tier Flexible Scope — declare cross-layer edits in outOfScopeJustifications)"}`
+    ? `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — edits outside allowedScope rejected; use scopeAdditions[] amendment)" : " (flexible — Tier-1 protectedGlobs and in_place sibling scope are hard-blocked; declare non-protected cross-layer edits in outOfScopeJustifications; Host hard-blocks out-of-scope only under strict_block)"}`
     : role !== "scope_judge" && run.stage === "plan"
-      ? `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — list all impl, test, and caller files in each wave's allowedScope)" : " (3-Tier Flexible Scope)"}`
+      ? `- Scope Enforcement Mode: ${scopeEnforcementMode}${scopeEnforcementMode === "strict" ? " (STRICT — list all impl, test, and caller files in each wave's allowedScope)" : " (flexible — clean scoping recommended)"}`
       : null;
   return [
     role === "scope_judge"
@@ -1165,7 +1165,13 @@ export function buildManagedThreadInstructions(params: {
       : null,
     role === "scope_judge"
       ? `- Hard Rules: STRICT READ-ONLY (zero file mutations). Audit declared out-of-scope edits and submit via \`spec_harness_submit_review\`.`
-      : `- Hard Rules: Never \`git push\`, never skip/weaken tests, submit strictly via \`spec_harness_*\` tools.`,
+      : [
+          "- Host Hard Redlines:",
+          "  1) Never `git push` or rewrite history; commits are local-only by Host.",
+          "  2) Never edit Tier-1 `protectedGlobs` or active sibling scope in `in_place` checkouts.",
+          "  3) Read-only stages must not modify any file (Host verifies tree fingerprint); never weaken tests/gates or report 0-gate green.",
+          "  4) Budget/round caps and P0 waivers are Fail-Closed; submit only via `spec_harness_*` tools.",
+        ].join("\n"),
     builtInPlaybook ? `\n${builtInPlaybook.content}` : null,
   ]
     .filter((line): line is string => line !== null)

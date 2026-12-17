@@ -661,6 +661,7 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
         pluginMetadata: meta,
       });
       assert.deepEqual(cfg.tools, ["spec_harness_status"]);
+      assert.deepEqual(cfg.skills, [], `${tid} must not mount the Mode-A spec-harness skill`);
     }
 
     // Operator universal tool physically rejects managed thread, child, grandchild, AND fork
@@ -894,6 +895,21 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     const overviewResolved = await mention.resolve("overview");
     assert.ok(!overviewResolved.context.includes(started.runId));
     assert.match(overviewResolved.context, /spec_harness_call/);
+    assert.match(overviewResolved.context, /all 61 actions/);
+    assert.ok(overviewResolved.context.length <= 600);
+    const flowAutoResolved = await mention.resolve("flow:auto");
+    assert.match(flowAutoResolved.context, /Touchpoint 1/i);
+    assert.match(flowAutoResolved.context, /initialPlanDraft: true/);
+    assert.ok(
+      flowAutoResolved.context.length <= 1_000,
+      `flow:auto mention too long: ${flowAutoResolved.context.length}`,
+    );
+    const changeResolved = await mention.resolve("change:proj_sample0001:add-billing-alerts");
+    assert.match(changeResolved.context, /Touchpoint 1/i);
+    assert.ok(
+      changeResolved.context.length <= 1_000,
+      `change mention too long: ${changeResolved.context.length}`,
+    );
 
     const cli = host.getCli();
 
@@ -1068,6 +1084,7 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
         pluginMetadata: {},
       });
       assert.deepEqual(postDelCfg.tools, ["spec_harness_status"]);
+      assert.deepEqual(postDelCfg.skills, []);
 
       const postDelStart = await callTool.execute(
         { action: "run.start", params: { changeId: "add-billing-alerts", track: "lite" } },
@@ -1261,7 +1278,57 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       thread: { id: planRun.activeThreadId, parentThreadId: null, sourceThreadId: null },
       pluginMetadata: { managed: true, runId: planRun.runId, stage: "plan" },
     });
+    assert.deepEqual(planCfgOn.skills, [], "Managed execution threads must not mount the Mode-A spec-harness skill");
     assert.match(String(planCfgOn.instructions ?? ""), /Built-In Stage Playbook: Wave DAG Planning/);
+
+    // Review stage playbook is trimmed to the single reviewLens of the seat
+    host.db.prepare("UPDATE sh_runs SET stage = 'review' WHERE id = ?").run(planRun.runId);
+    const reviewLensCfg = configure({
+      origin: { kind: "plugin" },
+      thread: { id: planRun.activeThreadId, parentThreadId: null, sourceThreadId: null },
+      pluginMetadata: {
+        managed: true,
+        runId: planRun.runId,
+        stage: "review",
+        reviewLens: "spec-and-edge",
+      },
+    });
+    assert.deepEqual(reviewLensCfg.skills, []);
+    const reviewLensInstructions = String(reviewLensCfg.instructions ?? "");
+    assert.match(reviewLensInstructions, /Lens A · `spec-and-edge`/);
+    assert.doesNotMatch(reviewLensInstructions, /Lens B ·|Lens C ·/);
+    assert.ok(reviewLensInstructions.length < 4_000);
+
+    // Fallback: recover reviewLens from the review vote row when pluginMetadata lacks it
+    host.db
+      .prepare(
+        `INSERT INTO sh_review_votes
+          (id, run_id, review_round, slot_index, thread_id, candidate_id, provider_id, model, vendor_family, lens, status, findings_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "rv_cfg_test",
+        planRun.runId,
+        1,
+        0,
+        planRun.activeThreadId,
+        "cand_1",
+        "pi",
+        "deepseek-v4",
+        "deepseek",
+        "security-and-regressions",
+        "running",
+        0,
+        Date.now(),
+      );
+    const reviewVoteLensCfg = configure({
+      origin: { kind: "plugin" },
+      thread: { id: planRun.activeThreadId, parentThreadId: null, sourceThreadId: null },
+      pluginMetadata: { managed: true, runId: planRun.runId, stage: "review" },
+    });
+    assert.match(String(reviewVoteLensCfg.instructions ?? ""), /Lens B · `security-and-regressions`/);
+    assert.doesNotMatch(String(reviewVoteLensCfg.instructions ?? ""), /Lens A ·|Lens C ·/);
+    host.db.prepare("UPDATE sh_runs SET stage = 'plan' WHERE id = ?").run(planRun.runId);
 
     // Disable built-in stage playbooks via CLI `--built-in-playbooks false`
     const toggleOffCli = await cli.run(
@@ -1274,6 +1341,7 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
       thread: { id: planRun.activeThreadId, parentThreadId: null, sourceThreadId: null },
       pluginMetadata: { managed: true, runId: planRun.runId, stage: "plan" },
     });
+    assert.deepEqual(planCfgOff.skills, []);
     assert.ok(!String(planCfgOff.instructions ?? "").includes("Built-In Stage Playbook:"));
 
     // P1-2 + P2-7: spec.read prioritizes proposal -> design -> tasks -> specs (never starves core docs),

@@ -69,7 +69,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_call",
     description:
-      "Universal Spec Harness operator tool covering all 61 backend capabilities (external-first OpenSpec CRUD, dynamic auto-entry runs & ephemeral workflow profiles, parent-authored initialPlanDraft & in-place plan.update_draft, initial settledDecisions, Wave DAG approvals, 2-strike diagnostic slice replanning, clarifications, amendments with atomic scope expansion, per-run options override, single-round finding arbitration & P0 waiver guardrail, cascades, gates, holdouts, settings). Prefer `bb spec-harness` CLI when shell works; use this tool for multi-line JSON or shell-less/sandboxed environments. Returns compact JSON by default (detail='concise'); pass detail='detailed' when full metadata/fingerprints are needed.",
+      "Universal Spec Harness operator tool covering all 61 backend actions (OpenSpec CRUD, dynamic auto runs & ephemeral profiles, plan drafts/approvals, wave control & replanning, clarifications, amendments, arbitration & P0 waivers, cascades, gates, holdouts, settings). Prefer `bb spec-harness <cmd> --json`; use this for multi-line JSON or shell-less environments. Returns compact JSON by default (`detail='detailed'` for full metadata).",
     presentation: {
       label: {
         pending: "Running Spec Harness action",
@@ -242,7 +242,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_plan",
     description:
-      "Submit a validated acyclic Wave DAG execution plan during the `plan` stage. Each wave object spawns ONE fresh worker thread (`parallel_slices` siblings run concurrently in-place in the shared workspace or in isolated Git worktrees according to parallelIsolation/isolationHint; `serial`/`exclusive_singleton` run sequentially on the integration checkout). Host validates cycles, dependsOn refs, and scope overlap. Optionally attach `preflight` grounding and a bounded `ephemeralProfile` (difficulty tier, grounded signals, rationale, and Host-clamped workflow knobs) plus per-wave `workerTier` ('standard'|'strong') routed strictly by task shape.",
+      "Submit a validated acyclic Wave DAG during `plan`. Each wave spawns ONE fresh worker thread (`parallel_slices` siblings run concurrently with disjoint scopes; `serial`/`exclusive_singleton` run sequentially). Host validates cycles, dependsOn refs, and scope overlap. Optionally attach `preflight` grounding, bounded `ephemeralProfile`, and per-wave `workerTier` ('standard'|'strong') routed by task shape.",
     parameters: z.object({
       runId: z
         .string()
@@ -353,7 +353,7 @@ export function registerSpecHarnessToolsAndCli(
   bb.agents.registerTool({
     name: "spec_harness_submit_wave",
     description:
-      "Submit completion of the current implementation wave, remediation pass, or simplify pass so Host verifies Diff Guard, optional out-of-scope architectural justifications, slice verification commands, and Fast Gates. When an architecturally clean fix required touching a non-protected file outside nominal allowedScope (e.g. shared core/DB/contract layer), declare each exact file and rationale in `outOfScopeJustifications` instead of writing workarounds.",
+      "Submit completion of the current wave, remediation, or simplify pass so Host verifies Diff Guard, slice verifyCommands, and Fast Gates. When a clean fix touched non-protected files outside nominal allowedScope, declare each exact file + rationale in `outOfScopeJustifications`.",
     parameters: z.object({
       runId: z
         .string()
@@ -370,7 +370,7 @@ export function registerSpecHarnessToolsAndCli(
         .max(30)
         .optional()
         .describe(
-          "Required under 3-tier flexible scope whenever you intentionally edited non-protected file(s) outside nominal allowedScope for clean architectural reasons (never wildcards; one concrete entry per file).",
+          "Recommended whenever you intentionally edited non-protected files outside nominal allowedScope (required under `strict_block` / `strict`; never wildcards; one concrete entry per file).",
         ),
     }),
     async execute(params, ctx) {

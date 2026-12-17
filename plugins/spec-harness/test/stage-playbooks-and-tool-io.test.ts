@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
   DEFAULT_GLOBAL_SETTINGS,
@@ -27,6 +30,7 @@ import {
 } from "../server/prompts.ts";
 import {
   BUILT_IN_STAGE_PLAYBOOKS,
+  buildReviewStagePlaybook,
   getBuiltInStagePlaybook,
 } from "../server/stage-playbooks.ts";
 import {
@@ -165,7 +169,7 @@ function makeCleanGate(kind: "fast" | "milestone"): GateRunSummary {
 }
 
 describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
-  it("provides deep, self-consistent built-in playbooks for all 7 active stages within BB's 32 KiB cap and respects enableBuiltInStagePlaybooks toggle", () => {
+  it("provides slim, self-consistent built-in playbooks for all 7 active stages within compact budgets and respects enableBuiltInStagePlaybooks toggle", () => {
     const expectedStages = [
       "spec_review",
       "preflight",
@@ -175,12 +179,21 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
       "remediation",
       "simplify",
     ] as const;
+    const compactBudgets: Record<(typeof expectedStages)[number], number> = {
+      spec_review: 2_200,
+      preflight: 1_900,
+      plan: 4_200,
+      waves: 3_200,
+      review: 3_800,
+      remediation: 2_600,
+      simplify: 2_400,
+    };
     for (const stage of expectedStages) {
       const pb = getBuiltInStagePlaybook(stage, true);
       assert.ok(pb, `Expected built-in playbook for stage ${stage}`);
       assert.ok(
-        pb.content.length >= 2_000 && pb.content.length <= 16_000,
-        `Playbook ${stage} length ${pb.content.length} outside deep budget [2000..16000]`,
+        pb.content.length <= compactBudgets[stage],
+        `Playbook ${stage} length ${pb.content.length} exceeded compact budget ${compactBudgets[stage]}`,
       );
       assert.equal(getBuiltInStagePlaybook(stage, false), null);
       const instructions = buildManagedThreadInstructions({
@@ -194,28 +207,67 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
         instructions.length < 24_000,
         `Managed instructions for ${stage} (${instructions.length} chars) must stay well below BB's 32 KiB cap`,
       );
-      assert.ok(
-        pb.content.length <= 8_500,
-        `Slimmed playbook ${stage} (${pb.content.length} chars) exceeded compact budget (<= 8500)`,
-      );
     }
     assert.equal(getBuiltInStagePlaybook("completed", true), null);
     assert.equal(getBuiltInStagePlaybook("fast_gate", true), null);
 
-    // Key deep discipline checks across all 7 stage playbooks
+    // SKILL.md stays slim and no longer carries Mode B managed-thread invariants
+    const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+    const skillContent = fs.readFileSync(
+      path.join(pluginRoot, "skills/spec-harness/SKILL.md"),
+      "utf8",
+    );
+    assert.ok(skillContent.length <= 8_500, `SKILL.md too large: ${skillContent.length}`);
+    assert.doesNotMatch(skillContent, /## Mode B/);
+    assert.doesNotMatch(skillContent, /first-line blocked recovery/i);
+
+    // Review playbook is dynamically trimmed per lens
+    const reviewA = buildReviewStagePlaybook("spec-and-edge");
+    const reviewB = buildReviewStagePlaybook("security-and-regressions");
+    const reviewC = buildReviewStagePlaybook("convergence");
+    const reviewGeneral = buildReviewStagePlaybook("general");
+    assert.equal(buildReviewStagePlaybook(), reviewGeneral);
+    assert.match(reviewA, /Lens A/);
+    assert.doesNotMatch(reviewA, /Lens B|Lens C/);
+    assert.match(reviewB, /Lens B/);
+    assert.doesNotMatch(reviewB, /Lens A|Lens C/);
+    assert.match(reviewC, /Lens C/);
+    assert.doesNotMatch(reviewC, /Lens A|Lens B/);
+    assert.match(reviewGeneral, /General Lens/);
+    for (const lensText of [reviewA, reviewB, reviewC]) {
+      assert.ok(lensText.length <= 3_000, `Single-lens review playbook too large: ${lensText.length}`);
+    }
+    assert.ok(reviewGeneral.length <= 3_800, `Merged review playbook too large: ${reviewGeneral.length}`);
+    const reviewAConfig = getBuiltInStagePlaybook("review", true, { reviewLens: "spec-and-edge" });
+    assert.ok(reviewAConfig);
+    assert.equal(reviewAConfig.content, reviewA);
+    assert.ok(reviewAConfig.content.length <= 3_000);
+    assert.doesNotMatch(reviewAConfig.content, /Lens B|Lens C/);
+    assert.equal(getBuiltInStagePlaybook("review", true), BUILT_IN_STAGE_PLAYBOOKS.review);
+
+    // Key discipline checks and stale/contradictory wording removal
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /1 WAVE OBJECT = 1 FRESH WORKER THREAD/i);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /Expand → Migrate → Contract/);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /allowedScope.*test/i);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /high-fan-in shared files/i);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /Single-Run Scope Hygiene/i);
+    assert.doesNotMatch(BUILT_IN_STAGE_PLAYBOOKS.plan.content, /mandatory on `strict`|~400–600 LOC|2–3 real repo/i);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.spec_review.content, /skip_specs: true/);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.preflight.content, /spec_harness_record_preflight/);
-    assert.match(BUILT_IN_STAGE_PLAYBOOKS.waves.content, /Mental Mutation Check/i);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.waves.content, /real-seam/i);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.waves.content, /spec_harness_propose_amendment/);
-    assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /Anchor 100/);
-    assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /All Writers of Shared Lifecycle State/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.waves.content, /Under `strict`/);
+    assert.doesNotMatch(BUILT_IN_STAGE_PLAYBOOKS.waves.content, /Mental Mutation Check|undeclared edits fail closed/i);
+    assert.match(reviewB, /All Writers of Shared Lifecycle State/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /Re-Verification Discipline \(Round 2\+ Anti-Moving-Goalposts\)/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.review.content, /closures: \[\{ findingId, proof \}\]/);
+    assert.doesNotMatch(BUILT_IN_STAGE_PLAYBOOKS.review.content, /Anchor 100|Anchor 75|Reverse Scope/i);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.remediation.content, /2-Strike/i);
-    assert.match(BUILT_IN_STAGE_PLAYBOOKS.remediation.content, /Red-Capable/i);
-    assert.match(BUILT_IN_STAGE_PLAYBOOKS.simplify.content, /PROTECT PROOF TESTS/);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.remediation.content, /Confirm root cause first/i);
+    assert.doesNotMatch(BUILT_IN_STAGE_PLAYBOOKS.remediation.content, /Red-Capable|rank 3–5 hypotheses|3–5 falsifiable/i);
     assert.match(BUILT_IN_STAGE_PLAYBOOKS.simplify.content, /no changes needed/i);
+    assert.match(BUILT_IN_STAGE_PLAYBOOKS.simplify.content, /behavioral coverage|assertion strength/i);
+    assert.doesNotMatch(BUILT_IN_STAGE_PLAYBOOKS.simplify.content, /Never delete, weaken, rename, move, merge/i);
 
     // Cross-stage prompt handoff consistency: preflight.callers -> plan, premiseStrikes -> remediation
     const planPrompt = buildPlanPrompt({
@@ -305,7 +357,8 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
       lastDiffGuard: null,
     });
     assert.match(remPrompt, /Premise Strikes: 1/);
-    assert.match(remPrompt, /Falsify the premise first/i);
+    assert.match(remPrompt, /Stop patching the failed premise/i);
+    assert.doesNotMatch(remPrompt, /rank 3–5 hypotheses/i);
 
     // P2-F: Repeat blind-review remediation (reviewRound >= 2 even when premiseStrikes === 0) also warns to falsify prior assumptions
     const repeatReviewRemPrompt = buildRemediationPrompt({

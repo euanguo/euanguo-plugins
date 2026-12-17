@@ -1297,6 +1297,14 @@ describe("runtime regression suite", () => {
       assert.equal(dispatched.run.status, "waiting_agent");
       assert.equal(dispatched.reviewVotes.length, 2);
       assert.equal(calls.spawns.length, 2);
+      // Each review seat carries its own reviewLens in pluginMetadata for per-lens playbook injection
+      const seatLenses = calls.spawns
+        .slice(-2)
+        .map((spawn) => (spawn.pluginMetadata as { reviewLens?: string } | undefined)?.reviewLens);
+      assert.deepEqual(
+        [...seatLenses].sort(),
+        ["security-and-regressions", "spec-and-edge"],
+      );
       // Both reviewers avoid worker's deepseek family and use distinct families (openai + google)
       assert.deepEqual(
         dispatched.reviewVotes.map((v) => v.vendorFamily),

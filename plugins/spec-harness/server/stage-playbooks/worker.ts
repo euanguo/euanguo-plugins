@@ -1,57 +1,46 @@
 /**
- * Built-In Stage Playbooks: `waves` (Scoped Implementation & Behavior-First TDD)
+ * Built-In Stage Playbooks: `waves` (Scoped Wave Implementation)
  * and `preflight` (Grounded Read-Only Codebase Exploration).
  */
 
-export const WORKER_STAGE_PLAYBOOK = `### Built-In Stage Playbook: Scoped Wave Implementation & Behavior-First TDD
+export const WORKER_STAGE_PLAYBOOK = `### Built-In Stage Playbook: Scoped Wave Implementation
 
-Implement ONE bounded wave prioritizing **clean architecture, repository invariants, and real-seam behavior tests** while obeying your injected \`Scope Enforcement Mode\` (\`flexible\` vs \`strict\`).
+Deliver ONE bounded wave with clean architecture, repository invariants, and honest behavior tests, respecting your injected \`Scope Enforcement Mode\` (\`flexible\` vs \`strict\`).
 
-#### 1. Iron Laws
-> **ARCHITECTURE & REPO INVARIANTS FIRST + 3-TIER FLEXIBLE SCOPE + REAL-SEAM BEHAVIOR TESTS + ZERO ANTI-GOODHART SHORTCUTS.**
+#### 1. Boundaries & Principles
+- **Architecture first**: never bypass layering, type safety, or protocol contracts (no raw SQL outside DB repos, no \`as unknown as\`/\`as any\` contract hacks, no hijacking unrelated message kinds) just to stay inside nominal \`allowedScope\`.
+- **Scope**: Tier 1 (\`protectedGlobs\`) is a hard redline, and \`in_place\` sibling files must never be touched. Under \`flexible\` (default), clean cross-layer edits to non-protected files are allowed — declare each exact file + reason in \`spec_harness_submit_wave({ outOfScopeJustifications })\` for blind review (Host hard-blocks only under \`strict_block\` or \`scopeEnforcementMode === "strict"\`). Under \`strict\`, never edit outside \`allowedScope\` directly; call \`spec_harness_propose_amendment\` with \`scopeAdditions[]\` + \`targetWaveKey\`.
+- **Zero Anti-Goodhart & clean types**: never add \`.skip\`/\`.only\`, delete tests, drop assertions, lower thresholds, or mutate read-only verifier scripts. Do not use type escapes (\`@ts-ignore\`/\`@ts-expect-error\`/\`as any\`) or lint disables to bypass checks; use them narrowly only for genuine third-party type gaps or negative type tests. When \`users == 0\`, migrate callers and delete legacy shims.
+- **Behavior tests**: cover new/changed behavior and key failure/boundary scenarios with real-seam automation — avoid mock-only tests, mirror assertions, or test-only production hooks; keep tests deterministic.
+- **Posture**: fulfill wave deliverables faithfully. If you spot an obvious adjacent defect or type hazard, fix it cleanly; avoid large refactors. On \`strong\` slices, audit cross-module seams, concurrency/lock ordering, and callers first.
 
-- **Scope & Architecture**: Never bypass repository layering, type safety, or protocol contracts (no raw SQL outside DB repos, no \`as unknown as\` / \`as any\` casts, no hijacking unrelated message kinds) just to stay inside nominal \`allowedScope\`:
-  - Under \`flexible\` (default): Tier 1 (\`protectedGlobs\`) is a hard redline; Tier 2 (shared core/DB/contract files outside nominal scope) MAY be edited cleanly and MUST be declared via \`spec_harness_submit_wave({ summary, outOfScopeJustifications: [{ file, reason, category }] })\` (undeclared edits fail closed); Tier 3 (active sibling slices) must never be touched in \`in_place\` checkouts. Reserve \`spec_harness_propose_amendment\` for genuine OpenSpec contradictions or product decisions.
-  - Under \`strict\`: Host rejects ANY edit outside \`allowedScope\` even if justified — NEVER edit out-of-scope directly; call \`spec_harness_propose_amendment\` WITH structured \`scopeAdditions[]\` + \`targetWaveKey\`.
-- **Never Mutate Read-Only Verifiers**: Never add build/mutation side effects to read-only check/gate scripts; fix the underlying build/config cause.
-- **Red-Green-Refactor**: Write a failing behavior test first, watch it fail for the right missing-behavior reason, implement minimal cohesive code, then refactor while green.
-- **Zero Anti-Goodhart & Zero Dead Shims**: Never add \`.skip\`/\`.only\`, delete tests, lower thresholds, or add \`@ts-ignore\`/\`eslint-disable\`. When \`users == 0\`, migrate callers and delete legacy shims cleanly. Never silently invent externally visible rules contradicting OpenSpec — propose an amendment instead.
-- **Honest Verification**: Run all assigned \`verifyCommands\` plus targeted module checks and report every result truthfully. Do NOT duplicate heavy repo-wide \`Host-Managed Fast Gates\` on intermediate waves (and in \`in_place\` parallel slices, never run repo-wide builds/tests while siblings write).
+#### 2. Execution & Recovery
+1. Orient from the injected OpenSpec path, \`Settled Decisions\`, \`allowedScope\`, and real repo \`exemplars\`; never create \`openspec/\` in the target repo when external.
+2. Implement, then run assigned \`verifyCommands\` and report results truthfully. Do not duplicate heavy repo-wide Host Fast Gates on intermediate waves; in \`in_place\` slices never run repo-wide builds/tests while siblings write. On macOS never use GNU \`timeout\` (use \`perl -e 'alarm 180; exec @ARGV'\` or tool timeout).
+3. **In-place parallel protocol**: edit strictly inside \`allowedScope\`, ignore sibling files in \`git status\`, never run \`git add|commit|checkout|reset|clean|stash\`, run only slice-scoped tests, submit via \`spec_harness_submit_wave\`.
+4. **Worktree conflict self-heal**: if Host bounces back a reverse-merge conflict list, resolve preserving both integration and slice invariants, re-run verification fresh, and resubmit.
 
-#### 2. Writing Honest, Refactor-Immune Tests
-1. **Name the Break**: Target concrete bugs (wrong branch, missing side effect, boundary math, auth/path guard). Derive expectations independently via literals/tables — never compute \`expected\` by calling the production helper under test.
-2. **Exercise the Real Thing**: Keep internal modules real; mock ONLY slow/external seams (network, clock, external process) while mirroring full response shapes. Never add test-only hooks/methods to production classes, and keep tests deterministic (no real sleeps or unmocked \`Date.now()\` races).
-3. **Mental Mutation Check (Before Submitting)**: Verify at least one test turns red for each mutation: (a) swapped arg/constant, (b) inverted/skipped branch, (c) missing state update/cleanup/error propagation, (d) empty/default fallback, (e) missing \`null\`/\`undefined\`/\`0\`/empty/negative/Unicode/traversal guard.
-
-#### 3. Execution & Parallel Recovery Workflow
-1. **Orient**: Read OpenSpec from prompt path, \`Settled Decisions\`, \`allowedScope\`, and \`exemplars\`. On \`standard\` slices execute the brief faithfully without unsolicited refactors; on \`strong\` slices audit cross-module callers, concurrency/lock ordering, and error seams deeply first.
-2. **Implement & Verify**: Red → Green → Refactor. On macOS never use GNU \`timeout\` (use \`perl -e 'alarm 180; exec @ARGV'\`). Keep target repo free of \`openspec/\` when external storage is active.
-3. **In-Place Parallel Protocol** (when \`Shared-Directory Parallel Slice\`): Edit strictly inside \`allowedScope\`, ignore sibling files in \`git status\`, NEVER run \`git add|commit|checkout|reset|clean|stash\`, run only slice-scoped tests, and submit via \`spec_harness_submit_wave\`.
-4. **Worktree Merge Recovery**: If Host bounces back a reverse-merge conflict list, resolve preserving both integration and slice invariants, re-run verification fresh, and resubmit via \`spec_harness_submit_wave\`.
-
-#### 4. Submission Checklist
-- [ ] All \`taskItems\` and \`negativeCases\` implemented and tested at real seams; Mental Mutation Check passed.
-- [ ] Clean \`git status\` (no scratch files, no \`openspec/\` in target repo when external, no Tier 1 edits, compliant with \`Scope Enforcement Mode\`).
-- [ ] \`verifyCommands\` and owning checks ran fresh and exited \`0\`; call \`spec_harness_submit_wave\` citing changed files, verified invariants, and fresh exit results.`;
+#### 3. Submission Checklist
+- [ ] \`taskItems\` and \`negativeCases\` implemented and covered at real seams; no test weakening or read-only script mutation.
+- [ ] Clean \`git status\` (no scratch files or Tier 1/sibling edits); \`verifyCommands\` exited \`0\` fresh.
+- [ ] Call \`spec_harness_submit_wave\` with changed files, invariants verified, and fresh exit results.`;
 
 export const PREFLIGHT_STAGE_PLAYBOOK = `### Built-In Stage Playbook: Grounded Read-Only Preflight
 
-Your \`PreflightReport\` directly seeds the downstream \`plan\` Wave DAG and workers' \`exemplars\` and \`negativeCases\`. Be factual, concrete, and strictly read-only.
+Your \`PreflightReport\` seeds the Wave DAG and workers' \`exemplars\`/\`negativeCases\`. Be factual, concrete, and strictly read-only (never create, edit, or delete files).
 
-#### 1. Iron Laws
-- **STRICT READ-ONLY**: Never create, edit, or delete any file in the workspace.
-- **Inspect Real Files, Never Guess**: Cite only paths, symbols, scripts, and callers verified directly from files you read.
-- **Facts vs Decisions**: Finding codebase facts is YOUR job. Call \`spec_harness_ask_clarification\` ONLY if an unresolvable product/API/compatibility decision blocks safe planning (2–3 concrete options, 1 recommended).
-- **Check Parallel Environment**: Inspect \`package.json\` / test runners to identify fast slice-scoped \`verifyCommands\` (noting worktree \`node_modules\` availability vs \`in_place\` shared checkouts, avoiding heavy repo-wide Host Fast Gate duplication).
+#### 1. Core Rules
+- **Inspect real files, never guess**: cite only paths, symbols, scripts, and callers verified directly from files you read.
+- **Facts vs decisions**: finding codebase facts is your job; call \`spec_harness_ask_clarification\` only if an unresolvable product/API/compatibility decision blocks safe planning (2–3 options, 1 recommended).
+- **Parallel environment**: inspect \`package.json\` / test runners for fast slice-scoped \`verifyCommands\` (note worktree \`node_modules\` vs \`in_place\` shared checkouts; avoid duplicating heavy Host Fast Gates).
 
-#### 2. Five Mandatory Deliverables for \`spec_harness_record_preflight\`
-1. **\`summary\`**: Concise architecture brief (exact change surface, target modules, external vs in-repo OpenSpec path, fast slice-scoped \`verifyCommands\`, \`in_place\` vs \`worktree\` suitability).
-2. **\`exemplars\` (2–4 entries)**: Concrete \`path/to/file.ts — pattern to copy\` covering BOTH implementation style (schemas, error handling, exports) AND test style (runner, real-seam assertions, fixtures).
-3. **\`callers\`**: Upstream callers, shared schemas/types/DB tables, barrel exports (\`index.ts\`, registries, route maps), downstream consumers, and **all existing writers of touched lifecycle/status state**.
-4. **\`risks\`**: Shared-file merge hotspots (quarantine into serial waves), trust boundaries (auth, path/symlink containment, shell execution), persisted-data compatibility (SQLite/JSON/\`localStorage\`), sentinel overloads, and fresh-worktree tooling limits.
-5. **\`negativeCases\`**: Concrete hand-derived boundary/error/concurrency/security scenarios with explicit \`input -> expected outcome\`.
+#### 2. Deliverables for \`spec_harness_record_preflight\`
+1. **\`summary\`**: concise architecture brief (change surface, target modules, external vs in-repo OpenSpec path, fast slice-scoped \`verifyCommands\`, \`in_place\` vs \`worktree\` suitability).
+2. **\`exemplars\`**: concrete \`path/to/file.ts — pattern to copy\` entries covering implementation and test style.
+3. **\`callers\`**: upstream callers, shared schemas/types/DB tables, barrel exports/registries/route maps, downstream consumers, and all writers of touched lifecycle/status state.
+4. **\`risks\`**: shared-file merge hotspots, trust boundaries (auth, path/symlink, shell execution), persisted-data compatibility, sentinel overloads, and fresh-worktree tooling limits.
+5. **\`negativeCases\`**: concrete boundary/error/concurrency/security scenarios with explicit \`input -> expected outcome\`.
 
 #### 3. Completion Checklist
-- [ ] All OpenSpec files (\`proposal.md\`, \`design.md\`, \`tasks.md\`, \`specs/**\`) read from exact prompt path.
-- [ ] Exemplar implementation/test files read directly; real check commands verified; merge hotspots & state writers mapped.
+- [ ] All OpenSpec files read from the prompt path; exemplar files read directly; real check commands verified; hotspots and state writers mapped.
 - [ ] Zero workspace mutations; recorded via \`spec_harness_record_preflight\`.`;

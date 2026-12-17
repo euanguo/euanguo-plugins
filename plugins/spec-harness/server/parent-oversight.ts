@@ -224,6 +224,21 @@ export function computePlanDraftNoticeKey(
   return `approval:plan:${planHash}`;
 }
 
+export function hasWaveRiskSignal(w: WaveRecord): boolean {
+  const hasHighRiskViolation = (w.diffGuard?.violations ?? []).some(
+    (v) =>
+      v.severity === "error" ||
+      (v.severity === "warn" && v.ruleId === "type-escape-added"),
+  );
+  return (
+    (w.outOfScopeJustifications?.length ?? 0) > 0 ||
+    hasHighRiskViolation ||
+    w.scopeJudgeStatus === "approved" ||
+    w.scopeJudgeStatus === "rejected" ||
+    (w.replanCount ?? 0) > 0
+  );
+}
+
 export function createParentOversight(deps: ParentOversightDeps) {
   const { bb, store, parentNoticeRetryBaseMs, withRunLock, resolveEffectiveBudget } = deps;
 
@@ -313,7 +328,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
         kind: "completed",
         visibleText: visibleLines.join("\n"),
         agentInstruction:
-          "Spec Harness agent directive (Touchpoint 3 — Final User Effect Inspection Report): Delivery is complete and no further automated action is running. Present a clear, user-facing acceptance report covering: (1) plain-language summary of delivered capabilities/modules, (2) concrete hands-on ways for the user to inspect or verify the live effect (exact commands, routes, or UI interactions), (3) verification backing (passed waves, gates, heterogeneous blind-review convergence, and any remaining P2/caveats), and (4) the local commit SHA (explicitly noting it is local-only and never pushed) — then ask whether the result looks good or if they want to refine or push.",
+          "Spec Harness agent directive (Touchpoint 3 — Final User Effect Inspection Report): Delivery complete. Reply with: (1) delivered capabilities, (2) concrete commands/routes/UI steps to inspect the live effect, (3) gates/review summary + residual P2 caveats, (4) local commitSha (never pushed). Ask whether to refine or push.",
         senderThreadId: resolveNotificationSenderThreadId(run, waves),
       };
     }
@@ -354,8 +369,8 @@ export function createParentOversight(deps: ParentOversightDeps) {
           visibleText: visibleLines.join("\n"),
           agentInstruction:
             p0Policy === "ui_or_explicit_chat"
-              ? "Spec Harness agent directive: P0 waiver guardrail is active (`ui_or_explicit_chat`). Summarize the P0 defect, counter-evidence, and proposed rationale clearly for the user. Only AFTER the user explicitly approves waiving this P0 defect in chat, call `finding.approve_p0_waiver` with `humanConfirmed: true` (or have the user click Approve/Reject in Spec Harness Workbench / Thread Sidebar). If rejected, call `finding.reject_p0_waiver`."
-              : "Spec Harness agent directive: P0 waiver guardrail is active (`human_ui_only`). Summarize the P0 defect, counter-evidence, and your recommendation clearly for the user, and direct them to click Approve or Reject in the Spec Harness Workbench or Thread Sidebar. Do NOT attempt to bypass or weaken p0WaiverPolicy.",
+              ? "Spec Harness agent directive (P0 waiver, ui_or_explicit_chat): Summarize the P0 defect, counter-evidence, and rationale for the user. Only after explicit user approval in chat, call `finding.approve_p0_waiver` with `humanConfirmed: true`; if rejected, call `finding.reject_p0_waiver`. Never weaken p0WaiverPolicy."
+              : "Spec Harness agent directive (P0 waiver, human_ui_only): Summarize the P0 defect, counter-evidence, and your recommendation, and direct the user to Approve/Reject in Spec Harness Workbench or Thread Sidebar. Do NOT bypass or weaken p0WaiverPolicy.",
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -396,7 +411,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
           noticeKey: `approval:arbitration:${ids}:${sigHash}`,
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
-          agentInstruction: `Spec Harness agent directive: Act as single-round arbitrator using original user intent, Settled Decisions, and real codebase evidence. For each disputed finding: call \`finding.uphold\` (with concrete fix guidance) if the reviewer is right, OR \`finding.waive\` (with evidence-backed rationale) if it is a confirmed false positive / settled design trade-off. Note: current p0WaiverPolicy is \`${p0Policy}\`${p0Policy === "human_ui_only" ? " (waiving P0 automatically creates a human UI confirmation gate rather than taking immediate effect)" : " (waiving P0 requires explicit user confirmation before setting humanConfirmed: true)"}. Do NOT edit repository code manually in this parent thread.`,
+          agentInstruction: `Spec Harness agent directive (Single-Round Arbitration): Use original intent, Settled Decisions, and code evidence; call \`finding.uphold\` (with fix guidance) or \`finding.waive\` (evidence-backed) for each disputed finding. p0WaiverPolicy=\`${p0Policy}\`${p0Policy === "human_ui_only" ? " (waiving P0 routes to human UI confirmation)" : " (waiving P0 needs explicit user confirmation before humanConfirmed: true)"}. Do NOT edit repository code.`,
           senderThreadId: resolveNotificationSenderThreadId(
             run,
             waves,
@@ -430,7 +445,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
           noticeKey: `approval:clarify:${ids}`,
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
-          agentInstruction: `Spec Harness agent directive (Tech Lead Clarification Triage): First check this parent conversation's Touchpoint 1 discussion history and OpenSpec. (1) If the user ALREADY explicitly decided this question earlier in this thread, answer immediately via \`bb spec-harness clarify answer ${run.id} --id ${primary?.id ?? "<clarificationId>"} --answer "<settled choice>" --json\` or \`spec_harness_call({ action: "clarify.answer", params: { runId: "${run.id}", clarificationId: "${primary?.id ?? "<clarificationId>"}", answer: "<settled choice>", lockAsSettledDecision: true } })\` citing the prior user decision — do NOT re-ask the user. (2) ONLY if this is a genuinely NEW, unaddressed product, UX, external API, or compatibility ambiguity, present the options clearly to the user and submit \`clarify.answer\` after they decide. Do NOT implement repository code manually in this parent thread.`,
+          agentInstruction: `Spec Harness agent directive (Clarification Triage): Check Touchpoint 1 history first. If already decided, answer via \`bb spec-harness clarify answer ${run.id} --id ${primary?.id ?? "<clarificationId>"} --answer "<choice>" --json\` or \`clarify.answer\` with \`lockAsSettledDecision: true\` without re-asking. Otherwise present options, then submit \`clarify.answer\` after the user decides. Do NOT edit repository code.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -462,8 +477,8 @@ export function createParentOversight(deps: ParentOversightDeps) {
           visibleText: visibleLines.join("\n"),
           agentInstruction:
             leadAutonomy === "autonomous"
-              ? "Spec Harness agent directive (Tech Lead Amendment Triage — parentLeadAutonomy=autonomous): Classify this proposed amendment against the user's settled requirements. (1) Mechanical / Scope-Alignment Amendment (100% consistent with approved requirements, no external behavior/contract change, no requirement cuts, and zero Tier-1 protectedGlobs edits — e.g., adding a missed consumer test file to allowedScope or correcting a stale symbol/path in tasks.md): audit briefly and autonomously call `amendment.approve` (passing `applyScopeAdditions` / `targetWaveKey` and an explicit audit `note`) or `amendment.reject` if invalid, without interrupting the user. (2) Material Requirement / Contract / Scope-Creep Amendment (alters user-visible behavior, compromises settled requirements, expands product scope, or touches protected gates): summarize the trade-off clearly for the user and await their explicit decision before calling `amendment.approve` or `amendment.reject`. Do NOT edit repository code manually in this parent thread."
-              : "Spec Harness agent directive (parentLeadAutonomy=conservative): Summarize this proposed spec amendment (and any requested allowedScope expansion) for the user and await their explicit decision, then call `amendment.approve` (optionally passing `applyScopeAdditions` / `targetWaveKey` to atomically expand the wave's allowedScope) or `amendment.reject`. Do NOT edit repository code manually in this parent thread.",
+              ? "Spec Harness agent directive (Amendment Triage, parentLeadAutonomy=autonomous): Mechanical/scope-alignment amendments consistent with settled requirements (no behavior/contract change, no requirement cuts, no Tier-1 protected edits) may be approved/rejected via `amendment.approve` (with `applyScopeAdditions`/`targetWaveKey`) or `amendment.reject`. Escalate material requirement/contract/scope-creep amendments to the user first. Do NOT edit repository code."
+              : "Spec Harness agent directive (Amendment Triage, parentLeadAutonomy=conservative): Summarize the proposed amendment and any allowedScope expansion for the user, await their explicit decision, then call `amendment.approve` (optionally with `applyScopeAdditions`/`targetWaveKey`) or `amendment.reject`. Do NOT edit repository code.",
           senderThreadId: resolveNotificationSenderThreadId(
             run,
             waves,
@@ -494,7 +509,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
             `[Spec Harness · 主线程最终交付终验待签收]`,
             ...digestLines,
           ].join("\n"),
-          agentInstruction: `Spec Harness agent directive (Chief Architect Final Delivery Sign-Off): Blind Review and verification gates have passed. Perform a lightweight final check against the original user requirements and audit checklist (inspect targeted files read-only ONLY if any summary/out-of-scope/type-escape signal looks suspicious; do NOT edit repository files directly). If every requirement was resolved cleanly via proper architecture (no bypassed layers, no mutated read-only check scripts, no unaddressed P0/P1 items), call \`oversight.approve_delivery\` with a brief sign-off \`note\` so Spec Harness archives and creates the local commit. When \`oversight.approve_delivery\` returns \`status: "completed"\` (with \`commitSha\`), Host suppresses any duplicate completion echo — immediately deliver the final **Touchpoint 3 User Effect Inspection Report** in THIS SAME reply (plain-language summary of delivered capabilities, concrete commands/UI steps for the user to inspect the live effect, gate & blind-review summary + any residual P2 caveats, and the local \`commitSha\` noting it is local-only and never pushed; ask if they want to push or refine). If you find any genuine gap or dirty workaround instead, call \`oversight.request_remediation\` with concrete P0/P1 finding(s) to route back into remediation.`,
+          agentInstruction: `Spec Harness agent directive (Final Delivery Sign-Off): Read-only check against original requirements (no edits). If clean (no layer bypass, weakened check scripts, or open P0/P1), call \`oversight.approve_delivery\` with a brief note; then deliver the Touchpoint 3 report (capabilities, verification steps, gate/review summary, local commitSha never pushed) in the same reply. Otherwise call \`oversight.request_remediation\` with P0/P1 findings.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -521,7 +536,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
             `[Spec Harness · 主线程里程碑架构复核待放行]`,
             ...digestLines,
           ].join("\n"),
-          agentInstruction: `Spec Harness agent directive (Chief Architect Milestone Review): All implementation waves are complete before Blind Review. Review this compact architectural digest (out-of-scope justifications, type-escape warnings, and wave summaries; inspect targeted files read-only only if something looks off — do NOT edit repository code directly). Call \`oversight.approve_milestone\` (optionally passing \`reviewFocus: string[]\` to pin mandatory checks straight into the Blind Review Panel) if architecture is sound, OR call \`oversight.request_remediation\` with concrete P0/P1 finding(s) if you spot a dirty workaround, layer bypass, or weakened read-only check script.`,
+          agentInstruction: `Spec Harness agent directive (Milestone Review): Review digest read-only (inspect targeted files only if suspicious; no edits). If architecture is sound, call \`oversight.approve_milestone\` (optionally with \`reviewFocus[]\` for Blind Review); for dirty workarounds, layer bypass, or weakened checks, call \`oversight.request_remediation\` with P0/P1 findings.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -538,7 +553,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
           .join("\n");
         const ep = run.ephemeralProfile ?? null;
         const epSummaryLine = ep
-          ? `- Ephemeral Profile: tier=\`${ep.difficultyTier}\` (${ep.source}) — ${ep.rationale.slice(0, 220)}${ep.floorClamps.length ? ` [Safety Floor clamped: ${ep.floorClamps.join("; ")}]` : ""}`
+          ? `- Ephemeral Profile: tier=\`${ep.difficultyTier}\` (${ep.source}) — ${ep.rationale.slice(0, 220)}${ep.floorClamps.length ? ` [Host numeric bounds applied: ${ep.floorClamps.join("; ")}]` : ""}`
           : "";
         const visibleLines = [
           `[Spec Harness · Wave DAG 待审批]`,
@@ -551,7 +566,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
           noticeKey: planNoticeKey,
           kind: "waiting_approval",
           visibleText: visibleLines.join("\n"),
-          agentInstruction: `Spec Harness agent directive (Two-Step Tech Lead Pre-Audit -> Touchpoint 2 User Blueprint Approval | Plan Revision #${planRevisionRound}): Step 1 (Critical Pre-Audit BEFORE bothering the user): Audit this Wave DAG, ephemeral workflow profile, and per-wave standard/strong tiering against Touchpoint 1 settled requirements (check 100% requirement coverage, test files & compile-time callers in allowedScope, safe serial/parallel/isolation split, accurate workerTier, and no missing constraints). ${planRevisionRound <= 2 ? "If you spot glaring omissions or structural flaws, autonomously call `plan.reject` with surgical revision feedback BEFORE troubling the user (auto-rejection cap: 2 rounds)." : "You have already reached 2+ planner revisions — do NOT loop further with `plan.reject`; instead craft the clean revised `waves[]` yourself (optionally saving via `plan.update_draft` or applying on `plan.approve`)."} Step 2 (Touchpoint 2 Approval): Once the blueprint passes your audit, present a concise, human-readable Execution Blueprint (what each wave does, parallelism/isolation, model tiering, ephemeral rigor & safety floor, verification gates) plus your audit verdict, and ask the user to approve starting execution. Once approved, call \`plan.approve\` (passing updated \`waves[]\` / \`ephemeralProfile\` directly if tweaked). For draft tweaks without spawning a planner thread, use \`plan.update_draft\` rather than \`plan.reject\`. Do NOT implement repository code manually in this parent thread.`,
+          agentInstruction: `Spec Harness agent directive (Plan Pre-Audit -> Touchpoint 2 | Revision #${planRevisionRound}): Audit coverage, scopes, isolation, and workerTier against Touchpoint 1. Small tweaks: \`plan.update_draft\` in place; ${planRevisionRound <= 2 ? "major flaws: autonomously `plan.reject` (cap 2 rounds)" : "after 2+ revisions craft revised `waves[]` via `plan.update_draft` or `plan.approve`"}. Present a concise business blueprint (交付物 / 不做项 / 验证条件), folding internal DAG/isolation/tiering unless needed. After approval call \`plan.approve\`. Do NOT edit repository code.`,
           senderThreadId: resolveNotificationSenderThreadId(run, waves),
         };
       }
@@ -568,7 +583,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
           .filter(Boolean)
           .join("\n"),
         agentInstruction:
-          'Spec Harness agent directive: Inspect via `bb spec-harness status` / `spec_harness_call({ action: "status" })` and ask the user how to proceed. Do NOT implement repository code manually in this parent thread.',
+          'Spec Harness agent directive: Inspect status via `bb spec-harness status --json` or `spec_harness_call({ action: "status" })`, summarize the pending decision for the user, and act on their reply. Do NOT edit repository code.',
         senderThreadId: resolveNotificationSenderThreadId(run, waves),
       };
     }
@@ -608,8 +623,8 @@ export function createParentOversight(deps: ParentOversightDeps) {
         visibleText: visibleLines.join("\n"),
         agentInstruction:
           leadAutonomy === "conservative"
-            ? "Spec Harness agent directive (parentLeadAutonomy=conservative): Summarize WHY the run blocked and propose candidate recovery actions clearly for the user, then STOP and wait for the user's explicit decision. Do NOT autonomously execute mutating recovery actions (`wave.replan_slice`, `run.resume`, `run.update_options`, `run.switch_model`, `wave.expand_scope`) or modify child threads' `parentNotifications` (`bb thread update --parent-notifications auto`)."
-            : "Spec Harness agent directive (Chief Architect First-Line Recovery vs Human Escalation): Diagnose WHY the wave or gate blocked before reacting. (1) Autonomous First-Line Technical Recovery (execute directly without waking the user when safe & non-destructive): if a slice brief was underspecified, mis-scoped, or hit 2-strike / complex-shape failure (and replanCount < 2), execute `wave.replan_slice` (concrete `diagnosis`, revised brief, `workerTier: 'strong'`, or `splitIntoWaves` into 2–3 slices); if a worker took an architectural shortcut or weakened gates, file concrete defects via `oversight.request_remediation` or pin checks via `oversight.add_focus`; if a model/provider is failing or rate-limited, call `run.switch_model`; if a wave merely missed a non-protected file, call `wave.expand_scope`; if a transient issue cleared, call `run.resume`. Prefer per-run `run.update_options` over mutating global settings (for non-budget tuning only). (2) Escalate to Human ONLY when: repeated autonomous recovery still fails, a hard budget/round cap (`maxReviewRounds` / `maxDurationMin` / `maxTokens`) is reached, destructive action is needed (`run.rollback`, `run.delete`, `wave.cleanup(force: true)`), dirty integration git state requires human choice (e.g., uncommitted tracked edits), or external credentials/host tooling are broken. Hard Redlines: (i) When a hard budget/round limit is hit, MUST escalate to the user — NEVER call `run.update_options` on your own to raise budget/round ceilings; (ii) Perform lightweight diagnosis only — NEVER write large probe scripts or repeatedly run full test suites in high-context parent thread (delegate deep investigation to managed `remediation` or lightweight one-shot child threads); (iii) NEVER run `bb thread update --parent-notifications auto` to bypass plugin milestone deduplication, and never bypass Spec Harness gates manually.",
+            ? "Spec Harness agent directive (Blocked, parentLeadAutonomy=conservative): Summarize the root cause and candidate recovery options for the user, then STOP and wait for their explicit decision. Do NOT autonomously run mutating recovery (`wave.replan_slice`, `run.resume`, `run.update_options`, `run.switch_model`, `wave.expand_scope`), change child `parentNotifications`, or approve Spec Amendments without user confirmation."
+            : "Spec Harness agent directive (Blocked, parentLeadAutonomy=autonomous): Diagnose root cause first, then pick a first-line action: `wave.replan_slice` (concrete diagnosis/strong tier/split), `wave.expand_scope`, `run.switch_model`, `run.resume`, `oversight.request_remediation`, or `oversight.add_focus`. Escalate only on repeated failure, budget/round ceiling, destructive actions, dirty-tree choices, or broken host/creds. NEVER self-raise budgets/rounds via `run.update_options`, run heavy probes here, or change child `parentNotifications`.",
         senderThreadId: resolveNotificationSenderThreadId(
           run,
           waves,
@@ -654,7 +669,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
       kind: "progress",
       visibleText,
       agentInstruction:
-        "Spec Harness agent directive (progress heartbeat only): Reply with at most ONE short progress line acknowledging the run is advancing normally, then stop and return to idle immediately. Do NOT call any tools or modify settings.",
+        "Spec Harness agent directive (Progress Heartbeat): Reply with at most ONE short progress line, then return to idle immediately. Do NOT call tools or change settings.",
       senderThreadId: resolveNotificationSenderThreadId(run, waves),
     };
   }
@@ -682,20 +697,9 @@ export function createParentOversight(deps: ParentOversightDeps) {
     const waves = store.listWaves(run.id);
     if (waves.length === 0) return null;
 
-    const hasWaveRiskSignal = (w: WaveRecord): boolean =>
-      (w.outOfScopeJustifications?.length ?? 0) > 0 ||
-      Boolean(
-        w.diffGuard?.violations.some(
-          (v) => v.severity === "warn" && v.ruleId !== "out-of-scope-justified",
-        ),
-      ) ||
-      w.scopeJudgeStatus === "approved" ||
-      w.scopeJudgeStatus === "rejected" ||
-      (w.replanCount ?? 0) > 0;
-
-    // Risk-Signal-Only Advisory: stay 100% silent on clean runs with zero risk signals;
-    // only wake the parent thread for non-blocking architectural check-ins when a wave actually
-    // exhibited declared out-of-scope edits, Diff Guard warnings, scope judge review, or replanning.
+    // Risk-Signal-Only Advisory: stay silent on clean runs and ordinary audit_warn static signals
+    // (which Blind Review judges semantically); wake only for declared out-of-scope edits,
+    // high-risk/error Diff Guard signals (e.g. type-escape-added), scope judge review, or replanning.
     const isPreReviewTransition =
       reason === "stage.transition" &&
       run.reviewRound === 0 &&
@@ -735,7 +739,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
       noticeKey,
       kind: "advisory",
       visibleText: [title, ...digestLines].join("\n"),
-      agentInstruction: `Spec Harness agent directive (Non-Blocking Architectural Check-in): The pipeline is NOT paused. Quickly sanity-check this compact architectural digest against original intent & layering standards. If everything looks clean, reply with at most ONE short line and return to idle immediately. ONLY if you spot an architectural shortcut (e.g., raw SQL bypassing DB repositories, mutated read-only check scripts, or unjustified type escapes), call \`oversight.add_focus\` to pin mandatory checks straight into the Blind Review Panel, or \`oversight.request_remediation\` to file blocking P0/P1 finding(s). Do NOT edit repository code directly in this parent thread.`,
+      agentInstruction: `Spec Harness agent directive (Non-Blocking Advisory): Pipeline is running. Sanity-check this digest read-only; if clean, reply with ONE short line and return to idle. For a confirmed shortcut or gate weakening, call \`oversight.add_focus\` or \`oversight.request_remediation\`. Do NOT edit code.`,
       senderThreadId: resolveNotificationSenderThreadId(
         run,
         waves,

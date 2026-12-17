@@ -1537,14 +1537,14 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
     paramsDoc: {
       changeId: "string (required) — OpenSpec change ID.",
       entryMode:
-        'auto | explicit (optional) — Use "auto" for the unified dynamic entrypoint where the strong lead synthesizes a bounded ephemeralProfile clamped by Host Safety Floor and upgraded monotonically by E3 ratchets.',
+        'auto | explicit (optional) — Use "auto" for the unified dynamic entrypoint where the strong lead synthesizes a bounded ephemeralProfile; Host enforces valid numeric bounds, explicit-strict anti-downgrade, and 5 objective physical redlines, while E3 runtime risk signals are advisory only.',
       track:
         "lite | standard | strict (optional; omit with entryMode='auto' to let dynamic planning choose; explicit strict cannot be downgraded).",
       ephemeralProfile:
         'object? — Optional bounded ephemeral workflow profile { difficultyTier: "trivial_direct"|"focused"|"multi_module"|"high_risk_arch", difficultySignals: string[], rationale: string, recommendedDirectEdit?: boolean, profileOverrides?: { track?, parallelReviewers?, parallelIsolation?, maxWaveConcurrency?, maxReviewRounds?, efficiency? } }.',
       autoApprovePlan: "boolean? — Skip DAG approval pause after plan finishes when true.",
       skipPlan:
-        "boolean? — Express Handoff: skip the `plan` LLM stage and jump straight to `waves` using pre-validated `waves[]` once the user has already approved the blueprint in chat (supported on `auto` including `high_risk_arch` with 7-key Safety Floor pinned, and `standard`; forbidden on explicit `strict`).",
+        "boolean? — Express Handoff: skip the `plan` LLM stage and jump straight to `waves` using pre-validated `waves[]` once the user has already approved the blueprint in chat (supported on `auto` including `high_risk_arch`, and `standard`; forbidden on explicit `strict`).",
       initialPlanDraft:
         "boolean? — Parent-authored draft mode: validate `waves[]` + `ephemeralProfile` on Host and pause cleanly at `stage: 'plan', planStatus: 'draft', status: 'waiting_approval'` for Touchpoint 2 user approval WITHOUT spawning a redundant `plan` child thread (and with No Self-Echo suppression when called from the parent thread). Supported on `auto` (all tiers) and `standard`; cannot combine with `skipPlan` or `autoApprovePlan: true`.",
       planSummary: "string? — Concise blueprint summary stored on the run when passing `initialPlanDraft` or `skipPlan`.",
@@ -1630,7 +1630,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       summary: "string? — Updated concise Wave DAG summary.",
       waves: "PlannedWaveInput[]? — Updated Wave DAG replacing the current draft (validated by Host).",
       ephemeralProfile:
-        "EphemeralRunProfileInput? — Updated ephemeral workflow profile (clamped unconditionally against Host Safety Floor).",
+        "EphemeralRunProfileInput? — Updated ephemeral workflow profile (Host enforces valid numeric bounds and explicit-strict anti-downgrade).",
       preflight: "object? — Updated preflight grounding { summary?, exemplars?, callers?, risks?, negativeCases? }.",
     },
     example: {
@@ -3075,7 +3075,7 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       parentMilestoneNotifications:
         "'milestones' (default curated notices on waiting_approval/blocked/completed) | 'off' (tree hierarchy only) | 'raw_auto' (BB native auto parent notifications).",
       parentLeadAutonomy:
-        "'autonomous' (default Tech Lead mode: resolves already-settled clarifications, mechanical scope amendments, P1 arbitrations, and first-line blocked recovery autonomously; escalates only P0 waivers, genuine new business decisions, or unrecoverable blockers) | 'conservative' (escalates all Spec Amendments to the user).",
+        "'autonomous' (default Tech Lead mode: resolves already-settled clarifications, mechanical/scope-alignment amendments, P1 arbitrations, and safe first-line blocked recovery autonomously; escalates only P0 waivers, material requirement/contract amendments, genuine new business decisions, or repeated/budget/destructive blockers) | 'conservative' (resolves settled clarifications and P1 arbitrations, but on any blocker reports root cause/options and waits for the user's decision without mutating recovery; ALWAYS escalates ALL Spec Amendments to the user).",
       parentProgressHeartbeatMin:
         "number? — Optional 1-line progress heartbeat interval in minutes during long silent runs (default 0 disabled for ultra-quiet chats, max 240).",
       autoDispatch: "boolean?",

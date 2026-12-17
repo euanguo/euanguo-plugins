@@ -1,6 +1,11 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { specHarnessRpcContract } from "./lib/contract.ts";
-import { DEFAULT_ANTI_GOODHART_CONFIG, type RunStage } from "./lib/schemas.ts";
+import {
+  DEFAULT_ANTI_GOODHART_CONFIG,
+  type ReviewLens,
+  type RunStage,
+  reviewLensSchema,
+} from "./lib/schemas.ts";
 import {
   SPEC_HARNESS_MIGRATIONS,
   createSpecHarnessStore,
@@ -108,7 +113,7 @@ export default function register(bb: BbPluginApi): void {
     if (ctx.origin.kind === "fork") {
       return {
         tools: ["spec_harness_status"],
-        skills: ["spec-harness"],
+        skills: [],
       };
     }
 
@@ -165,7 +170,7 @@ export default function register(bb: BbPluginApi): void {
         );
         return {
           tools: ["spec_harness_status"],
-          skills: ["spec-harness"],
+          skills: [],
         };
       }
       // Regular user chat thread (Scheme A): expose ONLY the single non-alwaysListed
@@ -212,9 +217,23 @@ export default function register(bb: BbPluginApi): void {
     const effectiveAntiGoodhart =
       project?.antiGoodhartOverride ?? settings.antiGoodhart ?? DEFAULT_ANTI_GOODHART_CONFIG;
     const scopeEnforcementMode = effectiveAntiGoodhart.scopeEnforcementMode ?? "flexible";
+    const parsedMetaLens =
+      typeof ctx.pluginMetadata.reviewLens === "string"
+        ? reviewLensSchema.safeParse(ctx.pluginMetadata.reviewLens)
+        : null;
+    let reviewLens: ReviewLens | undefined =
+      run.stage === "review"
+        ? store
+            .listReviewVotes(run.id)
+            .find((vote) => vote.threadId === ctx.thread.id)?.lens
+        : undefined;
+    if (!reviewLens && parsedMetaLens?.success) {
+      reviewLens = parsedMetaLens.data;
+    }
     const builtInPlaybook = getBuiltInStagePlaybook(
       isScopeJudge ? "review" : run.stage,
       settings.enableBuiltInStagePlaybooks,
+      reviewLens ? { reviewLens } : undefined,
     );
 
     // NOTE: bb.agents.configure({ skills }) ONLY accepts this plugin's own manifest skills;
@@ -224,7 +243,7 @@ export default function register(bb: BbPluginApi): void {
       tools: isScopeJudge
         ? ["spec_harness_status", "spec_harness_submit_review"]
         : toolsForStage(run.stage),
-      skills: ["spec-harness"],
+      skills: [],
       instructions: buildManagedThreadInstructions({
         run,
         wave: activeWave,

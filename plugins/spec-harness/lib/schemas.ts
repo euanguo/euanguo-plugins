@@ -1255,7 +1255,7 @@ export const ephemeralRunProfileInputSchema = z
       ),
   })
   .describe(
-    "Optional bounded per-run ephemeral workflow profile synthesized by the strong lead/planner model based on grounded task difficulty (clamped by Host Safety Floor and upgraded monotonically by E3 runtime ratchets).",
+    "Optional bounded per-run ephemeral workflow profile synthesized by the strong lead/planner model based on grounded task difficulty (Host enforces valid numeric bounds and explicit-strict anti-downgrade; E3 runtime risk signals are advisory only).",
   );
 export type EphemeralRunProfileInput = z.infer<typeof ephemeralRunProfileInputSchema>;
 
