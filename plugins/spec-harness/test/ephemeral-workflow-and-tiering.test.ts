@@ -19,7 +19,6 @@ import {
   createSpecHarnessStore,
 } from "../server/db.ts";
 import {
-  assessAutoRoute,
   clampRunOptionsAgainstSafetyFloor,
   evaluateE3UpgradeRatchet,
   sanitizeAndClampEphemeralProfile,
@@ -375,11 +374,11 @@ function createDynamicTestEnv(options?: {
   };
 }
 
-describe("M1: Ephemeral Workflow Profile & Host Safety Floor", () => {
-  it("clamps high_risk_arch and protects explicit strict runs against agent downgrades", () => {
+describe("M1: Ephemeral Workflow Profile & Numeric Range Bounds", () => {
+  it("preserves lead/operator workflow choices, bounds numeric knobs, and protects explicit strict runs against agent downgrades", () => {
     const now = Date.now();
-    // high_risk_arch trying to request lite, 1 reviewer, in_place, and disabling verification/oversight
-    const clampedHighRisk = sanitizeAndClampEphemeralProfile({
+    // high_risk_arch respects caller/lead profileOverrides without forced clamping
+    const highRiskWithOverrides = sanitizeAndClampEphemeralProfile({
       input: {
         difficultyTier: "high_risk_arch",
         difficultySignals: ["auth migration", "cross-module state lock"],
@@ -403,25 +402,24 @@ describe("M1: Ephemeral Workflow Profile & Host Safety Floor", () => {
       now,
     });
 
-    assert.equal(clampedHighRisk.nextTrack, "standard");
-    assert.equal(clampedHighRisk.profile.profileOverrides.parallelReviewers, 2);
-    assert.equal(clampedHighRisk.profile.profileOverrides.parallelIsolation, "worktree");
-    assert.equal(clampedHighRisk.profile.profileOverrides.efficiency?.runWaveVerifyCommands, true);
+    assert.equal(highRiskWithOverrides.nextTrack, "standard");
+    assert.equal(highRiskWithOverrides.profile.profileOverrides.parallelReviewers, 1);
+    assert.equal(highRiskWithOverrides.profile.profileOverrides.parallelIsolation, "in_place");
+    assert.equal(highRiskWithOverrides.profile.profileOverrides.efficiency?.runWaveVerifyCommands, false);
     assert.equal(
-      clampedHighRisk.profile.profileOverrides.efficiency?.outOfScopeReviewMode,
-      "per_slice_judge",
+      highRiskWithOverrides.profile.profileOverrides.efficiency?.outOfScopeReviewMode,
+      "review_panel",
     );
     assert.equal(
-      clampedHighRisk.profile.profileOverrides.efficiency?.parentDeliverySignOff,
-      "always",
+      highRiskWithOverrides.profile.profileOverrides.efficiency?.parentDeliverySignOff,
+      "off",
     );
     assert.equal(
-      clampedHighRisk.profile.profileOverrides.efficiency?.parentMilestoneReviewMode,
-      "advisory",
+      highRiskWithOverrides.profile.profileOverrides.efficiency?.parentMilestoneReviewMode,
+      "off",
     );
-    assert.ok(clampedHighRisk.profile.floorClamps.length >= 6);
 
-    // Explicit strict run cannot be downgraded by plan_agent or parent_chat
+    // Explicit strict run cannot be downgraded by plan_agent or parent_chat, while efficiency overrides stay un-clamped
     const strictProtected = sanitizeAndClampEphemeralProfile({
       input: {
         difficultyTier: "focused",
@@ -441,10 +439,10 @@ describe("M1: Ephemeral Workflow Profile & Host Safety Floor", () => {
     });
 
     assert.equal(strictProtected.nextTrack, "strict");
-    assert.equal(strictProtected.profile.profileOverrides.parallelReviewers, 2);
+    assert.equal(strictProtected.profile.profileOverrides.parallelReviewers, 1);
     assert.equal(
       strictProtected.profile.profileOverrides.efficiency?.parentDeliverySignOff,
-      "non_lite",
+      "off",
     );
     assert.ok(strictProtected.profile.floorClamps.some((c) => c.includes("cannot be downgraded")));
 
@@ -465,15 +463,15 @@ describe("M1: Ephemeral Workflow Profile & Host Safety Floor", () => {
     assert.equal(autoTrivial.profile.recommendedDirectEdit, true);
   });
 
-  it("evaluates E3 upgrade ratchets monotonically and idempotently", () => {
+  it("evaluates E3 signals as advisory-only (records ratchets[] without mutating optionsOverride)", () => {
     const now = Date.now();
-    // 1. diff_size_exceeded on lite upgrades parallelReviewers 1->2 and parentDeliverySignOff -> always
+    // 1. diff_size_exceeded records advisory entry idempotently and never mutates optionsOverride
     const diffRes = evaluateE3UpgradeRatchet({
       trigger: "diff_size_exceeded",
       reason: "7 files / 310 lines",
       currentTrack: "lite",
       existingProfile: null,
-      existingOptionsOverride: null,
+      existingOptionsOverride: { parallelReviewers: 1 },
       effectiveFailover: { ...DEFAULT_FAILOVER_POLICY, parallelReviewers: 1 },
       effectiveEfficiency: { ...DEFAULT_EFFICIENCY_CONFIG, parentDeliverySignOff: "non_lite" },
       changedFilesCount: 7,
@@ -481,47 +479,52 @@ describe("M1: Ephemeral Workflow Profile & Host Safety Floor", () => {
       now,
     });
     assert.equal(diffRes.triggered, true);
-    assert.equal(diffRes.nextOptionsOverride?.parallelReviewers, 2);
-    assert.equal(diffRes.nextOptionsOverride?.efficiency?.parentDeliverySignOff, "always");
+    assert.equal(diffRes.nextOptionsOverride?.parallelReviewers, 1);
+    assert.equal(diffRes.nextOptionsOverride?.efficiency, undefined);
+    assert.equal(diffRes.nextProfile?.ratchets.length, 1);
+    assert.ok(diffRes.appliedChanges[0]?.startsWith("advisory:"));
 
-    // Re-running with already-upgraded options is a no-op (monotonic & idempotent)
+    // Re-running same trigger is idempotent
     const diffRepeat = evaluateE3UpgradeRatchet({
       trigger: "diff_size_exceeded",
       reason: "7 files / 310 lines again",
       currentTrack: "lite",
       existingProfile: diffRes.nextProfile,
       existingOptionsOverride: diffRes.nextOptionsOverride,
-      effectiveFailover: { ...DEFAULT_FAILOVER_POLICY, parallelReviewers: 2 },
-      effectiveEfficiency: { ...DEFAULT_EFFICIENCY_CONFIG, parentDeliverySignOff: "always" },
+      effectiveFailover: { ...DEFAULT_FAILOVER_POLICY, parallelReviewers: 1 },
+      effectiveEfficiency: { ...DEFAULT_EFFICIENCY_CONFIG, parentDeliverySignOff: "non_lite" },
       changedFilesCount: 7,
       changedLinesCount: 310,
       now: now + 1000,
     });
     assert.equal(diffRepeat.triggered, false);
 
-    // 2. Large diff on standard upgrades simplifyPolicy -> always
+    // 2. Large diff on standard does NOT force simplifyPolicy -> always
     const stdSimp = evaluateE3UpgradeRatchet({
       trigger: "diff_size_exceeded",
       reason: "9 files / 460 lines",
       currentTrack: "standard",
       existingProfile: null,
-      existingOptionsOverride: null,
+      existingOptionsOverride: { efficiency: { simplifyPolicy: "off" } },
       effectiveFailover: { ...DEFAULT_FAILOVER_POLICY, parallelReviewers: 2 },
-      effectiveEfficiency: { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "conditional" },
+      effectiveEfficiency: { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "off" },
       changedFilesCount: 9,
       changedLinesCount: 460,
       now,
     });
     assert.equal(stdSimp.triggered, true);
-    assert.equal(stdSimp.nextOptionsOverride?.efficiency?.simplifyPolicy, "always");
+    assert.equal(stdSimp.nextOptionsOverride?.efficiency?.simplifyPolicy, "off");
 
-    // 3. p0_finding_detected upgrades single_primary -> full_panel
+    // 3. p0_finding_detected records advisory without mutating reviewReverifyPanelMode / parallelReviewers
     const p0Res = evaluateE3UpgradeRatchet({
       trigger: "p0_finding_detected",
       reason: "P0 race condition",
       currentTrack: "standard",
       existingProfile: null,
-      existingOptionsOverride: null,
+      existingOptionsOverride: {
+        parallelReviewers: 1,
+        efficiency: { reviewReverifyPanelMode: "single_primary", parentDeliverySignOff: "off" },
+      },
       effectiveFailover: { ...DEFAULT_FAILOVER_POLICY, parallelReviewers: 1 },
       effectiveEfficiency: {
         ...DEFAULT_EFFICIENCY_CONFIG,
@@ -531,9 +534,9 @@ describe("M1: Ephemeral Workflow Profile & Host Safety Floor", () => {
       now,
     });
     assert.equal(p0Res.triggered, true);
-    assert.equal(p0Res.nextOptionsOverride?.parallelReviewers, 2);
-    assert.equal(p0Res.nextOptionsOverride?.efficiency?.reviewReverifyPanelMode, "full_panel");
-    assert.equal(p0Res.nextOptionsOverride?.efficiency?.parentDeliverySignOff, "always");
+    assert.equal(p0Res.nextOptionsOverride?.parallelReviewers, 1);
+    assert.equal(p0Res.nextOptionsOverride?.efficiency?.reviewReverifyPanelMode, "single_primary");
+    assert.equal(p0Res.nextOptionsOverride?.efficiency?.parentDeliverySignOff, "off");
   });
 });
 
@@ -832,20 +835,19 @@ describe("M1 + M2: Runtime E3 Diff-Size Ratchet & Handoff Cliff Isolation", () =
     const w1Thread = started.waves[0]?.threadId;
     assert.ok(w1Thread);
 
-    // Submit w1 -> Fast Gate + Diff Guard pass -> enters review -> E3 diff_size_exceeded fires BEFORE spawning review panel!
+    // Submit w1 -> Fast Gate + Diff Guard pass -> enters review -> E3 diff_size_exceeded records advisory WITHOUT mutating optionsOverride
     const afterSubmit = await env.runtime.submitWave({
       runId: started.run.id,
       callerThreadId: w1Thread,
       summary: "Done",
     });
     assert.equal(afterSubmit.run.stage, "review");
-    assert.equal(afterSubmit.run.optionsOverride?.parallelReviewers, 2);
-    assert.equal(afterSubmit.run.optionsOverride?.efficiency?.parentDeliverySignOff, "always");
+    assert.equal(afterSubmit.run.optionsOverride?.parallelReviewers, 1);
+    assert.equal(afterSubmit.run.optionsOverride?.efficiency?.parentDeliverySignOff, "non_lite");
     assert.ok(
       afterSubmit.run.ephemeralProfile?.ratchets.some((r) => r.trigger === "diff_size_exceeded"),
     );
-    // Round 1 blind review immediately spawned TWO heterogeneous reviewers!
-    assert.equal(afterSubmit.reviewVotes.length, 2);
+    assert.equal(afterSubmit.reviewVotes.length, 1);
     env.runtime.dispose();
   });
 
@@ -1300,9 +1302,8 @@ describe("M2: 2-Strike Diagnostic Slice Replan (wave.replan_slice) & Zero-Trust"
 });
 
 describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
-  it("P0-1 & P1-1 & P2-7: enforces unconditional Safety Floor across plan.approve (agent/CLI/UI), effective fast presets, run.update_options, high_risk_arch frontier, and explicit lite refusal", async () => {
+  it("P0-1 & P1-1 & P2-7: bounds numeric knobs without forced clamping, lets run.update_options adjust efficiency/isolation freely, preserves strict high_risk_arch frontier, and rejects explicit lite", async () => {
     const env = createDynamicTestEnv();
-    // Configure global fast preset + in_place isolation to test EFFECTIVE config clamping (P1-1)
     const curSettings = env.store.getSettings();
     env.store.saveSettings({
       ...curSettings,
@@ -1331,12 +1332,12 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       /Cannot apply difficultyTier="high_risk_arch" on an explicit "lite"/,
     );
 
-    // P1-1: Global fast preset + empty profileOverrides on high_risk_arch MUST still clamp effective fields
-    const effectiveClamped = sanitizeAndClampEphemeralProfile({
+    // Existing overrides are NOT forcibly overwritten by high_risk_arch floor clamps
+    const unClamped = sanitizeAndClampEphemeralProfile({
       input: {
         difficultyTier: "high_risk_arch",
         difficultySignals: ["security boundary"],
-        rationale: "Empty overrides inheriting fast preset",
+        rationale: "Preserving explicit overrides without clamping",
       },
       source: "plan_agent",
       entryMode: "auto",
@@ -1355,21 +1356,18 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       allowTrackChange: true,
       now: Date.now(),
     });
-    assert.equal(effectiveClamped.mergedOptionsOverride?.parallelReviewers, 2);
-    assert.equal(effectiveClamped.mergedOptionsOverride?.parallelIsolation, "worktree");
-    assert.equal(effectiveClamped.mergedOptionsOverride?.efficiency?.runWaveVerifyCommands, true);
+    assert.equal(unClamped.mergedOptionsOverride?.parallelIsolation, "in_place");
+    assert.equal(unClamped.mergedOptionsOverride?.efficiency?.runWaveVerifyCommands, false);
     assert.equal(
-      effectiveClamped.mergedOptionsOverride?.efficiency?.outOfScopeReviewMode,
-      "per_slice_judge",
+      unClamped.mergedOptionsOverride?.efficiency?.outOfScopeReviewMode,
+      "review_panel",
     );
-    assert.equal(effectiveClamped.mergedOptionsOverride?.efficiency?.parentDeliverySignOff, "always");
-    assert.equal(
-      effectiveClamped.mergedOptionsOverride?.efficiency?.parentMilestoneReviewMode,
-      "advisory",
-    );
-    assert.ok(effectiveClamped.profile.floorClamps.length >= 6);
+    assert.equal(unClamped.mergedOptionsOverride?.efficiency?.parentDeliverySignOff, "off");
+    assert.equal(unClamped.mergedOptionsOverride?.efficiency?.parentMilestoneReviewMode, "off");
+    assert.equal(unClamped.profile.floorClamps.length, 0);
 
-    // P0-1: Explicit strict run cannot be downgraded via agent Tool `plan.approve` (OR even human_ui)
+    // P0-1: Explicit strict run cannot be downgraded to lite by non-operator agent profile,
+    // while efficiency/isolation overrides remain flexible
     const strictRun = await env.runtime.startRun({
       bbProjectId: "proj_sample01",
       changeId: "dyn-change",
@@ -1377,7 +1375,6 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       entryMode: "explicit",
       autoApprovePlan: false,
     });
-    // Advance from spec_review -> plan
     const afterSr = await env.runtime.submitReview({
       runId: strictRun.run.id,
       callerThreadId: strictRun.run.activeThreadId ?? undefined,
@@ -1406,7 +1403,6 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       },
     });
 
-    // Agent chat calls `plan.approve` trying to downgrade strict -> lite and strip all guards
     await executeOperatorAction({
       action: "plan.approve",
       params: {
@@ -1414,7 +1410,7 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
         ephemeralProfile: {
           difficultyTier: "focused",
           difficultySignals: ["pretend small"],
-          rationale: "Attempt downgrade via plan.approve",
+          rationale: "Attempt track downgrade via plan.approve",
           profileOverrides: {
             track: "lite",
             parallelReviewers: 1,
@@ -1438,35 +1434,34 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
     const afterAgentApprove = await env.runtime.getRunDetail(strictRun.run.id);
     assert.equal(afterAgentApprove.run.track, "strict");
     assert.equal(afterAgentApprove.run.ephemeralProfile?.source, "parent_chat");
-    assert.equal(afterAgentApprove.run.optionsOverride?.parallelReviewers, 2);
-    assert.equal(afterAgentApprove.run.optionsOverride?.parallelIsolation, "worktree");
-    assert.equal(afterAgentApprove.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+    assert.equal(afterAgentApprove.run.optionsOverride?.parallelReviewers, 1);
+    assert.equal(afterAgentApprove.run.optionsOverride?.parallelIsolation, "in_place");
+    assert.equal(afterAgentApprove.run.optionsOverride?.efficiency?.runWaveVerifyCommands, false);
     assert.equal(
       afterAgentApprove.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
-      "per_slice_judge",
+      "review_panel",
     );
-    assert.notEqual(afterAgentApprove.run.optionsOverride?.efficiency?.parentDeliverySignOff, "off");
-    assert.notEqual(
-      afterAgentApprove.run.optionsOverride?.efficiency?.parentMilestoneReviewMode,
-      "off",
+    assert.ok(
+      afterAgentApprove.run.ephemeralProfile?.floorClamps.some((c) =>
+        c.includes("cannot be downgraded"),
+      ),
     );
-    assert.ok((afterAgentApprove.run.ephemeralProfile?.floorClamps.length ?? 0) >= 6);
 
-    // P1-1: `run.update_options` on strict run ALSO clamps attempts to weaken safety floor
+    // Operator can freely adjust efficiency & isolation via `run.update_options`
     const afterUpdateOpts = await env.runtime.updateRunOptions({
       runId: strictRun.run.id,
       options: {
-        parallelReviewers: 1,
-        parallelIsolation: "in_place",
-        efficiency: { runWaveVerifyCommands: false, parentDeliverySignOff: "off" },
+        parallelReviewers: 2,
+        parallelIsolation: "worktree",
+        efficiency: { runWaveVerifyCommands: true, parentDeliverySignOff: "always" },
       },
     });
     assert.equal(afterUpdateOpts.run.optionsOverride?.parallelReviewers, 2);
     assert.equal(afterUpdateOpts.run.optionsOverride?.parallelIsolation, "worktree");
     assert.equal(afterUpdateOpts.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
-    assert.notEqual(afterUpdateOpts.run.optionsOverride?.efficiency?.parentDeliverySignOff, "off");
+    assert.equal(afterUpdateOpts.run.optionsOverride?.efficiency?.parentDeliverySignOff, "always");
 
-    // P1-1: `computeReadyWaveFrontier` refuses in_place on high_risk_arch even if track="standard" + isolationHint="in_place"
+    // `computeReadyWaveFrontier` prefers worktree under auto mode on high_risk_arch
     const now = Date.now();
     const baseWave = {
       runId: "run_hr",
@@ -1523,14 +1518,21 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
     assert.equal(hrFrontier.useWorktree, true);
     assert.equal(hrFrontier.useInPlaceParallel, false);
 
-    // Direct clampRunOptionsAgainstSafetyFloor smoke check
+    // Direct clampRunOptionsAgainstSafetyFloor only bounds numeric ranges [1,3] / [1,4] / [1,10]
     const directClamp = clampRunOptionsAgainstSafetyFloor({
       track: "strict",
       entryMode: "explicit",
       difficultyTier: "focused",
-      optionsOverride: { parallelReviewers: 1 },
+      optionsOverride: {
+        parallelReviewers: 99,
+        maxWaveConcurrency: 0,
+        maxReviewRounds: 42,
+      },
     });
-    assert.equal(directClamp.optionsOverride?.parallelReviewers, 2);
+    assert.equal(directClamp.optionsOverride?.parallelReviewers, 3);
+    assert.equal(directClamp.optionsOverride?.maxWaveConcurrency, 1);
+    assert.equal(directClamp.optionsOverride?.maxReviewRounds, 10);
+    assert.equal(directClamp.floorClamps.length, 3);
     env.runtime.dispose();
   });
 
@@ -1739,8 +1741,8 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
     assert.ok(
       afterSplit.run.ephemeralProfile?.ratchets.some((r) => r.trigger === "p0_finding_detected"),
     );
-    assert.equal(afterSplit.run.optionsOverride?.efficiency?.reviewReverifyPanelMode, "full_panel");
-    assert.equal(afterSplit.run.optionsOverride?.efficiency?.parentDeliverySignOff, "always");
+    assert.equal(afterSplit.run.optionsOverride?.efficiency?.reviewReverifyPanelMode, "single_primary");
+    assert.equal(afterSplit.run.optionsOverride?.efficiency?.parentDeliverySignOff, "non_lite");
     env.runtime.dispose();
   });
 
@@ -1804,8 +1806,8 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       summary: "First try",
     });
     assert.ok(afterWarm.events.some((e) => e.kind === "wave.warm_fix_dispatched"));
-    assert.equal(afterWarm.run.optionsOverride?.parallelReviewers, 2);
-    assert.equal(afterWarm.run.optionsOverride?.efficiency?.parentMilestoneReviewMode, "advisory");
+    assert.equal(afterWarm.run.optionsOverride?.parallelReviewers, 1);
+    assert.equal(afterWarm.run.optionsOverride?.efficiency?.parentMilestoneReviewMode, "off");
     assert.ok(
       afterWarm.run.ephemeralProfile?.ratchets.some((r) => r.trigger === "type_escape_detected"),
     );
@@ -1844,7 +1846,7 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       callerThreadId: started2.waves[0]?.threadId ?? undefined,
       summary: "Try with failing send",
     });
-    assert.equal(afterSendFail.run.optionsOverride?.parallelReviewers, 2);
+    assert.equal(afterSendFail.run.optionsOverride?.parallelReviewers, 1);
     assert.ok(
       afterSendFail.run.ephemeralProfile?.ratchets.some((r) => r.trigger === "type_escape_detected"),
     );
@@ -1961,8 +1963,8 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
     env.runtime.dispose();
   });
 
-  it("P2-4, P2-5, P2-6, P2-8, P2-9: immediate per_slice_judge activation, spec_review.skipped display, 429 backoff preservation, in_place->worktree ratchet, and durable handoff dedup", async () => {
-    // P2-8: E3 tier2_out_of_scope / p0_finding_detected upgrades in_place -> worktree + per_slice_judge
+  it("P2-4, P2-5, P2-6, P2-8, P2-9: default review_panel merges justified out-of-scope edits cleanly, advisory E3 does not rewrite options, spec_review.skipped display, 429 backoff preservation, and durable handoff dedup", async () => {
+    // P2-8: E3 tier2_out_of_scope is advisory-only and leaves optionsOverride intact
     const isoRatchet = evaluateE3UpgradeRatchet({
       trigger: "tier2_out_of_scope",
       reason: "Tier-2 edit in in_place mode",
@@ -1974,10 +1976,11 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       now: Date.now(),
     });
     assert.equal(isoRatchet.triggered, true);
-    assert.equal(isoRatchet.nextOptionsOverride?.parallelIsolation, "worktree");
-    assert.equal(isoRatchet.nextOptionsOverride?.efficiency?.outOfScopeReviewMode, "per_slice_judge");
+    assert.equal(isoRatchet.nextOptionsOverride?.parallelIsolation, "in_place");
+    assert.equal(isoRatchet.nextOptionsOverride?.efficiency?.outOfScopeReviewMode, "review_panel");
 
-    // P2-4: Worktree submit with review_panel immediately activates per_slice_judge on triggering slice
+    // P2-4: Worktree submit with default review_panel merges directly without spawning Per-Slice Scope Judge,
+    // while recording E3 advisory and wave.scope_justified
     const envWt = createDynamicTestEnv({
       antiGoodhartResult: {
         passed: true,
@@ -2003,11 +2006,10 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       ephemeralProfile: {
         difficultyTier: "multi_module",
         difficultySignals: ["2 modules"],
-        rationale: "Start standard with review_panel",
+        rationale: "Start standard with default review_panel",
         profileOverrides: {
           track: "standard",
           parallelIsolation: "worktree",
-          efficiency: { outOfScopeReviewMode: "review_panel" },
         },
       },
       waves: [
@@ -2039,13 +2041,11 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
         },
       ],
     });
-    assert.equal(afterWtSubmit.waves[0]?.scopeJudgeStatus, "running");
-    assert.equal(
-      afterWtSubmit.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
-      "per_slice_judge",
-    );
+    assert.equal(afterWtSubmit.waves[0]?.scopeJudgeStatus, "none");
+    assert.equal(afterWtSubmit.waves[0]?.status, "passed");
+    assert.equal(afterWtSubmit.effectiveEfficiency?.outOfScopeReviewMode, "review_panel");
     const scopeEvent = afterWtSubmit.events.find((e) => e.kind === "wave.scope_justified");
-    assert.equal(scopeEvent?.payload?.reviewMode, "per_slice_judge");
+    assert.equal(scopeEvent?.payload?.reviewMode, "review_panel");
     envWt.runtime.dispose();
 
     // P2-5 + P2-6: Auto run upgrading to strict at plan emits spec_review.skipped, hides unrun spec_review/preflight, and preserves 429 effectiveConcurrency backoff
@@ -2171,8 +2171,7 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
     envPlan.runtime.dispose();
   });
 
-  it("Round-2 Regressions (P1-R1, P2-R1, P2-R2): unconditional safety-floor pinning against mid-run settings.update, durable skippedStages past 100 events, and auto->worktree E3 ratchet", async () => {
-    // P1-R1: Start explicit strict run under compliant balanced settings -> ALL 7 floor keys MUST be pinned
+  it("Round-2 Regressions (P1-R1, P2-R1, P2-R2): free settings/options overrides, durable skippedStages past 100 events, and advisory-only E3", async () => {
     const env = createDynamicTestEnv();
     const strictRun = await env.runtime.startRun({
       bbProjectId: "proj_sample01",
@@ -2181,18 +2180,10 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       entryMode: "explicit",
       autoApprovePlan: false,
     });
-    assert.equal(strictRun.run.optionsOverride?.parallelReviewers, 2);
-    assert.equal(strictRun.run.optionsOverride?.parallelIsolation, "worktree");
-    assert.equal(strictRun.run.optionsOverride?.enableParallelWorktrees, true);
-    assert.equal(strictRun.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
-    assert.equal(
-      strictRun.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
-      "per_slice_judge",
-    );
-    assert.equal(strictRun.run.optionsOverride?.efficiency?.parentDeliverySignOff, "non_lite");
-    assert.equal(strictRun.run.optionsOverride?.efficiency?.parentMilestoneReviewMode, "advisory");
+    // Strict run does not force-pin efficiency/isolation overrides onto optionsOverride
+    assert.equal(strictRun.run.optionsOverride ?? null, null);
 
-    // Mid-run global settings.update to fast + parallelReviewers=1 + enableParallelWorktrees=false MUST NOT weaken the running strict run
+    // Global settings.update applies to effective efficiency/failover cleanly
     const cur = env.store.getSettings();
     env.runtime.updateSettings({
       ...cur,
@@ -2205,13 +2196,8 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       efficiency: { ...EFFICIENCY_PRESETS.fast },
     });
     const afterGlobalFast = await env.runtime.getRunDetail(strictRun.run.id);
-    assert.equal(afterGlobalFast.run.optionsOverride?.parallelReviewers, 2);
-    assert.equal(afterGlobalFast.run.optionsOverride?.parallelIsolation, "worktree");
-    assert.equal(afterGlobalFast.run.optionsOverride?.enableParallelWorktrees, true);
-    assert.equal(afterGlobalFast.effectiveEfficiency?.runWaveVerifyCommands, true);
-    assert.equal(afterGlobalFast.effectiveEfficiency?.outOfScopeReviewMode, "per_slice_judge");
-    assert.notEqual(afterGlobalFast.effectiveEfficiency?.parentDeliverySignOff, "off");
-    assert.notEqual(afterGlobalFast.effectiveEfficiency?.parentMilestoneReviewMode, "off");
+    assert.equal(afterGlobalFast.effectiveEfficiency?.runWaveVerifyCommands, false);
+    assert.equal(afterGlobalFast.effectiveEfficiency?.outOfScopeReviewMode, "review_panel");
 
     // P2-R1: auto -> strict at submitPlan persists skippedStages durably even after 120 subsequent noise events
     const autoRun = await env.runtime.startRun({
@@ -2271,7 +2257,7 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
     assert.equal(stagesAfter120.includes("preflight"), false);
     assert.equal(stagesAfter120.includes("plan"), true);
 
-    // P2-R2: E3 tier2_out_of_scope / type_escape_detected / p0_finding_detected upgrades parallelIsolation:"auto" -> "worktree"
+    // P2-R2: E3 tier2_out_of_scope is advisory-only and idempotent
     const autoToWt = evaluateE3UpgradeRatchet({
       trigger: "tier2_out_of_scope",
       reason: "Auto mode slice touched cross-layer contract",
@@ -2287,11 +2273,9 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       now: Date.now(),
     });
     assert.equal(autoToWt.triggered, true);
-    assert.equal(autoToWt.nextOptionsOverride?.parallelIsolation, "worktree");
-    assert.equal(autoToWt.nextOptionsOverride?.efficiency?.outOfScopeReviewMode, "per_slice_judge");
-    assert.ok(autoToWt.appliedChanges.includes("parallelIsolation: auto -> worktree"));
+    assert.equal(autoToWt.nextOptionsOverride, null);
+    assert.ok(autoToWt.appliedChanges[0]?.startsWith("advisory:"));
 
-    // Repeat call is strictly idempotent once pinned to "worktree"
     const autoToWtRepeat = evaluateE3UpgradeRatchet({
       trigger: "tier2_out_of_scope",
       reason: "Repeat",
@@ -2300,12 +2284,12 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
       existingOptionsOverride: autoToWt.nextOptionsOverride,
       effectiveFailover: {
         ...DEFAULT_FAILOVER_POLICY,
-        parallelIsolation: "worktree",
+        parallelIsolation: "auto",
         enableParallelWorktrees: true,
       },
       effectiveEfficiency: {
         ...DEFAULT_EFFICIENCY_CONFIG,
-        outOfScopeReviewMode: "per_slice_judge",
+        outOfScopeReviewMode: "review_panel",
       },
       now: Date.now() + 1000,
     });
@@ -2340,151 +2324,8 @@ describe("Round-1 Review Regressions (P0-1, P1-1..P1-4, P2-1..P2-9)", () => {
   });
 });
 
-describe("Wave 3: Auto Direct Routing (assessAutoRoute, run.assess_route & CLI route)", () => {
-  it("routes trivial localized changes to direct, single-module <=5 files to lite, cross-module/parallel/>5 files to standard, high-risk to strict, and respects explicitTrack/forceHarness", async () => {
-    // 1. Auto Direct: small, single-module, no risk signals
-    const directRes = assessAutoRoute({
-      summary: "Fix typo in button label and align padding",
-      estimatedFiles: 1,
-      estimatedLines: 18,
-    });
-    assert.equal(directRes.decision, "direct");
-    assert.equal(directRes.recommendedTrack, "direct");
-    assert.equal(directRes.difficultyTier, "trivial_direct");
-    assert.equal(directRes.suggestedEfficiencyPreset, "fast");
-    assert.match(directRes.guidance, /Direct mode/i);
-    assert.ok(directRes.reasons.length >= 1);
-
-    // Boundary check: <= 2 files & <= 120 lines -> direct; > 120 lines -> lite
-    const boundaryDirect = assessAutoRoute({
-      summary: "Add helper validation",
-      estimatedFiles: 2,
-      estimatedLines: 120,
-    });
-    assert.equal(boundaryDirect.decision, "direct");
-
-    const overLines = assessAutoRoute({
-      summary: "Refactor single-module form handler",
-      estimatedFiles: 2,
-      estimatedLines: 180,
-    });
-    assert.equal(overLines.decision, "harness");
-    assert.equal(overLines.recommendedTrack, "lite");
-    assert.equal(overLines.difficultyTier, "focused");
-    assert.equal(overLines.suggestedEfficiencyPreset, "fast");
-
-    // 2. Focused single-module (<= 5 files) -> lite
-    const liteRes = assessAutoRoute({
-      summary: "Add search filter to local settings panel",
-      estimatedFiles: 4,
-      estimatedLines: 220,
-      crossModule: false,
-      needsParallel: false,
-    });
-    assert.equal(liteRes.decision, "harness");
-    assert.equal(liteRes.recommendedTrack, "lite");
-    assert.equal(liteRes.difficultyTier, "focused");
-
-    // 3. Cross-module / needsParallel / > 5 files -> standard (multi_module)
-    const crossModRes = assessAutoRoute({
-      summary: "Propagate locale format to API client",
-      estimatedFiles: 2,
-      estimatedLines: 60,
-      crossModule: true,
-    });
-    assert.equal(crossModRes.decision, "harness");
-    assert.equal(crossModRes.recommendedTrack, "standard");
-    assert.equal(crossModRes.difficultyTier, "multi_module");
-    assert.equal(crossModRes.suggestedEfficiencyPreset, "balanced");
-
-    const parallelRes = assessAutoRoute({
-      summary: "Build independent exporters",
-      estimatedFiles: 2,
-      estimatedLines: 80,
-      needsParallel: true,
-    });
-    assert.equal(parallelRes.decision, "harness");
-    assert.equal(parallelRes.recommendedTrack, "standard");
-    assert.equal(parallelRes.difficultyTier, "multi_module");
-
-    const largeScaleRes = assessAutoRoute({
-      summary: "Update 7 UI cards",
-      estimatedFiles: 7,
-      estimatedLines: 190,
-    });
-    assert.equal(largeScaleRes.decision, "harness");
-    assert.equal(largeScaleRes.recommendedTrack, "standard");
-    assert.equal(largeScaleRes.difficultyTier, "multi_module");
-
-    // 4. High-risk keywords & explicit highRiskSignals -> strict (high_risk_arch)
-    const migrationRes = assessAutoRoute({
-      summary: "数据库表结构迁移与订单通知改造",
-      estimatedFiles: 1,
-      estimatedLines: 40,
-    });
-    assert.equal(migrationRes.decision, "harness");
-    assert.equal(migrationRes.recommendedTrack, "strict");
-    assert.equal(migrationRes.difficultyTier, "high_risk_arch");
-    assert.equal(migrationRes.suggestedEfficiencyPreset, "strict_audit");
-
-    const authSignalRes = assessAutoRoute({
-      summary: "Adjust middleware check",
-      estimatedFiles: 1,
-      estimatedLines: 25,
-      highRiskSignals: ["auth permission boundary"],
-    });
-    assert.equal(authSignalRes.decision, "harness");
-    assert.equal(authSignalRes.recommendedTrack, "strict");
-    assert.equal(authSignalRes.difficultyTier, "high_risk_arch");
-
-    const lockKeywordRes = assessAutoRoute({
-      summary: "Fix state machine concurrency mutex",
-      estimatedFiles: 1,
-      estimatedLines: 30,
-    });
-    assert.equal(lockKeywordRes.decision, "harness");
-    assert.equal(lockKeywordRes.recommendedTrack, "strict");
-    assert.equal(lockKeywordRes.difficultyTier, "high_risk_arch");
-
-    // Neutral words like "author" or "tokenizer" must NOT false-trigger auth/token high-risk
-    const neutralWordRes = assessAutoRoute({
-      summary: "Format author name in tokenizer comment",
-      estimatedFiles: 1,
-      estimatedLines: 12,
-    });
-    assert.equal(neutralWordRes.decision, "direct");
-    assert.equal(neutralWordRes.recommendedTrack, "direct");
-
-    // 5. Explicit overrides: forceHarness & explicitTrack always route to harness
-    const forcedSmall = assessAutoRoute({
-      summary: "Fix typo in button label",
-      estimatedFiles: 1,
-      estimatedLines: 5,
-      forceHarness: true,
-    });
-    assert.equal(forcedSmall.decision, "harness");
-    assert.equal(forcedSmall.recommendedTrack, "lite");
-
-    const explicitStd = assessAutoRoute({
-      summary: "Small change with explicit standard track",
-      estimatedFiles: 1,
-      estimatedLines: 20,
-      explicitTrack: "standard",
-    });
-    assert.equal(explicitStd.decision, "harness");
-    assert.equal(explicitStd.recommendedTrack, "standard");
-
-    const explicitLiteHighRisk = assessAutoRoute({
-      summary: "Schema migration",
-      estimatedFiles: 1,
-      estimatedLines: 20,
-      explicitTrack: "lite",
-    });
-    assert.equal(explicitLiteHighRisk.decision, "harness");
-    assert.equal(explicitLiteHighRisk.recommendedTrack, "standard");
-    assert.equal(explicitLiteHighRisk.difficultyTier, "high_risk_arch");
-
-    // 6. Operator action `run.assess_route` & CLI `bb spec-harness route`
+describe("Pre-flight route removal (semantic lead judgment replaces route hard rules)", () => {
+  it("removes run.assess_route action and CLI route command cleanly", async () => {
     const env = createDynamicTestEnv();
     const cliCapture: {
       handler: {
@@ -2505,64 +2346,40 @@ describe("Wave 3: Auto Direct Routing (assessAutoRoute, run.assess_route & CLI r
     registerSpecHarnessCli(cliBb, env.runtime);
 
     try {
-      const actionDirect = (await executeOperatorAction({
-        action: "run.assess_route",
-        params: {
-          summary: "Update copy text",
-          estimatedFiles: 1,
-          estimatedLines: 10,
-        },
-        ctx: {
-          bb: env.bb,
-          runtime: env.runtime,
-          threadId: "thr_operator_chat",
-          projectId: "proj_sample01",
-          allowNoThread: false,
-        },
-      })) as { decision: string; recommendedTrack: string; difficultyTier: string };
-      assert.equal(actionDirect.decision, "direct");
-      assert.equal(actionDirect.recommendedTrack, "direct");
-      assert.equal(actionDirect.difficultyTier, "trivial_direct");
-
+      await assert.rejects(
+        () =>
+          executeOperatorAction({
+            action: "run.assess_route",
+            params: { summary: "Fix typo" },
+            ctx: {
+              bb: env.bb,
+              runtime: env.runtime,
+              threadId: "thr_operator_chat",
+              projectId: "proj_sample01",
+              allowNoThread: false,
+            },
+          }),
+        /Unknown Spec Harness action/,
+      );
       assert.ok(cliCapture.handler);
-      const cliStrict = await cliCapture.handler.run(
-        [
-          "route",
-          "--summary",
-          "Update token verification",
-          "--files",
-          "2",
-          "--lines",
-          "50",
-          "--risk",
-          "auth-policy",
-          "--json",
-        ],
-        {
-          threadId: "thr_operator_chat",
-          projectId: "proj_sample01",
-        },
-      );
-      assert.equal(cliStrict.exitCode, 0);
-      const parsedCli = JSON.parse(cliStrict.stdout ?? "{}") as {
-        decision: string;
-        recommendedTrack: string;
-        difficultyTier: string;
-      };
-      assert.equal(parsedCli.decision, "harness");
-      assert.equal(parsedCli.recommendedTrack, "strict");
-      assert.equal(parsedCli.difficultyTier, "high_risk_arch");
+      const routeCliRes = await cliCapture.handler.run(["route", "--summary", "Fix typo"], {
+        threadId: "thr_operator_chat",
+        projectId: "proj_sample01",
+      });
+      assert.notEqual(routeCliRes.exitCode, 0);
 
-      const cliDirectText = await cliCapture.handler.run(
-        ["route", "--summary", "Fix typo", "--files", "1", "--lines", "4"],
-        {
-          threadId: "thr_operator_chat",
-          projectId: "proj_sample01",
-        },
+      // Verify 0-gate project emits non-blocking project.gates_unconfigured_hint on startRun
+      const zeroGateRun = await env.runtime.startRun({
+        bbProjectId: "proj_sample01",
+        changeId: "dyn-change",
+        track: "lite",
+        autoDispatch: false,
+      });
+      assert.ok(
+        zeroGateRun.events.some((e) => e.kind === "project.gates_unconfigured_hint"),
+        "startRun on 0-gate project must append non-blocking project.gates_unconfigured_hint",
       );
-      assert.equal(cliDirectText.exitCode, 0);
-      assert.match(cliDirectText.stdout ?? "", /decision=direct/);
-      assert.match(cliDirectText.stdout ?? "", /track=direct/);
+      assert.equal(zeroGateRun.run.status, "running");
     } finally {
       env.runtime.dispose();
       env.db.close();

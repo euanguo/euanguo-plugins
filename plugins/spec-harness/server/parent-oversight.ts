@@ -103,6 +103,32 @@ export function buildCompactArchitecturalDigestLines(params: {
     );
   }
 
+  const otherWarns = waves.flatMap((w) =>
+    (w.diffGuard?.violations ?? []).filter(
+      (v) => v.severity === "warn" && v.ruleId !== "type-escape-added",
+    ),
+  );
+  if (otherWarns.length > 0) {
+    const countsByRule = new Map<string, number>();
+    const locsByRule = new Map<string, string[]>();
+    for (const v of otherWarns) {
+      countsByRule.set(v.ruleId, (countsByRule.get(v.ruleId) ?? 0) + 1);
+      const loc = `${v.file}${v.line ? `:${v.line}` : ""}`;
+      const list = locsByRule.get(v.ruleId) ?? [];
+      if (!list.includes(loc)) list.push(loc);
+      locsByRule.set(v.ruleId, list);
+    }
+    const summaryParts = Array.from(countsByRule.entries())
+      .slice(0, 6)
+      .map(([ruleId, count]) => {
+        const locs = locsByRule.get(ruleId) ?? [];
+        const locPreview =
+          locs.slice(0, 3).join(", ") + (locs.length > 3 ? ", ..." : "");
+        return `${ruleId}×${count}${locPreview ? ` (${locPreview})` : ""}`;
+      });
+    lines.push(`- Automated Audit Signals (${otherWarns.length}): ${summaryParts.join(" | ")}`);
+  }
+
   const focus = run.parentReviewFocus ?? [];
   if (focus.length > 0) {
     lines.push(

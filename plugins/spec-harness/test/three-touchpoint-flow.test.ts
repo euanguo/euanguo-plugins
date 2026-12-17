@@ -381,7 +381,7 @@ function createFlowTestEnv() {
 }
 
 describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", () => {
-  it("allows Path A auto + high_risk_arch + skipPlan + settledDecisions while pinning 7-key Safety Floor and still blocking explicit strict", async () => {
+  it("allows Path A auto + high_risk_arch + skipPlan + settledDecisions while honoring lead workflow knobs and still blocking explicit strict", async () => {
     const env = createFlowTestEnv();
     try {
       // Defaults: quiet heartbeat = 0 & autonomous Tech Lead
@@ -400,10 +400,10 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
           ephemeralProfile: {
             difficultyTier: "high_risk_arch",
             difficultySignals: ["Auth permission seam", "Cross-module session state"],
-            rationale: "Core auth refactor requiring strict safety floor.",
+            rationale: "Core auth refactor with lead-selected isolation and reviewer count.",
             profileOverrides: {
-              parallelReviewers: 1, // must be clamped -> 2
-              parallelIsolation: "in_place", // must be clamped -> worktree
+              parallelReviewers: 1,
+              parallelIsolation: "in_place",
             },
           },
           settledDecisions: [
@@ -441,14 +441,11 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       assert.equal(env.calls.spawns.length, 0, "Must not spawn a redundant plan child thread");
 
       const detail = await env.runtime.getRunDetail(autoHighRisk.runId);
-      // All 7 Safety Floor keys pinned
-      assert.equal(detail.run.optionsOverride?.parallelReviewers, 2);
-      assert.equal(detail.run.optionsOverride?.parallelIsolation, "worktree");
-      assert.equal(detail.run.optionsOverride?.enableParallelWorktrees, true);
-      assert.equal(detail.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
-      assert.equal(detail.run.optionsOverride?.efficiency?.outOfScopeReviewMode, "per_slice_judge");
-      assert.equal(detail.run.optionsOverride?.efficiency?.parentDeliverySignOff, "non_lite");
-      assert.equal(detail.run.optionsOverride?.efficiency?.parentMilestoneReviewMode, "advisory");
+      // Lead/operator overrides are respected without forced clamping
+      assert.equal(detail.run.optionsOverride?.parallelReviewers, 1);
+      assert.equal(detail.run.optionsOverride?.parallelIsolation, "in_place");
+      assert.equal(detail.effectiveEfficiency?.outOfScopeReviewMode, "review_panel");
+      assert.equal(detail.effectiveEfficiency?.simplifyPolicy, "off");
       assert.ok(detail.run.skippedStages?.includes("spec_review"));
       assert.ok(detail.events.some((e) => e.kind === "spec_review.skipped"));
       // Touchpoint 1 settled decisions locked immediately
@@ -625,8 +622,7 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
       );
       const afterDraftUpdate = await env.runtime.getRunDetail(created.runId);
       assert.equal(afterDraftUpdate.run.track, "strict");
-      assert.equal(afterDraftUpdate.run.optionsOverride?.parallelReviewers, 2);
-      assert.equal(afterDraftUpdate.run.optionsOverride?.parallelIsolation, "worktree");
+      assert.equal(afterDraftUpdate.run.optionsOverride?.parallelReviewers, 1);
       assert.deepEqual(afterDraftUpdate.waves[0]?.exemplars, ["src/exemplar.ts"]);
       assert.ok(afterDraftUpdate.events.some((e) => e.kind === "spec_review.skipped"));
 
@@ -1052,10 +1048,10 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
     }
   });
 
-  it("closes Round-1 Review P1-1 & P2-2..P2-7: monotonic safety floor on update_draft/approve, archived plan-draft fallback, conservative & explicit mentions, strict-scope prompts, CLI help parity, and lite advisory simulator", async () => {
+  it("closes Round-1 Review P1-1 & P2-2..P2-7: free efficiency adjustment without floor clamps, explicit strict agent-downgrade guard, archived plan-draft fallback, conservative & explicit mentions, strict-scope prompts, CLI help parity, and lite advisory simulator", async () => {
     const env = createFlowTestEnv();
     try {
-      // P1-1A: auto + high_risk_arch initialPlanDraft CANNOT be downgraded via plan.update_draft OR plan.approve
+      // P1-1A: Lead/operator can freely adjust ephemeralProfile & efficiency knobs via plan.update_draft / plan.approve
       const autoHigh = (await executeOperatorAction({
         action: "run.start",
         params: {
@@ -1086,10 +1082,10 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         },
       })) as { runId: string };
 
-      const downgradeAttempt = {
+      const adjustedProfile = {
         difficultyTier: "focused" as const,
-        difficultySignals: ["Attempted downgrade"],
-        rationale: "Trying to weaken safety floor.",
+        difficultySignals: ["Re-scoped after reading code"],
+        rationale: "Localized change with fast preset knobs.",
         profileOverrides: {
           track: "lite" as const,
           parallelReviewers: 1,
@@ -1105,7 +1101,7 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
 
       await executeOperatorAction({
         action: "plan.update_draft",
-        params: { runId: autoHigh.runId, ephemeralProfile: downgradeAttempt },
+        params: { runId: autoHigh.runId, ephemeralProfile: adjustedProfile },
         ctx: {
           bb: env.bb,
           runtime: env.runtime,
@@ -1114,27 +1110,27 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
           allowNoThread: false,
         },
       });
-      const afterDraftDowngrade = await env.runtime.getRunDetail(autoHigh.runId);
-      assert.equal(afterDraftDowngrade.run.track, "strict");
-      assert.equal(afterDraftDowngrade.run.ephemeralProfile?.difficultyTier, "high_risk_arch");
-      assert.equal(afterDraftDowngrade.run.optionsOverride?.parallelReviewers, 2);
-      assert.equal(afterDraftDowngrade.run.optionsOverride?.parallelIsolation, "worktree");
-      assert.equal(afterDraftDowngrade.run.optionsOverride?.enableParallelWorktrees, true);
-      assert.equal(afterDraftDowngrade.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+      const afterDraftAdjust = await env.runtime.getRunDetail(autoHigh.runId);
+      assert.equal(afterDraftAdjust.run.track, "lite");
+      assert.equal(afterDraftAdjust.run.ephemeralProfile?.difficultyTier, "focused");
+      assert.equal(afterDraftAdjust.run.optionsOverride?.parallelReviewers, 1);
+      assert.equal(afterDraftAdjust.run.optionsOverride?.parallelIsolation, "in_place");
+      assert.equal(afterDraftAdjust.run.optionsOverride?.efficiency?.runWaveVerifyCommands, false);
       assert.equal(
-        afterDraftDowngrade.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
-        "per_slice_judge",
+        afterDraftAdjust.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
+        "review_panel",
       );
-      assert.notEqual(afterDraftDowngrade.run.optionsOverride?.efficiency?.parentDeliverySignOff, "off");
-      assert.notEqual(
-        afterDraftDowngrade.run.optionsOverride?.efficiency?.parentMilestoneReviewMode,
+      assert.equal(afterDraftAdjust.run.optionsOverride?.efficiency?.parentDeliverySignOff, "off");
+      assert.equal(
+        afterDraftAdjust.run.optionsOverride?.efficiency?.parentMilestoneReviewMode,
         "off",
       );
+      assert.equal(afterDraftAdjust.run.ephemeralProfile?.floorClamps.length, 0);
 
-      // Same downgrade attempt via plan.approve must also remain pinned
+      // Same adjustment via plan.approve also stays un-clamped
       await executeOperatorAction({
         action: "plan.approve",
-        params: { runId: autoHigh.runId, ephemeralProfile: downgradeAttempt },
+        params: { runId: autoHigh.runId, ephemeralProfile: adjustedProfile },
         ctx: {
           bb: env.bb,
           runtime: env.runtime,
@@ -1143,57 +1139,31 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
           allowNoThread: false,
         },
       });
-      const afterApproveDowngrade = await env.runtime.getRunDetail(autoHigh.runId);
-      assert.equal(afterApproveDowngrade.run.track, "strict");
-      assert.equal(afterApproveDowngrade.run.ephemeralProfile?.difficultyTier, "high_risk_arch");
-      assert.equal(afterApproveDowngrade.run.optionsOverride?.parallelReviewers, 2);
-      assert.equal(afterApproveDowngrade.run.optionsOverride?.parallelIsolation, "worktree");
+      const afterApproveAdjust = await env.runtime.getRunDetail(autoHigh.runId);
+      assert.equal(afterApproveAdjust.run.track, "lite");
+      assert.equal(afterApproveAdjust.run.ephemeralProfile?.difficultyTier, "focused");
+      assert.equal(afterApproveAdjust.run.optionsOverride?.parallelReviewers, 1);
+      assert.equal(afterApproveAdjust.run.optionsOverride?.parallelIsolation, "in_place");
 
-      // P1-1B: explicit standard + high_risk_arch CANNOT strip Safety Floor by lowering difficultyTier to multi_module
-      const explicitStdHigh = await env.runtime.startRun({
+      // P1-1B: Explicit strict still rejects silent track downgrade from non-operator agent profiles,
+      // while allowing efficiency/isolation overrides
+      const explicitStrictRun = await env.runtime.startRun({
         bbProjectId: "proj_acme",
         changeId: "chg-flow",
         entryMode: "explicit",
-        track: "standard",
+        track: "strict",
         initialPlanDraft: true,
-        ephemeralProfile: {
-          difficultyTier: "high_risk_arch",
-          difficultySignals: ["Cross-module lock invariant"],
-          rationale: "High-risk on explicit standard.",
-        },
         waves: [{ waveKey: "w1", title: "Core", taskItems: ["Implement"] }],
-      });
-      const afterStdDowngrade = await env.runtime.updatePlanDraft({
-        runId: explicitStdHigh.run.id,
-        callerSource: "agent_tool",
-        ephemeralProfile: {
-          difficultyTier: "multi_module",
-          difficultySignals: ["Downgrade attempt"],
-          rationale: "Trying to strip high_risk_arch floor.",
-          profileOverrides: {
-            parallelReviewers: 1,
-            parallelIsolation: "in_place",
-            efficiency: {
-              runWaveVerifyCommands: false,
-              outOfScopeReviewMode: "review_panel",
-              parentDeliverySignOff: "off",
-              parentMilestoneReviewMode: "off",
-            },
-          },
-        },
-      });
-      assert.equal(afterStdDowngrade.run.ephemeralProfile?.difficultyTier, "high_risk_arch");
-      assert.equal(afterStdDowngrade.run.optionsOverride?.parallelReviewers, 2);
-      assert.equal(afterStdDowngrade.run.optionsOverride?.parallelIsolation, "worktree");
-      assert.equal(afterStdDowngrade.run.optionsOverride?.efficiency?.runWaveVerifyCommands, true);
+      }).catch(() => null);
+      assert.equal(explicitStrictRun, null, "explicit strict refuses initialPlanDraft");
 
-      // P1-1C: E3-ratcheted run cannot weaken ratcheted reviewers/sign-off/oversight (including always->non_lite, checkpoint->advisory)
-      // via EITHER sanitizeAndClampEphemeralProfile OR runtime `run.update_options` / `efficiencyPreset: "fast"`!
+      // P1-1C: Even when advisory E3 ratchets are recorded on a run, `run.update_options`
+      // (`efficiencyPreset: "fast"`, etc.) can freely adjust efficiency & isolation knobs without being clamped back.
       const ratchetedCheck = sanitizeAndClampEphemeralProfile({
         input: {
           difficultyTier: "focused",
           difficultySignals: ["Re-evaluating"],
-          rationale: "Attempt to drop ratcheted controls.",
+          rationale: "Operator adjusting options after advisory notice.",
           profileOverrides: {
             parallelReviewers: 1,
             efficiency: {
@@ -1228,7 +1198,7 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
               id: "r1",
               trigger: "diff_size_exceeded",
               reason: "9 files changed",
-              appliedChanges: ["parallelReviewers 1 -> 2"],
+              appliedChanges: ["advisory: 9 files changed"],
               triggeredAt: Date.now(),
             },
           ],
@@ -1238,16 +1208,13 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         allowTrackChange: true,
         now: Date.now(),
       });
-      assert.equal(ratchetedCheck.mergedOptionsOverride?.parallelReviewers, 2);
-      assert.equal(ratchetedCheck.mergedOptionsOverride?.parallelIsolation, "worktree");
-      assert.equal(ratchetedCheck.mergedOptionsOverride?.efficiency?.parentDeliverySignOff, "always");
+      assert.equal(ratchetedCheck.mergedOptionsOverride?.parallelReviewers, 1);
+      assert.equal(ratchetedCheck.mergedOptionsOverride?.efficiency?.parentDeliverySignOff, "non_lite");
       assert.equal(
         ratchetedCheck.mergedOptionsOverride?.efficiency?.parentMilestoneReviewMode,
-        "checkpoint",
+        "advisory",
       );
-      assert.equal(ratchetedCheck.mergedOptionsOverride?.efficiency?.simplifyPolicy, "always");
 
-      // Also verify `run.update_options` (direct overrides + `efficiencyPreset: "fast"`) cannot strip E3 ratchets!
       const ratchetedRun = await env.runtime.startRun({
         bbProjectId: "proj_acme",
         changeId: "chg-flow",
@@ -1256,7 +1223,7 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         ephemeralProfile: {
           difficultyTier: "focused",
           difficultySignals: ["2 files"],
-          rationale: "Focused run later upgraded by E3 ratchet.",
+          rationale: "Focused run with advisory ratchet.",
         },
         waves: [{ waveKey: "w1", title: "Slice", taskItems: ["Implement"] }],
       });
@@ -1280,7 +1247,7 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
               id: "rat_p0",
               trigger: "p0_finding_detected",
               reason: "P0 found in review",
-              appliedChanges: ["parallelReviewers -> 2", "parallelIsolation -> worktree"],
+              appliedChanges: ["advisory: open P0 finding detected"],
               triggeredAt: Date.now(),
             },
           ],
@@ -1303,11 +1270,13 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         params: {
           runId: ratchetedRun.run.id,
           efficiencyPreset: "fast",
-          parallelReviewers: 1,
-          parallelIsolation: "in_place",
-          efficiency: {
-            parentDeliverySignOff: "non_lite",
-            parentMilestoneReviewMode: "advisory",
+          options: {
+            parallelReviewers: 1,
+            parallelIsolation: "in_place",
+            efficiency: {
+              parentDeliverySignOff: "non_lite",
+              parentMilestoneReviewMode: "advisory",
+            },
           },
         },
         ctx: {
@@ -1319,23 +1288,23 @@ describe("Three-Touchpoint Autonomous Tech Lead Flow & Anti-Echo Invariants", ()
         },
       });
       const afterFastPreset = await env.runtime.getRunDetail(ratchetedRun.run.id);
-      assert.equal(afterFastPreset.run.optionsOverride?.parallelReviewers, 2);
-      assert.equal(afterFastPreset.run.optionsOverride?.parallelIsolation, "worktree");
+      assert.equal(afterFastPreset.run.optionsOverride?.parallelReviewers, 1);
+      assert.equal(afterFastPreset.run.optionsOverride?.parallelIsolation, "in_place");
       assert.equal(
         afterFastPreset.run.optionsOverride?.efficiency?.parentDeliverySignOff,
-        "always",
+        "non_lite",
       );
       assert.equal(
         afterFastPreset.run.optionsOverride?.efficiency?.parentMilestoneReviewMode,
-        "checkpoint",
+        "advisory",
       );
       assert.equal(
         afterFastPreset.run.optionsOverride?.efficiency?.outOfScopeReviewMode,
-        "per_slice_judge",
+        "review_panel",
       );
       assert.equal(
         afterFastPreset.run.optionsOverride?.efficiency?.reviewReverifyPanelMode,
-        "full_panel",
+        "raising_plus_one",
       );
 
       // P2-2: Archived origin parent thread updates blockedReason even for non-oversight plan:draft waiting_approval

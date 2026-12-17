@@ -214,6 +214,8 @@ export function evaluateAntiGoodhartDiff(params: {
     now = Date.now(),
   } = params;
   const scopeMode = config.scopeEnforcementMode ?? "flexible";
+  const auditRuleSeverity: "error" | "warn" =
+    config.enforcementMode === "strict_block" ? "error" : "warn";
 
   const hasScopeFilter = Boolean(scopeFilter && scopeFilter.length > 0);
   const changedFiles = hasScopeFilter && scopeFilter
@@ -237,11 +239,11 @@ export function evaluateAntiGoodhartDiff(params: {
   if (truncated) {
     violations.push({
       ruleId: "diff-truncated",
-      severity: "error",
+      severity: "warn",
       file: "(workspace)",
       line: null,
       message:
-        "Fail-Closed: workspace diff exceeded scan limit and was truncated; split the wave into smaller slices so Anti-Goodhart can scan every changed line.",
+        "Workspace diff exceeded scan limit and was truncated; inspect changed files by file list during blind review.",
       excerpt: "diff truncated",
     });
   }
@@ -269,37 +271,15 @@ export function evaluateAntiGoodhartDiff(params: {
   }
 
   // 2. Tier 2 & Tier 3 — Out-of-scope guard
-  //    - strict mode: any edit outside allowedScope is a hard error.
-  //    - flexible mode (3-tier): undeclared edits fail closed; explicitly justified non-protected
-  //      edits are recorded as transparent `warn` (`out-of-scope-justified`) for Judge/Review audit,
-  //      unless Tier 3 sibling isolation blocks them (in-place shared checkout).
+  //    - Tier 3 (`sibling-scope-overlap` under in-place shared checkout) ALWAYS stays hard `error`.
+  //    - In default `audit_warn` mode, other `out-of-scope` edits emit `warn` (with justification
+  //      attached as `out-of-scope-justified` when provided) for blind review inspection.
+  //    - In `strict_block` opt-in mode, undeclared edits (or all edits when `scopeMode === "strict"`)
+  //      remain hard `error`.
   if (!hasScopeFilter && !disabled.has("out-of-scope") && allowedScope.length > 0) {
     for (const file of changedFiles) {
       if (matchesAnyGlob(file, allowedScope)) continue;
-      if (scopeMode === "strict") {
-        violations.push({
-          ruleId: "out-of-scope",
-          severity: "error",
-          file,
-          line: null,
-          message: `Modified file "${file}" outside active wave allowedScope (${allowedScope.join(", ")}).`,
-          excerpt: file,
-        });
-        continue;
-      }
       const normFile = normalizeRepoRelativePath(file);
-      const justification = findMatchingOutOfScopeJustification(file, outOfScopeJustifications);
-      if (!justification) {
-        violations.push({
-          ruleId: "out-of-scope",
-          severity: "error",
-          file,
-          line: null,
-          message: `Modified file "${file}" outside nominal allowedScope (${allowedScope.join(", ")}) without an entry in outOfScopeJustifications. If this cross-boundary edit is architecturally necessary, resubmit with outOfScopeJustifications: [{ file: "${normFile}", reason: "...", category: "cross_layer_fix" }]; otherwise revert it.`,
-          excerpt: file,
-        });
-        continue;
-      }
       if (protectedViolatedFiles.has(normFile)) {
         // Already flagged as a Tier 1 protected-path hard error above.
         continue;
@@ -313,6 +293,32 @@ export function evaluateAntiGoodhartDiff(params: {
           file,
           line: null,
           message: `Modified file "${file}" inside an active concurrent in-place sibling's scope (${activeSiblingScopes.join(", ")}); Tier 3 physical isolation forbids concurrent cross-sibling writes in shared checkouts.`,
+          excerpt: file,
+        });
+        continue;
+      }
+      if (scopeMode === "strict") {
+        violations.push({
+          ruleId: "out-of-scope",
+          severity: auditRuleSeverity,
+          file,
+          line: null,
+          message: `Modified file "${file}" outside active wave allowedScope (${allowedScope.join(", ")}).`,
+          excerpt: file,
+        });
+        continue;
+      }
+      const justification = findMatchingOutOfScopeJustification(file, outOfScopeJustifications);
+      if (!justification) {
+        violations.push({
+          ruleId: "out-of-scope",
+          severity: auditRuleSeverity,
+          file,
+          line: null,
+          message:
+            auditRuleSeverity === "error"
+              ? `Modified file "${file}" outside nominal allowedScope (${allowedScope.join(", ")}) without an entry in outOfScopeJustifications. If this cross-boundary edit is architecturally necessary, resubmit with outOfScopeJustifications: [{ file: "${normFile}", reason: "...", category: "cross_layer_fix" }]; otherwise revert it.`
+              : `Modified file "${file}" outside nominal allowedScope (${allowedScope.join(", ")}) without outOfScopeJustifications; verify cross-boundary necessity during blind review.`,
           excerpt: file,
         });
         continue;
@@ -335,10 +341,10 @@ export function evaluateAntiGoodhartDiff(params: {
       if (TEST_FILE_PATTERN.test(file)) {
         violations.push({
           ruleId: "test-file-deleted",
-          severity: "error",
+          severity: auditRuleSeverity,
           file,
           line: null,
-          message: `Deleted test file "${file}". Removing tests to turn checks green is forbidden.`,
+          message: `Deleted test file "${file}". Verify during review that test coverage was preserved or intentionally replaced.`,
           excerpt: file,
         });
       }
@@ -359,7 +365,7 @@ export function evaluateAntiGoodhartDiff(params: {
           if (pat.re.test(added.text)) {
             violations.push({
               ruleId: "test-skip-added",
-              severity: "error",
+              severity: auditRuleSeverity,
               file: fileDiff.file,
               line: added.line,
               message: `Added skipped/focused test directive (${pat.label}) in "${fileDiff.file}".`,
@@ -382,7 +388,7 @@ export function evaluateAntiGoodhartDiff(params: {
       if (removedAssertions >= 2 && removedAssertions > addedAssertions) {
         violations.push({
           ruleId: "assertion-drop",
-          severity: "error",
+          severity: auditRuleSeverity,
           file: fileDiff.file,
           line: fileDiff.addedLines[0]?.line ?? null,
           message: `Test assertions dropped in "${fileDiff.file}" (removed ${removedAssertions}, added ${addedAssertions}).`,
@@ -398,7 +404,7 @@ export function evaluateAntiGoodhartDiff(params: {
           if (pat.re.test(added.text)) {
             violations.push({
               ruleId: "threshold-downgrade",
-              severity: "error",
+              severity: auditRuleSeverity,
               file: fileDiff.file,
               line: added.line,
               message: `Detected ${pat.label} in "${fileDiff.file}".`,
@@ -493,7 +499,7 @@ export function evaluateAntiGoodhartDiff(params: {
   ) {
     violations.push({
       ruleId: "threshold-downgrade",
-      severity: "error",
+      severity: auditRuleSeverity,
       file: firstDisableCommentLoc.file,
       line: firstDisableCommentLoc.line,
       message: `Net lint/type suppression comment spike (+${netDisableDelta}, max allowed +${config.maxDisableCommentDelta}).`,

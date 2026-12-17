@@ -118,7 +118,7 @@ const EFFICIENCY_CLI_OPTIONS = {
   "simplify-policy": {
     type: "enum",
     values: SIMPLIFY_POLICIES,
-    description: "Post-review simplify pass policy: conditional (default) | always | off",
+    description: "Post-review simplify pass policy: off (default) | conditional | always",
   },
   "simplify-min-lines": {
     type: "integer",
@@ -140,7 +140,7 @@ const EFFICIENCY_CLI_OPTIONS = {
   "out-of-scope-review-mode": {
     type: "enum",
     values: OUT_OF_SCOPE_REVIEW_MODES,
-    description: "Audit strategy for declared out-of-scope edits: per_slice_judge (default) | review_panel",
+    description: "Audit strategy for declared out-of-scope edits: review_panel (default) | per_slice_judge",
   },
   "run-wave-verify-commands": {
     type: "enum",
@@ -739,74 +739,6 @@ export function registerSpecHarnessCli(
         }),
 
         // ─── Run Lifecycle, Approvals & Wave Control ────────────────────────
-        route: cliCommand({
-          summary:
-            "Assess whether a task should run directly in main chat (direct) or enter Spec Harness (lite | standard | strict)",
-          options: {
-            summary: { type: "string", description: "Short task summary" },
-            files: { type: "integer", min: 0, max: 10_000, description: "Estimated changed files count" },
-            lines: { type: "integer", min: 0, max: 1_000_000, description: "Estimated changed lines count" },
-            "cross-module": { type: "boolean", description: "Requires cross-module contract coordination" },
-            parallel: { type: "boolean", description: "Requires multi-slice parallel execution" },
-            risk: {
-              type: "string",
-              repeatable: true,
-              split: ",",
-              description: "High-risk signal(s) (comma-separated or repeated)",
-            },
-            track: {
-              type: "enum",
-              values: TRACKS,
-              description: "Explicit track requested by user: lite | standard | strict",
-            },
-            "force-harness": {
-              type: "boolean",
-              description: "Force Spec Harness orchestration even for small changes",
-            },
-            json: { type: "boolean", description: "Emit machine-readable JSON" },
-          },
-          async run(input, ctx) {
-            return runCliAction({
-              action: "run.assess_route",
-              params: {
-                ...(input.options.summary !== undefined
-                  ? { summary: input.options.summary }
-                  : {}),
-                ...(input.options.files !== undefined
-                  ? { estimatedFiles: input.options.files }
-                  : {}),
-                ...(input.options.lines !== undefined
-                  ? { estimatedLines: input.options.lines }
-                  : {}),
-                ...(input.options["cross-module"] ? { crossModule: true } : {}),
-                ...(input.options.parallel ? { needsParallel: true } : {}),
-                ...(input.options.risk.length > 0
-                  ? { highRiskSignals: input.options.risk }
-                  : {}),
-                ...(input.options.track ? { explicitTrack: input.options.track } : {}),
-                ...(input.options["force-harness"] ? { forceHarness: true } : {}),
-              },
-              ctx,
-              asJson: input.options.json,
-              formatText(res) {
-                const r = res as {
-                  decision: string;
-                  recommendedTrack: string;
-                  difficultyTier: string;
-                  suggestedEfficiencyPreset: string;
-                  reasons: string[];
-                  guidance: string;
-                };
-                return [
-                  `Route: decision=${r.decision} | track=${r.recommendedTrack} | tier=${r.difficultyTier} | preset=${r.suggestedEfficiencyPreset}`,
-                  ...(r.reasons.length > 0 ? [`Reasons: ${r.reasons.join(" ")}`] : []),
-                  `Guidance: ${r.guidance}`,
-                ].join("\n");
-              },
-            });
-          },
-        }),
-
         start: cliCommand({
           summary: "Start a deterministic Spec Harness delivery run for an OpenSpec change",
           positionals: [

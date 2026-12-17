@@ -36,7 +36,15 @@ function createPipelineTestEnv() {
       readonly ranAt: number;
     },
     failGateCommandId: null as string | null,
-    mockThreads: {} as Record<string, { status: string; updatedAt: number; archivedAt?: null }>,
+    mockThreads: {} as Record<
+      string,
+      {
+        status: string;
+        updatedAt: number;
+        archivedAt?: null;
+        runtime?: { displayStatus?: string };
+      }
+    >,
   };
 
   let spawnCounter = 0;
@@ -228,6 +236,7 @@ function createPipelineTestEnv() {
             status: t.status,
             updatedAt: t.updatedAt,
             archivedAt: t.archivedAt ?? null,
+            ...(t.runtime ? { runtime: t.runtime } : {}),
           };
         },
         async stop() {
@@ -364,6 +373,13 @@ describe("3-Tier Flexible Scope, Per-Slice Scope Judge, Host VerifyCommands & Th
   it("dispatches read-only Per-Slice Scope Judge on justified out-of-scope edits, rejects -> warm-fixes -> approves -> runs deduplicated verifyCommands before fastGates, and surfaces justifications to Review Panel", async () => {
     const env = createPipelineTestEnv();
     const run = seedWorktreeRun(env.store, "run_flex_judge");
+    env.store.updateRun({
+      ...run,
+      optionsOverride: {
+        parallelIsolation: "worktree",
+        efficiency: { outOfScopeReviewMode: "per_slice_judge" },
+      },
+    });
     const now = Date.now();
 
     env.store.replaceRunWaves(run.id, [
@@ -594,6 +610,13 @@ describe("3-Tier Flexible Scope, Per-Slice Scope Judge, Host VerifyCommands & Th
   it("fails closed when Per-Slice Scope Judge mutates worktree even if it votes pass, and short-circuits on failed wave verifyCommand", async () => {
     const env = createPipelineTestEnv();
     const run = seedWorktreeRun(env.store, "run_flex_tamper");
+    env.store.updateRun({
+      ...run,
+      optionsOverride: {
+        parallelIsolation: "worktree",
+        efficiency: { outOfScopeReviewMode: "per_slice_judge" },
+      },
+    });
     const now = Date.now();
     env.store.replaceRunWaves(run.id, [
       {
@@ -862,6 +885,31 @@ describe("3-Tier Flexible Scope, Per-Slice Scope Judge, Host VerifyCommands & Th
     assert.equal(probe.detail.waves.find((w) => w.id === "w_live_active")?.stalledAt, null);
     assert.equal(probe.detail.waves.find((w) => w.id === "w_live_judging")?.stalledAt, null);
     assert.ok(probe.detail.waves.find((w) => w.id === "w_live_frozen")?.stalledAt);
+
+    // Also covers runtime.displayStatus === "active" exemption (< 2 * timeoutMs) and > 2 * timeoutMs reminder
+    env.calls.mockThreads.thr_active_reader = {
+      status: "idle",
+      runtime: { displayStatus: "active" },
+      updatedAt: Date.now() - 5_000,
+    };
+    const probeDisplayActive = await env.runtime.probeWaveLiveness(run.id);
+    assert.equal(
+      probeDisplayActive.detail.waves.find((w) => w.id === "w_live_active")?.stalledAt,
+      null,
+    );
+
+    // Exceeding 2 * timeoutMs (1200s) with zero file changes emits lightweight stalled reminder even if thread active
+    const overDoubleAnchor = Date.now() - 1_300_000;
+    const activeWaveRow = env.store.listWaves(run.id).find((w) => w.id === "w_live_active");
+    assert.ok(activeWaveRow);
+    env.store.upsertWave({
+      ...activeWaveRow,
+      lastActivityAt: overDoubleAnchor,
+      stalledAt: null,
+    });
+    const probeOverDouble = await env.runtime.probeWaveLiveness(run.id);
+    assert.ok(probeOverDouble.stalledWaveIds.includes("w_live_active"));
+    assert.ok(probeOverDouble.detail.waves.find((w) => w.id === "w_live_active")?.stalledAt);
   });
 
   it("prevents duplicate Scope Judge spawns when worker thread goes idle or re-submits while Judge is running", async () => {
@@ -871,6 +919,10 @@ describe("3-Tier Flexible Scope, Per-Slice Scope Judge, Host VerifyCommands & Th
       ...run,
       status: "waiting_agent",
       activeThreadId: "thr_slice_worker_a",
+      optionsOverride: {
+        parallelIsolation: "worktree",
+        efficiency: { outOfScopeReviewMode: "per_slice_judge" },
+      },
     });
     env.store.replaceRunWaves(run.id, [
       {

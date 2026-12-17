@@ -355,6 +355,10 @@ export const SCOPE_ENFORCEMENT_MODES = ["flexible", "strict"] as const;
 export const scopeEnforcementModeSchema = z.enum(SCOPE_ENFORCEMENT_MODES);
 export type ScopeEnforcementMode = z.infer<typeof scopeEnforcementModeSchema>;
 
+export const ANTI_GOODHART_ENFORCEMENT_MODES = ["audit_warn", "strict_block"] as const;
+export const antiGoodhartEnforcementModeSchema = z.enum(ANTI_GOODHART_ENFORCEMENT_MODES);
+export type AntiGoodhartEnforcementMode = z.infer<typeof antiGoodhartEnforcementModeSchema>;
+
 export const OUT_OF_SCOPE_CATEGORIES = [
   "shared_contract",
   "db_repository",
@@ -402,6 +406,7 @@ export type AntiGoodhartCustomRule = z.infer<typeof antiGoodhartCustomRuleSchema
 
 export const antiGoodhartConfigSchema = z.object({
   enabled: z.boolean().default(true),
+  enforcementMode: antiGoodhartEnforcementModeSchema.default("audit_warn"),
   scopeEnforcementMode: scopeEnforcementModeSchema.default("flexible"),
   disabledBuiltins: z.array(antiGoodhartRuleIdSchema).default([]),
   protectedGlobs: z.array(z.string()).default([]),
@@ -535,11 +540,11 @@ export const efficiencyConfigSchema = z.object({
   reviewDiffMode: reviewDiffModeSchema.default("auto"),
   reviewDiffInlineMaxBytes: z.number().int().min(4_000).max(120_000).default(20_000),
   strictSeparatePreflight: z.boolean().default(false),
-  simplifyPolicy: simplifyPolicySchema.default("conditional"),
+  simplifyPolicy: simplifyPolicySchema.default("off"),
   simplifyMinChangedLines: z.number().int().min(0).max(20_000).default(200),
   simplifyMinChangedFiles: z.number().int().min(0).max(500).default(5),
   reviewArbitrationMode: reviewArbitrationModeSchema.default("on_dispute"),
-  outOfScopeReviewMode: outOfScopeReviewModeSchema.default("per_slice_judge"),
+  outOfScopeReviewMode: outOfScopeReviewModeSchema.default("review_panel"),
   runWaveVerifyCommands: z.boolean().default(true),
   parentMilestoneReviewMode: parentMilestoneReviewModeSchema.default("advisory"),
   parentDeliverySignOff: parentDeliverySignOffModeSchema.default("non_lite"),
@@ -580,11 +585,11 @@ export const EFFICIENCY_PRESETS: Record<EfficiencyPresetId, EfficiencyConfig> = 
     reviewDiffMode: "auto",
     reviewDiffInlineMaxBytes: 20_000,
     strictSeparatePreflight: false,
-    simplifyPolicy: "conditional",
+    simplifyPolicy: "off",
     simplifyMinChangedLines: 200,
     simplifyMinChangedFiles: 5,
     reviewArbitrationMode: "on_dispute",
-    outOfScopeReviewMode: "per_slice_judge",
+    outOfScopeReviewMode: "review_panel",
     runWaveVerifyCommands: true,
     parentMilestoneReviewMode: "advisory",
     parentDeliverySignOff: "non_lite",
@@ -798,6 +803,7 @@ export const globalSettingsSchema = z.object({
   efficiency: efficiencyConfigSchema.default(DEFAULT_EFFICIENCY_CONFIG),
   antiGoodhart: antiGoodhartConfigSchema.default({
     enabled: true,
+    enforcementMode: "audit_warn",
     scopeEnforcementMode: "flexible",
     disabledBuiltins: [],
     protectedGlobs: [],
@@ -1508,6 +1514,7 @@ export const DEFAULT_FAILOVER_POLICY: FailoverPolicy = {
 
 export const DEFAULT_ANTI_GOODHART_CONFIG: AntiGoodhartConfig = {
   enabled: true,
+  enforcementMode: "audit_warn",
   scopeEnforcementMode: "flexible",
   disabledBuiltins: [],
   protectedGlobs: [],

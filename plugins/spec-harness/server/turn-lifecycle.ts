@@ -36,7 +36,11 @@ import {
   resolveEffectiveCascades,
   selectModelCandidate,
 } from "./model-router.ts";
-import { type MountedSkillDirective, buildDiffReviewPrompt } from "./prompts.ts";
+import {
+  type MountedSkillDirective,
+  buildDiffReviewPrompt,
+  collectDiffGuardAuditSignals,
+} from "./prompts.ts";
 import type { TransitionEvent } from "./state-machine.ts";
 import {
   type StructuredPlanSubmission,
@@ -739,10 +743,12 @@ export function createTurnLifecycle(deps: TurnLifecycleDeps) {
               project?.efficiencyOverride,
               run.optionsOverride?.efficiency,
             );
+            const wavesForPrompt = store.listWaves(run.id);
             const prompt = buildDiffReviewPrompt({
               run,
               findings: store.listFindings(run.id),
               settledDecisions: store.listSettledDecisions(run.id),
+              auditSignals: collectDiffGuardAuditSignals(wavesForPrompt),
               diffStat: diff.stat,
               unifiedDiff: diff.unifiedDiff,
               diffTruncated: diff.truncated,
@@ -750,7 +756,7 @@ export function createTurnLifecycle(deps: TurnLifecycleDeps) {
               changedFiles: diff.changedFiles,
               deletedFiles: diff.deletedFiles,
               untrackedFiles: diff.untrackedFiles,
-              waves: store.listWaves(run.id),
+              waves: wavesForPrompt,
               baseSha: diff.baseSha ?? run.baseSha,
               lens: activeVote.lens,
               slotIndex: activeVote.slotIndex,

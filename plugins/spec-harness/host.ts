@@ -298,17 +298,28 @@ export default experimental_defineHostEntry({
             });
             continue;
           }
+          const overlapsSibling = Boolean(
+            input.activeSiblingScopes &&
+              input.activeSiblingScopes.length > 0 &&
+              matchesAnyGlob(file, input.activeSiblingScopes),
+          );
+          if (overlapsSibling && input.enforceSiblingScopeIsolation) {
+            extraViolations.push({
+              ruleId: "sibling-scope-overlap",
+              severity: "error",
+              file,
+              line: null,
+              message: `Modified or deleted file "${file}" inside an active concurrent in-place sibling's scope (${input.activeSiblingScopes?.join(", ")}); Tier 3 physical isolation forbids concurrent cross-sibling writes in shared checkouts.`,
+              excerpt: file,
+            });
+            continue;
+          }
           if (scopeMode === "flexible") {
             const justification = findMatchingOutOfScopeJustification(
               file,
               input.outOfScopeJustifications,
             );
-            const overlapsSibling = Boolean(
-              input.activeSiblingScopes &&
-                input.activeSiblingScopes.length > 0 &&
-                matchesAnyGlob(file, input.activeSiblingScopes),
-            );
-            if (justification && !overlapsSibling) {
+            if (justification) {
               extraViolations.push({
                 ruleId: "out-of-scope-justified",
                 severity: "warn",
@@ -320,9 +331,11 @@ export default experimental_defineHostEntry({
               continue;
             }
           }
+          const oosSeverity =
+            input.config.enforcementMode === "strict_block" ? "error" : "warn";
           extraViolations.push({
             ruleId: "out-of-scope",
-            severity: "error",
+            severity: oosSeverity,
             file,
             line: null,
             message: `Modified or deleted file "${file}" outside active frontier allowedScope (${input.frontierAllowedScope.join(", ")}).`,

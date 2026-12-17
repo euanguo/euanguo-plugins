@@ -32,7 +32,9 @@ import { Textarea } from "@bb-ui/textarea";
 import { useHarnessDashboard } from "../../hooks/use-harness-data.ts";
 import type { SpecHarnessRpcContract } from "../../lib/contract.ts";
 import {
+  ANTI_GOODHART_ENFORCEMENT_MODES,
   ANTI_GOODHART_RULE_IDS,
+  type AntiGoodhartEnforcementMode,
   type AntiGoodhartRuleId,
   DEFAULT_EFFICIENCY_CONFIG,
   EFFICIENCY_PRESETS,
@@ -629,9 +631,9 @@ export function HarnessSettingsSection() {
                         <SelectContent data-bb-plugin="spec-harness">
                           {OUT_OF_SCOPE_REVIEW_MODES.map((mode) => (
                             <SelectItem key={mode} value={mode}>
-                              {mode === "per_slice_judge"
-                                ? "合入前轻量只读 Judge 快审（推荐）"
-                                : "汇入终审 Review 面板集中审计"}
+                              {mode === "review_panel"
+                                ? "汇入终审 Review 面板集中审计（推荐）"
+                                : "合入前轻量只读 Judge 快审"}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -739,11 +741,11 @@ export function HarnessSettingsSection() {
                         <SelectContent data-bb-plugin="spec-harness">
                           {SIMPLIFY_POLICIES.map((policy) => (
                             <SelectItem key={policy} value={policy}>
-                              {policy === "conditional"
-                                ? "按改动体量条件触发（推荐）"
-                                : policy === "always"
-                                  ? "Standard / Strict 始终执行"
-                                  : "跳过精简阶段"}
+                              {policy === "off"
+                                ? "跳过精简阶段（默认）"
+                                : policy === "conditional"
+                                  ? "按改动体量条件触发"
+                                  : "Standard / Strict 始终执行"}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -1368,8 +1370,8 @@ export function HarnessSettingsSection() {
 
             <SettingsRow>
               <SettingsWithControl
-                label="启用 Anti-Goodhart 静态 Diff 防作弊守卫"
-                description="Host 零 Token 拦截测试跳过、删测试、断言缩水、门槛清零与未申报越界改动"
+                label="启用 Anti-Goodhart 静态 Diff 审计守卫"
+                description="默认审计信号模式（audit_warn）：Tier-1 受保护路径与 in-place 兄弟越界硬拦截，其余规则作为信号置顶注入强模型盲审；可选严格阻断模式"
               >
                 <Switch
                   checked={draft.antiGoodhart.enabled}
@@ -1380,6 +1382,40 @@ export function HarnessSettingsSection() {
                     })
                   }
                 />
+              </SettingsWithControl>
+            </SettingsRow>
+
+            <SettingsRow>
+              <SettingsWithControl
+                label="Anti-Goodhart 执行模式"
+                description="审计信号模式仅保留 Tier-1 受保护路径与同目录并发防踩踏硬拦截，其余信号交由盲审语义判别"
+              >
+                <Select
+                  value={draft.antiGoodhart.enforcementMode ?? "audit_warn"}
+                  disabled={!draft.antiGoodhart.enabled}
+                  onValueChange={(v) =>
+                    patchDraft({
+                      ...draft,
+                      antiGoodhart: {
+                        ...draft.antiGoodhart,
+                        enforcementMode: v as AntiGoodhartEnforcementMode,
+                      },
+                    })
+                  }
+                >
+                  <SelectTrigger className="w-full sm:w-64">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent data-bb-plugin="spec-harness">
+                    {ANTI_GOODHART_ENFORCEMENT_MODES.map((mode) => (
+                      <SelectItem key={mode} value={mode}>
+                        {mode === "audit_warn"
+                          ? "审计信号模式：warn 注入盲审（推荐）"
+                          : "严格硬拦截模式：静态规则直接阻断"}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </SettingsWithControl>
             </SettingsRow>
 

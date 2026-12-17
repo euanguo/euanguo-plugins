@@ -6,6 +6,7 @@ import {
   type ProjectConfig,
   antiGoodhartConfigSchema,
   antiGoodhartCustomRuleSchema,
+  antiGoodhartEnforcementModeSchema,
   antiGoodhartRuleIdSchema,
   scopeEnforcementModeSchema,
   efficiencyPatchSchema,
@@ -54,6 +55,7 @@ const failoverPatchSchema = z.object({
 
 const antiGoodhartPatchSchema = z.object({
   enabled: z.boolean().optional(),
+  enforcementMode: antiGoodhartEnforcementModeSchema.optional(),
   scopeEnforcementMode: scopeEnforcementModeSchema.optional(),
   disabledBuiltins: z.array(antiGoodhartRuleIdSchema).optional(),
   protectedGlobs: z.array(z.string()).optional(),
@@ -71,7 +73,7 @@ const stageSkillsPatchSchema = z.object({
   simplify: z.array(z.string().min(1)).optional(),
   remediation: z.array(z.string().min(1)).optional(),
 });
-import { HANDOFF_CLIFF_WARNING_THRESHOLD, assessAutoRoute } from "./ephemeral-workflow.ts";
+import { HANDOFF_CLIFF_WARNING_THRESHOLD } from "./ephemeral-workflow.ts";
 import { listBlockingFindings } from "./findings.ts";
 import { moveCandidate, resolveEffectiveCascades } from "./model-router.ts";
 import type { SpecHarnessRuntime } from "./runtime.ts";
@@ -985,6 +987,10 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       const catalog = await ctx.runtime.listProviderCatalog(input.hostId ?? null);
       const settings = ctx.runtime.store.getSettings();
       const health = ctx.runtime.store.listModelHealth();
+      const projects = ctx.runtime.store.listProjects();
+      const unconfigured = projects.filter(
+        (p) => p.fastGates.length === 0 && p.milestoneGates.length === 0,
+      );
       return {
         hostId: catalog.hostId,
         specStorageMode: settings.specStorageMode,
@@ -1015,6 +1021,18 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
         activeCooldowns: health.filter(
           (h) => h.cooldownUntil !== null && h.cooldownUntil > Date.now(),
         ).length,
+        unconfiguredGateProjects: {
+          count: unconfigured.length,
+          totalProjects: projects.length,
+          projects: unconfigured.map((p) => ({
+            projectKey: p.projectKey,
+            displayName: p.displayName,
+          })),
+          hint:
+            unconfigured.length > 0
+              ? "Run `bb spec-harness project detect-gates` to configure real fast/milestone gates."
+              : null,
+        },
       };
     },
   }),
@@ -1119,42 +1137,6 @@ export const OPERATOR_ACTIONS: readonly OperatorActionSpec[] = [
       });
       return { skills };
     },
-  }),
-
-  defineAction({
-    name: "run.assess_route",
-    category: "inspect",
-    mutating: false,
-    summary:
-      "Assess whether a task should execute directly in chat (Auto Direct) or enter Spec Harness (lite / standard / strict).",
-    cliHint:
-      "bb spec-harness route [--summary ...] [--files N] [--lines N] [--cross-module] [--parallel] [--risk ...] [--track lite|standard|strict] [--force-harness] --json",
-    schema: z.object({
-      summary: z.string().optional(),
-      estimatedFiles: z.number().int().min(0).optional(),
-      estimatedLines: z.number().int().min(0).optional(),
-      crossModule: z.boolean().optional(),
-      needsParallel: z.boolean().optional(),
-      highRiskSignals: z.array(z.string()).optional(),
-      explicitTrack: trackSchema.nullable().optional(),
-      forceHarness: z.boolean().optional(),
-    }),
-    paramsDoc: {
-      summary: "string? — Short task description (scanned for high-risk keywords).",
-      estimatedFiles: "number? — Estimated number of modified files (default 1).",
-      estimatedLines: "number? — Estimated net changed lines (default 80).",
-      crossModule: "boolean? — Whether task requires cross-module contract coordination.",
-      needsParallel: "boolean? — Whether task benefits from parallel slices.",
-      highRiskSignals: "string[]? — Explicit high-risk signals (migrations, auth, locks, etc.).",
-      explicitTrack: "'lite'|'standard'|'strict'|null? — User-requested track override.",
-      forceHarness: "boolean? — True if user explicitly wants Spec Harness orchestration.",
-    },
-    example: {
-      summary: "Fix typo in button label",
-      estimatedFiles: 1,
-      estimatedLines: 6,
-    },
-    run: (input) => assessAutoRoute(input),
   }),
 
   defineAction({

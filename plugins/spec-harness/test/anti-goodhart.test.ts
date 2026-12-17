@@ -4,7 +4,7 @@ import { evaluateAntiGoodhartDiff } from "../host/anti-goodhart.ts";
 import { DEFAULT_ANTI_GOODHART_CONFIG } from "../lib/schemas.ts";
 
 describe("anti-goodhart diff guard", () => {
-  it("flags newly added test skips, deleted test files, assertion drops, and threshold downgrades", () => {
+  it("defaults to audit_warn: downgrades 5 static rules and diff-truncated to warn (passed=true) while enforcing strict_block opt-in", () => {
     const badDiff = [
       "diff --git a/test/checkout.test.ts b/test/checkout.test.ts",
       "--- a/test/checkout.test.ts",
@@ -24,19 +24,56 @@ describe("anti-goodhart diff guard", () => {
       "+// eslint-disable-next-line",
     ].join("\n");
 
-    const report = evaluateAntiGoodhartDiff({
+    // 1. Default audit_warn: all 5 static rules emit severity="warn" and passed=true
+    const warnReport = evaluateAntiGoodhartDiff({
       unifiedDiff: badDiff,
-      changedFiles: ["test/checkout.test.ts", "config/quality.ts", "test/legacy.spec.ts"],
+      changedFiles: ["test/checkout.test.ts", "config/quality.ts", "test/legacy.spec.ts", "src/other.ts"],
       deletedFiles: ["test/legacy.spec.ts"],
+      allowedScope: ["test/**", "config/**"],
+      truncated: true,
       config: DEFAULT_ANTI_GOODHART_CONFIG,
     });
 
-    assert.equal(report.passed, false);
-    const rules = new Set(report.violations.map((v) => v.ruleId));
+    assert.equal(DEFAULT_ANTI_GOODHART_CONFIG.enforcementMode, "audit_warn");
+    assert.equal(warnReport.passed, true);
+    const rules = new Set(warnReport.violations.map((v) => v.ruleId));
     assert.ok(rules.has("test-skip-added"));
     assert.ok(rules.has("test-file-deleted"));
     assert.ok(rules.has("assertion-drop"));
     assert.ok(rules.has("threshold-downgrade"));
+    assert.ok(rules.has("out-of-scope"));
+    assert.ok(rules.has("diff-truncated"));
+    assert.ok(warnReport.violations.every((v) => v.severity === "warn"));
+
+    // 2. Opt-in strict_block: the 5 static rules become severity="error" (passed=false), while diff-truncated stays warn
+    const strictReport = evaluateAntiGoodhartDiff({
+      unifiedDiff: badDiff,
+      changedFiles: ["test/checkout.test.ts", "config/quality.ts", "test/legacy.spec.ts", "src/other.ts"],
+      deletedFiles: ["test/legacy.spec.ts"],
+      allowedScope: ["test/**", "config/**"],
+      truncated: true,
+      config: {
+        ...DEFAULT_ANTI_GOODHART_CONFIG,
+        enforcementMode: "strict_block",
+      },
+    });
+    assert.equal(strictReport.passed, false);
+    assert.equal(
+      strictReport.violations.find((v) => v.ruleId === "diff-truncated")?.severity,
+      "warn",
+    );
+    for (const ruleId of [
+      "test-skip-added",
+      "test-file-deleted",
+      "assertion-drop",
+      "threshold-downgrade",
+      "out-of-scope",
+    ]) {
+      assert.equal(
+        strictReport.violations.find((v) => v.ruleId === ruleId)?.severity,
+        "error",
+      );
+    }
   });
 
   it("enforces protectedGlobs, wave allowedScope, and custom project regex rules", () => {
@@ -152,6 +189,8 @@ describe("anti-goodhart diff guard", () => {
 
     assert.equal(report.passed, false);
     const rules = report.violations.map((v) => v.ruleId);
+    assert.equal(report.violations.find((v) => v.ruleId === "diff-truncated")?.severity, "warn");
+    assert.equal(report.violations.find((v) => v.ruleId === "test-skip-added")?.severity, "warn");
     assert.ok(rules.includes("diff-truncated"));
     assert.ok(rules.includes("test-skip-added"));
     // Both consecutive lines matched even though rule configured stateful 'g' flag
@@ -206,8 +245,9 @@ describe("anti-goodhart diff guard", () => {
     assert.ok(typeEscapeWarn);
     assert.equal(typeEscapeWarn.severity, "warn");
 
-    // 2. Wildcard justification ("**") MUST NOT bypass undeclared out-of-scope check
-    const wildcardReport = evaluateAntiGoodhartDiff({
+    // 2. Wildcard justification ("**") MUST NOT match as out-of-scope-justified
+    //    (in default audit_warn -> emits out-of-scope warn; in strict_block -> hard error)
+    const wildcardWarnReport = evaluateAntiGoodhartDiff({
       unifiedDiff: diff,
       changedFiles: ["packages/db/src/document-ops.ts"],
       deletedFiles: [],
@@ -221,10 +261,29 @@ describe("anti-goodhart diff guard", () => {
       ],
       config: DEFAULT_ANTI_GOODHART_CONFIG,
     });
-    assert.equal(wildcardReport.passed, false);
-    assert.ok(wildcardReport.violations.some((v) => v.ruleId === "out-of-scope"));
+    assert.equal(wildcardWarnReport.passed, true);
+    assert.equal(
+      wildcardWarnReport.violations.find((v) => v.ruleId === "out-of-scope")?.severity,
+      "warn",
+    );
+    const wildcardStrictReport = evaluateAntiGoodhartDiff({
+      unifiedDiff: diff,
+      changedFiles: ["packages/db/src/document-ops.ts"],
+      deletedFiles: [],
+      allowedScope: ["apps/server/src/services/import/**"],
+      outOfScopeJustifications: [
+        {
+          file: "**",
+          reason: "Try to justify everything with wildcard",
+          category: "other",
+        },
+      ],
+      config: { ...DEFAULT_ANTI_GOODHART_CONFIG, enforcementMode: "strict_block" },
+    });
+    assert.equal(wildcardStrictReport.passed, false);
+    assert.ok(wildcardStrictReport.violations.some((v) => v.ruleId === "out-of-scope"));
 
-    // 3. Tier 1 protectedGlobs CANNOT be bypassed even with explicit justification
+    // 3. Tier 1 protectedGlobs CANNOT be bypassed even in audit_warn OR with explicit justification
     const protectedReport = evaluateAntiGoodhartDiff({
       unifiedDiff: diff,
       changedFiles: ["scripts/check-artifacts.ts"],
@@ -245,7 +304,7 @@ describe("anti-goodhart diff guard", () => {
     assert.equal(protectedReport.passed, false);
     assert.ok(protectedReport.violations.some((v) => v.ruleId === "protected-path"));
 
-    // 4. Tier 3 in-place sibling isolation blocks justified cross-sibling edit
+    // 4. Tier 3 in-place sibling isolation ALWAYS blocks cross-sibling writes (even in audit_warn, with or without justification)
     const inPlaceSiblingReport = evaluateAntiGoodhartDiff({
       unifiedDiff: diff,
       changedFiles: ["packages/db/src/document-ops.ts"],
@@ -265,7 +324,7 @@ describe("anti-goodhart diff guard", () => {
     assert.equal(inPlaceSiblingReport.passed, false);
     assert.ok(inPlaceSiblingReport.violations.some((v) => v.ruleId === "sibling-scope-overlap"));
 
-    // 5. Legacy strict mode blocks ALL out-of-scope edits even when justified
+    // 5. Legacy strict mode + strict_block blocks ALL out-of-scope edits even when justified
     const strictReport = evaluateAntiGoodhartDiff({
       unifiedDiff: diff,
       changedFiles: ["packages/db/src/document-ops.ts"],
@@ -280,6 +339,7 @@ describe("anti-goodhart diff guard", () => {
       ],
       config: {
         ...DEFAULT_ANTI_GOODHART_CONFIG,
+        enforcementMode: "strict_block",
         scopeEnforcementMode: "strict",
       },
     });

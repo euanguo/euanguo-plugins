@@ -571,11 +571,16 @@ export function selectParallelReviewPanel(params: {
 
   const tryPickNext = (
     predicate: (m: ParallelReviewPanelMember) => boolean,
+    ignoreQuotaPool = false,
   ): ParallelReviewPanelMember | null => {
     for (const item of healthyPool) {
       const sig = makeModelSignature(item.candidate.providerId, item.candidate.model);
       if (usedSigs.has(sig)) continue;
-      if (item.candidate.quotaPoolKey && usedQuotaPools.has(item.candidate.quotaPoolKey)) {
+      if (
+        !ignoreQuotaPool &&
+        item.candidate.quotaPoolKey &&
+        usedQuotaPools.has(item.candidate.quotaPoolKey)
+      ) {
         continue;
       }
       if (predicate(item)) {
@@ -589,23 +594,34 @@ export function selectParallelReviewPanel(params: {
   };
 
   while (members.length < targetCount) {
-    // Pass 1: new vendor family AND not worker's family
+    // Pass 1: new vendor family AND not worker's family (distinct quota pool)
     const best =
       tryPickNext(
         (m) =>
           !usedFamilies.has(m.vendorFamily) &&
           (!heterogeneousReview || !workerFamily || m.vendorFamily !== workerFamily),
       ) ??
-      // Pass 2: new vendor family (even if matches worker family, since reviewer #1 is already distinct)
+      // Pass 2: new vendor family (distinct quota pool)
       tryPickNext((m) => !usedFamilies.has(m.vendorFamily)) ??
-      // Pass 3: distinct model signature not equal to worker signature
+      // Pass 3: distinct model signature not equal to worker signature (distinct quota pool)
       tryPickNext(
         (m) =>
           !heterogeneousReview ||
           !lastWorkerSignature ||
           makeModelSignature(m.candidate.providerId, m.candidate.model) !==
             lastWorkerSignature,
-      );
+      ) ??
+      // Pass 4: backfill from healthy pool ignoring quotaPoolKey when heterogeneous/pool options are exhausted
+      tryPickNext(
+        (m) =>
+          !heterogeneousReview ||
+          !lastWorkerSignature ||
+          makeModelSignature(m.candidate.providerId, m.candidate.model) !==
+            lastWorkerSignature,
+        true,
+      ) ??
+      // Pass 5: backfill with any remaining healthy distinct model signature in the cascade
+      tryPickNext(() => true, true);
     if (!best) break;
     members.push(best);
   }

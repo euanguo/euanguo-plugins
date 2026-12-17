@@ -106,6 +106,8 @@ import {
   normalizeChainKey,
 } from "./findings.ts";
 import {
+  inferVendorFamily,
+  makeModelHealthKey,
   makeModelSignature,
   reorderCandidates,
   resolveEffectiveCascades,
@@ -127,6 +129,7 @@ import {
   buildSpecReviewPrompt,
   buildWarmWorkerFixPrompt,
   buildWaveWorkerPrompt,
+  collectDiffGuardAuditSignals,
 } from "./prompts.ts";
 import {
   type ReviewVoteWithPayload,
@@ -1587,7 +1590,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
       message:
         params.trigger === "handoff_cliff_warning"
           ? `Handoff cliff warning (${run.handoffCount ?? 0} spawns): ${params.reason}`
-          : `E3 runtime upgrade ratchet (${params.trigger}): ${res.appliedChanges.join(", ")} — ${params.reason}`,
+          : `E3 runtime risk advisory (${params.trigger}): ${res.appliedChanges.join(", ")} — ${params.reason}`,
       payload: {
         ratchetId: res.event.id,
         trigger: params.trigger,
@@ -2199,12 +2202,14 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         });
       }
 
+      const auditSignals = collectDiffGuardAuditSignals(waves);
       const spawnResults = await Promise.all(
         slotPlans.map(async (plan) => {
           const fullPrompt = buildDiffReviewPrompt({
             run: reviewRun,
             findings,
             settledDecisions,
+            auditSignals,
             diffStat: diff.stat,
             unifiedDiff: diff.unifiedDiff,
             diffTruncated: diff.truncated,
@@ -2231,6 +2236,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               targetRound,
               reuseCount: plan.nextReuseCount,
               findings,
+              auditSignals,
               deltaStat: deltaDiff.stat,
               deltaUnifiedDiff: deltaDiff.unifiedDiff,
               deltaTruncated: deltaDiff.truncated,
@@ -2262,6 +2268,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
                 reuseCount: plan.nextReuseCount,
                 preSendUpdatedAt: plan.preSendUpdatedAt,
                 priorOutputHash: plan.priorOutputHash,
+                fullPrompt,
               };
             } catch {
               // Escape hatch: reused thread send failed -> transparently fall back to fresh spawn.
@@ -2288,6 +2295,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               reuseCount: 0,
               preSendUpdatedAt: null,
               priorOutputHash: null,
+              fullPrompt,
             };
           } catch (err) {
             return {
@@ -2300,11 +2308,109 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               reuseCount: 0,
               preSendUpdatedAt: null,
               priorOutputHash: null,
+              fullPrompt,
               error: err instanceof Error ? err.message : String(err),
             };
           }
         }),
       );
+
+      // Single-channel spawn failure backfill: if a review slot failed to spawn (e.g. OAuth expired),
+      // cool down the unhealthy candidate and try backfilling from remaining healthy cascade candidates.
+      const usedSlotCandidateIds = new Set(slotPlans.map((p) => p.member.candidate.id));
+      for (let i = 0; i < spawnResults.length; i += 1) {
+        const failedRes = spawnResults[i];
+        if (!failedRes || failedRes.ok) continue;
+        const failNow = Date.now();
+        const failedKey = makeModelHealthKey(
+          reviewRun.hostId,
+          failedRes.member.candidate.providerId,
+          failedRes.member.candidate.model,
+        );
+        const prevFailHealth = store.getModelHealth(failedKey);
+        store.upsertModelHealth({
+          key: failedKey,
+          hostId: reviewRun.hostId,
+          providerId: failedRes.member.candidate.providerId,
+          model: failedRes.member.candidate.model,
+          quotaPoolKey: failedRes.member.candidate.quotaPoolKey ?? prevFailHealth?.quotaPoolKey ?? null,
+          consecutiveFailures: (prevFailHealth?.consecutiveFailures ?? 0) + 1,
+          cooldownUntil: failNow + settings.failover.defaultCooldownMs,
+          lastError: failedRes.error ?? "Review spawn failed",
+          updatedAt: failNow,
+        });
+
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          const replacement = selectModelCandidate({
+            stage: "diff_review",
+            hostId: reviewRun.hostId,
+            cascades,
+            healthRecords: store.listModelHealth(),
+            catalog,
+            excludeCandidateIds: usedSlotCandidateIds,
+            lastWorkerSignature,
+            heterogeneousReview: effectiveFailover.heterogeneousReview,
+            now: Date.now(),
+          });
+          if (!replacement.candidate) break;
+          usedSlotCandidateIds.add(replacement.candidate.id);
+          const backfillTitle =
+            slotPlans.length > 1
+              ? `${titlePrefix} Review #${targetRound} [${failedRes.slotIndex + 1}/${slotPlans.length} ${failedRes.lens} backfill]`
+              : `${titlePrefix} Review #${targetRound}`;
+          try {
+            const backfillThreadId = await spawnStageThread({
+              run: reviewRun,
+              candidate: replacement.candidate,
+              permissionMode: replacement.resolvedPermissionMode,
+              prompt: failedRes.fullPrompt,
+              title: backfillTitle,
+              reviewRound: targetRound,
+            });
+            spawnResults[i] = {
+              ok: true as const,
+              voteId: failedRes.voteId,
+              slotIndex: failedRes.slotIndex,
+              member: {
+                candidate: replacement.candidate,
+                resolvedPermissionMode: replacement.resolvedPermissionMode,
+                vendorFamily: inferVendorFamily(
+                  replacement.candidate.providerId,
+                  replacement.candidate.model,
+                ),
+              },
+              lens: failedRes.lens,
+              threadId: backfillThreadId,
+              reused: false as const,
+              reuseCount: 0,
+              preSendUpdatedAt: null,
+              priorOutputHash: null,
+              fullPrompt: failedRes.fullPrompt,
+            };
+            break;
+          } catch (backfillErr) {
+            const bfNow = Date.now();
+            const bfKey = makeModelHealthKey(
+              reviewRun.hostId,
+              replacement.candidate.providerId,
+              replacement.candidate.model,
+            );
+            const prevBf = store.getModelHealth(bfKey);
+            store.upsertModelHealth({
+              key: bfKey,
+              hostId: reviewRun.hostId,
+              providerId: replacement.candidate.providerId,
+              model: replacement.candidate.model,
+              quotaPoolKey: replacement.candidate.quotaPoolKey ?? prevBf?.quotaPoolKey ?? null,
+              consecutiveFailures: (prevBf?.consecutiveFailures ?? 0) + 1,
+              cooldownUntil: bfNow + settings.failover.defaultCooldownMs,
+              lastError:
+                backfillErr instanceof Error ? backfillErr.message : String(backfillErr),
+              updatedAt: bfNow,
+            });
+          }
+        }
+      }
 
       const spawnedRunning = spawnResults.filter((r) => r.ok);
       if (spawnedRunning.length === 0) {
@@ -4883,6 +4989,21 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         ...(isInitialPlanDraft ? { initialPlanDraft: true, waveCount: waveDefs.length } : {}),
       },
     });
+    if (resolved.project.fastGates.length === 0 && resolved.project.milestoneGates.length === 0) {
+      store.appendEvent({
+        runId,
+        kind: "project.gates_unconfigured_hint",
+        stage: initialStage,
+        message:
+          "当前项目尚未配置任何 Fast Gate 或 Milestone Gate；可运行 `bb spec-harness project detect-gates` 配置真实编译/测试门禁。",
+        payload: {
+          projectKey: resolved.project.projectKey,
+          fastGatesCount: 0,
+          milestoneGatesCount: 0,
+          hintCommand: "bb spec-harness project detect-gates",
+        },
+      });
+    }
     publishRunUpdate(runId, "run.started");
 
     if (!isInitialPlanDraft && input.autoDispatch !== false) {
@@ -9347,26 +9468,37 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
         if (now - anchor >= timeoutMs) {
           // Thread-aware liveness check: large monorepo workers often spend >10 min reading files
           // and running tests before writing their first edit. Do NOT falsely flag wave.stalled
-          // while the BB thread itself is actively advancing (`status === "active"` with fresh updatedAt).
+          // while the BB thread itself is actively advancing (`status === "active"` or
+          // `runtime?.displayStatus === "active"` with fresh updatedAt), unless > 2 * timeoutMs
+          // has elapsed with zero file changes.
           let threadActivelyProgressing = false;
-          if (wave.threadId) {
+          if (wave.threadId && now - anchor < 2 * timeoutMs) {
             try {
               const liveThread = await bb.sdk.threads.get({ threadId: wave.threadId });
               const threadUpdatedAt =
                 typeof liveThread?.updatedAt === "number" ? liveThread.updatedAt : null;
+              const isThreadActive =
+                liveThread?.status === "active" ||
+                (
+                  liveThread as
+                    | { readonly runtime?: { readonly displayStatus?: string } }
+                    | null
+                    | undefined
+                )?.runtime?.displayStatus === "active";
               if (
-                liveThread?.status === "active" &&
+                isThreadActive &&
                 threadUpdatedAt !== null &&
                 now - threadUpdatedAt < timeoutMs
               ) {
                 threadActivelyProgressing = true;
-                store.upsertWave({
-                  ...wave,
-                  lastActivityAt: Math.max(wave.lastActivityAt ?? 0, threadUpdatedAt),
-                  stalledAt: null,
-                  updatedAt: now,
-                });
-                mutated = true;
+                if (wave.stalledAt !== null) {
+                  store.upsertWave({
+                    ...wave,
+                    stalledAt: null,
+                    updatedAt: now,
+                  });
+                  mutated = true;
+                }
               }
             } catch {
               // Ignore if thread metadata cannot be read; fall back to side-effect anchor.
@@ -9377,6 +9509,7 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
           }
           stalledWaveIds.push(wave.id);
           if (!wave.stalledAt) {
+            const elapsedSec = Math.round((now - anchor) / 1000);
             store.upsertWave({
               ...wave,
               stalledAt: now,
@@ -9386,12 +9519,16 @@ export function createSpecHarnessRuntime(deps: SpecHarnessRuntimeDeps) {
               runId: run.id,
               kind: "wave.stalled",
               stage: "waves",
-              message: `Wave ${wave.waveKey || `w${wave.seq}`} has shown no git/file side-effect changes for >= ${settings.failover.waveStuckTimeoutSec}s.`,
+              message:
+                now - anchor >= 2 * timeoutMs
+                  ? `Wave ${wave.waveKey || `w${wave.seq}`} has shown no git/file side-effect changes for >= ${elapsedSec}s (> 2x stall timeout).`
+                  : `Wave ${wave.waveKey || `w${wave.seq}`} has shown no git/file side-effect changes for >= ${settings.failover.waveStuckTimeoutSec}s.`,
               payload: {
                 waveId: wave.id,
                 waveKey: wave.waveKey,
                 threadId: wave.threadId,
                 worktreePath: wave.worktreePath,
+                elapsedSec,
               },
             });
             mutated = true;

@@ -25,6 +25,7 @@ import {
   checkIdForGate,
   evaluateGateOutcome,
   markReasonCheckPassed,
+  maxLedgerStrikes,
   mergePendingCommands,
   pendingCommandsFor,
 } from "../server/check-ledger.ts";
@@ -243,6 +244,7 @@ describe("state-machine", () => {
         findings: [],
         amendments: [],
         budget: DEFAULT_BUDGET_CONFIG,
+        efficiency: { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "conditional" },
         event,
         now,
       });
@@ -641,15 +643,34 @@ describe("state-machine", () => {
     });
     assert.equal(separateDec.nextStage, "preflight");
 
-    // Conditional simplify matrix
+    assert.equal(DEFAULT_EFFICIENCY_CONFIG.outOfScopeReviewMode, "review_panel");
+    assert.equal(DEFAULT_EFFICIENCY_CONFIG.simplifyPolicy, "off");
+
+    // Default simplifyPolicy="off" skips simplify even for large strict diffs
     const strictReviewRun = makeRun({ track: "strict", stage: "review" });
-    const smallDiffDec = evaluateTransition({
+    const defaultOffDec = evaluateTransition({
       run: strictReviewRun,
       waves: [makeWave(1, "passed")],
       findings: [],
       amendments: [],
       budget: DEFAULT_BUDGET_CONFIG,
       efficiency: DEFAULT_EFFICIENCY_CONFIG,
+      diffMetrics: { changedFilesCount: 10, changedLinesCount: 500 },
+      event: { type: "review_finished", passed: true, treeTampered: false },
+      now,
+    });
+    assert.equal(defaultOffDec.nextStage, "milestone_gate");
+    assert.equal(defaultOffDec.simplifySkippedReason, "simplifyPolicy=off");
+
+    // Conditional simplify matrix (when opted in)
+    const condEff = { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "conditional" as const };
+    const smallDiffDec = evaluateTransition({
+      run: strictReviewRun,
+      waves: [makeWave(1, "passed")],
+      findings: [],
+      amendments: [],
+      budget: DEFAULT_BUDGET_CONFIG,
+      efficiency: condEff,
       diffMetrics: { changedFilesCount: 2, changedLinesCount: 80 },
       event: { type: "review_finished", passed: true, treeTampered: false },
       now,
@@ -663,7 +684,7 @@ describe("state-machine", () => {
       findings: [],
       amendments: [],
       budget: DEFAULT_BUDGET_CONFIG,
-      efficiency: DEFAULT_EFFICIENCY_CONFIG,
+      efficiency: condEff,
       diffMetrics: { changedFilesCount: 1, changedLinesCount: 240 },
       event: { type: "review_finished", passed: true, treeTampered: false },
       now,
@@ -677,7 +698,7 @@ describe("state-machine", () => {
       findings: [],
       amendments: [],
       budget: DEFAULT_BUDGET_CONFIG,
-      efficiency: DEFAULT_EFFICIENCY_CONFIG,
+      efficiency: condEff,
       diffMetrics: { changedFilesCount: 5, changedLinesCount: 25 },
       event: { type: "review_finished", passed: true, treeTampered: false },
       now,
@@ -726,7 +747,7 @@ describe("state-machine", () => {
     // P2-11 & P2-N2: Dynamic displayed stages reflect merged inline preflight AND conditionally skipped simplify
     const strictMergedStages = getDisplayedTrackStages(
       { track: "strict", stage: "waves" },
-      DEFAULT_EFFICIENCY_CONFIG,
+      { ...DEFAULT_EFFICIENCY_CONFIG, simplifyPolicy: "conditional" },
       [{ kind: "stage.transition", stage: "plan" }],
     );
     assert.ok(!strictMergedStages.includes("preflight"));
@@ -1040,6 +1061,39 @@ describe("state-machine", () => {
       clearedSpec.entries.find((e) => e.kind === "diff_guard" && e.scopeKey === "w1a")?.pending,
       true,
     );
+
+    // 7. Warn-only Anti-Goodhart reports (audit_warn mode) NEVER accumulate strikes or trigger 2-strike breaker
+    const warnOnlyReport: AntiGoodhartReport = {
+      passed: true,
+      scannedFiles: 2,
+      violations: [
+        {
+          ruleId: "test-skip-added",
+          severity: "warn",
+          file: "test/foo.test.ts",
+          line: 10,
+          message: "Added .skip",
+          excerpt: "it.skip",
+        },
+        {
+          ruleId: "out-of-scope",
+          severity: "warn",
+          file: "src/shared.ts",
+          line: null,
+          message: "Out of scope",
+          excerpt: "src/shared.ts",
+        },
+      ],
+      ranAt: now + 600,
+    };
+    const afterWarnOnly = applyDiffGuardReport({
+      ledger: null,
+      report: warnOnlyReport,
+      now: now + 600,
+    });
+    assert.equal(afterWarnOnly.failingCheckIds.length, 0);
+    assert.equal(maxLedgerStrikes(afterWarnOnly.ledger), 0);
+    assert.equal(afterWarnOnly.ledger.entries.some((e) => e.pending), false);
   });
 
   it("enforces strict review seat sufficiency, requiredSlots vote check, and blind-review redaction", () => {

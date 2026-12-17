@@ -2106,8 +2106,17 @@ describe("Spec Harness Scheme A Universal Operator, defineCli, Mentions & Zero-T
     const doctorJson = JSON.parse(doctorRes.content[0]?.text ?? "{}") as {
       maxReviewRounds: number;
       efficiency: { reviewDiffMode: string };
+      unconfiguredGateProjects: {
+        count: number;
+        totalProjects: number;
+        projects: Array<{ projectKey: string; displayName: string }>;
+        hint: string | null;
+      };
     };
     assert.equal(doctorJson.maxReviewRounds, 3);
     assert.equal(doctorJson.efficiency.reviewDiffMode, "index_only");
+    assert.equal(typeof doctorJson.unconfiguredGateProjects.count, "number");
+    assert.ok(Array.isArray(doctorJson.unconfiguredGateProjects.projects));
+    assert.ok(doctorJson.unconfiguredGateProjects.totalProjects >= 1);
   });
 });

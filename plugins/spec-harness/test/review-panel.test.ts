@@ -113,6 +113,122 @@ describe("vendor-family & parallel review panel", () => {
     ]);
   });
 
+  it("skips cooled-down/unavailable reviewer channels and backfills seats from remaining healthy cascade candidates", () => {
+    const cascades = {
+      ...createEmptyCascades(),
+      diff_review: [
+        cand("r_codex_1", "codex", "gpt-5.4", { quotaPoolKey: "pool-codex" }),
+        cand("r_google_expired", "antigravity-pro", "gemini-4-hydrogen", {
+          quotaPoolKey: "pool-google",
+        }),
+        cand("r_codex_2", "codex", "gpt-5.4-mini", { quotaPoolKey: "pool-codex" }),
+        cand("r_pi_same_worker", "pi", "deepseek-v4", { quotaPoolKey: "pool-pi" }),
+      ],
+    };
+
+    // Case 1: antigravity-pro is unavailable (OAuth expired); r_pi_same_worker is healthy -> fills 2 seats without seats_short
+    const catalogOneDown = [
+      {
+        providerId: "codex",
+        name: "Codex",
+        available: true,
+        permissionModes: ["full" as const],
+        models: [
+          {
+            model: "gpt-5.4",
+            displayName: "GPT 5.4",
+            description: "",
+            isDefault: true,
+            reasoningLevels: [],
+            defaultReasoningLevel: null,
+            serviceTiers: [],
+          },
+          {
+            model: "gpt-5.4-mini",
+            displayName: "GPT 5.4 Mini",
+            description: "",
+            isDefault: false,
+            reasoningLevels: [],
+            defaultReasoningLevel: null,
+            serviceTiers: [],
+          },
+        ],
+        error: null,
+      },
+      {
+        providerId: "antigravity-pro",
+        name: "Antigravity Pro",
+        available: false,
+        permissionModes: ["full" as const],
+        models: [],
+        error: "OAuth expired",
+      },
+      {
+        providerId: "pi",
+        name: "Pi",
+        available: true,
+        permissionModes: ["full" as const],
+        models: [
+          {
+            model: "deepseek-v4",
+            displayName: "DeepSeek v4",
+            description: "",
+            isDefault: true,
+            reasoningLevels: [],
+            defaultReasoningLevel: null,
+            serviceTiers: [],
+          },
+        ],
+        error: null,
+      },
+    ];
+
+    const panel = selectParallelReviewPanel({
+      panelSize: 2,
+      hostId: "host_local",
+      cascades,
+      healthRecords: [],
+      catalog: catalogOneDown,
+      lastWorkerSignature: makeModelSignature("pi", "deepseek-v4"),
+      heterogeneousReview: true,
+      now: NOW,
+    });
+    assert.equal(panel.members.length, 2);
+    assert.deepEqual(
+      panel.members.map((m) => m.candidate.id),
+      ["r_codex_1", "r_pi_same_worker"],
+    );
+
+    // Case 2: Both antigravity-pro and pi are unavailable/in cooldown -> backfills with r_codex_2 (same quotaPoolKey) instead of failing short
+    const panelSamePoolBackfill = selectParallelReviewPanel({
+      panelSize: 2,
+      hostId: "host_local",
+      cascades,
+      healthRecords: [
+        {
+          key: "host_local::pi::deepseek-v4",
+          hostId: "host_local",
+          providerId: "pi",
+          model: "deepseek-v4",
+          quotaPoolKey: "pool-pi",
+          consecutiveFailures: 2,
+          cooldownUntil: NOW + 60_000,
+          lastError: "rate limited",
+          updatedAt: NOW,
+        },
+      ],
+      catalog: catalogOneDown,
+      lastWorkerSignature: makeModelSignature("pi", "deepseek-v4"),
+      heterogeneousReview: true,
+      now: NOW,
+    });
+    assert.equal(panelSamePoolBackfill.members.length, 2);
+    assert.deepEqual(
+      panelSamePoolBackfill.members.map((m) => m.candidate.id),
+      ["r_codex_1", "r_codex_2"],
+    );
+  });
+
   it("enforces GAP != PASS and closure consensus across parallel reviewers", () => {
     const existingOpen: FindingRecord = {
       id: "fnd_existing",

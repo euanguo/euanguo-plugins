@@ -6,7 +6,7 @@ Spec Harness keeps OpenSpec (`openspec/specs/` and `openspec/changes/`) as the s
 
 ## Core Capabilities
 
-- **Unified Dynamic Workflow (`entryMode: "auto"`) + Adaptive 3-Track Ceremony (`lite` / `standard` / `strict`) & E3 Monotonic Upgrade Ratchet**: Start from one dynamic entrypoint where the strong Planner inspects real codebase complexity and proposes a bounded per-run `EphemeralRunProfile` (`trivial_direct` / `focused` / `multi_module` / `high_risk_arch`) confirmed alongside the Wave DAG in one step — guarded by an immutable Host Safety Floor and monotonic E3 runtime upgrade ratchets (`diff_size_exceeded`, `tier2_out_of_scope`, `type_escape_detected`, `p0_finding_detected`, `two_strike_breaker`), plus 6-handoff cliff warnings (`handoffCount >= 5`) and 2-Strike Diagnostic Slice Replan (`wave.replan_slice`). Explicit tracks and 3-layer efficiency presets (`balanced` [default] / `fast` / `strict_audit` + 15 granular knobs) remain 100% supported.
+- **Unified Dynamic Workflow (`entryMode: "auto"`) + Adaptive 3-Track Ceremony (`lite` / `standard` / `strict`) & E3 Advisory Risk Monitor**: Start from one dynamic entrypoint where the strong Planner inspects real codebase complexity and proposes a bounded per-run `EphemeralRunProfile` (`trivial_direct` / `focused` / `multi_module` / `high_risk_arch`) confirmed alongside the Wave DAG in one step — with objective numeric bounds and transparent E3 runtime risk advisories (`diff_size_exceeded`, `tier2_out_of_scope`, `type_escape_detected`, `p0_finding_detected`, `two_strike_breaker`) that never forcibly overwrite operator options, plus 6-handoff cliff warnings (`handoffCount >= 5`) and 2-Strike Diagnostic Slice Replan (`wave.replan_slice`). Explicit tracks and 3-layer efficiency presets (`balanced` [default: `outOfScopeReviewMode: "review_panel"`, `simplifyPolicy: "off"`] / `fast` / `strict_audit` + 15 granular knobs) remain 100% supported.
 - **Ordered Per-Stage Model Cascades (8 Stages incl. `worker_strong`) + Seamless Failover**:
   - Configure an ordered list of `(provider, model, reasoningLevel, serviceTier?, permissionMode?)` candidates for each stage (`plan`, `spec_review`, `preflight`, `worker`, `worker_strong`, `diff_review`, `simplify`, `remediation`) and reorder dynamically at runtime. Individual high-shape waves (`workerTier: "strong"`) draw from `worker_strong` (falling back `worker_strong -> remediation -> worker`) and automatically de-escalate back to `worker` on subsequent standard slices.
   - **Same-provider fallback**: reuses the active BB thread directly via `threads.send` with explicit `model` / `reasoningLevel` / optional `compactFirst` (automatically enabled on `worker_strong` / `remediation` escalations).
@@ -16,7 +16,7 @@ Spec Harness keeps OpenSpec (`openspec/specs/` and `openspec/changes/`) as the s
   - Runs Fast Gates (per wave), Milestone Gates (once after review), and external **Holdout Verification Slots** stored outside target repositories.
   - Verifies Git tree integrity before and after checks and enforces physical read-only review via before/after tree fingerprints.
   - Creates pre-wave Git checkpoints for one-click safe rollback and performs strictly local `git commit` after `openspec archive` (Host git helpers forbid `git push`; prompts instruct managed agents never to push).
-- **Generic Pluggable Anti-Goodhart Diff Guard**: Deterministically scans `git diff` to block test weakening (`.skip` / `.only` / deleted tests / dropped assertions), threshold/config downgrades (e.g. `0%` mutation or coverage baselines, `@ts-ignore` / `eslint-disable` spikes), protected paths, and out-of-scope edits, plus custom per-project rules.
+- **Audit-Signal Anti-Goodhart Diff Guard (`audit_warn` Default / `strict_block` Opt-In)**: Hard-blocks Tier-1 `protectedGlobs` edits and `in_place` concurrent `sibling-scope-overlap`, while emitting static heuristics (`.skip` / `.only` / deleted tests / dropped assertions / threshold downgrades / `diff-truncated` / `out-of-scope`) as `warn` audit signals by default (`enforcementMode: "audit_warn"`) injected top-of-prompt into the Blind Review Panel for semantic verification (or `"strict_block"` opt-in), plus custom per-project rules.
 - **Fail-Closed Multi-Finding Ledger & Controlled Spec Amendments**:
   - Tracks multiple structured `P0` / `P1` / `P2` findings with anti-downgrade severity chains (`strongerSeverity`), explicit per-ID proof closure, and Fail-Closed blocking of milestone gates and archiving.
   - Supports controlled bidirectional spec amendment proposals (`spec_harness_propose_amendment`) so discovered premise changes are reviewed and synced instead of causing silent drift.
@@ -34,7 +34,6 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin sp
 
 ```sh
 bb spec-harness --help
-bb spec-harness route [--summary <text>] [--files <n>] [--lines <n>] [--cross-module] [--parallel] [--risk <signal>] [--track lite|standard|strict] [--force-harness] [--json]
 bb spec-harness status [runId] [--project <projectId>] [--json]
 bb spec-harness spec list|create|read|update|validate|archive ... [--json]
 bb spec-harness start <changeId> [--entry-mode auto|explicit] [--track lite|standard|strict] [--profile <json>] [--parallel-isolation auto|in_place|worktree] [--project <projectId>] [--auto-approve-plan] [--initial-plan-draft --waves-stdin | --skip-plan --waves-stdin] [--preflight-stdin] [--settled-decisions-stdin] [--parent-thread <threadId> | --no-bind-parent]
@@ -58,7 +57,7 @@ bb spec-harness settings get|set [--default-entry-mode auto|explicit] [--default
 bb spec-harness project info|update|detect-gates [--project <projectId>] [--default-entry-mode auto|explicit|inherit] [--efficiency-preset balanced|fast|strict_audit|inherit]
 bb spec-harness skills list|set --stage <stage> --skills a,b
 bb spec-harness holdout list|save|delete [--project <projectId>]
-bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 62 actions & nested JSON params (`call help` / `call schema`)
+bb spec-harness call <action> [--params <json> | --params-stdin]   # reaches all 61 actions & nested JSON params (`call help` / `call schema`)
 bb spec-harness doctor
 ```
 

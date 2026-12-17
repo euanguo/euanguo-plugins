@@ -1,6 +1,7 @@
 import { matchesAnyGlob } from "../host/anti-goodhart.ts";
 import type {
   AntiGoodhartReport,
+  AntiGoodhartViolation,
   FindingRecord,
   GateCommand,
   GateRunSummary,
@@ -605,10 +606,52 @@ function describeReviewLens(lens: ReviewLens, track: RunRecord["track"]): string
   ].filter(Boolean);
 }
 
+export function collectDiffGuardAuditSignals(
+  waves: readonly WaveRecord[],
+  runDiffGuard?: AntiGoodhartReport | null,
+): AntiGoodhartViolation[] {
+  const raw: AntiGoodhartViolation[] = [
+    ...(runDiffGuard?.violations ?? []),
+    ...waves.flatMap((w) => w.diffGuard?.violations ?? []),
+  ].filter((v) => v.severity === "warn");
+  const seen = new Set<string>();
+  const deduped: AntiGoodhartViolation[] = [];
+  for (const v of raw) {
+    const key = `${v.ruleId}::${v.file}::${v.line ?? ""}::${v.message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(v);
+  }
+  return deduped;
+}
+
+function buildAutomatedAuditSignalsBlock(
+  auditSignals: readonly AntiGoodhartViolation[],
+): string[] {
+  const warns = auditSignals.filter((v) => v.severity === "warn");
+  if (warns.length === 0) return [];
+  const cap = 25;
+  const shown = warns.slice(0, cap);
+  const lines = [
+    "## Automated Audit Signals (Verify Semantically)",
+    "Verify these non-blocking static diff signals semantically — distinguish legitimate refactors, test fixtures/examples, or justified cross-layer edits from real test weakening or lazy boundary violations, and raise P0/P1 findings ONLY for genuine defects:",
+    ...shown.map(
+      (v) =>
+        `- [${v.ruleId}] \`${sanitizePromptInline(v.file)}${v.line ? `:${v.line}` : ""}\` — ${sanitizePromptInline(v.message)}`,
+    ),
+  ];
+  if (warns.length > cap) {
+    lines.push(`- ... (+${warns.length - cap} more signal(s))`);
+  }
+  lines.push("");
+  return lines;
+}
+
 export function buildDiffReviewPrompt(params: {
   readonly run: RunRecord;
   readonly findings: readonly FindingRecord[];
   readonly settledDecisions?: readonly SettledDecisionRecord[];
+  readonly auditSignals?: readonly AntiGoodhartViolation[];
   readonly diffStat: string;
   readonly unifiedDiff: string;
   readonly diffTruncated: boolean;
@@ -628,6 +671,7 @@ export function buildDiffReviewPrompt(params: {
     run,
     findings,
     settledDecisions = [],
+    auditSignals,
     diffStat,
     unifiedDiff,
     diffTruncated,
@@ -643,6 +687,7 @@ export function buildDiffReviewPrompt(params: {
     mountedSkills = [],
     builtInPlaybookEnabled = true,
   } = params;
+  const resolvedAuditSignals = auditSignals ?? collectDiffGuardAuditSignals(waves);
   const openFindings = findings.filter((f) => f.status === "open");
   const waivedFindings = findings.filter((f) => f.status === "waived");
   const panelHeader =
@@ -652,6 +697,7 @@ export function buildDiffReviewPrompt(params: {
     `[Spec Harness — Stage: Independent Blind Diff Review (Round #${run.reviewRound + 1}${panelHeader}, STRICT READ-ONLY)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
+    ...buildAutomatedAuditSignalsBlock(resolvedAuditSignals),
     `### Audit Scope`,
     ...describeReviewLens(lens, run.track),
     ...buildSpecLocationBlock(run),
@@ -706,6 +752,7 @@ export function buildIncrementalReverifyPrompt(params: {
   readonly targetRound: number;
   readonly reuseCount: number;
   readonly findings: readonly FindingRecord[];
+  readonly auditSignals?: readonly AntiGoodhartViolation[];
   readonly deltaStat: string;
   readonly deltaUnifiedDiff: string;
   readonly deltaTruncated: boolean;
@@ -725,6 +772,7 @@ export function buildIncrementalReverifyPrompt(params: {
     targetRound,
     reuseCount,
     findings,
+    auditSignals,
     deltaStat,
     deltaUnifiedDiff,
     deltaTruncated,
@@ -739,6 +787,7 @@ export function buildIncrementalReverifyPrompt(params: {
     panelSize = 1,
     builtInPlaybookEnabled = true,
   } = params;
+  const resolvedAuditSignals = auditSignals ?? collectDiffGuardAuditSignals(waves);
   const openFindings = findings.filter((f) => f.status === "open");
   const waivedFindings = findings.filter((f) => f.status === "waived");
   const panelHeader =
@@ -748,6 +797,7 @@ export function buildIncrementalReverifyPrompt(params: {
     `[Spec Harness — Incremental Re-Verification (Round #${targetRound} | Reused Thread #${reuseCount}${panelHeader}, STRICT READ-ONLY)]`,
     `Run: ${run.id} | Change: ${run.changeId} | Track: ${run.track}`,
     ``,
+    ...buildAutomatedAuditSignalsBlock(resolvedAuditSignals),
     `Re-verify ONLY changes since Round #${targetRound - 1}, touched seam regressions, and every open finding below (strict read-only).`,
     ...buildOpenFindingsBlock(
       openFindings,

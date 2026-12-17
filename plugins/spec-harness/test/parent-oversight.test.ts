@@ -10,6 +10,7 @@ import {
 } from "../lib/schemas.ts";
 import { SPEC_HARNESS_MIGRATIONS, createSpecHarnessStore } from "../server/db.ts";
 import { executeOperatorAction } from "../server/operator-actions.ts";
+import { buildCompactArchitecturalDigestLines } from "../server/parent-oversight.ts";
 import { createSpecHarnessRuntime } from "../server/runtime.ts";
 
 function createOversightTestEnv() {
@@ -738,6 +739,85 @@ describe("Parent Thread Lightweight Architectural Oversight & Delivery Sign-Off"
       });
       assert.ok(!fastSim.nodes.some((n) => n.id === "parent_milestone"));
       assert.ok(!fastSim.nodes.some((n) => n.id === "parent_signoff"));
+
+      // Compact architectural digest summarizes all audit_warn violations concisely
+      const digestLines = buildCompactArchitecturalDigestLines({
+        run,
+        waves: [
+          {
+            id: "w_digest",
+            runId: run.id,
+            seq: 1,
+            waveKey: "w1",
+            title: "Digest wave",
+            dependsOn: [],
+            executionMode: "serial",
+            maxConcurrency: 1,
+            taskItems: [],
+            allowedScope: ["src/**"],
+            exemplars: [],
+            negativeCases: [],
+            verifyCommands: [],
+            status: "passed",
+            threadId: null,
+            checkpointId: null,
+            worktreePath: null,
+            branchName: null,
+            baseSha: null,
+            mergedSha: null,
+            mergeStatus: "none",
+            activeCandidateId: null,
+            activeProviderId: null,
+            activeModel: null,
+            attemptedCandidateIds: [],
+            lastActivityAt: null,
+            lastSideEffectHash: null,
+            stalledAt: null,
+            fastGate: null,
+            diffGuard: {
+              passed: true,
+              scannedFiles: 3,
+              violations: [
+                {
+                  ruleId: "type-escape-added",
+                  severity: "warn",
+                  file: "src/adapter.ts",
+                  line: 12,
+                  message: "as any",
+                  excerpt: "x as any",
+                },
+                {
+                  ruleId: "test-skip-added",
+                  severity: "warn",
+                  file: "test/foo.test.ts",
+                  line: 9,
+                  message: "Added .skip",
+                  excerpt: "it.skip",
+                },
+                {
+                  ruleId: "out-of-scope",
+                  severity: "warn",
+                  file: "src/shared.ts",
+                  line: null,
+                  message: "Out of scope",
+                  excerpt: "src/shared.ts",
+                },
+              ],
+              ranAt: Date.now(),
+            },
+            summary: "Done",
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        ],
+        findings: [],
+        settledDecisions: [],
+      });
+      const digestText = digestLines.join("\n");
+      assert.match(digestText, /Type-Escape Signals.*src\/adapter\.ts:12/);
+      assert.match(digestText, /Automated Audit Signals \(2\)/);
+      assert.match(digestText, /test-skip-added×1.*test\/foo\.test\.ts:9/);
+      assert.match(digestText, /out-of-scope×1.*src\/shared\.ts/);
     } finally {
       env.runtime.dispose();
       env.db.close();

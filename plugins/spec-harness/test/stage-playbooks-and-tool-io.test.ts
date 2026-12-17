@@ -260,6 +260,32 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.match(specReviewNoPlaybook, /closures: \[\{ findingId, proof \}\]/);
     assert.match(specReviewNoPlaybook, /'spec'\|'code'\|'convergence'\|'security'\|'goodhart'/);
 
+    const diffReviewWithSignals = buildDiffReviewPrompt({
+      run: makeSampleRun({ stage: "review" }),
+      findings: [],
+      auditSignals: [
+        {
+          ruleId: "test-skip-added",
+          severity: "warn",
+          file: "test/sample.test.ts",
+          line: 14,
+          message: "Added skipped/focused test directive (.skip() in \"test/sample.test.ts\").",
+          excerpt: "it.skip(...)",
+        },
+      ],
+      diffStat: "src/a.ts | 2 +-",
+      unifiedDiff: "+export const a = 1;",
+      diffTruncated: false,
+      builtInPlaybookEnabled: false,
+    });
+    assert.match(diffReviewWithSignals, /## Automated Audit Signals \(Verify Semantically\)/);
+    assert.match(diffReviewWithSignals, /\[test-skip-added\] `test\/sample\.test\.ts:14`/);
+    assert.ok(
+      diffReviewWithSignals.indexOf("## Automated Audit Signals (Verify Semantically)") <
+        diffReviewWithSignals.indexOf("### Audit Scope"),
+      "Automated Audit Signals must be rendered at the top before Audit Scope",
+    );
+
     const diffReviewNoPlaybook = buildDiffReviewPrompt({
       run: makeSampleRun({ stage: "review" }),
       findings: [],
@@ -506,11 +532,11 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
   });
 
   it("enforces strict action enum, complete Zod .describe() metadata on nested schemas, and structured recoverable errors", () => {
-    // Strict action enum covers help, schema, and all 62 operator actions
+    // Strict action enum covers help, schema, and all 61 operator actions
     const actionEnum = z.enum(OPERATOR_CALL_ACTION_NAMES);
     assert.equal(actionEnum.safeParse("help").success, true);
     assert.equal(actionEnum.safeParse("schema").success, true);
-    assert.equal(actionEnum.safeParse("run.assess_route").success, true);
+    assert.equal(actionEnum.safeParse("run.assess_route").success, false);
     assert.equal(actionEnum.safeParse("spec.create").success, true);
     assert.equal(actionEnum.safeParse("plan.update_draft").success, true);
     assert.equal(actionEnum.safeParse("plan.approve").success, true);
@@ -525,7 +551,7 @@ describe("Built-in stage playbooks & AI Tool I/O optimization", () => {
     assert.equal(actionEnum.safeParse("oversight.approve_delivery").success, true);
     assert.equal(actionEnum.safeParse("oversight.request_remediation").success, true);
     assert.equal(actionEnum.safeParse("run.approve_plan").success, false);
-    assert.equal(OPERATOR_CALL_ACTION_NAMES.length, 64);
+    assert.equal(OPERATOR_CALL_ACTION_NAMES.length, 63);
 
     // All nested stage tool schemas carry rich .describe() annotations
     for (const [key, field] of Object.entries(plannedWaveInputSchema.shape)) {

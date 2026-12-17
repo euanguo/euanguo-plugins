@@ -113,6 +113,7 @@ function createMockEnv(options?: {
     nextReadDiffOverride: null,
     mockThreads: {},
   };
+  let failSpawnProviderId: string | null = null;
 
   let spawnCounter = 0;
   let runtimeRef: ReturnType<typeof createSpecHarnessRuntime> | null = null;
@@ -454,6 +455,9 @@ function createMockEnv(options?: {
           if (parentId && calls.mockThreads[parentId]?.failSpawnAsParent) {
             throw new Error(`Parent thread ${parentId} not found or deleted`);
           }
+          if (failSpawnProviderId && args.providerId === failSpawnProviderId) {
+            throw new Error(`OAuth token expired for provider ${failSpawnProviderId}`);
+          }
           spawnCounter += 1;
           calls.spawns.push(args);
           // Simulate bb.agents.configure firing synchronously INSIDE threads.spawn!
@@ -516,7 +520,15 @@ function createMockEnv(options?: {
     parentNoticeRetryDelayMs: 5,
   });
   runtimeRef = runtime;
-  return { db, store, runtime, calls };
+  return {
+    db,
+    store,
+    runtime,
+    calls,
+    setFailSpawnProviderId(pid: string | null) {
+      failSpawnProviderId = pid;
+    },
+  };
 }
 
 function seedActiveRun(
@@ -4106,7 +4118,10 @@ describe("runtime regression suite", () => {
         stage: "review",
         status: "running",
         activeThreadId: null,
-        optionsOverride: { parallelReviewers: 1 },
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { simplifyPolicy: "conditional" },
+        },
       });
       env.calls.nextReadDiffOverride = {
         changedFiles: ["src/small.ts"],
@@ -4130,7 +4145,10 @@ describe("runtime regression suite", () => {
         stage: "review",
         status: "running",
         activeThreadId: null,
-        optionsOverride: { parallelReviewers: 1 },
+        optionsOverride: {
+          parallelReviewers: 1,
+          efficiency: { simplifyPolicy: "conditional" },
+        },
       });
       env.calls.nextReadDiffOverride = {
         changedFiles: ["src/big.ts"],
@@ -4146,6 +4164,68 @@ describe("runtime regression suite", () => {
       });
       env.calls.nextReadDiffOverride = null;
       assert.equal(sbAfterReview.run.stage, "simplify");
+
+      // ─── 5. Blind review prompt injects Automated Audit Signals from wave.diffGuard warns ───
+      const promptWithWaveWarns = buildDiffReviewPrompt({
+        run: strictBigRun,
+        findings: [],
+        waves: [
+          {
+            id: "w_warn_1",
+            runId: strictBigRun.id,
+            seq: 1,
+            waveKey: "w1",
+            title: "Wave with warn signals",
+            dependsOn: [],
+            executionMode: "serial",
+            maxConcurrency: 1,
+            taskItems: [],
+            allowedScope: ["src/**"],
+            exemplars: [],
+            negativeCases: [],
+            verifyCommands: [],
+            status: "passed",
+            threadId: null,
+            checkpointId: null,
+            worktreePath: null,
+            branchName: null,
+            baseSha: null,
+            mergedSha: null,
+            mergeStatus: "none",
+            activeCandidateId: null,
+            activeProviderId: null,
+            activeModel: null,
+            attemptedCandidateIds: [],
+            lastActivityAt: null,
+            lastSideEffectHash: null,
+            stalledAt: null,
+            fastGate: null,
+            diffGuard: {
+              passed: true,
+              scannedFiles: 1,
+              violations: [
+                {
+                  ruleId: "assertion-drop",
+                  severity: "warn",
+                  file: "test/calc.test.ts",
+                  line: 22,
+                  message: "Test assertions dropped in test/calc.test.ts",
+                  excerpt: "-3 / +1 assertions",
+                },
+              ],
+              ranAt: Date.now(),
+            },
+            summary: null,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        ],
+        diffStat: "test/calc.test.ts | 4 ++--",
+        unifiedDiff: "-expect(a).toBe(1);\n-expect(b).toBe(2);",
+        diffTruncated: false,
+      });
+      assert.match(promptWithWaveWarns, /## Automated Audit Signals \(Verify Semantically\)/);
+      assert.match(promptWithWaveWarns, /\[assertion-drop\] `test\/calc\.test\.ts:22`/);
     } finally {
       env.runtime.dispose();
       env.db.close();
@@ -4701,6 +4781,82 @@ describe("runtime regression suite", () => {
       assert.notEqual(afterLegacyRem.run.activeThreadId, "thr_legacy_old_worker");
       assert.equal(env.calls.sends.length, sendsBeforeLegacyRem);
       assert.equal(afterLegacyRem.waves[0]?.status, "failed");
+
+      // ─── Review single-channel spawn failure backfill + Automated Audit Signals injection ───
+      const backfillRun = seedActiveRun(env.store, {
+        id: "run_review_spawn_backfill",
+        track: "standard",
+        stage: "review",
+        status: "running",
+        activeThreadId: null,
+        lastWorkerProviderId: "pi",
+        lastWorkerModel: "deepseek-v4",
+      });
+      env.store.replaceRunWaves(backfillRun.id, [
+        {
+          ...baseW,
+          runId: backfillRun.id,
+          id: "w_bf",
+          seq: 1,
+          waveKey: "w1",
+          title: "Wave with warn signal",
+          status: "passed",
+          threadId: null,
+          diffGuard: {
+            passed: true,
+            scannedFiles: 2,
+            violations: [
+              {
+                ruleId: "test-skip-added",
+                severity: "warn",
+                file: "test/example.test.ts",
+                line: 7,
+                message: "Added .skip in test/example.test.ts",
+                excerpt: "it.skip(...)",
+              },
+            ],
+            ranAt: Date.now(),
+          },
+        },
+      ]);
+      // Ensure 3 candidates exist in diff_review: codex, antigravity-pro (OAuth fails on spawn), pi (healthy backfill)
+      env.store.saveSettings({
+        ...env.store.getSettings(),
+        failover: {
+          ...env.store.getSettings().failover,
+          parallelReviewers: 2,
+          heterogeneousReview: true,
+        },
+        cascades: {
+          ...env.store.getSettings().cascades,
+          diff_review: [
+            { id: "r_cx", providerId: "codex", model: "gpt-5.4", quotaPoolKey: "pool-cx", enabled: true },
+            { id: "r_ag", providerId: "antigravity-pro", model: "gemini-4-hydrogen", quotaPoolKey: "pool-ag", enabled: true },
+            { id: "r_pi", providerId: "pi", model: "deepseek-v4", quotaPoolKey: "pool-pi", enabled: true },
+          ],
+        },
+      });
+      env.setFailSpawnProviderId("antigravity-pro");
+      const spawnsBeforeBf = env.calls.spawns.length;
+      const afterBackfill = await env.runtime.advanceRun(backfillRun.id, true);
+      env.setFailSpawnProviderId(null);
+      assert.equal(afterBackfill.run.status, "waiting_agent");
+      assert.equal(afterBackfill.reviewVotes.length, 2);
+      assert.ok(afterBackfill.reviewVotes.every((v) => v.status === "running"));
+      assert.deepEqual(
+        afterBackfill.reviewVotes.map((v) => v.candidateId).sort(),
+        ["r_cx", "r_pi"],
+      );
+      const reviewPrompts = env.calls.spawns
+        .slice(spawnsBeforeBf)
+        .map((s) => String(s.prompt ?? ""));
+      assert.ok(
+        reviewPrompts.some((p) => p.includes("## Automated Audit Signals (Verify Semantically)")),
+        "Spawned review prompt must include Automated Audit Signals header",
+      );
+      assert.ok(
+        reviewPrompts.some((p) => p.includes("[test-skip-added] `test/example.test.ts:7`")),
+      );
     } finally {
       env.runtime.dispose();
       env.db.close();

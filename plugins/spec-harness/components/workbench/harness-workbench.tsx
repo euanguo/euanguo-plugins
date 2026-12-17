@@ -1068,13 +1068,13 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                               size="sm"
                               className="sh-badge-warning"
                             >
-                              E3 运行期升档 ×{run.ephemeralProfile.ratchets.length}
+                              E3 风险提示 ×{run.ephemeralProfile.ratchets.length}
                             </Pill>
                           ) : null}
                         </div>
                         <CollapsibleTrigger asChild>
                           <Button type="button" size="sm" variant="ghost">
-                            展开依据与升档记录
+                            展开依据与风险记录
                           </Button>
                         </CollapsibleTrigger>
                       </div>
@@ -1099,7 +1099,7 @@ export function HarnessWorkbenchPage({ subPath }: PluginNavPanelProps) {
                         {run.ephemeralProfile.ratchets.length > 0 ? (
                           <div className="space-y-1.5 rounded-md border border-border bg-muted/25 p-2.5 text-xs">
                             <div className="font-medium text-foreground">
-                              E3 单调升档记录（只升不降）
+                              E3 运行期风险提示（Advisory）
                             </div>
                             {run.ephemeralProfile.ratchets.map((rat) => (
                               <div

@@ -102,15 +102,26 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       const diff = await readWorkspaceDiff({ cwd: repo, baseSha: cp.headSha });
       assert.ok(diff.changedFiles.includes("app.txt"));
       assert.ok(diff.changedFiles.includes("stray.txt"));
-      // Untracked newly created test file MUST be synthesized into unifiedDiff so Anti-Goodhart catches it!
+      // Untracked newly created test file MUST be synthesized into unifiedDiff so Anti-Goodhart surfaces it!
       const guard = evaluateAntiGoodhartDiff({
         unifiedDiff: diff.unifiedDiff,
         changedFiles: diff.changedFiles,
         deletedFiles: diff.deletedFiles,
         config: DEFAULT_ANTI_GOODHART_CONFIG,
       });
-      assert.equal(guard.passed, false);
-      assert.ok(guard.violations.some((v) => v.ruleId === "test-skip-added"));
+      assert.equal(guard.passed, true);
+      assert.equal(
+        guard.violations.find((v) => v.ruleId === "test-skip-added")?.severity,
+        "warn",
+      );
+      const strictGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: diff.unifiedDiff,
+        changedFiles: diff.changedFiles,
+        deletedFiles: diff.deletedFiles,
+        config: { ...DEFAULT_ANTI_GOODHART_CONFIG, enforcementMode: "strict_block" },
+      });
+      assert.equal(strictGuard.passed, false);
+      assert.ok(strictGuard.violations.some((v) => v.ruleId === "test-skip-added"));
 
       // Large (>128KB) untracked text file triggers Fail-Closed truncated=true so it cannot bypass scan
       writeFileSync(
@@ -657,7 +668,7 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
         unifiedDiff: fakeDiff,
         changedFiles: ["src/a/a.test.ts", "src/b/other.ts"],
         deletedFiles: [],
-        config: DEFAULT_ANTI_GOODHART_CONFIG,
+        config: { ...DEFAULT_ANTI_GOODHART_CONFIG, enforcementMode: "strict_block" },
         allowedScope: ["src/a/**"],
         scopeFilter: ["src/a/**"],
       });
@@ -722,7 +733,7 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
         changedFiles: frontierDiff.changedFiles,
         deletedFiles: frontierDiff.deletedFiles,
         allowedScope: ["src/a/**", "src/b/**"],
-        config: DEFAULT_ANTI_GOODHART_CONFIG,
+        config: { ...DEFAULT_ANTI_GOODHART_CONFIG, enforcementMode: "strict_block" },
       });
       assert.equal(barrierGuard.passed, false);
       assert.ok(
@@ -757,12 +768,26 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
       });
       assert.ok(deletedPathsOnly.changedFiles.includes("src/shared/untouched.txt"));
       assert.ok(deletedPathsOnly.deletedFiles.includes("src/shared/untouched.txt"));
-      const delGuard = evaluateAntiGoodhartDiff({
+      const delWarnGuard = evaluateAntiGoodhartDiff({
         unifiedDiff: deletedUntrackedDiff.unifiedDiff,
         changedFiles: deletedUntrackedDiff.changedFiles,
         deletedFiles: deletedUntrackedDiff.deletedFiles,
         allowedScope: ["src/a/**", "src/b/**"],
         config: DEFAULT_ANTI_GOODHART_CONFIG,
+      });
+      assert.equal(delWarnGuard.passed, true);
+      assert.equal(
+        delWarnGuard.violations.find(
+          (v) => v.ruleId === "out-of-scope" && v.file === "src/shared/untouched.txt",
+        )?.severity,
+        "warn",
+      );
+      const delGuard = evaluateAntiGoodhartDiff({
+        unifiedDiff: deletedUntrackedDiff.unifiedDiff,
+        changedFiles: deletedUntrackedDiff.changedFiles,
+        deletedFiles: deletedUntrackedDiff.deletedFiles,
+        allowedScope: ["src/a/**", "src/b/**"],
+        config: { ...DEFAULT_ANTI_GOODHART_CONFIG, enforcementMode: "strict_block" },
       });
       assert.equal(delGuard.passed, false);
       assert.ok(
@@ -1070,7 +1095,7 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
         changedFiles: outScopeRename.changedFiles,
         deletedFiles: outScopeRename.deletedFiles,
         allowedScope: ["tests/**"],
-        config: DEFAULT_ANTI_GOODHART_CONFIG,
+        config: { ...DEFAULT_ANTI_GOODHART_CONFIG, enforcementMode: "strict_block" },
       });
       assert.equal(outScopeRenameGuard.passed, false);
       assert.ok(
@@ -1088,7 +1113,7 @@ describe("host git-ops, gates, holdouts & sqlite store", () => {
         changedFiles: trueDelDiff.changedFiles,
         deletedFiles: trueDelDiff.deletedFiles,
         allowedScope: ["tests/**"],
-        config: DEFAULT_ANTI_GOODHART_CONFIG,
+        config: { ...DEFAULT_ANTI_GOODHART_CONFIG, enforcementMode: "strict_block" },
       });
       assert.equal(trueDelGuard.passed, false);
       assert.ok(
