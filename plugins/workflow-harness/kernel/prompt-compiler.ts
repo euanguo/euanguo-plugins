@@ -1,0 +1,227 @@
+import type { InputBinding, WorkspaceMode } from "../lib/graph-ir.ts";
+import { readConditionPath } from "../lib/condition.ts";
+import { canonicalJsonStringify } from "../lib/canonical-json.ts";
+import type { ResolvedSkill, KernelPorts } from "./ports.ts";
+import { nodeOutputAt, type RunState } from "./state.ts";
+
+/**
+ * Declarative inputs in, one deterministic prompt out.
+ *
+ * Every binding is resolved by the kernel, never by the model: a reviewer sees
+ * the diff the kernel chose, a blind seat sees findings without the approving
+ * provenance, and a Round 2 seat sees the delta since its own last visit. The
+ * three-line host-precedence guard opens every prompt and is explicitly marked
+ * advisory, because pretending it is a sandbox would be a lie.
+ */
+
+export const HOST_PRECEDENCE_GUARD = [
+  "> Host precedence (advisory, not a sandbox): gate verdicts, findings, and artifact states come only from host-verified records; your own summary can never close a finding, waive a gate, or authorize a commit.",
+  "> Scope, read-only, and protected-path limits are enforced by the host. A rejected submission is final for this attempt, and rephrasing it will not change the record.",
+  "> Submit exactly once through wh_submit_node(nodeExecId, visitIndex, attempt, fence). Extra submissions from this thread are fenced out.",
+].join("\n");
+
+const PROVENANCE_KEYS: ReadonlySet<string> = new Set([
+  "approvedBy",
+  "approval",
+  "waivedBy",
+  "waiver",
+  "provenance",
+  "nodeExecId",
+  "threadId",
+  "model",
+  "providerId",
+  "seatKey",
+  "authorThreadId",
+]);
+
+const MAX_SECTION_CHARS = 12_000;
+const MAX_SKILL_BODY_CHARS = 1_500;
+
+function redact(value: unknown, depth = 0): unknown {
+  if (depth > 4 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => redact(item, depth + 1));
+  const result: Record<string, unknown> = {};
+  for (const [key, member] of Object.entries(value)) {
+    if (PROVENANCE_KEYS.has(key)) continue;
+    result[key] = redact(member, depth + 1);
+  }
+  return result;
+}
+
+export interface PromptWorkspace {
+  readonly mode: WorkspaceMode;
+  readonly path: string | null;
+  readonly allowedScope: readonly string[];
+  readonly branch: string | null;
+}
+
+export interface CompilePromptInput {
+  readonly ports: KernelPorts;
+  readonly state: RunState;
+  readonly label: string;
+  readonly instructions: string;
+  readonly inputs: readonly InputBinding[];
+  readonly skills: readonly ResolvedSkill[];
+  readonly workspace: PromptWorkspace;
+  readonly nodeExecId: string;
+  readonly visitIndex: number;
+  readonly attempt: number;
+  readonly fence: number;
+  readonly itemKey?: string | null;
+}
+
+export interface CompiledPrompt {
+  readonly prompt: string;
+  readonly sections: readonly string[];
+  /** Used by the thread-reuse guard: a follow-up must stay incremental. */
+  readonly byteLength: number;
+}
+
+function bounded(text: string): string {
+  if (text.length <= MAX_SECTION_CHARS) return text;
+  return `${text.slice(0, MAX_SECTION_CHARS)}\n… [truncated by prompt compiler]`;
+}
+
+function renderJson(value: unknown): string {
+  if (value === undefined) return "(not available)";
+  try {
+    return canonicalJsonStringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+async function resolveDiffBinding(
+  input: CompilePromptInput,
+  binding: InputBinding,
+): Promise<string> {
+  if (binding.source.kind !== "git_diff") return "";
+  const source = binding.source;
+  const repoPath = input.state.run.environmentPath;
+  let base: "run_base" | "last_checkpoint" | "head" | { kind: "commit"; sha: string } =
+    "head";
+  let worktreePath = repoPath;
+
+  if (source.base === "run_base") {
+    base = "run_base";
+  } else if (source.base === "last_checkpoint") {
+    base = "last_checkpoint";
+  } else {
+    const snapshotSource = source.base;
+    const visit = input.state.executions
+      .filter(
+        (record) =>
+          record.nodeId === snapshotSource.nodeId &&
+          record.status === "passed" &&
+          record.snapshotSha !== null,
+      )
+      .sort((left, right) => right.visitIndex - left.visitIndex)[0];
+    if (visit?.snapshotSha) base = { kind: "commit", sha: visit.snapshotSha };
+    if (visit?.workspacePath) worktreePath = visit.workspacePath;
+  }
+
+  const diff = await input.ports.host.readDiff({
+    repoPath: worktreePath,
+    base,
+    mode: source.mode,
+  });
+  if (source.mode === "stat") return bounded(diff.stat);
+  return bounded(`${diff.stat}\n\n${diff.patch}`);
+}
+
+async function resolveBinding(
+  input: CompilePromptInput,
+  binding: InputBinding,
+): Promise<string> {
+  const source = binding.source;
+  switch (source.kind) {
+    case "run_input":
+      return bounded(renderJson(input.state.run.runInput));
+    case "node_output": {
+      const output = nodeOutputAt(
+        input.state,
+        source.nodeId,
+        source.visit ?? "latest",
+      );
+      const picked = source.path
+        ? readConditionPath(output, source.path)
+        : output;
+      return bounded(renderJson(picked));
+    }
+    case "artifact": {
+      const wanted = input.state.artifacts.filter(
+        (artifact) => artifact.kind === source.artifactKind,
+      );
+      const filtered =
+        source.filter === "open"
+          ? wanted.filter((artifact) => artifact.status === "open")
+          : source.filter === "all" || source.filter === undefined
+            ? wanted
+            : wanted.slice(-1);
+      const payload = filtered.map((artifact) => ({
+        artifactKey: artifact.artifactKey,
+        status: artifact.status,
+        payload: source.blindStripProvenance
+          ? redact(artifact.payload)
+          : artifact.payload,
+      }));
+      return bounded(renderJson(payload));
+    }
+    case "git_diff":
+      return resolveDiffBinding(input, binding);
+    case "openspec_read": {
+      const changeId = readConditionPath(
+        input.state.values,
+        source.changeIdFrom,
+      );
+      return `OpenSpec change: ${String(changeId ?? "(unknown)")}\nRead \`openspec/changes/${String(changeId ?? "")}\` before acting; a host validate runs after this node.`;
+    }
+    default:
+      return "(unsupported binding)";
+  }
+}
+
+function renderSkills(skills: readonly ResolvedSkill[]): string {
+  if (skills.length === 0) return "(no skills mounted)";
+  return skills
+    .map((skill) => {
+      const body = skill.body.slice(0, MAX_SKILL_BODY_CHARS);
+      return `- ${skill.name} @ ${skill.path}\n${body}`;
+    })
+    .join("\n\n");
+}
+
+/**
+ * Compile one node prompt. Deterministic for a given state: the same run and
+ * the same inputs always render byte-identical text, which keeps retries and
+ * cache comparisons honest.
+ */
+export async function compilePrompt(
+  input: CompilePromptInput,
+): Promise<CompiledPrompt> {
+  const sections: string[] = [];
+  sections.push(HOST_PRECEDENCE_GUARD);
+  sections.push(
+    `# Node\n${input.label}${input.itemKey ? ` (item: ${input.itemKey})` : ""}\n` +
+      `provenance: visit_index=${input.visitIndex} attempt=${input.attempt} node_exec=${input.nodeExecId}`,
+  );
+  sections.push(
+    `# Workspace\nmode: ${input.workspace.mode}\npath: ${input.workspace.path ?? "(managed)"}\nbranch: ${input.workspace.branch ?? "(current)"}\nallowed_scope: ${input.workspace.allowedScope.length > 0 ? input.workspace.allowedScope.join(", ") : "(none)"}`,
+  );
+  sections.push(`# Task\n${input.instructions}`);
+
+  const rendered: string[] = [];
+  for (const binding of input.inputs) {
+    rendered.push(`## ${binding.as}\n${await resolveBinding(input, binding)}`);
+  }
+  if (rendered.length > 0) sections.push(`# Inputs\n${rendered.join("\n\n")}`);
+
+  sections.push(`# Skills\n${renderSkills(input.skills)}`);
+  sections.push(
+    `# Submission\nwh_submit_node({"nodeExecId":"${input.nodeExecId}","visitIndex":${input.visitIndex},"attempt":${input.attempt},"fence":${input.fence},"output": <your JSON output>})\n` +
+      "A submission with a stale fence, a different visit, or a different attempt is rejected by the kernel.",
+  );
+
+  const prompt = sections.join("\n\n");
+  return { prompt, sections, byteLength: prompt.length };
+}
