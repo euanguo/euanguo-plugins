@@ -54,7 +54,9 @@ Every package checked into `plugins/*` or `harnesses/*/*` must satisfy `node scr
    - **Base-component-first rule**: Always inspect [`packages/bb-ui/src/components/ui/`](../packages/bb-ui/src/components/ui/) first and subscribe to every applicable BB primitive in `bb-ui.json` (controls, `dialog` / `confirm-delete-dialog`, `settings-section` rows, `empty-state`, `skeleton`, `pill` / `badge`, `tabs`, `tooltip`, `dropdown-menu`, `collapsible`, `overflow-fade`, etc.), then run `npm run sync:bb-ui`.
    - **No parallel controls or size overrides**: Do not hand-write custom buttons, inputs, selects, modals/drawers, or settings rows, and do not override `@bb-ui/*` native heights, typography, or touch targets with custom CSS or ad-hoc `h-*` / `text-xs` classes — use native `size`/`variant` props and `@bb-ui/coarse-pointer-sizing` helpers instead.
    - Never hand-edit mirrored files under `bb-ui/`.
-4. **No inner `.github/`**:
+4. **Agent Tools, Mentions & `SKILL.md` (ACI)** (for packages exposing agent tools or skills):
+   - Follow [`docs/AGENT_TOOL_DESIGN.md`](AGENT_TOOL_DESIGN.md) from Day 1: 3–5 task-level strongly-typed tools per thread role (no CRUD sprawl, no untyped mega-dispatcher), strict JSON Schema inputs + compact plain-text/TOON outputs (`format: "concise" | "detailed"`), server-side filtering (`sections`/`query`/`limit`), spill-to-file handles for `> 4 KB` payloads (never mid-JSON truncation), implicit thread/project context binding, Poka-Yoke omission of UI-only actions, plain-text self-correcting errors, and a lean `SKILL.md` (`<= 60` lines).
+5. **No inner `.github/`**:
    - Do not create `.github/` inside a package directory; root [`.github/workflows/packages-ci.yml`](../.github/workflows/packages-ci.yml) automatically picks up your package.
 
 ---

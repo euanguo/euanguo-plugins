@@ -11,7 +11,7 @@ euanguo-plugins/
 ├── .bb/plugins.json              # BB multi-plugin collection index (alphabetical SSOT)
 ├── .githooks/                    # pre-commit + commit-msg sanitization hooks
 ├── .github/workflows/            # repo-governance.yml + dynamic packages-ci.yml
-├── docs/                         # Repository-level docs ONLY (architecture, onboarding, releasing)
+├── docs/                         # Repository-level docs ONLY (architecture, onboarding, ACI standard, releasing)
 ├── harnesses/                    # Active non-BB harness addons, grouped by host runtime
 │   ├── hermes/<id>/              # Hermes Desktop plugins (plugin.yaml + desktop/)
 │   └── pi/<id>/                  # Pi Agent extensions ("pi": { "extensions": [...] })
