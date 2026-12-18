@@ -52,7 +52,7 @@ export default definePluginApp((app) => {
 
   app.composer.customize({
     id: "model-picker-pro-bridge",
-    actions: [{ id: "bridge", component: ComposerBridgeAction }],
+    banners: [{ id: "bridge", chrome: "bare", component: ComposerBridgeAction }],
   });
 
   app.slots.experimental_appOverlay({
