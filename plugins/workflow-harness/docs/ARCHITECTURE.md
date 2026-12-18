@@ -174,7 +174,7 @@ atomically:
 | `server/preset-store.ts` | Four-tier preset resolution, atomic writes, builtin fork refusal, dynamic-run promotion |
 | `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry |
 | `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks and fenced submissions |
-| `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher |
+| `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher; help descriptors are one kebab-case top-level group per `cliPath` prefix because BB rejects any `commands[i].name` that is not `[a-z0-9-]+` |
 | `server/migrate-spec-harness.ts` | Read-only M3 import of legacy `spec-harness` cascades, gates, holdouts, and protected globs (section 9) |
 
 `bb.agents.configure` is synchronous and has three tiers: side-chat forks and

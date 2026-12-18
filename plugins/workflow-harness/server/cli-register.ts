@@ -1,4 +1,4 @@
-import type { BbPluginApi, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, PluginCliCommandInfo, PluginCliContext, PluginCliResult } from "@get-bb/plugin-sdk";
 import { WORKFLOW_ACTIONS, WORKFLOW_ACTION_NAMES, type WorkflowActionName } from "../lib/contracts.ts";
 import { cliCallerContext, executeAction, WorkflowActionError, type WorkflowActionRuntime } from "./action-router.ts";
 
@@ -19,6 +19,40 @@ for (const actionName of WORKFLOW_ACTION_NAMES) {
   const tokens = WORKFLOW_ACTIONS[actionName].cliPath.split(/\s+/u).slice(1);
   COMMAND_MAP.set(tokens.join(" "), actionName);
   COMMAND_MAP.set(tokens.join(":"), actionName);
+}
+
+/** Usage lines that the generic `<subcommand|...>` shape cannot express. */
+const COMMAND_USAGE: Readonly<Record<string, string>> = {
+  "migrate-spec-harness": "bb workflow-harness migrate-spec-harness [<db>] [--project <key>] [--dry-run|--apply] [--json]",
+};
+
+/**
+ * BB validates every descriptor as `{ name: /^[a-z0-9-]+$/, summary, usage }`,
+ * so each entry is one top-level group derived from the actions' `cliPath`s
+ * (never a multi-word path such as `preset list`), in the order they appear.
+ */
+function commandDescriptors(): PluginCliCommandInfo[] {
+  const groups = new Map<string, { subcommands: string[]; summary: string }>();
+  for (const actionName of WORKFLOW_ACTION_NAMES) {
+    const { cliPath, summary } = WORKFLOW_ACTIONS[actionName];
+    const [group = "", subcommand] = cliPath.split(/\s+/u).slice(1);
+    const existing = groups.get(group);
+    if (existing) {
+      if (subcommand) existing.subcommands.push(subcommand);
+      continue;
+    }
+    groups.set(group, { subcommands: subcommand ? [subcommand] : [], summary });
+  }
+  return [
+    { name: "call", summary: "Invoke any workflow-harness action with JSON params", usage: "bb workflow-harness call <action> --params '<json>'" },
+    ...[...groups].map(([name, group]) => ({
+      name,
+      summary: group.subcommands.length > 0 ? `${name} subcommands: ${group.subcommands.join(", ")}` : group.summary,
+      usage: COMMAND_USAGE[name] ?? (group.subcommands.length > 0
+        ? `bb workflow-harness ${name} <${group.subcommands.join("|")}> [args] --json`
+        : `bb workflow-harness ${name} [options] --json`),
+    })),
+  ];
 }
 
 function parseTokens(tokens: readonly string[]): { positionals: string[]; options: Record<string, unknown> } {
@@ -70,11 +104,7 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
   bb.cli.register({
     name: "workflow-harness",
     summary: "Declarative workflow graph engine — presets, runs, gates, artifacts, profiles, and policy",
-    commands: [
-      { name: "call", summary: "Invoke any workflow-harness action with JSON params", usage: "bb workflow-harness call <action> --params '<json>'" },
-      { name: "preset list", summary: "List resolved presets across all four scopes", usage: "bb workflow-harness preset list --json" },
-      { name: "run status", summary: "Inspect one run and its node execution frontier", usage: "bb workflow-harness run status --run-id <runId> --json" },
-    ],
+    commands: commandDescriptors(),
     async run(argv: string[], ctx: PluginCliContext): Promise<PluginCliResult> {
       try {
         const { actionName, tokens } = resolveCommand(argv);

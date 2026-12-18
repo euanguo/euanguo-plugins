@@ -9,6 +9,7 @@ import type {
   BbPluginApi, PluginAgentConfiguration, PluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk";
 import { canonicalJsonStringify } from "../lib/canonical-json.ts";
+import { WORKFLOW_ACTIONS, WORKFLOW_ACTION_NAMES } from "../lib/contracts.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";
 import { DEFAULT_GLOBAL_POLICY, GlobalPolicySchema } from "../lib/policy.ts";
 import type {
@@ -133,11 +134,22 @@ function createRealHostPort(hostDataDir: string): WorkflowHostPort {
   };
 }
 
+interface MockCliDescriptor {
+  readonly name: string;
+  readonly summary: string;
+  readonly usage: string;
+}
+
+interface MockCliRegistration {
+  readonly commands: readonly MockCliDescriptor[];
+  run(argv: string[], ctx: unknown): Promise<{ exitCode: number; stdout?: string; stderr?: string }>;
+}
+
 interface MockBbState {
   readonly db: DatabaseSync;
   readonly dataDir: string;
   rpcHandlers: Record<string, (input: unknown, context: unknown) => Promise<unknown>>;
-  cli: { run(argv: string[], ctx: unknown): Promise<{ exitCode: number; stdout?: string; stderr?: string }> } | null;
+  cli: MockCliRegistration | null;
   configure: ((ctx: PluginAgentConfigurationContext) => PluginAgentConfiguration) | null;
   readonly tools: Map<string, { execute(params: unknown, ctx: unknown): unknown | Promise<unknown> }>;
   readonly events: Map<string, ((event: unknown) => void)[]>;
@@ -167,7 +179,7 @@ function createMockBb(dataDir: string): { bb: BbPluginApi; state: MockBbState } 
       },
     },
     cli: {
-      register: (registration: { run(argv: string[], ctx: unknown): Promise<{ exitCode: number; stdout?: string; stderr?: string }> }) => {
+      register: (registration: MockCliRegistration) => {
         state.cli = registration;
       },
     },
@@ -384,6 +396,51 @@ describe("K-05 / K-06 auth hardening", () => {
     assert.ok(parsed.presets?.some((preset) => preset.id === "tdd-bugfix"));
     runtime.dispose();
     state.db.close();
+  });
+
+  it("registers only kebab-case CLI descriptors that BB accepts and that resolve", async () => {
+    const dataDir = tempDir("wh-cli-commands-");
+    const { bb, state } = createMockBb(dataDir);
+    const runtime = createWorkflowServerRuntime({
+      bb, dataDir, host: createFakeHost(createVirtualClock()),
+      threads: createFakeThreads(), skills: createFakeSkills(),
+      clock: createVirtualClock(), hash: createHashPort(),
+      startupReconcileDelayMs: 0, defaultHostId: "host_sample0001",
+    });
+    try {
+      assert.ok(state.cli);
+      const commands = state.cli.commands;
+      assert.ok(commands.length > 0);
+      for (const command of commands) {
+        // BB's host rejects the whole plugin when any name has a space or capital.
+        assert.match(command.name, /^[a-z0-9-]+$/u, `BB rejects cli command name ${JSON.stringify(command.name)}`);
+        assert.ok(command.summary.trim().length > 0, `missing summary for ${command.name}`);
+        assert.ok(command.usage.trim().length > 0, `missing usage for ${command.name}`);
+        assert.ok(command.usage.startsWith(`bb workflow-harness ${command.name}`), command.usage);
+      }
+      const registered = new Set(commands.map((command) => command.name));
+      for (const actionName of WORKFLOW_ACTION_NAMES) {
+        const [group] = WORKFLOW_ACTIONS[actionName].cliPath.split(/\s+/u).slice(1);
+        assert.ok(registered.has(group ?? ""), `cli group ${group} is not registered`);
+      }
+      const ctx = { threadId: "thr_sample0001", cwd: "/repos/acme-app" };
+      const invocations = [
+        ["call", "preset.list", "--json"],
+        ["preset", "list", "--json"],
+        ["profile", "list", "--json"],
+        ["run", "list", "--json"],
+        ["policy", "get", "--json"],
+        ["artifact", "list", "--run-id", "run_sample0001", "--json"],
+        ["migrate-spec-harness", path.join(dataDir, "missing.sqlite"), "--dry-run", "--json"],
+      ];
+      for (const argv of invocations) {
+        const result = await state.cli.run(argv, ctx);
+        assert.doesNotMatch(result.stderr ?? "", /UNKNOWN_(?:COMMAND|ACTION)/u, `bb workflow-harness ${argv.join(" ")}`);
+      }
+    } finally {
+      runtime.dispose();
+      state.db.close();
+    }
   });
 
   it("configures tools strictly from verified spawn nonces or registered active threads", async () => {
