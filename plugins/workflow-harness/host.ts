@@ -3,18 +3,34 @@ import {
   workflowHarnessHostContract,
   workflowHarnessHostSignals,
 } from "./lib/host-contract.ts";
+import { captureScopedFileHashes, captureWorkspaceFingerprint, restoreScopedFiles } from "./host/git/fingerprint.ts";
+import { createCheckpoint, localCommitOnly, rollbackCheckpoint } from "./host/git/commit-checkpoint.ts";
+import { inspectWorkspace } from "./host/git/inspect.ts";
+import { readDiff } from "./host/git/read-diff.ts";
+import { createWorktree, cleanupWorktree, listPluginWorktrees } from "./host/worktree/lifecycle.ts";
+import { mergeWorktree, prepareAndReverseMerge } from "./host/worktree/seed-and-merge.ts";
+import { evaluateAntiGoodhart } from "./host/gates/anti-goodhart.ts";
+import {
+  detectProjectGates,
+  executeProjectGates,
+  executeReadOnlyProbes,
+  fingerprintForGate,
+  toCheckLedgerEntry,
+} from "./host/gates/gate-runner.ts";
+import { disposeAllJobs, hostJobCancel, hostJobPoll, hostJobStart } from "./host/gates/host-job-manager.ts";
+import { readRepoPresets, writeRepoPreset } from "./host/presets/repo-presets.ts";
 
 /**
  * The machine side of Workflow Harness.
  *
- * M1-A locks the full RPC contract and the signal channels; M1-B2 replaces
- * every stub below with the hardened git, worktree, gate, and job
- * implementations. Only `readDataDirectory` is live today.
+ * This file is wiring only: every handler forwards to a module under `host/`,
+ * which owns the physics. The one intentional hole is `openspecOp` — OpenSpec
+ * lands in M2, and pretending otherwise would fake a capability.
  */
 
-function unimplemented(method: string): never {
+function openspecUnavailable(): never {
   throw new Error(
-    `workflow-harness host.${method} is not implemented in M1-A`,
+    "OPENSPEC_M2_NOT_IMPLEMENTED: OpenSpec host operations land in milestone M2",
   );
 }
 
@@ -25,29 +41,134 @@ export default experimental_defineHostEntry({
     readDataDirectory: (_input, context) => ({
       dataDir: context.experimental_paths.dataDir,
     }),
-    inspectWorkspace: () => unimplemented("inspectWorkspace"),
-    captureWorkspaceFingerprint: () =>
-      unimplemented("captureWorkspaceFingerprint"),
-    captureScopedFileHashes: () => unimplemented("captureScopedFileHashes"),
-    restoreScopedFiles: () => unimplemented("restoreScopedFiles"),
-    createCheckpoint: () => unimplemented("createCheckpoint"),
-    rollbackCheckpoint: () => unimplemented("rollbackCheckpoint"),
-    localCommitOnly: () => unimplemented("localCommitOnly"),
-    readDiff: () => unimplemented("readDiff"),
-    createWorktree: () => unimplemented("createWorktree"),
-    prepareAndReverseMerge: () => unimplemented("prepareAndReverseMerge"),
-    mergeWorktree: () => unimplemented("mergeWorktree"),
-    cleanupWorktree: () => unimplemented("cleanupWorktree"),
-    listPluginWorktrees: () => unimplemented("listPluginWorktrees"),
-    evaluateAntiGoodhart: () => unimplemented("evaluateAntiGoodhart"),
-    detectProjectGates: () => unimplemented("detectProjectGates"),
-    executeProjectGates: () => unimplemented("executeProjectGates"),
-    executeReadOnlyProbes: () => unimplemented("executeReadOnlyProbes"),
-    hostJobStart: () => unimplemented("hostJobStart"),
-    hostJobPoll: () => unimplemented("hostJobPoll"),
-    hostJobCancel: () => unimplemented("hostJobCancel"),
-    readRepoPresets: () => unimplemented("readRepoPresets"),
-    writeRepoPreset: () => unimplemented("writeRepoPreset"),
-    openspecOp: () => unimplemented("openspecOp"),
+    inspectWorkspace: (input) => inspectWorkspace(input),
+    captureWorkspaceFingerprint: (input) =>
+      captureWorkspaceFingerprint({
+        repoPath: input.repoPath,
+        workspaceMode: input.workspaceMode,
+        ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
+      }),
+    captureScopedFileHashes: (input) => captureScopedFileHashes(input),
+    restoreScopedFiles: (input) => restoreScopedFiles(input),
+    createCheckpoint: (input, context) =>
+      createCheckpoint(input, {
+        hostDataDir: context.experimental_paths.dataDir,
+      }),
+    rollbackCheckpoint: (input) => rollbackCheckpoint(input),
+    localCommitOnly: (input) =>
+      localCommitOnly({
+        repoPath: input.repoPath,
+        runId: input.runId,
+        message: input.message,
+        allowPaths: input.allowPaths,
+        ...(input.expectedHeadSha === undefined
+          ? {}
+          : { expectedHeadSha: input.expectedHeadSha }),
+      }),
+    readDiff: (input, context) =>
+      readDiff({
+        repoPath: input.repoPath,
+        base: input.base,
+        mode: input.mode,
+        ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
+        hostDataDir: context.experimental_paths.dataDir,
+      }),
+    createWorktree: (input, context) =>
+      createWorktree(input, {
+        hostDataDir: context.experimental_paths.dataDir,
+      }),
+    prepareAndReverseMerge: (input) => prepareAndReverseMerge(input),
+    mergeWorktree: (input) => mergeWorktree(input),
+    cleanupWorktree: (input, context) =>
+      cleanupWorktree(input, {
+        hostDataDir: context.experimental_paths.dataDir,
+      }),
+    listPluginWorktrees: (input, context) =>
+      listPluginWorktrees(
+        {
+          repoPath: input.repoPath,
+          ...(input.runId === undefined ? {} : { runId: input.runId }),
+        },
+        { hostDataDir: context.experimental_paths.dataDir },
+      ),
+    evaluateAntiGoodhart: (input, context) =>
+      evaluateAntiGoodhart({
+        repoPath: input.repoPath,
+        base: input.base,
+        scopeGlobs: input.scopeGlobs,
+        justifications: input.justifications,
+        hostDataDir: context.experimental_paths.dataDir,
+      }),
+    detectProjectGates: (input) => detectProjectGates(input),
+    executeProjectGates: async (input, context) => {
+      const ledgerInput = {
+        repoPath: input.repoPath,
+        tier: input.tier,
+        commands: input.commands,
+      };
+      const treeFingerprint = await fingerprintForGate(ledgerInput);
+      const outcome = await executeProjectGates({
+        ...ledgerInput,
+        runId: input.runId,
+        nodeExecId: input.nodeExecId,
+        timeoutSec: input.timeoutSec,
+        signal: context.signal,
+        onCommand: (event) => {
+          void context
+            .experimental_emitSignal("gateProgress", {
+              runId: input.runId,
+              nodeExecId: input.nodeExecId,
+              tier: input.tier,
+              phase: "command",
+              commandIndex: event.index,
+              commandCount: event.count,
+              command: event.command,
+              exitCode: event.exitCode,
+              at: Date.now(),
+            })
+            .catch(() => undefined);
+        },
+      });
+      return {
+        ledger: toCheckLedgerEntry(outcome, ledgerInput, treeFingerprint),
+        outputTail: outcome.outputTail,
+      };
+    },
+    executeReadOnlyProbes: (input, context) =>
+      executeReadOnlyProbes({
+        repoPath: input.repoPath,
+        probes: input.probes,
+        hostDataDir: context.experimental_paths.dataDir,
+        signal: context.signal,
+        ...(input.worktreePath === undefined
+          ? {}
+          : { worktreePath: input.worktreePath }),
+      }),
+    hostJobStart: (input, context) =>
+      hostJobStart(input, {
+        onProgress: (event) => {
+          void context
+            .experimental_emitSignal("jobProgress", {
+              jobId: event.jobId,
+              runId: event.runId,
+              nodeExecId: event.nodeExecId,
+              phase: event.phase,
+              at: event.at,
+              ...(event.outputTail === undefined
+                ? {}
+                : { outputTail: event.outputTail }),
+              ...(event.exitCode === undefined
+                ? {}
+                : { exitCode: event.exitCode }),
+            })
+            .catch(() => undefined);
+        },
+      }),
+    hostJobPoll: (input) => hostJobPoll(input),
+    hostJobCancel: (input) => hostJobCancel(input),
+    readRepoPresets: (input) => readRepoPresets(input),
+    writeRepoPreset: (input) => writeRepoPreset(input),
+    openspecOp: () => openspecUnavailable(),
   },
+  dispose: () => disposeAllJobs(),
 });
