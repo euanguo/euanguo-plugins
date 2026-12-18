@@ -18,9 +18,12 @@ declarative workflow graph:
   and connections are drawn from live element geometry — no overlapping cards,
   no pixel-coordinate layout file.
 
-This entry currently ships **M0**: the plugin scaffold plus the two permanent
-quality gates (500-line structural wall and four-layer dependency boundary).
-The graph engine and canvas arrive in later milestones.
+This entry currently ships **M1-A**: the full pure Layer 0 — typed conditions,
+graph IR, structured-flow compiler, Mermaid export, four pre-proved skeletons,
+static policy proofs, four-scope presets with monotonic inheritance, the
+single-source action registry, and the complete host RPC contract — plus the
+two permanent quality gates. The kernel, host physics, and canvas arrive in
+M1-B/M2.
 
 ## Requirements
 

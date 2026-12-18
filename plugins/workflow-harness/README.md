@@ -5,15 +5,28 @@ authoring spec compiles into one normalized graph IR, five orthogonal node
 primitives execute it, and a hard policy layer — not prompt text — decides what
 may write to a checkout.
 
-> **Status: M0 (anti-decay foundation).** The plugin loads, exposes its panel and
-> settings section, and ships the two permanent gates below. The graph kernel,
-> host physics, store, and action surface land in M1–M3.
+> **Status: M1-A (pure Layer 0).** The typed condition AST, graph IR, structured
+> flow compiler, Mermaid export, four pre-proved skeletons, static policy proofs,
+> monotonic policy merge, single-source 27-action registry, and the full host RPC
+> contract are landed and covered by adversarial tests. The kernel, host physics,
+> store, and runnable presets land in M1-B; the canvas in M2.
 
 ## Install
 
 ```sh
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin workflow-harness
 ```
+
+## Layer 0 (M1-A)
+
+`lib/` is a pure, dependency-light domain layer: `zod` plus sibling files, no
+Node, BB SDK, SQLite, or React. `compileWorkflowSpec` turns structured
+`steps`/`parallel`/`loop`/`branch` blocks into a normalized graph with derived
+`sequence` and `loop_back` edges; `validateGraphAgainstPolicy` proves the
+zero-gate delivery lock with exact dominators, refuses concurrent checkout
+writers and overlapping `scoped_inplace` scopes, bounds loops, rejects
+orchestration skills in leaves, and keeps `ui_only` gate kinds un-downgradable.
+`WORKFLOW_ACTIONS` is the one table from which the RPC surface is derived.
 
 ## Gates that ship with M0
 

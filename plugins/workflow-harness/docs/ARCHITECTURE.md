@@ -35,7 +35,8 @@ layer.
 | Milestone | Scope | Production LOC |
 | --- | --- | ---: |
 | **M0 · foundation** | Scaffold, registry, `bb-ui`, biome, dual strict tsconfigs, structural + boundary gates | ~600 |
-| **M1 · kernel + flagship presets** | `lib/` (spec, condition AST, policy dominators), `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, two presets | ~9,500 |
+| **M1-A · pure Layer 0** *(landed)* | Typed condition AST, graph IR, structured-flow compiler, Mermaid export, four pre-proved skeletons, static policy proofs, four-scope presets, monotonic policy merge, single-source action registry, full host RPC contract | ~5,200 |
+| **M1-B · kernel + host + presets** | `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, two runnable presets | within the 16,000 core / 6,000 host budgets |
 | **M2 · canvas + dynamic synthesis** | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | ~9,500 (cumulative ≤ 19,600) |
 | **M3 · migration and retirement** | Asset migration from the previous harness, performance/LOC benchmarks, docs and skill, then freeze the old plugin | ~1,800 (final ≤ 22,000) |
 
@@ -121,7 +122,36 @@ not exist.
 | `scoped_inplace` | Shared checkout with statically non-empty, pairwise disjoint `allowedScope`, plus per-file post-submit hashes frozen at the frontier. |
 | `shared_checkout` | Serial exclusive use; statically refused alongside any concurrent writer. |
 
-### 4.5 Findings and verdicts
+### 4.5 Layer 0 module map (M1-A)
+
+| Module | Responsibility |
+| --- | --- |
+| `lib/ids.ts` | Node, profile, preset, run, and artifact identifier regexes |
+| `lib/canonical-json.ts` | Deterministic serializer for graph hashes and snapshots; rejects cycles, non-finite numbers, and functions |
+| `lib/condition.ts` | Recursive `Condition` schema, pure evaluator, `Object.hasOwn` path walker that refuses `__proto__`, `constructor`, and `prototype` |
+| `lib/domain-types.ts` | Workspace modes, run/node/worktree/artifact statuses, fingerprints, gate ledger, findings, review verdicts, wave plans, slice replans, capability profiles |
+| `lib/node-schemas.ts` | The five node primitives, input bindings, heterogeneity, fan-out join policies, host operations, human gates, routers |
+| `lib/graph-ir.ts` | Graph/edge schemas, graph queries over nodes, and the mutating/delivery classifiers the policy uses |
+| `lib/graph-query.ts` | Adjacency, reachability, Kahn topological order, exact dominators, path intersections |
+| `lib/scope-glob.ts` | Conservative glob overlap and protected-path matching |
+| `lib/flow-spec.ts` | The structured `steps` / `parallel` / `loop` / `branch` authoring schema |
+| `lib/compile-flow.ts` | Deterministic compiler that derives every sequence and loop-back edge |
+| `lib/mermaid.ts` | `flowchart TD` export for CLI preview and documentation |
+| `lib/skeleton-data.ts` | Raw payloads for `tdd_fix`, `arena_interrogate`, `parallel_research`, `openspec_delivery` |
+| `lib/compile-spec.ts` | Public compiler facade, preset schema, skeleton builders |
+| `lib/policy-schema.ts` | Global/project/effective policy schemas, defaults, monotonic merge |
+| `lib/policy-structure.ts` | Ids, entry, edge endpoints, references, reachability |
+| `lib/policy-concurrency.ts` | Exclusive checkouts, dynamic/empty/overlapping scopes, protected globs |
+| `lib/policy-delivery.ts` | Dominator and mutation-free-path proof for every delivery |
+| `lib/policy.ts` | Policy facade, caps, Class-B skills, git/read-only/UI-only guards |
+| `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 24-method host RPC contract plus `jobProgress` / `gateProgress` signals |
+| `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts.ts` | Single-source 27-action registry and the RPC contract derived from it with zero schema duplication |
+
+A structured `loop` compiles to a router after the body: the router routes `until` to the exit and its loop-back edge re-enters the body head, so removing loop-back edges leaves a DAG. The policy additionally re-runs the delivery proof with each loop-back target as the dominator root, so a gate that only ran before the loop cannot authorize a commit on iteration two.
+
+Concurrency is judged by reachability: two nodes with no path in either direction are potentially concurrent. This is deliberately conservative for mutually exclusive `branch` arms — serialize them with a router-to-router edge or use isolated worktrees when both arms write the same scope.
+
+### 4.6 Findings and verdicts
 
 `kernel/reducers/finding-reducer.ts` (~220 lines, pure) reduces a review verdict
 atomically:
@@ -217,7 +247,7 @@ npm run typecheck        # tsc --noEmit
 npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
 npm run lint             # biome
 npm run lint:boundaries  # dependency wall + structural wall
-npm run test             # gate rejection fixtures + real-plugin pass
+npm run test             # gate fixtures, condition/compiler tests, adversarial policy proofs, contract derivation
 npm run build            # bb plugin build .
 npm run check            # all of the above
 ```
