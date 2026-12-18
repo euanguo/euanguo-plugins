@@ -11,13 +11,17 @@ import {
 import {
   applySkips,
   bypassNode,
+  createQuickInsertNode,
   graphToSpec,
+  insertNodeOnEdge,
   patchNode,
   policySnapshot,
   sameGraph,
   setFanoutEntries,
+  type QuickInsertKind,
 } from "../components/graph/graph-draft.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";
+import { WorkflowNodeSpecSchema, type WorkflowGraph } from "../lib/graph-ir.ts";
 import { mergePoliciesMonotonic, validateGraphAgainstPolicy } from "../lib/policy.ts";
 import {
   agent,
@@ -27,6 +31,7 @@ import {
   humanGate,
   policy,
   readonlyAgent,
+  router,
   sequence,
   violationCodes,
 } from "./support/fixtures.ts";
@@ -256,6 +261,103 @@ describe("hot editing under live policy", () => {
     assert.equal(sameGraph(roundTrip, arena), true);
     assert.equal(graphToSpec(arena, "Arena draft").title, "Arena draft");
     assert.equal(graphToSpec(arena, "Arena draft").graph.id, arena.id);
+  });
+});
+
+describe("midpoint insert on one edge", () => {
+  const ids = (workflow: WorkflowGraph): ReadonlySet<string> =>
+    new Set(workflow.nodes.map((node) => node.id));
+  const chain = (): WorkflowGraph =>
+    graph(
+      [readonlyAgent("root"), readonlyAgent("join")],
+      [sequence("root", "join")],
+      "root",
+    );
+
+  it("splices one node into the forward edge and keeps the policy proof green", () => {
+    const base = chain();
+    const node = createQuickInsertNode("agent", ids(base), "reviewer_strong");
+    assert.equal(node.id, "step_1");
+    const result = insertNodeOnEdge(base, { from: "root", to: "join" }, node);
+    assert.ok(result.ok, result.ok ? "" : result.error);
+    assert.deepEqual(result.graph.nodes.map((entry) => entry.id), ["root", "join", "step_1"]);
+    assert.deepEqual(
+      result.graph.edges.map((edge) => `${edge.from}->${edge.to}`).sort(),
+      ["root->step_1", "step_1->join"],
+    );
+    const verdict = validateGraphAgainstPolicy(result.graph, policy());
+    assert.equal(verdict.ok, true, verdict.violations.map((entry) => entry.message).join("; "));
+  });
+
+  it("keeps the incoming half's label and refuses a duplicate or missing endpoint", () => {
+    const base = graph(
+      [readonlyAgent("root"), readonlyAgent("join")],
+      [{ from: "root", to: "join", kind: "sequence", label: "已评审" }],
+      "root",
+    );
+    const node = createQuickInsertNode("host_exec", ids(base), "coder_fast");
+    const spliced = insertNodeOnEdge(base, { from: "root", to: "join" }, node);
+    assert.ok(spliced.ok);
+    assert.equal(spliced.graph.edges.find((edge) => edge.from === "root")?.label, "已评审");
+    assert.equal(insertNodeOnEdge(base, { from: "root", to: "join" }, base.nodes[0]!).ok, false);
+    assert.equal(insertNodeOnEdge(base, { from: "root", to: "ghost" }, node).ok, false);
+    assert.equal(insertNodeOnEdge(base, { from: "ghost", to: "join" }, node).ok, false);
+  });
+
+  it("rewires a router's forward route and default onto the inserted node", () => {
+    const base = graph(
+      [
+        readonlyAgent("root"),
+        router("branch", [{ when: { kind: "node_passed", nodeId: "root" }, to: "body" }], "body"),
+        readonlyAgent("body"),
+        readonlyAgent("done"),
+      ],
+      [sequence("root", "branch"), sequence("branch", "body"), sequence("body", "done")],
+      "root",
+    );
+    const result = insertNodeOnEdge(
+      base,
+      { from: "branch", to: "body" },
+      createQuickInsertNode("human_gate", ids(base), "coder_fast"),
+    );
+    assert.ok(result.ok, result.ok ? "" : result.error);
+    const branch = result.graph.nodes.find((entry) => entry.kind === "router");
+    assert.ok(branch?.kind === "router");
+    assert.equal(branch.routes[0]?.to, "gate_1");
+    assert.equal(branch.defaultTo, "gate_1");
+    assert.deepEqual(
+      result.graph.edges.map((edge) => `${edge.from}->${edge.to}`).sort(),
+      ["body->done", "branch->gate_1", "gate_1->body", "root->branch"],
+    );
+    assert.equal(validateGraphAgainstPolicy(result.graph, policy()).ok, true);
+  });
+
+  it("mints one unique, schema-valid, policy-safe default per primitive", () => {
+    const kinds: readonly QuickInsertKind[] = ["agent", "fanout", "host_exec", "human_gate"];
+    const taken = new Set<string>(["step_1", "fanout_1", "gates_1", "gate_1"]);
+    const inserted = kinds.map((kind) => {
+      const node = createQuickInsertNode(kind, taken, "reviewer_strong");
+      assert.equal(WorkflowNodeSpecSchema.safeParse(node).success, true);
+      assert.equal(taken.has(node.id), false, `${kind} reused ${node.id}`);
+      taken.add(node.id);
+      return node;
+    });
+    assert.deepEqual(inserted.map((node) => node.id), ["step_2", "fanout_2", "gates_2", "gate_2"]);
+    let current = chain();
+    for (const node of inserted) {
+      const result = insertNodeOnEdge(current, { from: "root", to: "join" }, node);
+      assert.ok(result.ok, result.ok ? "" : result.error);
+      current = result.graph;
+    }
+    const verdict = validateGraphAgainstPolicy(current, policy());
+    assert.equal(verdict.ok, true, verdict.violations.map((entry) => entry.message).join("; "));
+  });
+
+  it("falls back to a valid profile id when the picker's default is unusable", () => {
+    const node = createQuickInsertNode("agent", new Set<string>(), "Not A Profile");
+    assert.ok(node.kind === "agent");
+    assert.equal(node.profile, "coder_standard");
+    assert.equal(WorkflowNodeSpecSchema.safeParse(node).success, true);
   });
 });
 

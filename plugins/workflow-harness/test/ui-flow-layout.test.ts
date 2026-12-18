@@ -3,12 +3,14 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   computeFlowLayout,
+  connectedNeighborhood,
+  fitBounds,
   type FlowDirection,
   type FlowLayout,
   type FlowNodeBox,
 } from "../components/graph/flow-layout.ts";
 import { heterogeneityOf, nodeOperationLabel } from "../components/graph/node-visuals.ts";
-import { agent, fanout, graph, humanGate, loopBack, sequence } from "./support/fixtures.ts";
+import { agent, fanout, graph, humanGate, loopBack, readonlyAgent, sequence } from "./support/fixtures.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";
 import type { WorkflowGraph, WorkflowNodeSpec } from "../lib/graph-ir.ts";
 
@@ -113,19 +115,19 @@ describe("dagre flow layout", () => {
     }
   });
 
-  it("uses one uniform card footprint per density", () => {
+  it("uses one generous card footprint per density", () => {
     const workflow = shipped("arena-interrogate");
     const full = computeFlowLayout(workflow, { direction: "LR" });
     const compact = computeFlowLayout(workflow, { direction: "LR", compact: true });
     for (const node of full.nodes) {
-      assert.equal(node.width, 248);
+      assert.equal(node.width, 264);
       const kind = workflow.nodes.find((entry) => entry.id === node.id)?.kind;
-      assert.equal(node.height, kind === "fanout" ? 116 : 88);
+      assert.equal(node.height, kind === "fanout" ? 108 : 94);
     }
     for (const node of compact.nodes) {
-      assert.equal(node.width, 212);
+      assert.equal(node.width, 224);
       const kind = workflow.nodes.find((entry) => entry.id === node.id)?.kind;
-      assert.equal(node.height, kind === "fanout" ? 100 : 76);
+      assert.equal(node.height, kind === "fanout" ? 94 : 80);
     }
   });
 
@@ -182,6 +184,43 @@ describe("dagre flow layout", () => {
     assert.equal(loop.source, "fix_loop");
     assert.equal(loop.target, "repro_and_fix");
     assert.equal(loop.maxVisits, 3);
+  });
+
+  it("reserves every outside loop lane in the fit box, in both directions", () => {
+    const looped = graph(
+      [agent("a"), agent("b"), agent("c")],
+      [sequence("a", "b"), sequence("b", "c"), loopBack("c", "a"), loopBack("c", "b")],
+      "a",
+    );
+    const layout = computeFlowLayout(looped, { direction: "LR" });
+    assert.equal(layout.loopEdges.length, 2);
+    const lr = fitBounds(layout.bounds, layout.loopEdges.length, "LR");
+    // Two lanes at 26px each, plus the 46px badge gap under the node bounds.
+    assert.equal(lr.maxY, layout.bounds.maxY + 46 + 2 * 26);
+    assert.equal(lr.maxX, layout.bounds.maxX);
+    const tb = fitBounds(layout.bounds, layout.loopEdges.length, "TB");
+    assert.equal(tb.maxX, layout.bounds.maxX + 48 + 2 * 28);
+    assert.equal(tb.maxY, layout.bounds.maxY);
+    // Without a loop there is nothing outside the node bounds to reserve.
+    assert.deepEqual(fitBounds(layout.bounds, 0, "LR"), layout.bounds);
+  });
+
+  it("spotlights one node's full lineage and opts out on a tiny graph", () => {
+    const workflow = diamond();
+    assert.equal(connectedNeighborhood(workflow, null), null);
+    assert.equal(connectedNeighborhood(workflow, "missing"), null);
+    const spotlight = connectedNeighborhood(workflow, "left");
+    assert.ok(spotlight);
+    assert.deepEqual([...spotlight].sort(), ["entry", "join", "left"]);
+    const joinSide = connectedNeighborhood(workflow, "join");
+    assert.ok(joinSide);
+    assert.deepEqual([...joinSide].sort(), ["entry", "join", "left", "right"]);
+    const small = graph(
+      [readonlyAgent("root"), readonlyAgent("one"), readonlyAgent("two")],
+      [sequence("root", "one"), sequence("one", "two")],
+      "root",
+    );
+    assert.equal(connectedNeighborhood(small, "one"), null);
   });
 
   it("returns an empty layout for an empty graph without throwing", () => {

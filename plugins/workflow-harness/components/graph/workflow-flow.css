@@ -4,12 +4,74 @@
  * Every rule is scoped under `.wh-flow-canvas`, so mounting a canvas in the
  * Workbench, a dialog, or a 360px thread tab can never restyle another BB
  * surface. React Flow ships neutral gray defaults; here they are remapped to
- * BB's own semantic tokens so light and dark themes both look native.
+ * BB's own semantic tokens so light and dark themes both look native. No rule
+ * touches the size of a `@bb-ui/*` control: native component sizing stays the
+ * component's own business.
  */
 
+/*
+ * Theme re-anchor.
+ *
+ * React Flow stamps its own color-mode word (`light` / `dark`) as a class on the
+ * canvas root, and BB uses those same two words for its own themes. A dark BB app
+ * would otherwise hand the whole canvas subtree the light token set, painting
+ * white cards on a dark page. Capture the tokens the canvas really inherited,
+ * then rebind them inside React Flow's root, which outranks its class.
+ */
+.wh-flow-canvas {
+  --wh-canvas: var(--canvas);
+  --wh-ink: var(--ink);
+  --wh-background: var(--background);
+  --wh-foreground: var(--foreground);
+  --wh-card: var(--card);
+  --wh-card-foreground: var(--card-foreground);
+  --wh-popover: var(--popover);
+  --wh-popover-foreground: var(--popover-foreground);
+  --wh-primary: var(--primary);
+  --wh-primary-foreground: var(--primary-foreground);
+  --wh-secondary: var(--secondary);
+  --wh-secondary-foreground: var(--secondary-foreground);
+  --wh-accent: var(--accent);
+  --wh-accent-foreground: var(--accent-foreground);
+  --wh-muted: var(--muted);
+  --wh-muted-foreground: var(--muted-foreground);
+  --wh-subtle-foreground: var(--subtle-foreground);
+  --wh-border: var(--border);
+  --wh-input: var(--input);
+  --wh-ring: var(--ring);
+  --wh-destructive: var(--destructive);
+  --wh-destructive-foreground: var(--destructive-foreground);
+  --wh-state-hover: var(--state-hover);
+  --wh-state-active: var(--state-active);
+}
+
 .wh-flow-canvas .react-flow {
+  --canvas: var(--wh-canvas);
+  --ink: var(--wh-ink);
+  --background: var(--wh-background);
+  --foreground: var(--wh-foreground);
+  --card: var(--wh-card);
+  --card-foreground: var(--wh-card-foreground);
+  --popover: var(--wh-popover);
+  --popover-foreground: var(--wh-popover-foreground);
+  --primary: var(--wh-primary);
+  --primary-foreground: var(--wh-primary-foreground);
+  --secondary: var(--wh-secondary);
+  --secondary-foreground: var(--wh-secondary-foreground);
+  --accent: var(--wh-accent);
+  --accent-foreground: var(--wh-accent-foreground);
+  --muted: var(--wh-muted);
+  --muted-foreground: var(--wh-muted-foreground);
+  --subtle-foreground: var(--wh-subtle-foreground);
+  --border: var(--wh-border);
+  --input: var(--wh-input);
+  --ring: var(--wh-ring);
+  --destructive: var(--wh-destructive);
+  --destructive-foreground: var(--wh-destructive-foreground);
+  --state-hover: var(--wh-state-hover);
+  --state-active: var(--wh-state-active);
   --xy-background-color: transparent;
-  --xy-background-pattern-dots-color: color-mix(in oklab, var(--border) 55%, transparent);
+  --xy-background-pattern-dots-color: color-mix(in oklab, var(--foreground) 10%, transparent);
   --xy-background-pattern-lines-color: color-mix(in oklab, var(--border) 60%, transparent);
   --xy-edge-stroke: var(--border);
   --xy-edge-stroke-selected: var(--primary);
@@ -69,7 +131,7 @@
   }
 }
 
-.wh-flow-canvas .wh-edge-animated > path {
+.wh-flow-canvas .wh-edge-animated .react-flow__edge-path {
   stroke-dasharray: 6 4;
   animation: wh-flow-dash 0.9s linear infinite;
 }
@@ -78,12 +140,13 @@
   stroke-linecap: round;
 }
 
-/* Floating toolbar: one crisp chip of native @bb-ui buttons. */
+/* Floating toolbar: one crisp chip of native @bb-ui buttons, kept at the
+   bottom so the top of the canvas stays free for run and approval headers. */
 .wh-flow-canvas .wh-flow-toolbar {
   display: flex;
   align-items: center;
   gap: 1px;
-  margin: 8px;
+  margin: 10px;
   padding: 2px;
   border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
   border-radius: 9999px;
@@ -92,13 +155,8 @@
   box-shadow: 0 2px 8px -2px color-mix(in oklab, var(--foreground) 18%, transparent);
 }
 
-.wh-flow-canvas .wh-flow-toolbar button {
-  border-radius: 9999px;
-  height: 26px;
-}
-
 .wh-flow-canvas .react-flow__minimap {
-  margin: 8px;
+  margin: 10px;
   border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
   border-radius: 10px;
   background: color-mix(in oklab, var(--card) 88%, transparent);
@@ -110,13 +168,8 @@
   background: transparent;
 }
 
-.wh-flow-canvas .react-flow__attribution a {
-  color: var(--muted-foreground);
-  font-size: 9px;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .wh-flow-canvas .wh-edge-animated > path {
+  .wh-flow-canvas .wh-edge-animated .react-flow__edge-path {
     animation: none;
     stroke-dasharray: none;
   }

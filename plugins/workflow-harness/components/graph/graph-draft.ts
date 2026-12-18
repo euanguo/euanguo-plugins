@@ -36,14 +36,8 @@ function fail(error: string): DraftResult {
 
 function parse(next: WorkflowGraph): DraftResult {
   const parsed = WorkflowGraphSchema.safeParse(next);
-  if (!parsed.success) {
-    return fail(
-      parsed.error.issues
-        .map((issue) => `${issue.path.join(".") || "graph"}: ${issue.message}`)
-        .join("; "),
-    );
-  }
-  return { ok: true, graph: parsed.data };
+  if (parsed.success) return { ok: true, graph: parsed.data };
+  return fail(parsed.error.issues.map((issue) => `${issue.path.join(".") || "graph"}: ${issue.message}`).join("; "));
 }
 
 function dedupe(edges: WorkflowGraph["edges"]): WorkflowGraph["edges"] {
@@ -62,21 +56,15 @@ function dedupe(edges: WorkflowGraph["edges"]): WorkflowGraph["edges"] {
 export function bypassNode(graph: WorkflowGraph, nodeId: NodeId): DraftResult {
   const node = graph.nodes.find((candidate) => candidate.id === nodeId);
   if (!node) return fail(`节点 ${nodeId} 不在图中`);
-  if (
-    graph.edges.some(
-      (edge) => edge.kind === "loop_back" && (edge.from === nodeId || edge.to === nodeId),
-    )
-  ) {
+  if (graph.edges.some((edge) => edge.kind === "loop_back" && (edge.from === nodeId || edge.to === nodeId))) {
     return fail("回环节点不能跳过，请改 router 的 maxVisits");
   }
 
   const incoming = graph.edges.filter((edge) => edge.kind === "sequence" && edge.to === nodeId);
   const outgoing = graph.edges.filter((edge) => edge.kind === "sequence" && edge.from === nodeId);
   const rerouted = incoming.flatMap((from) =>
-    outgoing
-      .filter((to) => to.to !== from.from)
-      .map((to) => ({ from: from.from, to: to.to, kind: "sequence" as const })),
-  );
+    outgoing.filter((to) => to.to !== from.from)
+      .map((to) => ({ from: from.from, to: to.to, kind: "sequence" as const })));
   const kept = graph.edges.filter((edge) => edge.from !== nodeId && edge.to !== nodeId);
 
   return parse({
@@ -86,10 +74,7 @@ export function bypassNode(graph: WorkflowGraph, nodeId: NodeId): DraftResult {
 }
 
 /** Apply several skips in graph order; the first refusal stops the chain. */
-export function applySkips(
-  graph: WorkflowGraph,
-  nodeIds: Iterable<NodeId>,
-): DraftResult {
+export function applySkips(graph: WorkflowGraph, nodeIds: Iterable<NodeId>): DraftResult {
   const skipped = new Set(nodeIds);
   let current = graph;
   for (const node of graph.nodes) {
@@ -102,11 +87,7 @@ export function applySkips(
 }
 
 /** Hot-edit one node's parameters without touching topology. */
-export function patchNode(
-  graph: WorkflowGraph,
-  nodeId: NodeId,
-  patch: NodePatch,
-): DraftResult {
+export function patchNode(graph: WorkflowGraph, nodeId: NodeId, patch: NodePatch): DraftResult {
   const node = graph.nodes.find((candidate) => candidate.id === nodeId);
   if (!node) return fail(`节点 ${nodeId} 不在图中`);
   const patched = patchOf(node, patch);
@@ -139,22 +120,12 @@ function patchOf(node: WorkflowNodeSpec, patch: NodePatch): PatchOutcome {
   const skills = patch.skills === undefined ? {} : { skills: [...patch.skills] };
   const workspace = patch.workspaceMode === undefined ? {} : { workspaceMode: patch.workspaceMode };
   if (node.kind === "agent") {
-    return {
-      ok: true,
-      node: { ...node, ...label, ...profile, ...skills, ...workspace, ...heterogeneityPatch(node, patch.heterogeneityMode) },
-    };
+    const heterogeneity = heterogeneityPatch(node, patch.heterogeneityMode);
+    return { ok: true, node: { ...node, ...label, ...profile, ...skills, ...workspace, ...heterogeneity } };
   }
   if (node.kind === "fanout") {
-    return {
-      ok: true,
-      node: {
-        ...node, ...label, ...workspace,
-        child: {
-          ...node.child, ...profile, ...skills,
-          ...heterogeneityPatch(node.child, patch.heterogeneityMode),
-        },
-      },
-    };
+    const child = { ...node.child, ...profile, ...skills, ...heterogeneityPatch(node.child, patch.heterogeneityMode) };
+    return { ok: true, node: { ...node, ...label, ...workspace, child } };
   }
   if (node.kind === "router") {
     const maxVisits = patch.maxVisits === undefined ? {} : { maxVisits: patch.maxVisits };
@@ -165,8 +136,7 @@ function patchOf(node: WorkflowNodeSpec, patch: NodePatch): PatchOutcome {
       ok: false,
       error: node.kind === "human_gate"
         ? "人类门禁只有门禁种类和策略，没有 profile 或 maxVisits"
-        : "宿主执行节点没有 profile、skills 或 maxVisits",
-    };
+        : "宿主执行节点没有 profile、skills 或 maxVisits" };
   }
   return { ok: true, node: { ...node, ...label } };
 }
@@ -179,16 +149,73 @@ export function setFanoutEntries(
 ): DraftResult {
   const node = graph.nodes.find((candidate) => candidate.id === nodeId);
   if (node?.kind !== "fanout") return fail(`节点 ${nodeId} 不是 fanout`);
-  if (node.items.kind !== "static") {
-    return fail("该 fanout 的席位来自上游输出，不能手工增删");
-  }
+  if (node.items.kind !== "static") return fail("该 fanout 的席位来自上游输出，不能手工增删");
   return parse({
     ...graph,
     nodes: graph.nodes.map((candidate) =>
       candidate.id === nodeId && candidate.kind === "fanout"
         ? { ...candidate, items: { kind: "static", entries: [...entries] } }
-        : candidate,
-    ) });
+        : candidate) });
+}
+
+/** The primitives a midpoint `(+)` can mint without asking for parameters. */
+export type QuickInsertKind = "agent" | "fanout" | "host_exec" | "human_gate";
+
+const QUICK_KINDS: Record<QuickInsertKind, { readonly prefix: string; readonly label: string }> = {
+  agent: { prefix: "step", label: "新模型步骤" }, fanout: { prefix: "fanout", label: "新并行扇出" },
+  host_exec: { prefix: "gates", label: "新项目门禁" }, human_gate: { prefix: "gate", label: "新人工审批" } };
+
+function freeId(prefix: string, existingIds: ReadonlySet<string>): string {
+  let index = 1;
+  while (existingIds.has(`${prefix}_${index}`)) index += 1;
+  return `${prefix}_${index}`;
+}
+
+/**
+ * One policy-safe default node with an id no other node uses. Read-only by
+ * default: a quick insert must never silently widen what a run may write.
+ */
+export function createQuickInsertNode(kind: QuickInsertKind, existingIds: ReadonlySet<string>, defaultProfile: string): WorkflowNodeSpec {
+  const { prefix, label } = QUICK_KINDS[kind];
+  const id = freeId(prefix, existingIds);
+  const profile = /^[a-z][a-z0-9_]{0,47}$/u.test(defaultProfile) ? defaultProfile : "coder_standard";
+  const child = { kind: "agent" as const, label: `${label}席位`, profile, skills: [], inputs: [], instructions: "完成这一个席位的独立任务" };
+  if (kind === "fanout") {
+    const entries = [{ seat: "one" }, { seat: "two" }];
+    return { kind: "fanout", id, label, child, maxConcurrency: 2, joinPolicy: "collect", items: { kind: "static", entries }, workspaceMode: "repo_tree_readonly" };
+  }
+  if (kind === "host_exec") return { kind: "host_exec", id, label, workspaceMode: "shared_checkout", operation: { kind: "project_gates", tier: "fast" } };
+  if (kind === "human_gate") return { kind: "human_gate", id, label, gateKind: "approval", policy: "chat_or_ui", payloadInputs: [] };
+  return { kind: "agent", id, label, profile, skills: [], workspaceMode: "repo_tree_readonly", inputs: [], instructions: "完成这一步，并给出可验证的结论" };
+}
+
+/**
+ * Splice one node into a single forward transition.
+ *
+ * `from -> to` becomes `from -> node -> to`, keeping any label on the incoming
+ * half, and a router that routed straight at `to` is rewired at that same target
+ * so no route dangles. Loop-back routes stay untouched: a retry re-enters a body,
+ * it is not a place to insert work.
+ */
+export function insertNodeOnEdge(
+  graph: WorkflowGraph,
+  edge: { readonly from: NodeId; readonly to: NodeId },
+  node: WorkflowNodeSpec,
+): DraftResult {
+  const known = new Set(graph.nodes.map((candidate) => candidate.id));
+  if (known.has(node.id)) return fail(`节点 ${node.id} 已存在`);
+  if (!known.has(edge.from) || !known.has(edge.to)) return fail(`连线 ${edge.from} → ${edge.to} 的端点不在图中`);
+  const spliced = graph.edges.find((entry) => entry.kind === "sequence" && entry.from === edge.from && entry.to === edge.to);
+  const kept = graph.edges.filter((entry) => !(entry.kind === "sequence" && entry.from === edge.from && entry.to === edge.to));
+  const edges: WorkflowGraph["edges"] = [...kept,
+    { from: edge.from, to: node.id, kind: "sequence", ...(spliced?.label === undefined ? {} : { label: spliced.label }) },
+    { from: node.id, to: edge.to, kind: "sequence" }];
+  const nodes = graph.nodes.map((candidate) => candidate.id === edge.from && candidate.kind === "router"
+    ? { ...candidate,
+        defaultTo: candidate.defaultTo === edge.to ? node.id : candidate.defaultTo,
+        routes: candidate.routes.map((route) => route.to === edge.to && route.isLoopBack !== true ? { ...route, to: node.id } : route) }
+    : candidate);
+  return parse({ ...graph, nodes: [...nodes, node], edges: dedupe(edges) });
 }
 
 /** A `WorkflowSpec` wrapping a raw graph, for `preset.save` and `preset.validate`. */

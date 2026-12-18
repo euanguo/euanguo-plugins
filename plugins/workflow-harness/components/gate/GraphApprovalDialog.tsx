@@ -16,9 +16,11 @@ import { canDisableNode, disableBlockers } from "../graph/dag-layers.ts";
 import {
   applySkips,
   graphToSpec,
+  insertNodeOnEdge,
   patchNode,
   sameGraph,
   setFanoutEntries,
+  type DraftResult,
   type NodePatch,
 } from "../graph/graph-draft.ts";
 import { NodeEditor, SkipRow } from "../graph/NodeEditor.tsx";
@@ -30,6 +32,7 @@ import { validateGraphAgainstPolicy, type GlobalPolicy } from "../../lib/policy.
 import type {
   CatalogSkillView, ProfileRecord, WorkflowActionState, WorkflowGraphView,
 } from "../../hooks/use-workflow-data.ts";
+import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 
 /**
  * Pre-approval review with three safe moves instead of an edge-dragging editor:
@@ -67,8 +70,7 @@ export interface GraphApprovalDialogProps {
 
 const SCOPES: readonly { scope: WritablePresetScope; label: string }[] = [
   { scope: "global", label: "全局" },
-  { scope: "project_external", label: "项目外置" },
-  { scope: "project_repo", label: "项目仓内" } ];
+  { scope: "project_external", label: "项目外置" }, { scope: "project_repo", label: "项目仓内" } ];
 
 export function GraphApprovalDialog({
   open,
@@ -145,15 +147,18 @@ function ApprovalBody({
   const selected = base.nodes.find((node) => node.id === selectedId) ?? null;
   const busy = actions.pending !== null;
 
-  const applyPatch = (patch: NodePatch) => {
-    if (!selected) return;
-    const result = patchNode(base, selected.id, patch);
+  /** Every edit reports through one place, so a refusal never hides a change. */
+  const applyDraft = (result: DraftResult) => {
     if (!result.ok) {
       setEditError(result.error);
       return;
     }
     setBase(result.graph);
     setEditError(null);
+  };
+
+  const applyPatch = (patch: NodePatch) => {
+    if (selected) applyDraft(patchNode(base, selected.id, patch));
   };
 
   const toggleSkip = (nodeId: string) => {
@@ -185,14 +190,15 @@ function ApprovalBody({
       : null;
 
   const updateSeats = (entries: readonly Record<string, unknown>[]) => {
-    if (!selected) return;
-    const result = setFanoutEntries(base, selected.id, entries);
-    if (!result.ok) {
-      setEditError(result.error);
-      return;
-    }
-    setBase(result.graph);
-    setEditError(null);
+    if (selected) applyDraft(setFanoutEntries(base, selected.id, entries));
+  };
+
+  // A `(+)` on an edge splices one node into that exact transition, selects it,
+  // and lets the live policy proof below re-run on the edited graph.
+  const insertOnEdge = (edge: { readonly from: string; readonly to: string }, node: WorkflowNodeSpec) => {
+    const result = insertNodeOnEdge(base, edge, node);
+    applyDraft(result);
+    if (result.ok) setSelectedId(node.id);
   };
 
   const approveAndRun = async () => {
@@ -241,7 +247,9 @@ function ApprovalBody({
 
         <div className="grid min-w-0 gap-3 @min-[52rem]:grid-cols-[minmax(0,1fr)_19rem]">
           <div className="min-w-0 rounded-lg border border-border p-3">
-            <WorkflowDagCanvas graph={draft} blockedReasons={blockers} selectedNodeId={selectedId} onSelectNode={setSelectedId} surface="dialog" />
+            <WorkflowDagCanvas graph={draft} blockedReasons={blockers} selectedNodeId={selectedId} onSelectNode={setSelectedId} surface="dialog"
+              editable defaultProfile={profiles[0]?.id ?? "coder_standard"}
+              onInsertOnEdge={insertOnEdge} />
           </div>
 
           <div className="min-w-0 space-y-2.5 rounded-lg border border-border p-3">

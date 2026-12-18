@@ -291,19 +291,31 @@ the full Workbench surface — dialogs, settings, and the 360px thread tab never
 trap scroll. The CLI preview remains a fifteen-line topological walk over the
 same graph IR.
 
+`connectedNeighborhood` spotlights the hovered node's whole lineage and fades
+unrelated branches, and `fitBounds` extends the fit over the outer loop lanes so a
+retry arc and its visit-cap badge can never clip. The 360px thread tab renders the
+same graph as a vertical step stream (`WorkflowStepList`) instead of a canvas too
+small to read: one status rail, `并行 · N 步` headers on layers that really fan
+out, and the one direct action each status admits (child thread, gate, retry).
+
 **The canvas is rendered from `run.status.graph`.** There is no in-memory graph
 cache and no preset-graph fallback: a page reload, a `run.create` from a custom
 preset, a dynamic `expand_wave_plan` patch, and the hot-edited approval all show
 the same graph the engine holds. `useWorkflowQuery` drops its data when the
 input key changes, so switching runs can never paint the previous run's nodes.
 
-**Safe 3-Control hot edit** replaces a fragile edge-dragging editor:
+**Safe hot edit** replaces a fragile edge-dragging editor:
 
 1. Skip/rewire an optional node (greyed out when a downstream `node_output` or a
    required gate depends on it) and re-run the static policy proof.
 2. Hot-edit parameters, profiles, skills, and fan-out seats in an
    `@bb-ui/dialog` drawer with live policy validation.
-3. Save the draft as a preset, optionally under a new preset id, into `global`,
+3. Insert a node into one exact transition: every forward edge carries a midpoint
+   `(+)` that opens an inline menu (four primitives, plus any prepared insert
+   preset). `insertNodeOnEdge` splices the edge, keeps the incoming half's label,
+   rewires a router that routed straight at the old target, and re-proves the
+   graph before the drawer paints it.
+4. Save the draft as a preset, optionally under a new preset id, into `global`,
    `project_external`, or `project_repo`.
 
 Approval itself calls `run.approve_graph({ runId, graphHash, editedGraph })`
