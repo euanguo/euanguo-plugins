@@ -41,15 +41,18 @@ layer.
 | **M3 · UI alignment** *(landed)* | Canvas reads `run.status.graph`, hot-edit approval submits `editedGraph`, inline `pendingInteraction` gate card, living docs and skill | landed |
 | **M4 · catalog + policy editing** *(landed)* | Live BB catalog pickers (`catalog.list`), project gate auto-detection (`policy.detect_gates`), editable global + project policy, preset DAG preview/node edit inside Settings, workbench project filter and in-page config dialog | landed within the core budget |
 | **M5 · single-node packs + composer cascading picker** *(landed)* | First-class `node_pack.*` actions and a four-tier pack store, three builtin packs, the composer icon + two-column cascading popup (packs, whole presets, and one node lifted out of any preset), a pack manager with one-click node extraction, and the Wave 1 canvas polish | raised the ceiling once to `core` 17,800 / `host` 6,000 / total 24,200 |
+| **M6 · three-space workbench** *(landed)* | `/workflow-harness` rebuilt as 运行 · 工作室 · 配置 with one header, a full-bleed canvas, an on-demand right drawer, inline graph approval, and a full-bleed studio. The two modal surfaces (`GraphApprovalDialog`, `PresetManager`, `NodePackManager`) were deleted, not relocated | landed inside the unchanged M5 ceiling |
 
-Measured after M5 over **114 production files**: `core` **17,767 / 17,800**,
-`host/` **5,025 / 6,000**, total **23,755 / 24,200**, largest file **467 lines**,
-**730** static imports across 4 layers with 0 cycles, and **235 tests in 67
-suites**. Budgets are enforced by `scripts/check-structure.mjs`: they ratchet
-down between milestones, and M5 raised that ceiling exactly once for the new
-surfaces (recorded above rather than hidden in a diff). The per-file wall never
-moved; the structural wall is the reason the kernel cannot grow a 12,000-line
-`runtime.ts`.
+Measured after M6 over **119 production files**: `core` **17,783 / 17,800**,
+`host/` **4,941 / 6,000**, total **23,670 / 24,200**, largest file **452 lines**,
+**768** static imports across 4 layers with 0 cycles, and **248 tests in 70
+suites**. M6 removed roughly 1,000 lines of modal chrome (`GraphApprovalDialog`
+345, `PresetManager` 278, `NodePackManager` 293, and a slimmer `NewRunDialog`)
+and spent that room on the workbench, so the ceiling did not move. Budgets are
+enforced by `scripts/check-structure.mjs`: they ratchet down between milestones,
+and M5 raised that ceiling exactly once for the new surfaces (recorded above
+rather than hidden in a diff). The per-file wall never moved; the structural wall
+is the reason the kernel cannot grow a 12,000-line `runtime.ts`.
 
 ## 3. Layers and the dependency wall
 
@@ -347,10 +350,14 @@ open the same popup.
 
 The popup is a two-column native surface: left, every pack and preset grouped by
 tier (`当前项目` → `全局` → `内置`) with a search box and a 全部/单节点/工作流
-filter; right, the focused item in detail. Clicking a pack inserts its pill and
-closes; clicking a preset **selects** it, so its steps appear on the right with
-`插入单步` and an engine trigger per runnable node — inspecting a workflow can
-never close the popup by accident. Every insertion is one mention pill whose
+filter, rows drawn as borderless palette rows (`rounded-md px-2 py-1.5`, muted
+hover, `bg-muted` when active) instead of a stack of bordered cards; right, the
+focused item in detail. Clicking a pack inserts its pill and closes; clicking a
+preset **selects** it, so its steps appear on the right with `插入单步` and an
+engine trigger per runnable node — inspecting a workflow can never close the
+popup by accident. Every insertion closes the popup *before* it focuses the
+composer, so the caret lands in the composer instead of in a popup that is about
+to unmount. Every insertion is one mention pill whose
 wire id is produced by `encodeWorkflowMentionId`, and the host namespaces it as
 `workflow-harness:<id>`.
 
@@ -367,33 +374,120 @@ tiers, authors a pack with the live profile selector, workspace selector, and
 as a standalone pack (`<presetId>-<nodeId>`, bounded to 48 characters so the
 repository tier's stricter grammar also accepts it) into the chosen tier.
 
-## 8. Canvas, inspector, and human gates
+## 8. The three-space workbench
+
+`/workflow-harness` is one page with one header and three spaces, plus a
+`subPath` route per space so browser Back and a deep link both work:
+
+| Space | `subPath` | What it is |
+| --- | --- | --- |
+| 运行 | `""`, `run/<id>` | The run rail, one full-bleed canvas, an on-demand drawer |
+| 工作室 | `studio`, `studio/preset/<id>`, `studio/pack/<id>` | The two libraries and their full-bleed editors |
+| 配置 | `config` | Capability profiles and the hard policy |
+
+The header is one `border-b border-border px-4 py-2` row with the project
+switcher on the left (it drives all three spaces), a three-tab segmented
+switcher in the middle, and `+ 新建运行` plus a refresh icon on the right. The 运行 tab wears a subtle numeric badge when
+runs are waiting on a person, so "anything for me?" is one glance.
+
+**Cold start.** Zero runs renders a `max-w-4xl` quick-start stage instead of an
+empty rail: one goal box that drafts a graph (`run.synthesize`), the template
+grid, and the single-node packs, with the one fact worth knowing — every pack is
+also reachable from any chat composer.
+
+**Run space.** A `w-60` rail (four filter pills, borderless hover rows, no
+lifecycle buttons to mis-click while scrolling) and a full-bleed canvas. The bar
+above the canvas is the whole signature surface during approval: run title,
+status, tier, a live policy-proof shield (`通过策略校验` / `N 条策略违规` with the
+violation list one click away), `另存为预设`, and `▶ 批准并启动` (or
+`应用修改并启动` when the draft is dirty), which calls
+`run.approve_graph({ runId, graphHash, editedGraph? })` and `run.start` in one
+click. After approval the same bar carries the four operator moves and, when a
+gate is open, a prominent `处理门禁`.
+
+**The drawer.** Selecting a node renders `WorkbenchDrawer` — a `22rem` sibling of
+the canvas with a `×` and an `Esc` handler, only while something is selected. In
+approval it holds `NodeEditDrawer`; in monitor mode it holds
+`NodeInspectorPanel`. Nothing in the run space opens a second window.
+
+**Progressive disclosure in the inspector.** Execution history, fan-out seats,
+the gate ledger, open findings, and artifacts each render only when they carry
+signal. A node that has not run yet shows its parameters and stops; there is no
+"没有检查账本" sentence describing an absence.
+
+**Studio.** The gallery lists both libraries behind one search box and one
+`全部 / 工作流模板 / 单节点技能包` filter. A workflow opens a full-bleed authoring
+page (inline title and id, target tier, live policy badge, `保存` / `Fork 到该层`,
+`▶ 试跑`, `删除` for writable tiers) whose canvas is the page and whose node
+edits happen in the same drawer, with one-click `提取为独立单节点`. A single-node
+pack opens its own calm form: identity, two execution-mode cards
+(`轻量直驱` vs `引擎托管`), kind/profile/workspace, the live `SkillPicker`, and a
+`rows={8}` instruction box.
+
+**Config.** `WorkflowSettingsSection` gained an `embedded` prop: inside the
+Workbench it drops the outer `<SettingsSection>` header and reuses the header's
+project switcher; inside BB's global Settings it keeps the header and offers
+`前往工作室编排工作流与单节点 ↗`. Presets and packs left Settings entirely.
+
+## 9. Canvas, inspector, and human gates
 
 The canvas is `@xyflow/react` (MIT) with geometry from `@dagrejs/dagre` (MIT),
 kept in one pure module (`components/graph/flow-layout.ts`): only forward edges
 enter the rank graph, so a `loop_back` can never bend the ranks, and cards carry
 fixed footprints so the same graph always lays out identically. `loop_back`
 edges are lifted out as numbered outer lanes, drawn as dashed amber arcs outside
-the graph bounds with a visit-cap badge. The viewport is fitted from the same
-pure math (`fitViewport`) and handed to React Flow as a `defaultViewport`, so the
-first paint is already framed instead of waiting for an animated fit callback.
+the graph bounds with a visit-cap badge.
+
+**A pre-check loop body hangs off its router.** `findLoopOnlyBranches` (in
+`dag-layers.ts`, shared by both layout modules) finds every node that has no
+forward predecessor and whose only way in is a router's `loop_back`, then walks
+`sequence` edges until the chain closes back onto that router. The shipped
+`openspec-delivery` graph is the case that matters: `remediate` had zero
+forwards-in-edges, so stripping `loop_back` floated the whole remediation chain
+onto rank 0 beside `spec_review`. The rank graph now omits the body's closing
+edge `tail -> router` and adds a **layout-only** `router -> head` edge, so the
+main spine stays one straight row and `remediate → reverify_gates →
+blind_review_again` sits underneath the router. The body's declaration order is
+moved after the spine, because Dagre breaks a sibling tie by declaration order
+and would otherwise put the retry branch on the top row. Loop bodies are returned
+as `returnEdges` (drawn as one outer amber lane) and `branchEdges` (a dashed
+`修复分支 · 最多 N 轮` hop from router to head).
+
+**The first frame is readable, not complete.** `fitViewport` is the whole-graph
+fit — padding, cap, centre — and the toolbar's `适配全图` still uses it. The
+initial frame is `initialViewport`: a graph whose whole fit lands at ≥ 0.62×
+opens framed; a wider one (fourteen nodes across eleven ranks is ~3800px and
+fits at 0.27×) opens at `READABLE_ZOOM` 0.78× anchored on the first
+`awaiting_human` / `running` / `failed` node, else the entry node. Cards are
+razor-sharp on first glance, the minimap and `适配全图` show the whole pipeline,
+and nobody reads a pipeline as a thumbnail.
+
+**The 360px thread tab** renders `computeStepTimeline`, not raw ranks: the main
+spine from `entryNodeId`, each loop body indented right under the router that
+owns it behind a `↺ 循环修复分支 · 最多 N 轮` header, then the rest of the spine.
+`computeDagLayers` stays the honest forward walk — a loop body really has no
+forward predecessor — so its unit tests and the `并行 · N 步` grouping are
+untouched.
 Each canvas owns its own `ReactFlowProvider`, and wheel zoom is enabled only for
 the full Workbench surface — dialogs, settings, and the 360px thread tab never
 trap scroll. The CLI preview remains a fifteen-line topological walk over the
 same graph IR.
 
-`fitViewport` reserves room for the loop lanes it will draw
-(`maxY + 42 + lanes * 26` in LR, `maxX + 44 + lanes * 28` in TB), so the outer
-arc and its `↺ 最多 N 轮` pill are always framed on the first paint.
 `minZoom={0.1}` matches the compact fit floor instead of clipping tall graphs,
-and `proOptions={{ hideAttribution: true }}` keeps the surface clean.
+and `proOptions={{ hideAttribution: true }}` keeps the surface clean. React Flow
+stamps its own `.light` / `.dark` word on the canvas root and would force
+`.light` inside a dark BB shell, so `useDocumentTheme` mirrors BB's real
+`<html class>` onto `colorMode` with a `MutationObserver`: the CSS re-anchor and
+that attribute always agree, whatever skin (including a third-party one) is
+installed.
 
 `connectedNeighborhood` spotlights the hovered node's whole lineage and fades
-unrelated branches, and `fitBounds` extends the fit over the outer loop lanes so a
-retry arc and its visit-cap badge can never clip. The 360px thread tab renders the
-same graph as a vertical step stream (`WorkflowStepList`) instead of a canvas too
-small to read: one status rail, `并行 · N 步` headers on layers that really fan
-out, and the one direct action each status admits (child thread, gate, retry).
+unrelated branches, and `fitBounds` extends the frame over the outer loop lanes
+(`+46 + 26·lanes` in LR, `+48 + 28·lanes` in TB) so a retry arc and its visit-cap
+pill can never clip. The 360px thread tab renders the same graph as a vertical
+step stream (`WorkflowStepList`) instead of a canvas too small to read: one status
+rail, `并行 · N 步` headers on layers that really fan out, and the one direct
+action each status admits (child thread, gate, retry).
 
 **The canvas is rendered from `run.status.graph`.** There is no in-memory graph
 cache and no preset-graph fallback: a page reload, a `run.create` from a custom
@@ -405,13 +499,16 @@ input key changes, so switching runs can never paint the previous run's nodes.
 
 1. Skip/rewire an optional node (greyed out when a downstream `node_output` or a
    required gate depends on it) and re-run the static policy proof.
-2. Hot-edit parameters, profiles, skills, and fan-out seats in an
-   `@bb-ui/dialog` drawer with live policy validation.
+2. Hot-edit parameters, profiles, skills, and fan-out seats in the right-hand
+   drawer beside the canvas, with live policy validation.
 3. Insert a node into one exact transition: every forward edge carries a midpoint
-   `(+)` that opens an inline menu (four primitives, plus any prepared insert
-   preset). `insertNodeOnEdge` splices the edge, keeps the incoming half's label,
-   rewires a router that routed straight at the old target, and re-proves the
-   graph before the drawer paints it.
+   `(+)` that opens an inline menu headed with both node labels (never raw ids),
+   listing the live Single-Node Skill Packs under `单节点技能包` above the four
+   `基础节点` primitives. Picking a pack clones it through
+   `clonePackNodeForGraph` so its id cannot collide with the graph's own, then
+   `insertNodeOnEdge` splices the edge, keeps the incoming half's label, rewires
+   a router that routed straight at the old target, and re-proves the graph
+   before the drawer paints it.
 4. Save the draft as a preset, optionally under a new preset id, into `global`,
    `project_external`, or `project_repo`.
 
@@ -456,18 +553,17 @@ RPCs (`artifact.read`, `preset.get`, `preset.validate`, `policy.detect_gates`) g
 through a non-invalidating `read()` path that leaves the mutation `pending`
 indicator alone and does not refetch every mounted query.
 
-**Policy editing (M4).** `WorkflowSettingsSection` owns one scope bar shared by
-the 预设 and 硬安全策略 tabs: 全局配置 edits the global floor, and a live BB
-project adds its `project_external` / `project_repo` tiers plus gate
-auto-detection. `policy.update` accepts `{ global }` (verified client RPC only,
+**Policy editing.** `WorkflowSettingsSection` keeps one scope bar for 能力画像 and
+硬安全策略: 全局配置 edits the global floor, and a live BB project adds its
+`project_external` / `project_repo` tiers plus gate auto-detection. `policy.update` accepts `{ global }` (verified client RPC only,
 `FORBIDDEN_GLOBAL_POLICY_UPDATE` otherwise) alongside the unchanged
 `{ projectId, project }` overlay, which keeps the monotonic merge and the
 `FORBIDDEN_POLICY_RELAXATION` guard. `policy.detect_gates` maps the host's
 detected tiers into `fast` / `milestone` / `holdout` command lists plus the files
 they came from, so a project gate editor starts from the repository's own
-scripts. Presets get the same treatment inside Settings: expanding one loads its
-graph through the non-invalidating read, previews it on the compact DAG canvas,
-and allows node parameter edits that are written back as that tier's graph.
+scripts. Presets and packs are not in Settings any more: the studio owns them, and
+`WorkflowSettingsSection`'s non-embedded form links there with
+`前往工作室编排工作流与单节点 ↗`.
 
 `server.ts` resolves the active BB host on startup (`resolveHostId`), so
 host-side reads work before any run has named a host instead of waiting for
@@ -478,14 +574,14 @@ responsive drawer shell), `@bb-ui/card` for clickable rows, `@bb-ui/badge`,
 `@bb-ui/button`, `@bb-ui/settings-section` for settings rows, no raw form
 controls, and no `h-auto` / font overrides on `@bb-ui/*` controls.
 
-## 9. Gates and commands
+## 10. Gates and commands
 
 ```sh
 npm run typecheck        # tsc --noEmit
 npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
 npm run lint             # biome
 npm run lint:boundaries  # dependency wall + structural wall
-npm run test             # 235 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog, node packs, mention wire format, flow layout
+npm run test             # 248 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog, node packs, mention wire format, flow layout + loop branches + initial viewport
 npm run build            # bb plugin build .
 npm run check            # all of the above
 ```
@@ -494,7 +590,7 @@ npm run check            # all of the above
 entry shells, not the generated `bb-ui/` mirror: the mirror is never edited by
 hand and must stay byte-identical to BB's registry.
 
-## 10. Public-repository hygiene
+## 11. Public-repository hygiene
 
 This repository is public. Fixtures, docs, and tests use neutral placeholders
 (`acme-app`, `proj_sample0001`, `/repos/acme-app`) and never real machine paths,

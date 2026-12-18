@@ -1,5 +1,5 @@
 import type {
-  GateTier, HumanGateKind, ModelCandidate, PresetScope, WritablePresetScope,
+  HumanGateKind, ModelCandidate, PresetScope, WritablePresetScope,
 } from "../lib/domain-types.ts";
 import type {
   CatalogModelView, CatalogProjectView, CatalogProviderView, CatalogSkillView,
@@ -115,5 +115,3 @@ export function parseGateCommands(text: string): string[] {
   }
   return commands;
 }
-
-export type GateTierValue = GateTier;

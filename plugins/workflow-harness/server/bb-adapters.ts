@@ -1,8 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
-  workflowHarnessHostContract,
-  workflowHarnessHostSignals,
+  workflowHarnessHostContract, workflowHarnessHostSignals,
 } from "../lib/host-contract.ts";
 import type {
   ClockPort, HashPort, HumanInputRequest, HumanInputResult, LoggerPort,

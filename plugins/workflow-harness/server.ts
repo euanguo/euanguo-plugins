@@ -31,10 +31,7 @@ import { createWorkflowMentionProvider } from "./server/mention-provider.ts";
 import { resolveRunTarget, type ResolvedRunTarget } from "./server/run-target.ts";
 import type { NodePackRunRequest } from "./server/node-pack-actions.ts";
 import {
-  assertNodePackAtomicSkills,
-  compileLiftedNodeToGraph,
-  compileNodePackToGraph,
-  type WorkflowNodePack,
+  assertNodePackAtomicSkills, compileLiftedNodeToGraph, compileNodePackToGraph, type WorkflowNodePack,
 } from "./lib/node-pack.ts";
 import type { WorkflowGraph } from "./lib/graph-ir.ts";
 import { createWorkflowSqliteStore, type SqlDatabaseLike, type WorkflowSqliteStore } from "./server/store-sqlite.ts";

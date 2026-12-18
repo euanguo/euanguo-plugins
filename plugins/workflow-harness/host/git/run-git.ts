@@ -1,11 +1,6 @@
 import { execFile } from "node:child_process";
 import {
-  chmodSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";

@@ -2,9 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { canonicalJsonStringify } from "../../lib/canonical-json.ts";
 import type {
-  CheckLedgerEntry,
-  GateTier,
-  TreeFingerprint,
+  CheckLedgerEntry, GateTier, TreeFingerprint,
 } from "../../lib/domain-types.ts";
 import { captureWorkspaceFingerprint } from "../git/fingerprint.ts";
 import { sha256Hex } from "../support/hash.ts";

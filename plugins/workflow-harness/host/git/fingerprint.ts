@@ -3,15 +3,10 @@ import path from "node:path";
 import type { TreeFingerprint, WorkspaceMode } from "../../lib/domain-types.ts";
 import { globMatches } from "../../lib/scope-glob.ts";
 import {
-  digestFile,
-  hashTree,
-  sha256Hex,
-  sha256Lines,
+  digestFile, hashTree, sha256Hex, sha256Lines,
 } from "../support/hash.ts";
 import {
-  isInsideRoot,
-  safeRelativePath,
-  writeFileAtomic,
+  isInsideRoot, safeRelativePath, writeFileAtomic,
 } from "../support/fs-safe.ts";
 import { parseStatusRecords } from "./inspect.ts";
 import { requireGit, resolveGitDirectory, runGit, snapshotGitMeta } from "./run-git.ts";

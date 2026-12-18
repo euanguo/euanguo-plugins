@@ -1,13 +1,9 @@
 import { z } from "zod";
 import {
-  FindingSeveritySchema,
-  type FindingSeverity,
+  FindingSeveritySchema, type FindingSeverity,
 } from "./condition.ts";
 import {
-  ArtifactKindSchema,
-  CapabilityProfileIdSchema,
-  NodeIdSchema,
-  PresetIdSchema,
+  ArtifactKindSchema, CapabilityProfileIdSchema, NodeIdSchema, PresetIdSchema,
 } from "./ids.ts";
 
 /**

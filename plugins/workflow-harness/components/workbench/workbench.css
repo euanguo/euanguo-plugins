@@ -1,0 +1,27 @@
+/*
+ * Workbench chrome that Tailwind cannot express on its own.
+ *
+ * Scoped to `.wh-workbench-drawer`, so the right-hand node drawer slides without
+ * adding a global animation utility to BB's stylesheet.
+ */
+
+.wh-workbench-drawer {
+  animation: wh-drawer-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes wh-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wh-workbench-drawer {
+    animation: none;
+  }
+}

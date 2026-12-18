@@ -1,28 +1,14 @@
 import { gateKindLabel } from "../../hooks/catalog-logic.ts";
 import type {
-  AgentCommitReducer,
-  FanoutJoinPolicy,
-  WorkflowNodeSpec,
+  AgentCommitReducer, FanoutJoinPolicy, WorkflowNodeSpec,
 } from "../../lib/graph-ir.ts";
 
-/**
- * One vocabulary of tones, frame states, and honest labels for every surface.
- *
- * Grayscale first, color last: a node's kind gets one soft translucent plate and
- * real color is reserved for live status. A policy word appears only when the
- * node really declares that policy: silence beats a red pill on every card. The
- * workspace words say what the engine guarantees — a read-only tree is not an OS
- * sandbox, and a `prefer` cascade may end up single-vendor ("可退化单厂").
- */
-
+/** Tones, frames, and labels for every surface; `minimap` stays a literal hex. */
 export interface Tone {
-  /** Soft translucent tint for the 28px icon plate. */
   readonly tile: string; readonly chip: string; readonly dot: string; readonly text: string;
-  /** MiniMap fill as a literal color, so SVG attributes never parse `var()`. */
   readonly minimap: string;
 }
 
-/** Every class is spelled out: Tailwind only ships strings it can scan. */
 const SKY: Tone = { tile: "bg-sky-500/10 text-sky-600 dark:text-sky-400", chip: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300", dot: "bg-sky-500", text: "text-sky-700 dark:text-sky-300", minimap: "#0ea5e9" };
 const VIOLET: Tone = { tile: "bg-violet-500/10 text-violet-600 dark:text-violet-400", chip: "border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300", dot: "bg-violet-500", text: "text-violet-700 dark:text-violet-300", minimap: "#8b5cf6" };
 const EMERALD: Tone = { tile: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400", chip: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300", dot: "bg-emerald-500", text: "text-emerald-700 dark:text-emerald-300", minimap: "#10b981" };
@@ -50,9 +36,7 @@ export type StatusMark = "check" | "dot" | null;
 export interface StatusMeta {
   readonly label: string;
   readonly tone: Tone;
-  /** Card frame while the status is live; absent keeps the idle chrome calm. */
   readonly frame?: string;
-  /** Top-right micro-indicator; `null` keeps a draft card serene and quiet. */
   readonly mark: StatusMark;
 }
 
@@ -66,6 +50,14 @@ const STATUS_META: Record<string, StatusMeta> = {
   awaiting_human: { label: "待确认", tone: AMBER, mark: "dot", frame: "border-amber-500/75 ring-4 ring-amber-500/15" },
   stale: { label: "陈旧", tone: MUTED, mark: null },
   cancelled: { label: "已取消", tone: MUTED, mark: null },
+  // Run-level statuses share this vocabulary so a rail never reads 未派发.
+  draft: { label: "草稿", tone: MUTED, mark: null },
+  queued: { label: "排队中", tone: SKY, mark: "dot" },
+  awaiting_graph_approval: { label: "待审批", tone: AMBER, mark: "dot", frame: "border-amber-500/75 ring-4 ring-amber-500/15" },
+  paused: { label: "已暂停", tone: AMBER, mark: null },
+  blocked: { label: "阻塞", tone: DANGER, mark: "dot" },
+  succeeded: { label: "已完成", tone: EMERALD, mark: "check", frame: "border-emerald-500/35" },
+  rolled_back: { label: "已回滚", tone: MUTED, mark: null },
 };
 
 export function statusMeta(status: string | null | undefined): StatusMeta {

@@ -3,10 +3,7 @@ import type { Dirent } from "node:fs";
 import path from "node:path";
 import { ensureDirectory, writeFileAtomic } from "../support/fs-safe.ts";
 import {
-  assertWithinRoot,
-  changePathFor,
-  normalizeChangeRelativePath,
-  type OpenSpecRoot,
+  assertWithinRoot, changePathFor, normalizeChangeRelativePath, type OpenSpecRoot,
 } from "./paths.ts";
 
 /**

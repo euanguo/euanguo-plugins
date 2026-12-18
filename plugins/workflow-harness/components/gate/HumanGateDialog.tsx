@@ -15,11 +15,6 @@ import { GATE_KIND_LABELS } from "../ui/catalog-pickers.tsx";
 /**
  * One drawer for every human decision: approval, clarification, P0 waiver,
  * dispute, delivery sign-off, and input forms all resolve here, because they all
- * go through the same verified-client RPC. A `ui_only` gate renders the lock
- * notice first: chat and CLI callers are refused by the server, so the notice is
- * a fact about the contract, not a warning the UI invented. A gate that carries
- * a JSON-schema `formSchema` renders real text / switch / enum fields instead of
- * forcing the person to hand-write JSON, and a new target resets the form.
  */
 export interface HumanGateDialogProps {
   readonly open: boolean;

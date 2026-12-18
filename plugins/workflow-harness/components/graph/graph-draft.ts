@@ -1,9 +1,5 @@
 import {
-  canonicalJsonStringify,
-  WorkflowGraphSchema,
-  type HeterogeneityPolicy,
-  type WorkflowGraph,
-  type WorkflowNodeSpec,
+  canonicalJsonStringify, WorkflowGraphSchema, type HeterogeneityPolicy, type WorkflowGraph, type WorkflowNodeSpec,
 } from "../../lib/graph-ir.ts";
 import type { NodeId } from "../../lib/ids.ts";
 import type { EffectivePolicy, GlobalPolicy } from "../../lib/policy.ts";
@@ -11,10 +7,6 @@ import type { EffectivePolicy, GlobalPolicy } from "../../lib/policy.ts";
 /**
  * Pure draft edits for the pre-approval hot editor.
  *
- * There is no free-hand edge surgery: a person can skip a node (its
- * predecessors are rewired to its successors) and change a node's parameters.
- * Both operations re-parse the whole graph, so an edit that would leave the IR
- * invalid comes back as a readable error instead of a broken canvas.
  */
 
 export type DraftResult =
@@ -192,10 +184,6 @@ export function createQuickInsertNode(kind: QuickInsertKind, existingIds: Readon
 /**
  * Splice one node into a single forward transition.
  *
- * `from -> to` becomes `from -> node -> to`, keeping any label on the incoming
- * half, and a router that routed straight at `to` is rewired at that same target
- * so no route dangles. Loop-back routes stay untouched: a retry re-enters a body,
- * it is not a place to insert work.
  */
 export function insertNodeOnEdge(
   graph: WorkflowGraph,
@@ -218,22 +206,17 @@ export function insertNodeOnEdge(
   return parse({ ...graph, nodes: [...nodes, node], edges: dedupe(edges) });
 }
 
-/** A `WorkflowSpec` wrapping a raw graph, for `preset.save` and `preset.validate`. */
-export function graphToSpec(
-  graph: WorkflowGraph,
-  title?: string,
-): {
-  schemaVersion: 1;
-  id: string;
-  title: string;
-  description?: string;
-  graph: WorkflowGraph;
-} {
-  const resolved = title ?? graph.title;
+/** A one-graph `WorkflowSpec`, for `preset.save` and `preset.validate`. */
+export interface GraphSpec {
+  readonly schemaVersion: 1; readonly id: string; readonly title: string;
+  readonly description?: string; readonly graph: WorkflowGraph;
+}
+
+export function graphToSpec(graph: WorkflowGraph, title?: string): GraphSpec {
   return {
     schemaVersion: 1,
     id: graph.id,
-    title: resolved,
+    title: title ?? graph.title,
     ...(graph.description === undefined ? {} : { description: graph.description }),
     graph };
 }

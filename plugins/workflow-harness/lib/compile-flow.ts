@@ -1,20 +1,12 @@
 import type { Condition } from "./condition.ts";
 import {
-  dedupeEdges,
-  GRAPH_SCHEMA_VERSION,
-  type RouterRoute,
-  type WorkflowEdge,
-  type WorkflowGraph,
+  dedupeEdges, GRAPH_SCHEMA_VERSION, type RouterRoute, type WorkflowEdge, type WorkflowGraph,
   type WorkflowNodeSpec,
 } from "./graph-ir.ts";
 import { indexGraph, stableNodeOrder } from "./graph-query.ts";
 import type { NodeId } from "./ids.ts";
 import {
-  WorkflowSpecCompileError,
-  type BranchBlockSpec,
-  type FlowStepSpec,
-  type LoopBlockSpec,
-  type WorkflowSpec,
+  WorkflowSpecCompileError, type BranchBlockSpec, type FlowStepSpec, type LoopBlockSpec, type WorkflowSpec,
 } from "./flow-spec.ts";
 
 /** Structured Flow -> normalized graph. Pure, deterministic, no hand-wired edges. */

@@ -3,10 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync } from "node
 import path from "node:path";
 import { promisify } from "node:util";
 import {
-  assertWithinRoot,
-  changePathFor,
-  findArchivedChanges,
-  type OpenSpecRoot,
+  assertWithinRoot, changePathFor, findArchivedChanges, type OpenSpecRoot,
 } from "./paths.ts";
 import { readChange, MAX_CHANGE_FILE_BYTES } from "./crud.ts";
 

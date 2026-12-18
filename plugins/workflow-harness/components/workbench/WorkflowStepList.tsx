@@ -2,16 +2,12 @@ import { useMemo, useState } from "react";
 import { Button } from "@bb-ui/button";
 import type { WorkflowGraph, WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { NodeId } from "../../lib/ids.ts";
-import { computeDagLayers, loopJumpsOf, type LoopJump } from "../graph/dag-layers.ts";
+import { computeStepTimeline, loopJumpsOf, type LoopJump } from "../graph/dag-layers.ts";
 import { nodeOperationLabel } from "../graph/node-visuals.ts";
 
 /**
  * This thread's run as a vertical step stream, not a squeezed canvas.
  *
- * GitHub Actions lineage: one 1px rail down the left, one 16px mark per step, a
- * "并行 · N 步" micro-header with its own indented rail when a layer really fans
- * out, and the one direct action each status admits. A step expands inline, so a
- * 360px panel needs no side inspector at all.
  */
 
 /** Just enough of one execution row to render a step without the store. */
@@ -111,7 +107,7 @@ function StepRow({ node, execution, jumps, labels, connected, onOpenGate, onRetr
 }
 
 export function WorkflowStepList({ graph, executions, onOpenGate, onRetryNode, onOpenThread }: WorkflowStepListProps) {
-  const layout = useMemo(() => computeDagLayers(graph), [graph]);
+  const timeline = useMemo(() => computeStepTimeline(graph), [graph]);
   const jumps = useMemo(() => loopJumpsOf(graph), [graph]);
   const nodes = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph]);
   const labels = useMemo(() => new Map<NodeId, string>(graph.nodes.map((node) => [node.id, node.label])), [graph]);
@@ -126,24 +122,39 @@ export function WorkflowStepList({ graph, executions, onOpenGate, onRetryNode, o
     return byNode;
   }, [executions]);
 
+  const rows = (nodeIds: readonly string[], connectedTail: boolean) =>
+    nodeIds.flatMap((nodeId, index) => {
+      const node = nodes.get(nodeId);
+      if (!node) return [];
+      return [(
+        <StepRow key={nodeId} node={node} execution={latest.get(nodeId)}
+          jumps={jumps.filter((jump) => jump.from === nodeId)} labels={labels}
+          connected={index < nodeIds.length - 1 || connectedTail}
+          onOpenGate={onOpenGate} onRetryNode={onRetryNode} onOpenThread={onOpenThread} />
+      )];
+    });
+
   return (
     <ol className="min-w-0 space-y-2">
-      {layout.layers.map((layer, layerIndex) => {
-        const parallel = layer.nodeIds.length > 1;
+      {timeline.map((row, rowIndex) => {
+        const more = rowIndex < timeline.length - 1;
+        if (row.kind === "branch") {
+          const owner = labels.get(row.routerId) ?? row.routerId;
+          return (
+            <li key={`branch:${row.routerId}`} className="min-w-0">
+              <p className="mb-1 pl-6 text-[10px] font-medium tracking-wide text-amber-600 dark:text-amber-400">
+                ↺ 循环修复分支 · 最多 {row.maxVisits} 轮（{owner}）
+              </p>
+              <ul className="ml-2 space-y-0 border-l border-amber-500/40 pl-2.5">{rows(row.nodeIds, more)}</ul>
+            </li>
+          );
+        }
+        const parallel = row.nodeIds.length > 1;
         return (
-          <li key={layer.depth} className="min-w-0">
-            {parallel ? <p className="mb-1 pl-6 text-[10px] font-medium tracking-wide text-muted-foreground">并行 · {layer.nodeIds.length} 步</p> : null}
+          <li key={`layer:${row.depth}`} className="min-w-0">
+            {parallel ? <p className="mb-1 pl-6 text-[10px] font-medium tracking-wide text-muted-foreground">并行 · {row.nodeIds.length} 步</p> : null}
             <ul className={parallel ? "ml-2 space-y-0 border-l border-border/70 pl-2.5" : "space-y-0"}>
-              {layer.nodeIds.flatMap((nodeId, index) => {
-                const node = nodes.get(nodeId);
-                if (!node) return [];
-                return [(
-                  <StepRow key={nodeId} node={node} execution={latest.get(nodeId)}
-                    jumps={jumps.filter((jump) => jump.from === nodeId)} labels={labels}
-                    connected={parallel ? index < layer.nodeIds.length - 1 : layerIndex < layout.layers.length - 1}
-                    onOpenGate={onOpenGate} onRetryNode={onRetryNode} onOpenThread={onOpenThread} />
-                )];
-              })}
+              {rows(row.nodeIds, parallel ? false : more)}
             </ul>
           </li>
         );

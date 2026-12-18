@@ -2,11 +2,7 @@ import type { BbPluginApi, PluginMentionProviderRegistration } from "@get-bb/plu
 import { nodeSkills } from "../lib/graph-ir.ts";
 import { WORKFLOW_MARK_ICON, WORKFLOW_NODE_ICON } from "../lib/icon-names.ts";
 import {
-  encodeWorkflowMentionId,
-  mentionExecutionMode,
-  parseWorkflowMentionId,
-  type NodePackNode,
-  type NodePackScope,
+  encodeWorkflowMentionId, mentionExecutionMode, parseWorkflowMentionId, type NodePackNode, type NodePackScope,
   type WorkflowMentionRef,
 } from "../lib/node-pack.ts";
 import type { ResolvedSkill, WorkflowSkillPort } from "../kernel/ports.ts";

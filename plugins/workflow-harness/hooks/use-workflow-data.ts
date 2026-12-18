@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  useRealtime,
-  useRealtimeConnectionState,
-  useRpc,
+  useRealtime, useRealtimeConnectionState, useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import type { GlobalPolicy, ProjectPolicy } from "../lib/policy.ts";
@@ -33,7 +31,6 @@ export type RunDetail = ActionOutput<"run.status">;
 export type PresetSummary = ActionOutput<"preset.list">["presets"][number];
 export type PresetDetail = ActionOutput<"preset.get">["preset"];
 export type NodePackSummary = ActionOutput<"node_pack.list">["packs"][number];
-export type NodePackDetail = ActionOutput<"node_pack.get">["pack"];
 export type ArtifactSummary = ActionOutput<"artifact.list">["artifacts"][number];
 export type ArtifactDetail = ActionOutput<"artifact.read">["artifact"];
 export type ProfileRecord = ActionOutput<"profile.list">["profiles"][number];
@@ -46,9 +43,7 @@ export type CatalogSkillView = CatalogView["skills"][number];
 export type DetectedGates = ActionOutput<"policy.detect_gates">;
 export type GlobalPolicyView = GlobalPolicy;
 export type ProjectPolicyView = ProjectPolicy;
-export type PolicyViolationView = ActionOutput<"preset.validate">["violations"][number];
 export type WorkflowGraphView = ActionOutput<"preset.get">["preset"]["graph"];
-export type WorkflowNodeView = WorkflowGraphView["nodes"][number];
 export type RunStatusValue = RunSummary["status"];
 export type PresetScopeValue = PresetSummary["scope"];
 
@@ -288,16 +283,6 @@ export function useWorkflowCatalog(
     enabled: options?.enabled ?? true,
     realtime: false,
   });
-}
-
-export function useWorkflowPreset(
-  presetId: string | null,
-  location?: PresetLocationScope,
-): WorkflowQuery<ActionOutput<"preset.get">> {
-  const input = (presetId === null
-    ? { id: "" }
-    : { id: presetId, ...presetLocation(location) }) as ActionInput<"preset.get">;
-  return useWorkflowQuery("preset.get", input, { enabled: presetId !== null });
 }
 
 export function useWorkflowProfiles(): WorkflowQuery<ActionOutput<"profile.list">> {

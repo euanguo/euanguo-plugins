@@ -1,13 +1,8 @@
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Input } from "@bb-ui/input";
-import { Pill } from "@bb-ui/pill";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
 import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
@@ -27,41 +22,12 @@ export const WORKSPACE_MODE_OPTIONS = [
   { value: "worktree", label: "独立 worktree" },
   { value: "scoped_inplace", label: "就地写入 · 声明范围" }] as const;
 
-export function SkipRow({
-  node,
-  skipped,
-  blocker,
-  onToggle }: {
-  readonly node: WorkflowNodeSpec;
-  readonly skipped: boolean;
-  readonly blocker: string | null;
-  readonly onToggle: () => void;
-}) {
-  return (
-    <div className="flex min-w-0 items-center gap-2 rounded px-1 py-0.5">
-      <Switch checked={!skipped} disabled={!skipped && blocker !== null} onCheckedChange={onToggle} aria-label={`启用节点 ${node.id}`} />
-      <span className="min-w-0 flex-1 truncate text-[11px] font-mono text-foreground">{node.id}</span>
-      {skipped ? (
-        <Pill variant="outline" size="sm">
-          已跳过
-        </Pill>
-      ) : blocker ? (
-        <Badge variant="outline" className="shrink-0">
-          锁定
-        </Badge>
-      ) : null}
-    </div>
-  );
-}
-
 export function NodeEditor({
-  node, profiles, availableSkills, skillDraft, onSkillDraft, onPatch, seats, onSeats }: {
+  node, profiles, availableSkills, onPatch, seats, onSeats }: {
   readonly node: WorkflowNodeSpec;
   readonly profiles: readonly ProfileRecord[];
-  /** Live BB skills; when absent the editor falls back to a plain name input. */
-  readonly availableSkills?: readonly CatalogSkillView[];
-  readonly skillDraft: string;
-  readonly onSkillDraft: (value: string) => void;
+  /** Live BB skills: the picker never asks anyone to type a skill id. */
+  readonly availableSkills: readonly CatalogSkillView[];
   readonly onPatch: (patch: NodePatch) => void;
   readonly seats: readonly Record<string, unknown>[] | null;
   readonly onSeats: (entries: readonly Record<string, unknown>[]) => void;
@@ -133,36 +99,11 @@ export function NodeEditor({
 
           <div className="space-y-1">
             <p className="text-[11px] text-muted-foreground">挂载技能</p>
-            {availableSkills !== undefined ? (
-              <SkillPicker
-                skills={availableSkills}
-                selected={skills}
-                onChange={(next) => onPatch({ skills: [...next] })}
-              />
-            ) : (
-              <>
-                <div className="flex min-w-0 flex-wrap gap-1">
-                  {skills.map((skill) => (
-                    <span key={skill} className="inline-flex min-w-0 items-center gap-0.5">
-                      <Pill variant="outline" size="sm">{skill}</Pill>
-                      <Button type="button" size="sm" variant="ghost" aria-label={`移除技能 ${skill}`} onClick={() => onPatch({ skills: skills.filter((entry) => entry !== skill) })}>
-                        移除
-                      </Button>
-                    </span>
-                  ))}
-                </div>
-                <Input value={skillDraft} aria-label="新增技能" placeholder="技能名，回车添加"
-                  onChange={(event) => onSkillDraft(event.target.value)}
-                  onKeyDown={(event) => {
-        if (event.key !== "Enter") return;
-        event.preventDefault();
-        const name = skillDraft.trim();
-        if (!name || skills.includes(name)) return;
-        onPatch({ skills: [...skills, name] });
-        onSkillDraft("");
-        }} />
-              </>
-            )}
+            <SkillPicker
+              skills={availableSkills}
+              selected={skills}
+              onChange={(next) => onPatch({ skills: [...next] })}
+            />
           </div>
         </>
       ) : null}

@@ -1,7 +1,6 @@
 import { nodeSkills, nodeWorkspaceMode } from "../lib/graph-ir.ts";
 import {
-  nodePackNodeProfile,
-  type NodePackScope,
+  nodePackNodeProfile, type NodePackScope,
 } from "../lib/node-pack.ts";
 import type { PresetScope, WritablePresetScope } from "../lib/domain-types.ts";
 import type { WorkflowRunRecord } from "../kernel/ports.ts";
@@ -66,7 +65,8 @@ function summaryOf(pack: NodePackRecord) {
     profile: nodePackNodeProfile(pack.node),
     workspaceMode: nodeWorkspaceMode(pack.node),
     skillCount: nodeSkills(pack.node).length,
-    skills: [...nodeSkills(pack.node)] };
+    skills: [...nodeSkills(pack.node)],
+    node: pack.node };
 }
 
 /** Run one action or return `null` when the name is not a node-pack action. */

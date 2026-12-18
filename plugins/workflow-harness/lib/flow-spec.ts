@@ -2,13 +2,8 @@ import { z } from "zod";
 import { ConditionSchema, type Condition } from "./condition.ts";
 import { PresetScopeSchema } from "./domain-types.ts";
 import {
-  AgentNodeSpecSchema,
-  FanoutNodeSpecSchema,
-  GRAPH_SCHEMA_VERSION,
-  HostExecNodeSpecSchema,
-  HumanGateNodeSpecSchema,
-  WorkflowGraphSchema,
-  type StructuredLeafNodeSpec,
+  AgentNodeSpecSchema, FanoutNodeSpecSchema, GRAPH_SCHEMA_VERSION, HostExecNodeSpecSchema,
+  HumanGateNodeSpecSchema, WorkflowGraphSchema, type StructuredLeafNodeSpec,
 } from "./graph-ir.ts";
 import { NodeIdSchema, type NodeId } from "./ids.ts";
 

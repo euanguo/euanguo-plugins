@@ -227,12 +227,11 @@ export function ProviderModelPicker({
 
 /** Leaf skills only: orchestrator skills would recurse into orchestration. */
 export function SkillPicker({
-  skills, selected, onChange, disabled = false, showNote = true }: {
+  skills, selected, onChange, disabled = false }: {
   readonly skills: readonly CatalogSkillView[];
   readonly selected: readonly string[];
   readonly onChange: (next: readonly string[]) => void;
   readonly disabled?: boolean;
-  readonly showNote?: boolean;
 }) {
   const [custom, setCustom] = useState(false);
   const [draft, setDraft] = useState("");
@@ -283,11 +282,9 @@ export function SkillPicker({
         add(draft);
         }} />
       ) : null}
-      {showNote ? (
-        <p className="text-[11px] text-muted-foreground">
-          已自动过滤编排类 Skill（interrogate/arena/swarm 等），叶子节点仅可挂载原子技能。
-        </p>
-      ) : null}
+      <p className="text-[11px] text-muted-foreground">
+        已自动过滤编排类 Skill（interrogate/arena/swarm 等），叶子节点仅可挂载原子技能。
+      </p>
     </div>
   );
 }

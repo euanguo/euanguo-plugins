@@ -1,17 +1,11 @@
 import {
-  dedupeEdges,
-  GRAPH_SCHEMA_VERSION,
-  type AgentNodeSpec,
-  type WorkflowEdge,
-  type WorkflowGraph,
+  dedupeEdges, GRAPH_SCHEMA_VERSION, type AgentNodeSpec, type WorkflowEdge, type WorkflowGraph,
   type WorkflowNodeSpec,
 } from "../../lib/graph-ir.ts";
 import type { SliceReplan, WavePlan } from "../../lib/domain-types.ts";
 import type { GateTier } from "../../lib/domain-types.ts";
 import {
-  validateGraphAgainstPolicy,
-  type GlobalPolicy,
-  type PolicyViolation,
+  validateGraphAgainstPolicy, type GlobalPolicy, type PolicyViolation,
 } from "../../lib/policy.ts";
 
 /**

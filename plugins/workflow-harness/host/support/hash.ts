@@ -1,12 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  closeSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  readlinkSync,
+  closeSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync,
 } from "node:fs";
 import type { Dirent } from "node:fs";
 import path from "node:path";

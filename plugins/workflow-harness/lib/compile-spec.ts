@@ -8,18 +8,9 @@
  */
 
 export {
-  WorkflowPresetSchema,
-  WorkflowSpecCompileError,
-  WorkflowSpecSchema,
-  type BranchBlockSpec,
-  type BranchCaseSpec,
-  type FlowStepSpec,
-  type LoopBlockSpec,
-  type ParallelBlockSpec,
-  type StepsBlockSpec,
-  type WorkflowPreset,
-  type WorkflowSpec,
-  type WorkflowSpecInput,
+  WorkflowPresetSchema, WorkflowSpecCompileError, WorkflowSpecSchema, type BranchBlockSpec, type BranchCaseSpec,
+  type FlowStepSpec, type LoopBlockSpec, type ParallelBlockSpec, type StepsBlockSpec, type WorkflowPreset,
+  type WorkflowSpec, type WorkflowSpecInput,
 } from "./flow-spec.ts";
 export { compileWorkflowSpec } from "./compile-flow.ts";
 

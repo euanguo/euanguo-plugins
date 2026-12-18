@@ -7,17 +7,14 @@ import { Icon } from "@bb-ui/icon";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Skeleton } from "@bb-ui/skeleton";
 import {
-  experimental_useEnvironment, useBbContext, useBbNavigate, type ExperimentalThreadTabProps,
+  useBbContext, useBbNavigate, type ExperimentalThreadTabProps,
 } from "@get-bb/plugin-sdk/app";
 import { gateKindLabel } from "../../hooks/catalog-logic.ts";
 import {
-  useWorkflowActions, useWorkflowArtifacts, useWorkflowCatalog, useWorkflowPolicy,
-  useWorkflowProfiles, useWorkflowRunDetail, useWorkflowRuns,
+  useWorkflowActions, useWorkflowArtifacts, useWorkflowCatalog, useWorkflowRunDetail, useWorkflowRuns,
 } from "../../hooks/use-workflow-data.ts";
-import { GraphApprovalDialog, type GraphApprovalTarget } from "../gate/GraphApprovalDialog.tsx";
 import { HumanGateDialog } from "../gate/HumanGateDialog.tsx";
-import { NewRunDialog, type WorkflowDraft } from "../gate/NewRunDialog.tsx";
-import { policySnapshot } from "../graph/graph-draft.ts";
+import { NewRunDialog } from "../gate/NewRunDialog.tsx";
 import { statusMeta } from "../graph/node-visuals.ts";
 import { WORKFLOW_GATE_ICON, WORKFLOW_MARK_ICON, WORKFLOW_PLAY_ICON, WORKFLOW_SPARKLES_ICON } from "../ui/workflow-glyphs.tsx";
 import { WorkflowStepList } from "./WorkflowStepList.tsx";
@@ -25,37 +22,30 @@ import { WorkflowStepList } from "./WorkflowStepList.tsx";
 /**
  * The 360px thread panel: this thread's runs, its step stream, and what waits on
  * a person. Every run records its origin thread, so the panel filters to this
- * thread and still offers a project-wide toggle. Steps read as a vertical stream
- * instead of a canvas too small to be readable.
  */
 const PANEL_PATH = "workflow-harness";
 const ACTIVE = new Set(["awaiting_graph_approval", "running", "awaiting_human", "paused", "blocked"]);
 
-export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadTabProps) {
+export function WorkflowThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const context = useBbContext();
   const navigate = useBbNavigate();
   const projectId = context.projectId;
-  const environmentState = experimental_useEnvironment(environment?.id ?? "");
-  const resolved = environmentState.status === "ready" ? environmentState.environment : null;
   const [pickedRunId, setPickedRunId] = useState<string | null>(null);
   const [scope, setScope] = useState<"thread" | "project">("thread");
   const [newRunOpen, setNewRunOpen] = useState(false);
-  const [approvalOpen, setApprovalOpen] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
   const [waiveArtifactId, setWaiveArtifactId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<WorkflowDraft | null>(null);
 
   const runsQuery = useWorkflowRuns({ ...(projectId === null ? {} : { projectId }), limit: 40 });
   const runs = runsQuery.data?.runs ?? [];
   const visibleRuns = useMemo(
-    () => (scope === "thread" ? runs.filter((run) => run.originThreadId === threadId) : runs), [runs, scope, threadId]);
+    () => (scope === "thread" ? runs.filter((run) => run.originThreadId === threadId) : runs),
+    [runs, scope, threadId]);
   const activeRuns = useMemo(() => visibleRuns.filter((run) => ACTIVE.has(run.status)), [visibleRuns]);
   const runId = pickedRunId ?? activeRuns[0]?.runId ?? visibleRuns[0]?.runId ?? null;
   const detail = useWorkflowRunDetail(runId);
   const artifacts = useWorkflowArtifacts(runId);
   const run = detail.data?.run ?? visibleRuns.find((entry) => entry.runId === runId) ?? null;
-  const policyQuery = useWorkflowPolicy(projectId);
-  const profilesQuery = useWorkflowProfiles();
   const catalog = useWorkflowCatalog({ includeModels: false });
   const actions = useWorkflowActions();
 
@@ -73,15 +63,11 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
   }, [executions, graph]);
 
   const needsApproval = run?.status === "awaiting_graph_approval";
-  const approvalTarget: GraphApprovalTarget | null = run && graph && needsApproval
-    ? { runId: run.runId, graphHash: run.graphHash, title: run.title, presetScope: run.presetScope, graph }
-    : null;
   const status = statusMeta(run?.status ?? null);
   const openGate = () => {
     setWaiveArtifactId(null);
     setGateOpen(true);
   };
-
 
   return (
     <div className="flex min-w-0 flex-col gap-2 p-3">
@@ -112,23 +98,26 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
         </Button>
       </div>
 
-      <p className="text-[11px] leading-4 text-subtle-foreground">
-        {scope === "thread" ? "当前线程发起的运行" : "这个项目的全部运行"}
-      </p>
-
       {runsQuery.loading ? <Skeleton className="h-40 w-full" /> : null}
       {!runsQuery.loading && runId === null ? (
         <EmptyState message={scope === "thread" ? "本线程还没有运行：用「新建 / AI 合成」起一个。" : "这个项目还没有运行。"} />
       ) : null}
 
-      {needsApproval ? (
+      {needsApproval && run ? (
         <Alert>
           <AlertTitle>等待图审批</AlertTitle>
           <AlertDescription className="flex flex-col gap-1.5">
-            <span>批准前可以在画布上热改参数、在连线上插入节点、跳过可选节点或另存为预设。</span>
-            <Button type="button" size="sm" disabled={approvalTarget === null} onClick={() => setApprovalOpen(true)}>
-              <Icon name={WORKFLOW_PLAY_ICON} />打开图审批
+            <Button type="button" size="sm" disabled={actions.pending !== null || graph === null}
+              onClick={() => {
+                void (async () => {
+                  const approved = await actions.approveGraph(run.runId, run.graphHash);
+                  if (approved) await actions.start(run.runId);
+                })();
+              }}>
+              <Icon name={WORKFLOW_PLAY_ICON} />批准并启动
             </Button>
+            <Button type="button" size="sm" variant="outline"
+              onClick={() => navigate.toPluginPanel(PANEL_PATH, { subPath: `run/${run.runId}` })}>在画布编辑审批 ↗</Button>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -160,21 +149,8 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
       <NewRunDialog open={newRunOpen} onOpenChange={setNewRunOpen} projectId={projectId}
         originThreadId={threadId} projects={catalog.data?.projects ?? []} actions={actions}
         onDraft={(next) => {
-          setDraft(next);
           setPickedRunId(next.runId);
-          setApprovalOpen(true);
-        }} />
-
-      <GraphApprovalDialog open={approvalOpen} onOpenChange={setApprovalOpen}
-        target={draft && draft.runId === runId
-          ? { runId: draft.runId, graphHash: draft.graphHash, title: draft.graph.title, presetScope: "dynamic", graph: draft.graph }
-          : approvalTarget}
-        policy={policyQuery.data ? policySnapshot(policyQuery.data.effective) : null}
-        profiles={profilesQuery.data?.profiles ?? []} skills={catalog.data?.skills ?? []}
-        actions={actions} projectKey={projectId} repoPath={run?.environmentPath ?? resolved?.path ?? null}
-        onApproved={() => {
-          setDraft(null);
-          setApprovalOpen(false);
+          navigate.toPluginPanel(PANEL_PATH, { subPath: `run/${next.runId}` });
         }} />
 
       <HumanGateDialog open={gateOpen} onOpenChange={setGateOpen} runId={runId}

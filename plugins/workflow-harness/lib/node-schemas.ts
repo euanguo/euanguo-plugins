@@ -1,17 +1,12 @@
 import { z } from "zod";
 import {
-  ConditionPathSchema,
-  ConditionSchema,
+  ConditionPathSchema, ConditionSchema,
 } from "./condition.ts";
 import {
-  GateTierSchema,
-  HumanGateKindSchema,
-  RepoScopePatternSchema,
-  WorkspaceModeSchema,
+  GateTierSchema, HumanGateKindSchema, RepoScopePatternSchema, WorkspaceModeSchema,
 } from "./domain-types.ts";
 import {
-  CapabilityProfileIdSchema,
-  NodeIdSchema,
+  CapabilityProfileIdSchema, NodeIdSchema,
 } from "./ids.ts";
 
 /**

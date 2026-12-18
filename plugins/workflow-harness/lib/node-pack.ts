@@ -2,9 +2,7 @@ import { z } from "zod";
 import { nodeSkills, type WorkflowGraph } from "./graph-ir.ts";
 import { NodeIdSchema, PresetIdSchema } from "./ids.ts";
 import {
-  AgentNodeSpecSchema,
-  FanoutNodeSpecSchema,
-  type InputSource,
+  AgentNodeSpecSchema, FanoutNodeSpecSchema, type InputSource,
 } from "./node-schemas.ts";
 import { isClassBOrchestratorSkill } from "./policy-schema.ts";
 

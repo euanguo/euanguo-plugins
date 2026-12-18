@@ -1,12 +1,5 @@
 import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readlinkSync,
-  rmSync,
-  symlinkSync,
+  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync,
 } from "node:fs";
 import path from "node:path";
 import { isInsideRoot, resolveRealPathWithAncestor, safeRelativePath } from "../support/fs-safe.ts";
@@ -14,14 +7,8 @@ import { commitIdentityArgs } from "../git/commit-checkpoint.ts";
 import { inspectWorkspace } from "../git/inspect.ts";
 import { requireGit, runGit } from "../git/run-git.ts";
 import {
-  assertManagedWorktreePath,
-  isManagedWorktreeBranch,
-  listRegisteredWorktrees,
-  managedBranchFor,
-  pruneEmptyRunDirectory,
-  resolveManagedWorktreePath,
-  sanitizeSegment,
-  worktreeRoot,
+  assertManagedWorktreePath, isManagedWorktreeBranch, listRegisteredWorktrees, managedBranchFor,
+  pruneEmptyRunDirectory, resolveManagedWorktreePath, sanitizeSegment, worktreeRoot,
 } from "./paths.ts";
 
 /**

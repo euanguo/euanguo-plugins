@@ -1,18 +1,10 @@
 import { z } from "zod";
 import {
-  CheckLedgerEntrySchema,
-  EpochMsSchema,
-  GateTierSchema,
-  GitObjectIdSchema,
-  RepoScopePatternSchema,
-  Sha256HexSchema,
-  WorkspaceModeSchema,
-  WorktreeStateSchema,
+  CheckLedgerEntrySchema, EpochMsSchema, GateTierSchema, GitObjectIdSchema, RepoScopePatternSchema,
+  Sha256HexSchema, WorkspaceModeSchema, WorktreeStateSchema,
 } from "./domain-types.ts";
 import {
-  OpaqueIdSchema,
-  PresetIdSchema,
-  RunIdSchema,
+  OpaqueIdSchema, PresetIdSchema, RunIdSchema,
 } from "./ids.ts";
 /**
  * Host RPC contract: every filesystem, git, worktree, gate, and long-job

@@ -6,10 +6,7 @@ import { verifyMutation, verifyPostMerge } from "../mutation-gate.ts";
 import type { WorkflowArtifactRecord } from "../ports.ts";
 import { nodeOutputAt } from "../state.ts";
 import {
-  failure,
-  pass,
-  type ExecutorContext,
-  type ExecutorOutcome,
+  failure, pass, type ExecutorContext, type ExecutorOutcome,
 } from "./types.ts";
 function artifact(
   ctx: ExecutorContext,

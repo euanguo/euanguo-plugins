@@ -1,22 +1,16 @@
 import {
-  nodeWorkspaceMode,
-  type WorkflowGraph,
-  type WorkflowNodeSpec,
+  nodeWorkspaceMode, type WorkflowGraph, type WorkflowNodeSpec,
 } from "./graph-ir.ts";
 import {
-  mutuallyUnreachable,
-  type GraphIndex,
+  mutuallyUnreachable, type GraphIndex,
 } from "./graph-query.ts";
 import type { NodeId } from "./ids.ts";
 import type { GlobalPolicy } from "./policy-schema.ts";
 import {
-  recordViolation as record,
-  type Violations,
+  recordViolation as record, type Violations,
 } from "./policy-types.ts";
 import {
-  firstScopeOverlap,
-  isSafeRepoScopePattern,
-  scopeOverlapsProtectedGlob,
+  firstScopeOverlap, isSafeRepoScopePattern, scopeOverlapsProtectedGlob,
 } from "./scope-glob.ts";
 
 /** Concurrency and workspace safety: exclusive checkouts and disjoint scopes. */

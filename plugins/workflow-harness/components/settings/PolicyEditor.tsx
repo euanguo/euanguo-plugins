@@ -14,10 +14,6 @@ import { GATE_KIND_LABELS, gateCommandsText, parseGateCommands } from "../../hoo
 /**
  * The hard policy layer, editable on both scopes.
  *
- * "全局配置" edits the global floor itself (verified client only); a live BB
- * project adds a monotonic overlay, three tiers of gate commands with
- * one-click host detection, and a clearly flagged relaxation unlock. Every
- * loosening move is shown in red instead of being silently merged.
  */
 const GATE_KINDS: readonly HumanGateKind[] = [
   "approve_graph", "approval", "clarification", "p0_waiver", "dispute", "delivery_signoff", "input_form",

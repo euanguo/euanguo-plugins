@@ -2,20 +2,12 @@ import { z } from "zod";
 import { SKELETON_IDS, WorkflowSpecSchema } from "./compile-spec.ts";
 import type { WorkflowActionDefinition } from "./action-types.ts";
 import {
-  EpochMsSchema,
-  GitObjectIdSchema,
-  NodeExecStatusSchema,
-  PresetScopeSchema,
-  PresetSummarySchema,
-  RunStatusSchema,
-  Sha256HexSchema,
-  WritablePresetScopeSchema,
+  EpochMsSchema, GitObjectIdSchema, NodeExecStatusSchema, PresetScopeSchema, PresetSummarySchema, RunStatusSchema,
+  Sha256HexSchema, WritablePresetScopeSchema,
 } from "./domain-types.ts";
 import { WorkflowGraphSchema } from "./graph-ir.ts";
 import {
-  NodeIdSchema,
-  PresetIdSchema,
-  RunIdSchema,
+  NodeIdSchema, PresetIdSchema, RunIdSchema,
 } from "./ids.ts";
 /**
  * Preset and run actions. Merged into the single `WORKFLOW_ACTIONS` registry in
@@ -241,5 +233,3 @@ export const PRESET_AND_RUN_ACTIONS = {
     access: "operator",
     cliPath: "workflow-harness run rollback",
     summary: "Roll the checkout back through the MutationGate." } } as const satisfies Readonly<Record<string, WorkflowActionDefinition>>;
-export type PresetAndRunActionName = keyof typeof PRESET_AND_RUN_ACTIONS;
-export type PresetAndRunActions = typeof PRESET_AND_RUN_ACTIONS;

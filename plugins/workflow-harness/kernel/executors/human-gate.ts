@@ -1,10 +1,7 @@
 import { evaluateCondition, type HumanGateNodeSpec } from "../../lib/graph-ir.ts";
 import { nodeOutputAt, conditionContext } from "../state.ts";
 import {
-  failure,
-  pass,
-  type ExecutorContext,
-  type ExecutorOutcome,
+  failure, pass, type ExecutorContext, type ExecutorOutcome,
 } from "./types.ts";
 
 /**

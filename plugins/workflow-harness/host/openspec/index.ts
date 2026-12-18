@@ -1,7 +1,6 @@
 import type { z } from "zod";
 import type {
-  openspecOpInputSchema,
-  openspecOpOutputSchema,
+  openspecOpInputSchema, openspecOpOutputSchema,
 } from "../../lib/host-schemas.ts";
 import { sha256Hex } from "../support/hash.ts";
 import { resolveOpenSpecRoot, type OpenSpecRoot, type OpenSpecRootMode } from "./paths.ts";
@@ -119,56 +118,25 @@ export async function executeOpenSpecOp(
 }
 
 export {
-  CHANGE_ID_PATTERN,
-  ARCHIVE_DIR_NAME,
-  CHANGES_DIR_NAME,
-  OPENSPEC_DIR_NAME,
-  SPECS_DIR_NAME,
-  assertChangeId,
-  assertWithinRoot,
-  changePathFor,
-  externalOpenSpecRoot,
-  findArchivedChanges,
-  normalizeChangeRelativePath,
-  projectKeyForRepo,
-  resolveOpenSpecRoot,
+  CHANGE_ID_PATTERN, ARCHIVE_DIR_NAME, CHANGES_DIR_NAME, OPENSPEC_DIR_NAME, SPECS_DIR_NAME, assertChangeId,
+  assertWithinRoot, changePathFor, externalOpenSpecRoot, findArchivedChanges, normalizeChangeRelativePath,
+  projectKeyForRepo, resolveOpenSpecRoot,
 } from "./paths.ts";
 export type {
-  ArchivedChangeLocation,
-  OpenSpecLocation,
-  OpenSpecRoot,
-  OpenSpecRootMode,
-  OpenSpecRootRequest,
+  ArchivedChangeLocation, OpenSpecLocation, OpenSpecRoot, OpenSpecRootMode, OpenSpecRootRequest,
 } from "./paths.ts";
 
 export {
-  MAX_CHANGE_FILE_BYTES,
-  MAX_SPEC_DEPTH,
-  MAX_SPEC_READ_BYTES,
-  MAX_SPEC_READ_FILES,
-  createChange,
-  listChanges,
-  parseTaskProgress,
-  readChange,
-  updateFile,
+  MAX_CHANGE_FILE_BYTES, MAX_SPEC_DEPTH, MAX_SPEC_READ_BYTES, MAX_SPEC_READ_FILES, createChange, listChanges,
+  parseTaskProgress, readChange, updateFile,
 } from "./crud.ts";
 export type {
-  CreateChangeInput,
-  CreateChangeResult,
-  OpenSpecChangeFiles,
-  OpenSpecChangeSummary,
-  OpenSpecTaskProgress,
-  ReadChangeResult,
-  UpdateFileInput,
-  UpdateFileResult,
+  CreateChangeInput, CreateChangeResult, OpenSpecChangeFiles, OpenSpecChangeSummary, OpenSpecTaskProgress,
+  ReadChangeResult, UpdateFileInput, UpdateFileResult,
 } from "./crud.ts";
 
 export { archiveChange, probeOpenSpecCli, validateChange } from "./validate-archive.ts";
 export type {
-  ArchiveChangeInput,
-  ArchiveChangeResult,
-  OpenSpecIssueCode,
-  OpenSpecValidationIssue,
-  OpenSpecValidationResult,
+  ArchiveChangeInput, ArchiveChangeResult, OpenSpecIssueCode, OpenSpecValidationIssue, OpenSpecValidationResult,
   ValidateChangeInput,
 } from "./validate-archive.ts";

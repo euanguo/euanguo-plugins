@@ -1,19 +1,12 @@
 import {
-  deliveryKindOf,
-  isMutatingNode,
-  isProjectGatesNode,
-  type WorkflowGraph,
+  deliveryKindOf, isMutatingNode, isProjectGatesNode, type WorkflowGraph,
 } from "./graph-ir.ts";
 import {
-  computeDominators,
-  nodesOnAnyPath,
-  reachableFrom,
-  type GraphIndex,
+  computeDominators, nodesOnAnyPath, reachableFrom, type GraphIndex,
 } from "./graph-query.ts";
 import type { NodeId } from "./ids.ts";
 import {
-  recordViolation as record,
-  type Violations,
+  recordViolation as record, type Violations,
 } from "./policy-types.ts";
 
 /** The zero-gate delivery lock: dominators plus a mutation-free path. */

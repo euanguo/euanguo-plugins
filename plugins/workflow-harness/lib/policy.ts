@@ -1,22 +1,15 @@
 import {
-  isWriteSideHostOperation,
-  nodeSkills,
-  nodeWorkspaceMode,
-  type WorkflowGraph,
+  isWriteSideHostOperation, nodeSkills, nodeWorkspaceMode, type WorkflowGraph,
 } from "./graph-ir.ts";
 import { indexGraph, topologicalOrder } from "./graph-query.ts";
 import { checkConcurrency, checkScopes } from "./policy-concurrency.ts";
 import { checkGates } from "./policy-delivery.ts";
 import {
-  isClassBOrchestratorSkill,
-  type GlobalPolicy,
+  isClassBOrchestratorSkill, type GlobalPolicy,
 } from "./policy-schema.ts";
 import { checkStructure } from "./policy-structure.ts";
 import {
-  recordViolation as record,
-  type PolicyValidationOptions,
-  type PolicyValidationResult,
-  type Violations,
+  recordViolation as record, type PolicyValidationOptions, type PolicyValidationResult, type Violations,
 } from "./policy-types.ts";
 
 /**
@@ -29,25 +22,12 @@ import {
  */
 
 export {
-  CLASS_B_ORCHESTRATOR_SKILLS,
-  DEFAULT_GLOBAL_POLICY,
-  DEFAULT_PROJECT_POLICY,
-  EffectivePolicySchema,
-  GateCommandsSchema,
-  GlobalPolicySchema,
-  ProjectPolicySchema,
-  isClassBOrchestratorSkill,
-  mergePoliciesMonotonic,
-  type ClassBOrchestratorSkill,
-  type EffectivePolicy,
-  type GateCommands,
-  type GlobalPolicy,
-  type ProjectPolicy,
+  CLASS_B_ORCHESTRATOR_SKILLS, DEFAULT_GLOBAL_POLICY, DEFAULT_PROJECT_POLICY, EffectivePolicySchema,
+  GateCommandsSchema, GlobalPolicySchema, ProjectPolicySchema, isClassBOrchestratorSkill, mergePoliciesMonotonic,
+  type ClassBOrchestratorSkill, type EffectivePolicy, type GateCommands, type GlobalPolicy, type ProjectPolicy,
 } from "./policy-schema.ts";
 export type {
-  PolicyValidationOptions,
-  PolicyValidationResult,
-  PolicyViolation,
+  PolicyValidationOptions, PolicyValidationResult, PolicyViolation,
 } from "./policy-types.ts";
 
 /**

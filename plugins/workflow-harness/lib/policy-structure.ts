@@ -1,14 +1,11 @@
 import { collectConditionNodeIds } from "./condition.ts";
 import type {
-  InputBinding,
-  WorkflowGraph,
-  WorkflowNodeSpec,
+  InputBinding, WorkflowGraph, WorkflowNodeSpec,
 } from "./graph-ir.ts";
 import { reachableFrom, type GraphIndex } from "./graph-query.ts";
 import type { NodeId } from "./ids.ts";
 import {
-  recordViolation as record,
-  type Violations,
+  recordViolation as record, type Violations,
 } from "./policy-types.ts";
 
 /** Structural integrity: ids, entry, edge endpoints, references, reachability. */

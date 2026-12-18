@@ -1,9 +1,7 @@
 import type { HumanGateKind } from "../../lib/domain-types.ts";
 import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type {
-  KernelPorts,
-  WorkflowArtifactRecord,
-  WorkflowNodeExecutionRecord,
+  KernelPorts, WorkflowArtifactRecord, WorkflowNodeExecutionRecord,
 } from "../ports.ts";
 import type { GraphPatch } from "../reducers/wave-plan-compiler.ts";
 import type { RunState } from "../state.ts";

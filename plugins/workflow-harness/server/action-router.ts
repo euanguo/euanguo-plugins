@@ -4,9 +4,7 @@ import { WORKFLOW_ACTIONS, WORKFLOW_ACTION_NAMES, toRpcMethodName, workflowHarne
 import type { SkeletonId } from "../lib/compile-spec.ts";
 import { CapabilityProfileSchema, type CapabilityProfile, type PresetScope, type WritablePresetScope } from "../lib/domain-types.ts";
 import {
-  nodeSkills,
-  nodeWorkspaceMode,
-  type WorkflowGraph,
+  nodeSkills, nodeWorkspaceMode, type WorkflowGraph,
 } from "../lib/graph-ir.ts";
 import { mergePoliciesMonotonic, validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy, type ProjectPolicy } from "../lib/policy.ts";
 import type { PolicyViolation } from "../lib/policy-types.ts";

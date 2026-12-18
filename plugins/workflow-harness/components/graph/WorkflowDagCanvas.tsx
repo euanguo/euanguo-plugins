@@ -1,6 +1,6 @@
 import "@xyflow/react/dist/style.css";
 import "./workflow-flow.css";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@bb-ui/button";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import {
@@ -16,31 +16,21 @@ import {
   type LoopEdgeData, type WorkflowForwardEdge as ForwardEdge, type WorkflowLoopEdge as LoopEdge,
 } from "./FlowEdge.tsx";
 import {
-  computeFlowLayout, connectedNeighborhood, fitBounds, type FlowBounds, type FlowDirection,
+  computeFlowLayout, connectedNeighborhood, fitBounds, fitViewport, initialViewport,
+  type FlowDirection,
 } from "./flow-layout.ts";
 import { createQuickInsertNode, type QuickInsertKind } from "./graph-draft.ts";
+import { clonePackNodeForGraph, type InsertPreset } from "./insert-presets.ts";
 import { kindTone } from "./node-visuals.ts";
 
 /**
  * The streaming DAG canvas, powered by React Flow and Dagre.
  *
- * Geometry comes from one pure layout pass (`flow-layout.ts`), so every surface
- * paints the identical picture and nothing overlaps at any width. Each instance
- * owns its own provider, which keeps a Workbench canvas and an open approval
- * dialog independent, and wheel zoom is confined to the full-page Workbench so
- * dialogs, settings, and thread tabs never hijack scroll.
- *
- * Hovering a card spotlights its lineage; in editable mode every forward edge
- * carries a midpoint `(+)` that opens an inline insert menu.
  */
 
 export type WorkflowCanvasSurface = "workbench" | "dialog" | "compact";
 
-/** A ready-made node for the edge menu; Wave 2 skill packs plug in here. */
-export interface InsertPreset {
-  readonly id: string; readonly label: string;
-  readonly description?: string; readonly node: WorkflowNodeSpec;
-}
+export type { InsertPreset } from "./insert-presets.ts";
 
 export interface WorkflowDagCanvasProps {
   readonly graph: WorkflowGraph;
@@ -62,37 +52,18 @@ const NODE_TYPES: NodeTypes = { workflow: FlowNodeView };
 const EDGE_TYPES: EdgeTypes = { forward: WorkflowForwardEdge, loopBack: WorkflowLoopBackEdge };
 const SURFACE_HEIGHT: Record<WorkflowCanvasSurface, string> = {
   workbench: "h-[520px] @min-[64rem]:h-[560px]", dialog: "h-[360px]", compact: "h-[250px]" };
-const FIT_PADDING = 0.16;
-const FIT_MAX_ZOOM = 1.05;
 
-/** The four primitives a midpoint `(+)` can mint without asking for parameters. */
+/** The four primitives a midpoint `(+)` mints without asking for parameters. */
 const INSERT_PRIMITIVES: readonly { readonly kind: QuickInsertKind; readonly label: string }[] = [
   { kind: "agent", label: "模型步骤" }, { kind: "fanout", label: "并行扇出" },
   { kind: "host_exec", label: "项目门禁" }, { kind: "human_gate", label: "人工审批" } ];
 
-/**
- * React Flow's fit math, so a fit never waits on its queue: frame everything (a
- * wide graph zooms out instead of overflowing), and cap the top zoom so a
- * two-node graph does not fill the pane with two giant cards.
- */
-function fitViewport(bounds: FlowBounds, width: number, height: number) {
-  const spanX = Math.max(bounds.maxX - bounds.minX, 1);
-  const spanY = Math.max(bounds.maxY - bounds.minY, 1);
-  const zoom = Math.min(width / (spanX * (1 + FIT_PADDING)), height / (spanY * (1 + FIT_PADDING)), FIT_MAX_ZOOM);
-  return {
-    x: width / 2 - ((bounds.minX + bounds.maxX) / 2) * zoom,
-    y: height / 2 - ((bounds.minY + bounds.maxY) / 2) * zoom, zoom };
-}
-
 interface ToolbarProps {
-  readonly direction: FlowDirection;
-  readonly onDirection: (direction: FlowDirection) => void;
-  readonly onFit: () => void;
-  readonly compact: boolean; readonly minimap: boolean;
+  readonly direction: FlowDirection; readonly onDirection: (direction: FlowDirection) => void;
+  readonly onFit: () => void; readonly compact: boolean; readonly minimap: boolean;
   readonly minimapAvailable: boolean; readonly onMinimap: () => void;
 }
 
-/** Icon strokes for the toolbar; 14px marks read faster than five labels. */
 const TOOL_PATHS = {
   flip: ["M4.5 8.5h11l-3-3", "M19.5 15.5h-11l3 3"],
   zoomIn: ["M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", "M15.8 15.8L20 20", "M11 8v6", "M8 11h6"],
@@ -109,7 +80,6 @@ function ToolIcon({ paths }: { readonly paths: readonly string[] }) {
   );
 }
 
-/** Native `@bb-ui/button` controls; React Flow's own `<Controls>` is not used. */
 function CanvasToolbar({ direction, onDirection, onFit, compact, minimap, minimapAvailable, onMinimap }: ToolbarProps) {
   const { zoomIn, zoomOut } = useReactFlow();
   return (
@@ -133,31 +103,74 @@ function CanvasToolbar({ direction, onDirection, onFit, compact, minimap, minima
   );
 }
 
+interface InsertMenuRow { readonly id: string; readonly label: string; readonly hint?: string; readonly node: WorkflowNodeSpec }
+
+interface InsertMenuGroup { readonly title: string; readonly rows: readonly InsertMenuRow[] }
+
 interface InsertMenuProps {
-  readonly point: EdgeInsertPoint;
-  readonly options: readonly { readonly id: string; readonly label: string; readonly node: WorkflowNodeSpec }[];
+  readonly transition: { readonly from: string; readonly to: string };
+  readonly groups: readonly InsertMenuGroup[];
   readonly onPick: (node: WorkflowNodeSpec) => void; readonly onCancel: () => void;
 }
 
-/** A crisp floating card that names the exact transition it will splice into. */
-function InsertMenu({ point, options, onPick, onCancel }: InsertMenuProps) {
+function InsertMenu({ transition, groups, onPick, onCancel }: InsertMenuProps) {
   return (
     <Panel position="top-center">
-      <div className="w-60 rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur-sm">
+      <div className="w-64 rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur-sm">
         <p className="min-w-0 truncate px-1 pb-1.5 text-[11px] text-muted-foreground">
-          在 {point.from} → {point.to} 之间插入节点
+          在「{transition.from}」与「{transition.to}」之间插入
         </p>
-        <div className="flex flex-col gap-0.5">
-          {options.map((option) => (
-            <Button key={option.id} type="button" size="sm" variant="ghost" className="justify-start" onClick={() => onPick(option.node)}>
-              <span className="min-w-0 truncate">{option.label}</span>
-            </Button>
+        <div className="max-h-64 overflow-y-auto">
+          {groups.map((group) => (
+            <div key={group.title} className="pb-1">
+              <p className="px-1 pt-1 pb-0.5 text-[10px] font-medium tracking-wide text-subtle-foreground">{group.title}</p>
+              <div className="flex flex-col gap-0.5">
+                {group.rows.map((row) => (
+                  <Button key={row.id} type="button" size="sm" variant="ghost" className="justify-start" onClick={() => onPick(row.node)}>
+                    <span className="min-w-0 truncate">{row.label}</span>
+                    {row.hint ? <span className="ml-auto shrink-0 text-[10px] text-subtle-foreground">{row.hint}</span> : null}
+                  </Button>
+                ))}
+              </div>
+            </div>
           ))}
-          <Button type="button" size="sm" variant="outline" onClick={onCancel}>取消</Button>
         </div>
+        <Button type="button" size="sm" variant="outline" className="w-full" onClick={onCancel}>取消</Button>
       </div>
     </Panel>
   );
+}
+
+/**
+ * React Flow stamps its own `.light` / `.dark` word on the canvas root and would
+ * force `.light` inside a dark BB shell; mirroring BB's real class keeps the CSS
+ * re-anchor and that attribute in step under any skin.
+ */
+function useDocumentTheme(): "light" | "dark" {
+  const read = () => (typeof document !== "undefined" && document.documentElement.classList.contains("dark") ? "dark" : "light");
+  const [theme, setTheme] = useState<"light" | "dark">(read);
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => setTheme(root.classList.contains("dark") ? "dark" : "light");
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
+    return () => observer.disconnect();
+  }, []);
+  return theme;
+}
+
+/** The card a wide graph opens on: live trouble first, then the entry node. */
+function anchorOf(graph: WorkflowGraph, runtimeByNode: ReadonlyMap<NodeId, NodeRuntime> | undefined): NodeId | null {
+  if (runtimeByNode) {
+    for (const status of ["awaiting_human", "running", "failed"]) {
+      const found = graph.nodes.find((node) => runtimeByNode.get(node.id)?.status === status);
+      if (found) return found.id;
+    }
+  }
+  return graph.nodes.some((node) => node.id === graph.entryNodeId)
+    ? graph.entryNodeId
+    : (graph.nodes[0]?.id ?? null);
 }
 
 function FlowSurface({
@@ -167,8 +180,8 @@ function FlowSurface({
 }: WorkflowDagCanvasProps & { readonly surface: WorkflowCanvasSurface }) {
   const [direction, setDirection] = useState<FlowDirection>(surface === "compact" ? "TB" : "LR");
   const [minimap, setMinimap] = useState(surface === "workbench" && graph.nodes.length >= 6);
-  const [hoverId, setHoverId] = useState<NodeId | null>(null);
   const [insert, setInsert] = useState<EdgeInsertPoint | null>(null);
+  const [hoverId, setHoverId] = useState<NodeId | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const [pane, setPane] = useState({ width: 0, height: 0 });
   const { setViewport } = useReactFlow();
@@ -176,9 +189,10 @@ function FlowSurface({
   const nodesById = useMemo(() => graphNodeMap(graph), [graph]);
   const boxesById = useMemo(() => new Map(layout.nodes.map((box) => [box.id, box])), [layout]);
   const existingIds = useMemo(() => new Set(graph.nodes.map((node) => node.id)), [graph]);
+  const returned = useMemo(
+    () => new Set(layout.returnEdges.map((edge) => `${edge.source}->${edge.target}`)), [layout]);
   const insertable = editable && onInsertOnEdge !== undefined;
-  // Hover spotlights a lineage; a selection only brightens its own edges, so an
-  // auto-selected first node never opens the drawer on a half-dimmed graph.
+  // A selection only brightens its own edges; a hover spotlights the lineage.
   const focusId = hoverId ?? selectedNodeId;
   const neighborhood = useMemo(() => connectedNeighborhood(graph, hoverId), [graph, hoverId]);
 
@@ -203,6 +217,8 @@ function FlowSurface({
       from === "passed" && (to === "running" || to === "awaiting_human");
     const edges: (ForwardEdge | LoopEdge)[] = graph.edges.flatMap((edge, index) => {
       if (edge.kind === "loop_back") return [];
+      // A loop body's closing edge runs backwards; its outer lane draws it.
+      if (returned.has(`${edge.from}->${edge.to}`)) return [];
       const from = runtimeByNode?.get(edge.from)?.status;
       const to = runtimeByNode?.get(edge.to)?.status;
       const data: ForwardEdgeData = {
@@ -214,6 +230,15 @@ function FlowSurface({
         id: `f${index}:${edge.from}->${edge.to}`, type: "forward" as const,
         source: edge.from, target: edge.to, selectable: false, data }];
     });
+    for (const branch of layout.branchEdges) {
+      const data: ForwardEdgeData = {
+        active: moving(runtimeByNode?.get(branch.source)?.status, runtimeByNode?.get(branch.target)?.status),
+        done: false, dashed: true,
+        highlighted: focusId === branch.source || focusId === branch.target,
+        dimmed: neighborhood !== null && !(neighborhood.has(branch.source) && neighborhood.has(branch.target)),
+        label: `${branch.label} · 最多 ${branch.maxVisits} 轮` };
+      edges.push({ id: branch.id, type: "forward", source: branch.source, target: branch.target, selectable: false, data });
+    }
     for (const loop of layout.loopEdges) {
       const source = boxesById.get(loop.source);
       const target = boxesById.get(loop.target);
@@ -227,10 +252,10 @@ function FlowSurface({
       edges.push({ id: loop.id, type: "loopBack", source: loop.source, target: loop.target, selectable: false, data });
     }
     return edges;
-  }, [graph, runtimeByNode, focusId, neighborhood, direction, layout, boxesById, onSelectNode, insertable]);
+  }, [graph, runtimeByNode, focusId, neighborhood, direction, layout, boxesById, onSelectNode, insertable, returned]);
 
-  // Measure synchronously, before the canvas paints: a fit computed from a real
-  // box from the first frame beats one that waits for a measurement callback.
+  // Measure synchronously: a fit from a real box on the first frame beats one
+  // that waits for a measurement callback.
   useLayoutEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -253,27 +278,37 @@ function FlowSurface({
     void setViewport(fitViewport(bounds, pane.width, pane.height), { duration: 160 });
   };
 
-  const insertOptions = useMemo(() => [
-    ...(insertPresets ?? []).map((preset) => ({ id: preset.id, label: preset.label, node: preset.node })),
-    ...INSERT_PRIMITIVES.map((primitive) => ({
+  const groups = useMemo<readonly InsertMenuGroup[]>(() => {
+    const packs = (insertPresets ?? []).map((preset) => ({
+      id: preset.id, label: preset.label,
+      ...(preset.description === undefined ? {} : { hint: preset.description }), node: preset.node }));
+    const primitives = INSERT_PRIMITIVES.map((primitive) => ({
       id: primitive.kind, label: primitive.label,
-      node: createQuickInsertNode(primitive.kind, existingIds, defaultProfile) })),
-  ], [insertPresets, existingIds, defaultProfile]);
+      node: createQuickInsertNode(primitive.kind, existingIds, defaultProfile) }));
+    return [
+      ...(packs.length === 0 ? [] : [{ title: "单节点技能包", rows: packs }]),
+      { title: "基础节点", rows: primitives }];
+  }, [insertPresets, existingIds, defaultProfile]);
 
-  // Selection is owned by the page: ignore React Flow's own node diff.
+  // Selection is owned by the page: ignore React Flow's node diff.
   const onNodesChange = useCallback(() => undefined, []);
   // The shape key carries geometry, so React Flow re-mounts (and re-fits) only
   // when the graph actually moved — never on a status repaint.
   const shape = layout.nodes.map((box) => `${box.id}:${Math.round(box.x)},${Math.round(box.y)}`).join(";");
+  const theme = useDocumentTheme();
   const minimapAvailable = !compact && graph.nodes.length >= 5;
   const wheel = surface === "workbench";
+  const anchorId = anchorOf(graph, runtimeByNode);
 
   return (
     <div ref={host} className={`wh-flow-canvas min-w-0 ${heightClassName ?? SURFACE_HEIGHT[surface]} ${className ?? ""}`}>
       {pane.width === 0 || pane.height === 0 ? null : (
         <ReactFlow
         key={`${direction}|${shape}|${compact}`}
-        defaultViewport={fitViewport(bounds, pane.width, pane.height)}
+        defaultViewport={initialViewport({
+          bounds: layout.bounds, width: pane.width, height: pane.height,
+          compact, direction, loopLanes: layout.loopEdges.length,
+          anchor: anchorId === null ? null : (boxesById.get(anchorId) ?? null) })}
         nodes={flowNodes} edges={flowEdges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
         onNodesChange={onNodesChange}
         onNodeMouseEnter={(_event, node) => setHoverId(node.id)}
@@ -281,6 +316,7 @@ function FlowSurface({
         nodesDraggable={false} nodesConnectable={false} nodesFocusable={false} elementsSelectable
         panOnDrag zoomOnDoubleClick={false} minZoom={0.1} maxZoom={1.6}
         zoomOnScroll={wheel} preventScrolling={wheel} proOptions={{ hideAttribution: true }}
+        colorMode={theme}
         aria-label="工作流图画布"
       >
         <Background variant={BackgroundVariant.Dots} gap={24} size={1} />
@@ -289,9 +325,12 @@ function FlowSurface({
             nodeColor={(node) => kindTone((node.data as FlowNodeData).node.kind).minimap} />
         ) : null}
         {insert !== null && insertable ? (
-          <InsertMenu point={insert} options={insertOptions}
+          <InsertMenu
+            transition={{ from: nodesById.get(insert.from)?.label ?? insert.from,
+              to: nodesById.get(insert.to)?.label ?? insert.to }}
+            groups={groups}
             onPick={(node) => {
-              onInsertOnEdge({ from: insert.from, to: insert.to }, node);
+              onInsertOnEdge({ from: insert.from, to: insert.to }, clonePackNodeForGraph(node, existingIds));
               setInsert(null);
             }}
             onCancel={() => setInsert(null)} />

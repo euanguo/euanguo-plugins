@@ -1,17 +1,9 @@
 import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  unlinkSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync,
 } from "node:fs";
 import path from "node:path";
 import {
-  isInsideRoot,
-  isSymlinkPath,
-  resolveRealPathWithAncestor,
-  writeFileAtomic,
+  isInsideRoot, isSymlinkPath, resolveRealPathWithAncestor, writeFileAtomic,
 } from "../support/fs-safe.ts";
 
 /**

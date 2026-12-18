@@ -2,9 +2,7 @@ import { z } from "zod";
 import type { WorkspaceMode } from "./domain-types.ts";
 import { NodeIdSchema, type NodeId } from "./ids.ts";
 import {
-  WorkflowNodeSpecSchema,
-  type HostExecOperation,
-  type WorkflowNodeSpec,
+  WorkflowNodeSpecSchema, type HostExecOperation, type WorkflowNodeSpec,
 } from "./node-schemas.ts";
 
 /**
@@ -16,74 +14,28 @@ import {
  */
 
 export {
-  canonicalJsonStringify,
-  type JsonValue,
+  canonicalJsonStringify, type JsonValue,
 } from "./canonical-json.ts";
 export {
-  ALWAYS_CONDITION,
-  ConditionSchema,
-  collectConditionNodeIds,
-  evaluateCondition,
-  readConditionPath,
-  type Condition,
-  type ConditionContext,
-  type ConditionFinding,
-  type ConditionNodeResult,
-  type FindingSeverity,
+  ALWAYS_CONDITION, ConditionSchema, collectConditionNodeIds, evaluateCondition, readConditionPath,
+  type Condition, type ConditionContext, type ConditionFinding, type ConditionNodeResult, type FindingSeverity,
 } from "./condition.ts";
 export {
-  GateTierSchema,
-  HumanGateKindSchema,
-  WorkspaceModeSchema,
-  type GateTier,
-  type HumanGateKind,
-  type WorkspaceMode,
+  GateTierSchema, HumanGateKindSchema, WorkspaceModeSchema, type GateTier, type HumanGateKind, type WorkspaceMode,
 } from "./domain-types.ts";
 export {
-  CapabilityProfileIdSchema,
-  NodeIdSchema,
-  type CapabilityProfileId,
-  type NodeId,
+  CapabilityProfileIdSchema, NodeIdSchema, type CapabilityProfileId, type NodeId,
 } from "./ids.ts";
 export {
-  AgentCommitReducerSchema,
-  AgentNodeSpecSchema,
-  ChildScopeBindingSchema,
-  FanoutChildSchema,
-  FanoutItemSourceSchema,
-  FanoutJoinPolicySchema,
-  FanoutNodeSpecSchema,
-  HeterogeneityPolicySchema,
-  HostExecNodeSpecSchema,
-  HostExecOperationSchema,
-  HumanGateNodeSpecSchema,
-  HumanGatePolicySchema,
-  InputBindingSchema,
-  InputSourceSchema,
-  PreMergeGuardSchema,
-  RouterMaxVisitsPolicySchema,
-  RouterNodeSpecSchema,
-  RouterRouteSchema,
-  ThreadReuseSchema,
-  WorkflowNodeSpecSchema,
-  type AgentCommitReducer,
-  type AgentNodeSpec,
-  type ChildScopeBinding,
-  type FanoutChildSpec,
-  type FanoutItemSource,
-  type FanoutJoinPolicy,
-  type FanoutNodeSpec,
-  type HeterogeneityPolicy,
-  type HostExecNodeSpec,
-  type HostExecOperation,
-  type HumanGateNodeSpec,
-  type HumanGatePolicy,
-  type InputBinding,
-  type InputSource,
-  type RouterNodeSpec,
-  type RouterRoute,
-  type StructuredLeafNodeSpec,
-  type WorkflowNodeSpec,
+  AgentCommitReducerSchema, AgentNodeSpecSchema, ChildScopeBindingSchema, FanoutChildSchema,
+  FanoutItemSourceSchema, FanoutJoinPolicySchema, FanoutNodeSpecSchema, HeterogeneityPolicySchema,
+  HostExecNodeSpecSchema, HostExecOperationSchema, HumanGateNodeSpecSchema, HumanGatePolicySchema,
+  InputBindingSchema, InputSourceSchema, PreMergeGuardSchema, RouterMaxVisitsPolicySchema, RouterNodeSpecSchema,
+  RouterRouteSchema, ThreadReuseSchema, WorkflowNodeSpecSchema, type AgentCommitReducer, type AgentNodeSpec,
+  type ChildScopeBinding, type FanoutChildSpec, type FanoutItemSource, type FanoutJoinPolicy, type FanoutNodeSpec,
+  type HeterogeneityPolicy, type HostExecNodeSpec, type HostExecOperation, type HumanGateNodeSpec,
+  type HumanGatePolicy, type InputBinding, type InputSource, type RouterNodeSpec, type RouterRoute,
+  type StructuredLeafNodeSpec, type WorkflowNodeSpec,
 } from "./node-schemas.ts";
 
 export const GRAPH_SCHEMA_VERSION = 1;
@@ -106,13 +58,6 @@ export type WorkflowEdge = z.infer<typeof WorkflowEdgeSchema>;
 export const WorkflowGraphSchema = z.strictObject({ schemaVersion: z.literal(GRAPH_SCHEMA_VERSION), id: GraphIdSchema, title: z.string().trim().min(1).max(160), description: z.string().trim().max(2000).optional(), entryNodeId: NodeIdSchema, nodes: z.array(WorkflowNodeSpecSchema).min(1).max(MAX_GRAPH_NODES), edges: z.array(WorkflowEdgeSchema).max(2048) });
 
 export type WorkflowGraph = z.infer<typeof WorkflowGraphSchema>;
-
-export function nodeById(
-  graph: WorkflowGraph,
-  nodeId: NodeId,
-): WorkflowNodeSpec | undefined {
-  return graph.nodes.find((node) => node.id === nodeId);
-}
 
 export function graphNodeMap(
   graph: WorkflowGraph,
@@ -137,10 +82,6 @@ export function dedupeEdges(
     result.push(edge);
   }
   return result;
-}
-
-export function isLoopBackEdge(edge: WorkflowEdge): boolean {
-  return edge.kind === "loop_back";
 }
 
 /** Workspace mode for workspace-bearing primitives; `null` for gates/routers. */

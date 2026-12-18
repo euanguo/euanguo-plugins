@@ -8,10 +8,6 @@ import type { FlowBounds, FlowDirection, FlowNodeBox } from "./flow-layout.ts";
 /**
  * Two edge dialects for the flow canvas.
  *
- * `WorkflowForwardEdge` is the ordinary transition: an organic cubic curve, calm
- * when idle, emerald once both ends passed, marching while work moves through it,
- * and — in editable mode — a midpoint `(+)` that splices in a node.
- * `WorkflowLoopBackEdge` is the bounded retry, sweeping outside on its own lane.
  */
 
 /** Where a midpoint `(+)` wants the new node spliced into the graph. */
@@ -24,6 +20,8 @@ export interface ForwardEdgeData extends Record<string, unknown> {
   readonly active: boolean; readonly done: boolean;
   readonly highlighted: boolean; readonly dimmed: boolean;
   readonly label: string | null;
+  /** A pre-check loop's router-to-body hop: dashed, never an insert point. */
+  readonly dashed?: boolean;
   readonly onInsert?: ((point: EdgeInsertPoint) => void) | undefined;
 }
 
@@ -89,7 +87,7 @@ export function WorkflowForwardEdge({
   return (
     <g className={forwardTone(data)}>
       {/* Inline style, not attributes: React Flow's path class owns `stroke`. */}
-      <BaseEdge id={id} path={path} style={{ stroke: "currentColor", strokeWidth: width }} />
+      <BaseEdge id={id} path={path} style={{ stroke: "currentColor", strokeWidth: width, ...(data?.dashed ? { strokeDasharray: "5 4" } : {}) }} />
       <path d={chevron(targetX, targetY, targetPosition)} fill="none" stroke="currentColor"
         strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
       {data?.label ? (

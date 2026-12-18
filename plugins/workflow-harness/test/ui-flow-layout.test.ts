@@ -5,10 +5,15 @@ import {
   computeFlowLayout,
   connectedNeighborhood,
   fitBounds,
+  fitViewport,
+  initialViewport,
+  FULL_FIT_ZOOM_FLOOR,
+  READABLE_ZOOM,
   type FlowDirection,
   type FlowLayout,
   type FlowNodeBox,
 } from "../components/graph/flow-layout.ts";
+import { computeStepTimeline, findLoopOnlyBranches } from "../components/graph/dag-layers.ts";
 import { heterogeneityOf, nodeOperationLabel } from "../components/graph/node-visuals.ts";
 import { agent, fanout, graph, humanGate, loopBack, readonlyAgent, sequence } from "./support/fixtures.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";
@@ -86,8 +91,11 @@ describe("dagre flow layout", () => {
           }
         }
 
+        // A loop body's closing edge is a forward edge that runs backwards; the
+        // outer lane draws it, so it is the one honest exception to rank order.
+        const returned = new Set(layout.returnEdges.map((edge) => `${edge.source}->${edge.target}`));
         for (const edge of workflow.edges) {
-          if (edge.kind === "loop_back") continue;
+          if (edge.kind === "loop_back" || returned.has(`${edge.from}->${edge.to}`)) continue;
           const from = box(layout, edge.from);
           const to = box(layout, edge.to);
           if (direction === "LR") {
@@ -228,6 +236,155 @@ describe("dagre flow layout", () => {
     const layout = computeFlowLayout(empty, { direction: "TB" });
     assert.deepEqual(layout.nodes, []);
     assert.deepEqual(layout.bounds, { minX: 0, minY: 0, maxX: 0, maxY: 0 });
+  });
+});
+
+describe("pre-check loop branches", () => {
+  it("finds the shipped remediation loop and nothing else", () => {
+    const branches = findLoopOnlyBranches(shipped("openspec-delivery"));
+    assert.deepEqual(
+      branches.map((branch) => [branch.routerId, [...branch.body], branch.maxVisits]),
+      [["remediation_loop", ["remediate", "reverify_gates", "blind_review_again"], 3]],
+    );
+    assert.deepEqual(branches[0]?.closingEdge, {
+      from: "blind_review_again",
+      to: "remediation_loop",
+    });
+    // The entry node re-enters through a loop_back too, but it is not a branch:
+    // the whole run starts there, so it keeps rank 0.
+    assert.deepEqual(findLoopOnlyBranches(shipped("tdd-bugfix")), []);
+  });
+
+  it("ranks the loop body after its router instead of beside the entry node", () => {
+    for (const direction of DIRECTIONS) {
+      const workflow = shipped("openspec-delivery");
+      const layout = computeFlowLayout(workflow, { direction });
+      const entry = box(layout, workflow.entryNodeId);
+      const router = box(layout, "remediation_loop");
+      const body = [
+        box(layout, "remediate"),
+        box(layout, "reverify_gates"),
+        box(layout, "blind_review_again"),
+      ];
+      const forward = (left: FlowNodeBox, right: FlowNodeBox): boolean =>
+        direction === "LR"
+          ? left.x + left.width <= right.x + 0.01
+          : left.y + left.height <= right.y + 0.01;
+      // The old bug: remediate shared rank 0 with the entry node.
+      assert.ok(forward(entry, body[0] ?? entry), `remediate must rank after the entry in ${direction}`);
+      assert.ok(forward(router, body[0] ?? router));
+      assert.ok(forward(body[0] ?? router, body[1] ?? router));
+      assert.ok(forward(body[1] ?? router, body[2] ?? router));
+      // The main spine stays on one straight row, with the body hanging off it.
+      const spine = ["spec_review", "plan_waves", "approve_plan", "milestone_gates",
+        "blind_review", "remediation_loop", "simplify", "archive_spec", "final_gates",
+        "delivery_signoff", "commit_delivery"].map((id) => box(layout, id));
+      // Compare card centres on the cross axis: a fan-out card is taller, so its
+      // top-left corner sits higher even when it is on the same row.
+      const cross = (placed: FlowNodeBox): number =>
+        direction === "LR" ? placed.y + placed.height / 2 : placed.x + placed.width / 2;
+      const line = cross(spine[0] ?? body[0] ?? router);
+      for (const placed of spine) {
+        assert.equal(cross(placed), line, `the spine must not bend (${placed.id})`);
+      }
+      assert.notEqual(cross(body[0] ?? router), line);
+      for (let index = 0; index < layout.nodes.length; index += 1) {
+        for (let other = index + 1; other < layout.nodes.length; other += 1) {
+          const left = layout.nodes[index];
+          const right = layout.nodes[other];
+          assert.ok(left && right);
+          assert.ok(!overlaps(left, right), `${left.id} overlaps ${right.id}`);
+        }
+      }
+    }
+  });
+
+  it("draws the body's return edge as an outer lane, never as a rank", () => {
+    const layout = computeFlowLayout(shipped("openspec-delivery"), { direction: "LR" });
+    assert.deepEqual(layout.returnEdges, [{ source: "blind_review_again", target: "remediation_loop" }]);
+    assert.deepEqual(layout.loopEdges.map((loop) => [loop.source, loop.target, loop.spanOffset]), [
+      ["blind_review_again", "remediation_loop", 0],
+    ]);
+    assert.equal(layout.loopEdges[0]?.maxVisits, 3);
+    // The router-to-body hop is a dashed branch, not an outer sweep.
+    assert.deepEqual(layout.branchEdges.map((edge) => [edge.source, edge.target, edge.label]), [
+      ["remediation_loop", "remediate", "修复分支"],
+    ]);
+  });
+
+  it("orders the step timeline entry-first with the body under its router", () => {
+    const workflow = shipped("openspec-delivery");
+    const timeline = computeStepTimeline(workflow);
+    const first = timeline[0];
+    assert.equal(first?.kind, "layer");
+    assert.deepEqual(first?.kind === "layer" ? first.nodeIds : [], ["spec_review"]);
+    const rows = timeline.map((row) =>
+      row.kind === "layer" ? `layer:${row.nodeIds.join(",")}` : `branch:${row.routerId}:${row.nodeIds.join(",")}`);
+    assert.deepEqual(rows, [
+      "layer:spec_review",
+      "layer:plan_waves",
+      "layer:approve_plan",
+      "layer:milestone_gates",
+      "layer:blind_review",
+      "layer:remediation_loop",
+      "branch:remediation_loop:remediate,reverify_gates,blind_review_again",
+      "layer:simplify",
+      "layer:archive_spec",
+      "layer:final_gates",
+      "layer:delivery_signoff",
+      "layer:commit_delivery",
+    ]);
+    // Nothing is dropped: every node appears exactly once.
+    const placed = timeline.flatMap((row) => row.nodeIds);
+    assert.deepEqual([...placed].sort(), [...workflow.nodes.map((node) => node.id)].sort());
+  });
+});
+
+describe("initial viewport", () => {
+  const PANE = { width: 1100, height: 620 };
+
+  it("opens a wide pipeline at a readable zoom instead of a thumbnail", () => {
+    const workflow = shipped("openspec-delivery");
+    const layout = computeFlowLayout(workflow, { direction: "LR" });
+    const whole = fitViewport(fitBounds(layout.bounds, layout.loopEdges.length, "LR"), PANE.width, PANE.height);
+    // The regression: 14 nodes across 11 ranks fit at roughly a quarter scale.
+    assert.ok(whole.zoom < FULL_FIT_ZOOM_FLOOR, `wide graph should not fit readably (${whole.zoom})`);
+    const initial = initialViewport({
+      bounds: layout.bounds, ...PANE, compact: false, direction: "LR",
+      loopLanes: layout.loopEdges.length, anchor: box(layout, workflow.entryNodeId),
+    });
+    assert.equal(initial.zoom, READABLE_ZOOM);
+    assert.ok(initial.zoom >= 0.72);
+    // The anchored card really lands on screen, near the left margin.
+    const anchor = box(layout, workflow.entryNodeId);
+    const onScreenX = anchor.x * initial.zoom + initial.x;
+    const onScreenY = anchor.y * initial.zoom + initial.y;
+    assert.ok(onScreenX >= 0 && onScreenX <= PANE.width / 2, `anchor x ${onScreenX}`);
+    assert.ok(onScreenY >= 0 && onScreenY + anchor.height * initial.zoom <= PANE.height);
+  });
+
+  it("frames a small graph whole, and a compact one always fits", () => {
+    const small = diamond();
+    const layout = computeFlowLayout(small, { direction: "LR" });
+    const whole = fitViewport(layout.bounds, PANE.width, PANE.height);
+    assert.ok(whole.zoom >= FULL_FIT_ZOOM_FLOOR);
+    const initial = initialViewport({
+      bounds: layout.bounds, ...PANE, compact: false, direction: "LR",
+      loopLanes: 0, anchor: box(layout, "entry"),
+    });
+    assert.deepEqual(initial, whole);
+    const compact = initialViewport({
+      bounds: layout.bounds, ...PANE, compact: true, direction: "LR",
+      loopLanes: 0, anchor: box(layout, "entry"),
+    });
+    assert.deepEqual(compact, whole);
+    for (const placed of layout.nodes) {
+      const left = placed.x * whole.zoom + whole.x;
+      const top = placed.y * whole.zoom + whole.y;
+      assert.ok(left >= 0 && top >= 0);
+      assert.ok(left + placed.width * whole.zoom <= PANE.width);
+      assert.ok(top + placed.height * whole.zoom <= PANE.height);
+    }
   });
 });
 

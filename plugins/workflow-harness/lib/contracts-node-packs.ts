@@ -2,18 +2,12 @@ import { z } from "zod";
 import type { WorkflowActionDefinition } from "./action-types.ts";
 import { GraphHashSchema } from "./contracts-presets.ts";
 import {
-  EpochMsSchema,
-  PresetScopeSchema,
-  RunStatusSchema,
-  WorkspaceModeSchema,
-  WritablePresetScopeSchema,
+  EpochMsSchema, PresetScopeSchema, RunStatusSchema, WorkspaceModeSchema, WritablePresetScopeSchema,
 } from "./domain-types.ts";
 import { WorkflowGraphSchema } from "./graph-ir.ts";
 import { CapabilityProfileIdSchema, NodeIdSchema, PresetIdSchema, RunIdSchema } from "./ids.ts";
 import {
-  NodePackExecutionModeSchema,
-  NodePackNodeSchema,
-  NodePackScopeSchema,
+  NodePackExecutionModeSchema, NodePackNodeSchema, NodePackScopeSchema,
 } from "./node-pack.ts";
 
 /**
@@ -39,7 +33,9 @@ export const NodePackSummarySchema = z.strictObject({
   nodeKind: z.enum(["agent", "fanout"]),
   profile: CapabilityProfileIdSchema.nullable(),
   workspaceMode: WorkspaceModeSchema.nullable(),
-  skillCount: z.number().int().nonnegative(), skills: SkillsSchema });
+  skillCount: z.number().int().nonnegative(), skills: SkillsSchema,
+  /** The node itself, so a list read can power the canvas `(+)` menu. */
+  node: NodePackNodeSchema });
 
 export type NodePackSummary = z.infer<typeof NodePackSummarySchema>;
 
@@ -107,5 +103,3 @@ export const NODE_PACK_ACTIONS = {
     cliPath: "workflow-harness node-pack run",
     summary: "Compile one node pack into a one-node graph and open it for approval." },
 } as const satisfies Readonly<Record<string, WorkflowActionDefinition>>;
-
-export type NodePackActionName = keyof typeof NODE_PACK_ACTIONS;

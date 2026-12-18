@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
-import { Card } from "@bb-ui/card";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
@@ -30,6 +29,13 @@ const FILTERS: readonly { readonly id: PickerFilter; readonly label: string }[] 
   { id: "all", label: "全部" }, { id: "node", label: "单节点" }, { id: "preset", label: "工作流" },
 ];
 
+/**
+ * A borderless hover row, the way a command palette lists rows.
+ *
+ * A bordered card per row turned a 30-row list into a stack of boxes; the row is
+ * now the hit target, the tone is the only state, and the focus ring comes from
+ * the active tone instead of a card border.
+ */
 function Row({ row, active, onFocus, onActivate }: {
   readonly row: PickerRow;
   readonly active: boolean;
@@ -37,7 +43,7 @@ function Row({ row, active, onFocus, onActivate }: {
   readonly onActivate: () => void;
 }) {
   return (
-    <Card
+    <div
       role="button" tabIndex={0} aria-pressed={active}
       onClick={onActivate} onFocus={onFocus} onMouseEnter={onFocus}
       onKeyDown={(event) => {
@@ -45,7 +51,9 @@ function Row({ row, active, onFocus, onActivate }: {
         event.preventDefault();
         onActivate();
       }}
-      className={`min-w-0 cursor-pointer px-1.5 py-1 ${active ? "border-primary ring-1 ring-primary/30" : "hover:border-primary/50"}`}
+      className={`min-w-0 cursor-pointer rounded-md px-2 py-1.5 transition-colors ${
+        active ? "bg-muted text-foreground" : "hover:bg-muted/60"
+      }`}
     >
       <span className="flex min-w-0 items-center gap-1.5">
         <Icon name={row.kind === "node" ? WORKFLOW_NODE_ICON : WORKFLOW_MARK_ICON}
@@ -54,10 +62,10 @@ function Row({ row, active, onFocus, onActivate }: {
         <span className="shrink-0 text-[11px] text-subtle-foreground">{row.meta}</span>
       </span>
       <span className="mt-0.5 flex min-w-0 items-center gap-1 pl-5">
-        <Badge variant="outline" className="shrink-0 px-1 py-0 text-[10px]">{row.scopeLabel}</Badge>
-        <span className="min-w-0 truncate font-mono text-[10px] text-subtle-foreground">{row.id}</span>
+        <span className="shrink-0 text-[10px] text-subtle-foreground">{row.scopeLabel}</span>
+        <span className="min-w-0 truncate font-mono text-[10px] text-subtle-foreground/70">{row.id}</span>
       </span>
-    </Card>
+    </div>
   );
 }
 
@@ -175,8 +183,11 @@ export function WorkflowComposerPopup() {
   );
   const groups = groupPickerRows(rows);
   const active = rows.find((row) => row.key === activeKey) ?? rows[0] ?? null;
+  // Close first, focus second: the caret must land in the composer, not in a
+  // popup that is still mounted and about to steal the next keystroke.
   const insert = (insertion: MentionInsertion) => {
     composer.insert([{ provider: "workflow-harness", id: insertion.mentionId, label: insertion.label }, " "]);
+    composer.experimental_closePopup();
     composer.focus();
   };
   // A pack is one click away; a preset opens its cascade instead, so inspecting

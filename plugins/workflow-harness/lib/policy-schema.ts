@@ -1,9 +1,6 @@
 import { z } from "zod";
 import {
-  GateTierSchema,
-  HumanGateKindSchema,
-  RelaxationWarningSchema,
-  type RelaxationWarning,
+  GateTierSchema, HumanGateKindSchema, RelaxationWarningSchema, type RelaxationWarning,
 } from "./domain-types.ts";
 
 /**
