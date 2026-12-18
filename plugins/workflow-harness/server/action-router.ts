@@ -3,7 +3,11 @@ import type { BbPluginApi, ExperimentalPluginRpcHandlerContext, PluginAgentToolC
 import { WORKFLOW_ACTIONS, WORKFLOW_ACTION_NAMES, toRpcMethodName, workflowHarnessRpcContract, type WorkflowActionName } from "../lib/contracts.ts";
 import type { SkeletonId } from "../lib/compile-spec.ts";
 import { CapabilityProfileSchema, type CapabilityProfile, type PresetScope, type WritablePresetScope } from "../lib/domain-types.ts";
-import type { WorkflowGraph } from "../lib/graph-ir.ts";
+import {
+  nodeSkills,
+  nodeWorkspaceMode,
+  type WorkflowGraph,
+} from "../lib/graph-ir.ts";
 import { mergePoliciesMonotonic, validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy, type ProjectPolicy } from "../lib/policy.ts";
 import type { PolicyViolation } from "../lib/policy-types.ts";
 import { COOLDOWN_CONFIG_KEY, CooldownRecordSchema } from "../kernel/broker.ts";
@@ -11,6 +15,10 @@ import type { StepResult, WorkflowEngine } from "../kernel/engine.ts";
 import type { KernelPorts, WorkflowArtifactRecord, WorkflowNodeExecutionRecord, WorkflowRunRecord } from "../kernel/ports.ts";
 import type { BbCatalogInput, BbCatalogResult } from "./bb-catalog.ts";
 import type { SpawnNonceRegistry } from "./bb-adapters.ts";
+import type { NodePackStore } from "./node-pack-store.ts";
+import type { NodePackRunRequest } from "./node-pack-actions.ts";
+import { executeNodePackAction } from "./node-pack-actions.ts";
+import { maybe } from "./action-errors.ts";
 import type { PresetStore } from "./preset-store.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
 /**
@@ -21,14 +29,8 @@ import type { WorkflowSqliteStore } from "./store-sqlite.ts";
  * ExperimentalPluginRpcHandlerContext names a client caller; CLI mutations from
  * inside a managed thread are refused before input parsing (K-05).
  */
-export class WorkflowActionError extends Error {
-  readonly code: string;
-  constructor(code: string, message?: string) {
-    super(message ? `${code}: ${message}` : code);
-    this.name = "WorkflowActionError";
-    this.code = code;
-  }
-}
+import { WorkflowActionError } from "./action-errors.ts";
+export { WorkflowActionError };
 export interface ActionCallerContext {
   readonly kind: "rpc" | "cli" | "agent_tool" | "internal"; readonly callerVerifiedUi: boolean;
   readonly threadId?: string | null; readonly projectId?: string | null;
@@ -41,9 +43,11 @@ export interface CreateRunFromPresetInput {
   readonly baseBranch?: string; readonly originThreadId?: string | null;
   readonly title?: string; readonly runInput?: Readonly<Record<string, unknown>>; readonly runId?: string;
 }
+export type { NodePackRunRequest } from "./node-pack-actions.ts";
 export interface WorkflowActionRuntime {
   readonly store: WorkflowSqliteStore; readonly engine: WorkflowEngine;
-  readonly presetStore: PresetStore; readonly ports: KernelPorts; readonly spawnNonces: SpawnNonceRegistry;
+  readonly presetStore: PresetStore; readonly nodePackStore: NodePackStore;
+  readonly ports: KernelPorts; readonly spawnNonces: SpawnNonceRegistry;
   getGlobalPolicy(): GlobalPolicy;
   getProjectPolicy(projectId: string): ProjectPolicy | null;
   getEffectivePolicy(projectId?: string | null): EffectivePolicy;
@@ -52,6 +56,8 @@ export interface WorkflowActionRuntime {
   /** Resolve the active BB host, or switch to `hostId` when the caller names one. */
   activateHost?(hostId?: string | null): Promise<string>;
   createRunFromPreset(input: CreateRunFromPresetInput): Promise<{ readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord }>;
+  /** Compile one node into a one-node graph, prove it against policy, and freeze it. */
+  runNodePack(input: NodePackRunRequest): Promise<{ readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord }>;
   createDynamicRun(input: {
     readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
     readonly request: string; readonly skeletonId?: SkeletonId;
@@ -94,9 +100,6 @@ export function toPolicySnapshot(effective: EffectivePolicy): GlobalPolicy {
       ...(effective.gates.fast ? { fast: [...effective.gates.fast] } : {}),
       ...(effective.gates.milestone ? { milestone: [...effective.gates.milestone] } : {}),
       ...(effective.gates.holdout ? { holdout: [...effective.gates.holdout] } : {}) } };
-}
-function maybe<T>(value: T | undefined, key: string): Record<string, T> {
-  return value === undefined ? {} : { [key]: value };
 }
 export function toRunSummary(run: WorkflowRunRecord) {
   return { runId: run.id, title: run.title, status: run.status, presetId: run.presetId,
@@ -147,6 +150,14 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
     throw new WorkflowActionError("INVALID_INPUT", parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "));
   }
   const input = parsed.data as Record<string, unknown>;
+  if (actionName.startsWith("node_pack.")) {
+    const located = await executeNodePackAction(runtime, actionName, input, {
+      threadId: caller.threadId ?? null, projectId: caller.projectId ?? null,
+      ...maybe(caller.projectKey ?? runtime.getDefaultProjectKey?.() ?? caller.projectId ?? undefined, "projectKey"),
+      ...maybe(caller.repoPath ?? caller.cwd ?? runtime.getDefaultRepoPath?.() ?? undefined, "repoPath") });
+    if (located !== null) return located;
+    throw new WorkflowActionError("UNHANDLED_ACTION", actionName);
+  }
   const { store, engine, presetStore, clock } = { store: runtime.store, engine: runtime.engine, presetStore: runtime.presetStore, clock: runtime.ports.clock };
   const runId = typeof input["runId"] === "string" ? input["runId"] : "";
   const projectKey = caller.projectKey ?? runtime.getDefaultProjectKey?.() ?? caller.projectId ?? null;
@@ -160,7 +171,14 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
     case "preset.list": {
       const resolved = await presetStore.listResolvedPresets(presetProjectKey, presetRepoPath);
       const scope = input["scope"] as PresetScope | undefined;
-      return { presets: resolved.filter((preset) => scope === undefined || preset.scope === scope).slice(0, 256).map((preset) => ({ id: preset.id, title: preset.title, ...maybe(preset.description, "description"), scope: preset.scope })) };
+      return { presets: resolved.filter((preset) => scope === undefined || preset.scope === scope).slice(0, 256).map((preset) => ({
+        id: preset.id, title: preset.title, ...maybe(preset.description, "description"), scope: preset.scope,
+        nodeCount: preset.graph.nodes.length,
+        // Capped and summary-only: the composer cascades on this with no hover read.
+        nodes: preset.graph.nodes.slice(0, 64).map((node) => ({
+          id: node.id, label: node.label, kind: node.kind,
+          profile: node.kind === "agent" ? node.profile : node.kind === "fanout" ? node.child.profile : null,
+          workspaceMode: nodeWorkspaceMode(node), skillCount: nodeSkills(node).length, skills: [...nodeSkills(node)] })) })) };
     }
     case "preset.get": {
       const preset = await presetStore.getPreset(String(input["id"]), { ...maybe(input["scope"] as PresetScope | undefined, "scope"), ...presetLocation });

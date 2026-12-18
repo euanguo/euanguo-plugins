@@ -1,13 +1,14 @@
 ---
 name: workflow-harness
-description: "Operate BB Workflow Harness declarative workflow graphs from user chat: inspect and fork four-tier presets, create a run from a preset or synthesize a dynamic graph, read status, and answer clarification gates."
+description: "Operate BB Workflow Harness declarative workflow graphs from user chat: inspect and fork four-tier presets and single-node skill packs, run one node on its own, create a run from a preset or synthesize a dynamic graph, read status, and answer clarification gates."
 ---
 
 # Workflow Harness Operator Protocol
 
-> **Status: M3.** The pure graph kernel, hardened host layer, SQLite `5 + 1`
-> store, four builtin presets, four-tier preset library, streaming DAG canvas,
-> Safe 3-Control hot edit, human-gate surfaces, and RPC/CLI/agent-tool APIs are
+> **Status: M5.** The pure graph kernel, hardened host layer, SQLite `5 + 1`
+> store, four builtin presets, three builtin single-node skill packs, four-tier
+> libraries for both, the composer cascading picker, streaming DAG canvas, Safe
+> 3-Control hot edit, human-gate surfaces, and RPC/CLI/agent-tool APIs are
 > shipped.
 
 ## 1. What ships today
@@ -23,9 +24,12 @@ description: "Operate BB Workflow Harness declarative workflow graphs from user 
   a reviewable research artifact.
 - **`openspec-delivery`** (builtin): multi-wave OpenSpec delivery with a
   pre-checked remediation loop and a delivery sign-off gate.
-- Four preset tiers, one physical source per tier: `builtin` < `global` <
-  `project_external` < `project_repo`; dynamic run graphs are promotable into any
-  writable tier.
+- Three builtin single-node skill packs: `research` (read-only multi-source
+  investigation), `code-review` (read-only review with P0/P1/P2 evidence), and
+  `parallel-research` (two read-only seats, engine-managed).
+- Four tiers for presets **and** packs, one physical source per tier: `builtin` <
+  `global` < `project_external` < `project_repo`; dynamic run graphs are
+  promotable into any writable tier.
 - `bb workflow-harness` CLI, plugin RPC, and four chat tools: `wh_call`,
   `wh_status`, `wh_submit_node`, `wh_request_gate`.
 - Two read-only discovery actions behind the UI pickers: `catalog.list` (live BB
@@ -58,6 +62,33 @@ bb workflow-harness preset list --json
 bb workflow-harness preset get tdd-bugfix --json
 bb workflow-harness run status <runId> --json
 bb workflow-harness call preset.validate --params '{"graph": {...}}'
+```
+
+## 2.1 Single-node skill packs
+
+A pack is one node plus its skills, instructions, profile, and workspace policy.
+`executionMode` decides how a mention of it behaves:
+
+- `inline` — the mention resolves to a bounded instruction block carrying the
+  node's instructions and every bundled `SKILL.md`; do that work in this turn.
+- `harness_run` — the mention resolves to
+  `wh_call("node_pack.run", { "id": ..., "scope": ..., "task": ... })`; run it as
+  a one-node workflow instead of answering directly.
+
+`node_pack.run` accepts `fromPreset: { presetId, presetScope, nodeId }` to run
+one node lifted out of any preset. It compiles a one-node graph, validates it
+against the project's effective policy, and opens `awaiting_graph_approval`, so
+a single node never bypasses a project wall.
+
+Leaf packs may only mount atomic skills: `interrogate`, `arena`, `swarm`,
+`poteto-mode`, and `figure-it-out` are refused on save and on run. Extract a
+node into a standalone pack from Settings (`提取为单节点`) instead of hand-editing
+a preset.
+
+```sh
+bb workflow-harness node-pack list --json
+bb workflow-harness node-pack get research --json
+bb workflow-harness node-pack run research --project-id proj_sample0001 --environment-path /repos/acme-app
 ```
 
 ## 3. Starting and approving a run

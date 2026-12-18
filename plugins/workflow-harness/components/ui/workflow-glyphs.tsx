@@ -1,4 +1,10 @@
 import type { ReactNode } from "react";
+import { WORKFLOW_ICON_NAMES } from "../../lib/icon-names.ts";
+
+export {
+  WORKFLOW_MARK_ICON, WORKFLOW_NODE_ICON,
+  type WorkflowIconName,
+} from "../../lib/icon-names.ts";
 
 /**
  * The plugin's own icon vocabulary.
@@ -104,25 +110,34 @@ function SaveGlyph({ className }: GlyphProps) {
   );
 }
 
-const GLYPHS = {
-  "workflow-harness-mark": MarkGlyph,
-  "workflow-harness-play": PlayGlyph,
-  "workflow-harness-pause": PauseGlyph,
-  "workflow-harness-stop": StopGlyph,
-  "workflow-harness-sparkles": SparklesGlyph,
-  "workflow-harness-gate": GateGlyph,
-  "workflow-harness-retry": RetryGlyph,
-  "workflow-harness-save": SaveGlyph } as const;
+function NodeGlyph({ className }: GlyphProps) {
+  return (
+    <Glyph className={className}>
+      <rect x="4.25" y="7.25" width="15.5" height="9.5" rx="2.2" />
+      <path d="M8 11.25h4" />
+      <path d="M8 13.75h6" />
+      <path d="M16.5 11.5v1.75" />
+    </Glyph>
+  );
+}
 
-export type WorkflowIconName = keyof typeof GLYPHS;
+const GLYPHS = {
+  [WORKFLOW_ICON_NAMES.mark]: MarkGlyph,
+  [WORKFLOW_ICON_NAMES.node]: NodeGlyph,
+  [WORKFLOW_ICON_NAMES.play]: PlayGlyph,
+  [WORKFLOW_ICON_NAMES.pause]: PauseGlyph,
+  [WORKFLOW_ICON_NAMES.stop]: StopGlyph,
+  [WORKFLOW_ICON_NAMES.sparkles]: SparklesGlyph,
+  [WORKFLOW_ICON_NAMES.gate]: GateGlyph,
+  [WORKFLOW_ICON_NAMES.retry]: RetryGlyph,
+  [WORKFLOW_ICON_NAMES.save]: SaveGlyph } as const;
 
 export const WORKFLOW_ICONS = GLYPHS;
 
-export const WORKFLOW_MARK_ICON: WorkflowIconName = "workflow-harness-mark";
-export const WORKFLOW_PLAY_ICON: WorkflowIconName = "workflow-harness-play";
-export const WORKFLOW_PAUSE_ICON: WorkflowIconName = "workflow-harness-pause";
-export const WORKFLOW_STOP_ICON: WorkflowIconName = "workflow-harness-stop";
-export const WORKFLOW_SPARKLES_ICON: WorkflowIconName = "workflow-harness-sparkles";
-export const WORKFLOW_GATE_ICON: WorkflowIconName = "workflow-harness-gate";
-export const WORKFLOW_RETRY_ICON: WorkflowIconName = "workflow-harness-retry";
-export const WORKFLOW_SAVE_ICON: WorkflowIconName = "workflow-harness-save";
+export const WORKFLOW_PLAY_ICON = WORKFLOW_ICON_NAMES.play;
+export const WORKFLOW_PAUSE_ICON = WORKFLOW_ICON_NAMES.pause;
+export const WORKFLOW_STOP_ICON = WORKFLOW_ICON_NAMES.stop;
+export const WORKFLOW_SPARKLES_ICON = WORKFLOW_ICON_NAMES.sparkles;
+export const WORKFLOW_GATE_ICON = WORKFLOW_ICON_NAMES.gate;
+export const WORKFLOW_RETRY_ICON = WORKFLOW_ICON_NAMES.retry;
+export const WORKFLOW_SAVE_ICON = WORKFLOW_ICON_NAMES.save;

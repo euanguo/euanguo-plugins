@@ -5,6 +5,7 @@ import {
   type WorkflowRpcContract,
 } from "./action-types.ts";
 import { PRESET_AND_RUN_ACTIONS } from "./contracts-presets.ts";
+import { NODE_PACK_ACTIONS } from "./contracts-node-packs.ts";
 import {
   ArtifactStatusSchema,
   ArtifactSummarySchema,
@@ -244,6 +245,7 @@ const GATE_AND_ARTIFACT_ACTIONS = {
 /** Every orthogonal action the plugin exposes, in one table. */
 export const WORKFLOW_ACTIONS = {
   ...PRESET_AND_RUN_ACTIONS,
+  ...NODE_PACK_ACTIONS,
   ...GATE_AND_ARTIFACT_ACTIONS,
   ...CATALOG_ACTIONS } as const satisfies Readonly<Record<string, WorkflowActionDefinition>>;
 

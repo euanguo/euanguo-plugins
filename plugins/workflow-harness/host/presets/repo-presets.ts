@@ -15,18 +15,35 @@ import {
 } from "../support/fs-safe.ts";
 
 /**
- * Repository-scoped presets (`project_repo`), the only preset scope with a git
- * footprint. They live at `<repo>/.bb/workflows/<id>.json` and nowhere else.
+ * Repository-scoped documents (`project_repo`), the only scope with a git
+ * footprint: workflow presets at `<repo>/.bb/workflows/<id>.json` and single
+ * node packs at `<repo>/.bb/node-packs/<id>.json`, and nowhere else.
  *
- * The id grammar is stricter than the shared preset schema on purpose: a
- * filename may not contain a dot, so `..` traversal cannot be spelled as an id,
- * and containment is re-checked with real paths against symlinked `.bb` dirs.
+ * The id grammar is stricter than the shared schema on purpose: a filename may
+ * not contain a dot, so `..` traversal cannot be spelled as an id, and
+ * containment is re-checked with real paths against symlinked `.bb` dirs.
  */
 
 export const REPO_PRESET_DIRECTORY = ".bb/workflows";
+
+/** One `.bb/` subdirectory, selected per call; `workflows` stays the default. */
+export const REPO_PRESET_SUBDIRS = ["workflows", "node-packs"] as const;
+
+export type RepoPresetSubdir = (typeof REPO_PRESET_SUBDIRS)[number];
+
 const PRESET_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/u;
 const MAX_PRESET_BYTES = 2_000_000;
 const MAX_PRESETS = 256;
+
+export function assertRepoPresetSubdir(
+  subdir: string | undefined,
+): RepoPresetSubdir {
+  if (subdir === undefined) return "workflows";
+  if ((REPO_PRESET_SUBDIRS as readonly string[]).includes(subdir)) {
+    return subdir as RepoPresetSubdir;
+  }
+  throw new Error(`INVALID_PRESET_SUBDIR: ${JSON.stringify(subdir)}`);
+}
 
 export interface RepoPresetEntry {
   readonly id: string;
@@ -43,7 +60,10 @@ export function assertRepoPresetId(id: string): string {
   return id;
 }
 
-function resolvePresetDirectory(repoPath: string): {
+function resolvePresetDirectory(
+  repoPath: string,
+  subdir: RepoPresetSubdir = "workflows",
+): {
   repoRoot: string;
   presetDir: string;
 } {
@@ -53,7 +73,7 @@ function resolvePresetDirectory(repoPath: string): {
   }
   const repoRoot = resolveRealPathWithAncestor(resolvedRepo);
   const dotDirectory = path.join(repoRoot, ".bb");
-  const presetDir = path.join(dotDirectory, "workflows");
+  const presetDir = path.join(dotDirectory, subdir);
 
   if (isSymlinkPath(repoRoot)) {
     throw new Error(`PRESET_PATH_ESCAPE: ${repoRoot} is a symlink`);
@@ -72,10 +92,14 @@ function resolvePresetDirectory(repoPath: string): {
 
 export function readRepoPresets(input: {
   readonly repoPath: string;
+  readonly subdir?: RepoPresetSubdir | undefined;
 }): { presets: RepoPresetEntry[] } {
   let resolved: { repoRoot: string; presetDir: string };
   try {
-    resolved = resolvePresetDirectory(input.repoPath);
+    resolved = resolvePresetDirectory(
+      input.repoPath,
+      assertRepoPresetSubdir(input.subdir),
+    );
   } catch {
     return { presets: [] };
   }
@@ -128,6 +152,7 @@ export function writeRepoPreset(input: {
   readonly repoPath: string;
   readonly id: string;
   readonly json: string;
+  readonly subdir?: RepoPresetSubdir | undefined;
 }): { path: string; created: boolean } {
   const id = assertRepoPresetId(input.id);
   let parsed: unknown;
@@ -140,7 +165,10 @@ export function writeRepoPreset(input: {
     throw new Error("INVALID_PRESET_JSON: a preset must be a JSON object");
   }
 
-  const resolved = resolvePresetDirectory(input.repoPath);
+  const resolved = resolvePresetDirectory(
+    input.repoPath,
+    assertRepoPresetSubdir(input.subdir),
+  );
   mkdirSync(resolved.presetDir, { recursive: true, mode: 0o755 });
   // Re-check after creation: a racing `mkdir -p` cannot plant a symlink now.
   if (!isInsideRoot(resolved.repoRoot, resolved.presetDir)) {
@@ -162,11 +190,15 @@ export function writeRepoPreset(input: {
 export function deleteRepoPreset(input: {
   readonly repoPath: string;
   readonly id: string;
+  readonly subdir?: RepoPresetSubdir | undefined;
 }): { deleted: boolean } {
   const id = assertRepoPresetId(input.id);
   let resolved: { repoRoot: string; presetDir: string };
   try {
-    resolved = resolvePresetDirectory(input.repoPath);
+    resolved = resolvePresetDirectory(
+      input.repoPath,
+      assertRepoPresetSubdir(input.subdir),
+    );
   } catch {
     return { deleted: false };
   }

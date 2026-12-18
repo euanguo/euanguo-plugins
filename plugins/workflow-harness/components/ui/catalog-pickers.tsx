@@ -13,6 +13,7 @@ import {
 } from "../../hooks/catalog-logic.ts";
 export {
   ALL_PROJECTS, CUSTOM_VALUE, GATE_KIND_LABELS, NO_VALUE, PRESET_SCOPE_LABELS, REASONING_LEVELS,
+  WRITABLE_SCOPES,
   defaultEnvironmentOf, environmentById, gateCommandsText, gateKindLabel, parseGateCommands,
   projectById,
 } from "../../hooks/catalog-logic.ts";

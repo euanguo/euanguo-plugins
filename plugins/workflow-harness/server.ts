@@ -4,7 +4,8 @@ import { SKELETON_PRESET_IDS, WorkflowSpecSchema, compileWorkflowSpec, type Skel
 import { DEFAULT_CAPABILITY_PROFILES, DEFAULT_PROFILE_IDS } from "./lib/default-profiles.ts";
 import {
   DEFAULT_GLOBAL_POLICY, GlobalPolicySchema, ProjectPolicySchema, mergePoliciesMonotonic,
-  validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy, type ProjectPolicy,
+  validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy, type PolicyViolation,
+  type ProjectPolicy,
 } from "./lib/policy.ts";
 import type { PresetScope } from "./lib/domain-types.ts";
 import { createWorkflowEngine, type WorkflowEngine } from "./kernel/engine.ts";
@@ -25,6 +26,17 @@ import {
 import { registerWorkflowCli } from "./server/cli-register.ts";
 import { WORKFLOW_HARNESS_MIGRATIONS } from "./server/migrations.ts";
 import { createPresetStore, type PresetStore } from "./server/preset-store.ts";
+import { createNodePackStore, type NodePackStore } from "./server/node-pack-store.ts";
+import { createWorkflowMentionProvider } from "./server/mention-provider.ts";
+import { resolveRunTarget, type ResolvedRunTarget } from "./server/run-target.ts";
+import type { NodePackRunRequest } from "./server/node-pack-actions.ts";
+import {
+  assertNodePackAtomicSkills,
+  compileLiftedNodeToGraph,
+  compileNodePackToGraph,
+  type WorkflowNodePack,
+} from "./lib/node-pack.ts";
+import type { WorkflowGraph } from "./lib/graph-ir.ts";
 import { createWorkflowSqliteStore, type SqlDatabaseLike, type WorkflowSqliteStore } from "./server/store-sqlite.ts";
 /** Server entry: store, presets, adapters, engine, actions, events. */
 export interface CreateWorkflowServerRuntimeOptions {
@@ -36,6 +48,7 @@ export interface CreateWorkflowServerRuntimeOptions {
 }
 export interface WorkflowServerRuntime extends WorkflowActionRuntime {
   readonly engine: WorkflowEngine; readonly presetStore: PresetStore;
+  readonly nodePackStore: NodePackStore;
   readonly ports: KernelPorts; readonly spawnNonces: SpawnNonceRegistry;
   executeAction(actionName: string, input: unknown, caller: ActionCallerContext): Promise<unknown>;
   handleThreadSettled(input: { readonly threadId: string; readonly output: unknown; readonly nonce?: string }): Promise<void>;
@@ -78,6 +91,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   const ports: KernelPorts = { store, host, threads, skills, clock, hash, logger };
   const engine = createWorkflowEngine(ports);
   const presetStore = createPresetStore({ dataDir, host, nowMs: () => clock.nowMs() });
+  const nodePackStore = createNodePackStore({ dataDir, host, nowMs: () => clock.nowMs() });
   seedDefaults(store);
   let lastProjectKey: string | null = null;
   let lastRepoPath: string | null = null;
@@ -147,68 +161,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     }
     return null;
   }
-  async function resolveRunTarget(input: {
-    readonly projectId: string; readonly hostId?: string; readonly environmentId?: string | null;
-    readonly environmentPath?: string; readonly repoPath?: string; readonly baseBranch?: string;
-  }): Promise<{ readonly hostId: string; readonly environmentId: string; readonly environmentPath: string | null; readonly baseBranch: string }> {
-    let resolvedHostId: string | null = input.hostId ?? null;
-    let resolvedEnvironmentId: string | null = input.environmentId ?? null;
-    let resolvedPath: string | null = input.environmentPath ?? input.repoPath ?? null;
-    let resolvedBaseBranch: string | null = input.baseBranch ?? null;
-    type EnvLike = { readonly id: string; readonly hostId: string; readonly path?: string | null; readonly baseBranch?: string | null; readonly status?: string };
-    const sdk = (bb as unknown as {
-      sdk?: {
-        environments?: {
-        get?: (args: { environmentId: string }) => Promise<EnvLike>;
-        list?: (args: { projectId: string; limit: number }) => Promise<readonly EnvLike[]>;
-        };
-        projects?: {
-          get?: (args: { projectId: string }) => Promise<{
-        sources?: readonly { readonly hostId: string; readonly path: string; readonly isDefault?: boolean }[];
-        }>;
-        };
-      };
-    }).sdk;
-    if (resolvedEnvironmentId) {
-      try {
-        const env = await sdk?.environments?.get?.({ environmentId: resolvedEnvironmentId });
-        if (env) {
-        resolvedHostId ??= env.hostId;
-        resolvedPath ??= env.path ?? null;
-        resolvedBaseBranch ??= env.baseBranch ?? null;
-        }
-      } catch { /* fall through to list/project resolution */ }
-    }
-    if ((!resolvedHostId || !resolvedPath || !resolvedEnvironmentId) && sdk?.environments?.list) {
-      try {
-        const listed = await sdk.environments.list({ projectId: input.projectId, limit: 50 });
-        const ready = listed.filter((env) => (env.status === undefined || env.status === "ready") && env.path);
-        const match = (resolvedPath ? ready.find((env) => env.path === resolvedPath) : undefined) ??
-        ready.find((env) => !resolvedHostId || env.hostId === resolvedHostId) ?? ready[0];
-        if (match) {
-        resolvedHostId ??= match.hostId;
-        resolvedEnvironmentId ??= match.id;
-        resolvedPath ??= match.path ?? null;
-        resolvedBaseBranch ??= match.baseBranch ?? null;
-        }
-      } catch { /* sdk may be unavailable in harness tests */ }
-    }
-    if ((!resolvedHostId || !resolvedPath) && sdk?.projects?.get) {
-      try {
-        const project = await sdk.projects.get({ projectId: input.projectId });
-        const source = project.sources?.find((entry) => entry.isDefault) ?? project.sources?.[0];
-        if (source) {
-        resolvedHostId ??= source.hostId;
-        resolvedPath ??= source.path;
-        }
-      } catch { /* sdk may be unavailable in harness tests */ }
-    }
-    return {
-      hostId: resolvedHostId ?? (await resolveHostId()),
-      environmentId: resolvedEnvironmentId ?? "",
-      environmentPath: resolvedPath,
-      baseBranch: resolvedBaseBranch ?? "main" };
-  }
   function findAnyExecutionByThread(threadId: string): { readonly run: WorkflowRunRecord; readonly record: WorkflowNodeExecutionRecord } | null {
     for (const run of store.listRunsSync()) for (const record of store.listNodeExecutionsSync(run.id)) if (record.threadId === threadId) return { run, record };
     return null;
@@ -272,42 +224,115 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     notify(runId);
     return result;
   }
+  /** Freeze one graph into an unapproved run, after the full policy proof. */
+  async function persistDraftRun(input: {
+    readonly graph: WorkflowGraph; readonly title: string;
+    readonly presetId: string | null; readonly presetScope: PresetScope;
+    readonly projectId: string; readonly projectKey: string;
+    readonly target: ResolvedRunTarget; readonly originThreadId: string | null;
+    readonly runInput: Readonly<Record<string, unknown>>; readonly runId?: string;
+    /** A dynamic draft records its violations instead of refusing to exist. */
+    readonly enforcePolicy?: boolean;
+  }): Promise<{
+    runId: string; graphHash: string; run: WorkflowRunRecord;
+    violations: readonly PolicyViolation[];
+  }> {
+    const policy = toPolicySnapshot(getEffectivePolicy(input.projectId));
+    const validation = validateGraphAgainstPolicy(input.graph, policy);
+    if (input.enforcePolicy !== false && !validation.ok) throw new WorkflowActionError("POLICY_VIOLATION", validation.violations.map((violation) => `${violation.code}: ${violation.message}`).join("; "));
+    if (!input.target.environmentPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
+    const now = clock.nowMs();
+    const runId = input.runId ?? `run_${hash.randomNonce().slice(0, 12)}`;
+    const run: WorkflowRunRecord = {
+      id: runId, projectId: input.projectId, projectKey: input.projectKey, hostId: input.target.hostId,
+      environmentId: input.target.environmentId, environmentPath: input.target.environmentPath,
+      baseBranch: input.target.baseBranch, originThreadId: input.originThreadId,
+      title: input.title, presetId: input.presetId, presetScope: input.presetScope,
+      graphVersion: 1, graphHash: hash.sha256Hex(canonicalJsonStringify(input.graph)),
+      graph: input.graph, policy, runInput: input.runInput,
+      status: "awaiting_graph_approval", baseSha: null, activeCheckpointSha: null,
+      activeDurationMs: 0, activeSince: null, spentUsd: 0, approvedGraphHash: null,
+      createdAt: now, updatedAt: now };
+    await store.putRun(run);
+    hostId = run.hostId;
+    lastProjectKey = input.projectKey;
+    lastRepoPath = run.environmentPath;
+    notify(runId);
+    return { runId, graphHash: run.graphHash, run, violations: validation.violations };
+  }
   async function createRunFromPreset(input: CreateRunFromPresetInput) {
     const projectId = input.projectId ?? input.projectKey;
     if (!projectId) throw new WorkflowActionError("PROJECT_ID_REQUIRED");
     const projectKey = input.projectKey ?? projectId;
-    const target = await resolveRunTarget({
+    const target = await resolveRunTarget(bb, {
       projectId, ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
       ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
       ...(input.environmentPath === undefined ? {} : { environmentPath: input.environmentPath }),
       ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
       ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
-    });
+    }, () => resolveHostId());
     if (!target.environmentPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
     const preset = await presetStore.getPreset(input.presetId, {
       ...(input.presetScope === undefined ? {} : { scope: input.presetScope }),
       projectKey, repoPath: target.environmentPath });
     if (!preset) throw new WorkflowActionError("PRESET_NOT_FOUND", input.presetId);
-    const policy = toPolicySnapshot(getEffectivePolicy(projectId));
-    const validation = validateGraphAgainstPolicy(preset.graph, policy);
-    if (!validation.ok) throw new WorkflowActionError("POLICY_VIOLATION", validation.violations.map((violation) => `${violation.code}: ${violation.message}`).join("; "));
-    const now = clock.nowMs();
-    const runId = input.runId ?? `run_${hash.randomNonce().slice(0, 12)}`;
-    const run: WorkflowRunRecord = {
-      id: runId, projectId, projectKey, hostId: target.hostId,
-      environmentId: target.environmentId, environmentPath: target.environmentPath,
-      baseBranch: target.baseBranch, originThreadId: input.originThreadId ?? null,
-      title: input.title ?? preset.title, presetId: preset.id, presetScope: preset.scope,
-      graphVersion: 1, graphHash: preset.graphHash, graph: preset.graph, policy,
-      runInput: input.runInput ?? {}, status: "awaiting_graph_approval",
-      baseSha: null, activeCheckpointSha: null, activeDurationMs: 0, activeSince: null,
-      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now };
-    await store.putRun(run);
-    hostId = run.hostId;
-    lastProjectKey = projectKey;
-    lastRepoPath = run.environmentPath;
-    notify(runId);
-    return { runId, graphHash: run.graphHash, run };
+    return persistDraftRun({
+      graph: preset.graph, title: input.title ?? preset.title,
+      presetId: preset.id, presetScope: preset.scope, projectId, projectKey, target,
+      originThreadId: input.originThreadId ?? null, runInput: input.runInput ?? {},
+      ...(input.runId === undefined ? {} : { runId: input.runId }) });
+  }
+  /**
+   * One node in, one frozen one-node graph out: a stored pack or a node lifted
+   * from a preset. The same static policy proof and `ui_only` locks apply, so a
+   * single-node run can never bypass a project wall.
+   */
+  async function runNodePack(input: NodePackRunRequest) {
+    const projectId = input.projectId;
+    if (!projectId) throw new WorkflowActionError("PROJECT_ID_REQUIRED");
+    const projectKey = input.projectKey ?? projectId;
+    const target = await resolveRunTarget(bb, {
+      projectId, ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
+      ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
+      ...(input.environmentPath === undefined ? {} : { environmentPath: input.environmentPath }),
+      ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
+      ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
+    }, () => resolveHostId());
+    if (!target.environmentPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
+    const lookup = { projectKey, repoPath: target.environmentPath };
+    let graph: WorkflowGraph;
+    let title: string;
+    if (input.fromPreset) {
+      const preset = await presetStore.getPreset(input.fromPreset.presetId, {
+        ...(input.fromPreset.presetScope === undefined ? {} : { scope: input.fromPreset.presetScope }),
+        ...lookup });
+      if (!preset) throw new WorkflowActionError("PRESET_NOT_FOUND", input.fromPreset.presetId);
+      const node = preset.graph.nodes.find((entry) => entry.id === input.fromPreset?.nodeId);
+      if (!node) throw new WorkflowActionError("PRESET_NODE_NOT_FOUND", input.fromPreset.nodeId);
+      if (node.kind !== "agent" && node.kind !== "fanout") throw new WorkflowActionError("NODE_PACK_NODE_NOT_RUNNABLE", `${node.id} is a ${node.kind}`);
+      assertNodePackAtomicSkills(node);
+      graph = compileLiftedNodeToGraph(preset, node);
+      title = graph.title;
+    } else {
+      const pack = await nodePackStore.getNodePack(String(input.id), {
+        ...(input.scope === undefined ? {} : { scope: input.scope }),
+        ...lookup });
+      if (!pack) throw new WorkflowActionError("NODE_PACK_NOT_FOUND", String(input.id));
+      assertNodePackAtomicSkills(pack.node);
+      const document: WorkflowNodePack = {
+        schemaVersion: 1, id: pack.id, title: pack.title,
+        ...(pack.description === undefined ? {} : { description: pack.description }),
+        executionMode: pack.executionMode, node: pack.node };
+      graph = compileNodePackToGraph(document);
+      title = pack.title;
+    }
+    const runInput = {
+      ...(input.runInput ?? {}),
+      ...(input.task === undefined ? {} : { task: input.task }) };
+    return persistDraftRun({
+      graph, title: input.title ?? title, presetId: null, presetScope: "dynamic",
+      projectId, projectKey, target,
+      originThreadId: input.originThreadId ?? null, runInput });
   }
   async function createDynamicRun(input: {
     readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
@@ -320,29 +345,16 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     const short = input.request.length > 80 ? `${input.request.slice(0, 77)}...` : input.request;
     const spec = WorkflowSpecSchema.parse({ ...preset.spec, title: `Synthesized: ${short}` });
     const graph = compileWorkflowSpec(spec);
-    const target = await resolveRunTarget({
+    const target = await resolveRunTarget(bb, {
       projectId: input.projectId, environmentPath: input.environmentPath,
       ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
-    });
-    const policy = toPolicySnapshot(getEffectivePolicy(input.projectId));
-    const validation = validateGraphAgainstPolicy(graph, policy);
-    const now = clock.nowMs();
-    const runId = `run_${hash.randomNonce().slice(0, 12)}`;
-    const run: WorkflowRunRecord = {
-      id: runId, projectId: input.projectId, projectKey: input.projectId, hostId: target.hostId,
-      environmentId: target.environmentId, environmentPath: input.environmentPath,
-      baseBranch: target.baseBranch, originThreadId: input.originThreadId ?? null,
-      title: spec.title, presetId: null, presetScope: "dynamic", graphVersion: 1,
-      graphHash: hash.sha256Hex(canonicalJsonStringify(graph)), graph, policy,
-      runInput: { request: input.request }, status: "awaiting_graph_approval",
-      baseSha: null, activeCheckpointSha: null, activeDurationMs: 0, activeSince: null,
-      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now };
-    await store.putRun(run);
-    hostId = run.hostId;
-    lastProjectKey = input.projectId;
-    lastRepoPath = input.environmentPath;
-    notify(runId);
-    return { runId, graph, graphHash: run.graphHash, violations: validation.violations };
+    }, () => resolveHostId());
+    const created = await persistDraftRun({
+      graph, title: spec.title, presetId: null, presetScope: "dynamic",
+      projectId: input.projectId, projectKey: input.projectId, target,
+      originThreadId: input.originThreadId ?? null,
+      runInput: { request: input.request }, enforcePolicy: false });
+    return { runId: created.runId, graph, graphHash: created.graphHash, violations: created.violations };
   }
   async function promoteRunToPreset(input: {
     readonly runId: string; readonly id: string; readonly scope: PresetScope;
@@ -376,11 +388,11 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     notify(failed.runId);
   }
   const baseRuntime: WorkflowActionRuntime = {
-    store, engine, presetStore, ports, spawnNonces,
+    store, engine, presetStore, nodePackStore, ports, spawnNonces,
     getGlobalPolicy, getProjectPolicy, getEffectivePolicy,
     readCatalog: (input: BbCatalogInput) => readBbCatalog(bb, ports, input),
     activateHost: (preferred: string | null | undefined) => resolveHostId(preferred),
-    createRunFromPreset, createDynamicRun, promoteRunToPreset, driveRun, notify,
+    createRunFromPreset, runNodePack, createDynamicRun, promoteRunToPreset, driveRun, notify,
     findRunByThread, getRunOrThrow,
     getDefaultProjectKey: () => lastProjectKey,
     getDefaultRepoPath: () => lastRepoPath };
@@ -405,30 +417,9 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     bb.events.on("thread.failed", (event) => { void handleThreadFailed({ threadId: event.thread.id, ...(event.error === null ? {} : { error: event.error }) }).catch(fail("thread.failed")); });
     bb.events.on("turn.failed", (event) => { void handleThreadFailed({ threadId: event.threadId, error: event.errorInfo?.providerCode ?? "turn_failed" }).catch(fail("turn.failed")); });
     if (typeof bb.ui?.registerMentionProvider === "function") {
-      bb.ui.registerMentionProvider({
-        id: "workflow-harness",
-        label: "Workflow Harness",
-        search: async (ctx) => {
-        const query = ctx.query.trim().toLowerCase();
-        const presets = await presetStore.listResolvedPresets();
-          return presets
-            .filter((preset) =>
-              query.length === 0 || preset.id.includes(query) || preset.title.toLowerCase().includes(query))
-            .slice(0, 20)
-            .map((preset) => ({
-              id: `preset:${preset.scope}:${preset.id}`,
-              title: preset.title,
-        subtitle: `${preset.scope} · ${preset.id}` }));
-        },
-        resolve: async (itemId) => {
-        const [kind, scope, ...rest] = itemId.split(":");
-          if (kind === "preset" && scope && rest.length > 0) {
-        const id = rest.join(":");
-            return {
-        context: `Workflow Harness preset "${id}" (${scope}). Start a run with run.create({ presetId: "${id}", presetScope: "${scope}" }).` };
-        }
-        return { context: `Workflow Harness item ${itemId}` };
-        } });
+      bb.ui.registerMentionProvider(createWorkflowMentionProvider({
+        bb, nodePackStore, presetStore, skills,
+        getDefaultProjectKey: () => lastProjectKey }));
     }
     bb.onDispose(() => runtime.dispose());
   }

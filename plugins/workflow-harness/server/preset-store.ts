@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import tddBugfixPreset from "../presets/tdd-bugfix.json" with { type: "json" };
 import arenaInterrogatePreset from "../presets/arena-interrogate.json" with { type: "json" };
@@ -10,6 +10,8 @@ import { compileWorkflowSpec, WorkflowSpecSchema, type WorkflowSpec } from "../l
 import type { PresetScope } from "../lib/domain-types.ts";
 import type { WorkflowGraph } from "../lib/graph-ir.ts";
 import type { WorkflowHostPort, WorkflowRunRecord } from "../kernel/ports.ts";
+import { writeJsonAtomic } from "./atomic-json.ts";
+import { assertProjectKey, assertStoreId, STORE_ID_PATTERN } from "./store-paths.ts";
 
 /**
  * Four-tier preset store with one physical source of truth per scope.
@@ -17,8 +19,7 @@ import type { WorkflowHostPort, WorkflowRunRecord } from "../kernel/ports.ts";
  * presets are read-only; dynamic runs are promoted explicitly.
  */
 
-export const PRESET_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/u;
-const PROJECT_KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
+export const PRESET_ID_PATTERN = STORE_ID_PATTERN;
 const MAX_PRESET_BYTES = 2_000_000;
 
 export interface PresetRecord {
@@ -56,14 +57,7 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 function assertPresetId(id: string): string {
-  if (!PRESET_ID_PATTERN.test(id)) throw new Error(`INVALID_PRESET_ID: ${JSON.stringify(id)} must match ${String(PRESET_ID_PATTERN)}`);
-  return id;
-}
-function assertProjectKey(projectKey: string | undefined): string {
-  if (!projectKey || !PROJECT_KEY_PATTERN.test(projectKey) || projectKey.includes("..")) {
-    throw new Error(`INVALID_PROJECT_KEY: ${JSON.stringify(projectKey ?? null)} cannot name a preset directory`);
-  }
-  return projectKey;
+  return assertStoreId(id, PRESET_ID_PATTERN, "INVALID_PRESET_ID");
 }
 function builtinReadOnlyError(id: string): Error {
   return new Error(`BUILTIN_PRESET_READ_ONLY: preset ${JSON.stringify(id)} is bundled read-only; fork it to global, project_external, or project_repo`);
@@ -134,18 +128,6 @@ function normalizeSavedSpec(input: { readonly id: string; readonly title: string
     ...(spec.steps === undefined ? {} : { steps: spec.steps }),
     ...(spec.graph === undefined ? {} : { graph: spec.graph }),
   });
-}
-function writeJsonAtomic(target: string, content: string): void {
-  const directory = path.dirname(target);
-  mkdirSync(directory, { recursive: true, mode: 0o755 });
-  const temporary = path.join(directory, `.${path.basename(target)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`);
-  try {
-    writeFileSync(temporary, content, { encoding: "utf8", mode: 0o644 });
-    renameSync(temporary, target);
-  } catch (error) {
-    try { unlinkSync(temporary); } catch { /* already gone */ }
-    throw error;
-  }
 }
 function presetPath(dataDir: string, id: string, scope: PresetScope, projectKey?: string): string {
   if (scope === "global") return path.join(dataDir, "presets", `${id}.json`);
