@@ -50,6 +50,20 @@ function commandDescriptors(): PluginCliCommandInfo[] {
   ];
 }
 
+/** `bb workflow-harness --help`: the plugin summary plus every usage line. */
+function helpText(): string {
+  return [
+    "Workflow Harness — declarative workflow graphs: presets, runs, gates, artifacts, profiles, policy.",
+    "",
+    "Usage: bb workflow-harness <command> [args] --json",
+    "       bb workflow-harness call <action> --params '<json>'",
+    "",
+    "Commands:",
+    ...commandDescriptors().map((descriptor) => `  ${descriptor.usage}\n      ${descriptor.summary}`),
+    "",
+    `Actions: ${WORKFLOW_ACTION_NAMES.join(", ")}`,
+  ].join("\n") + "\n";
+}
 function parseTokens(tokens: readonly string[]): { positionals: string[]; options: Record<string, unknown> } {
   const positionals: string[] = [];
   const options: Record<string, unknown> = {};
@@ -101,6 +115,11 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
     summary: "Declarative workflow graph engine — presets, runs, gates, artifacts, profiles, and policy",
     commands: commandDescriptors(),
     async run(argv: string[], ctx: PluginCliContext): Promise<PluginCliResult> {
+      // `--help`, `-h`, `help`, and a bare invocation are not errors: they must
+      // never surface as `UNKNOWN_COMMAND` (#P1-8).
+      if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
+        return { exitCode: 0, stdout: helpText() };
+      }
       try {
         const { actionName, tokens } = resolveCommand(argv);
         const { positionals, options } = parseTokens(tokens);
@@ -113,7 +132,8 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
         const result = await executeAction(runtime, actionName, parseParams(merged), cliCallerContext(ctx));
         return { exitCode: 0, stdout: `${JSON.stringify(result, null, 2)}\n` };
       } catch (error) {
-        if (error instanceof WorkflowActionError) return { exitCode: 1, stderr: `${error.code}: ${error.message}\n` };
+        // `WorkflowActionError.message` already carries the `CODE: ` prefix.
+        if (error instanceof WorkflowActionError) return { exitCode: 1, stderr: `${error.message}\n` };
         return { exitCode: 1, stderr: `${error instanceof Error ? error.message : String(error)}\n` };
       }
     } });

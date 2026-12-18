@@ -1,6 +1,6 @@
 import { readConditionPath, type FanoutNodeSpec } from "../../lib/graph-ir.ts";
 import type { TreeFingerprint } from "../../lib/domain-types.ts";
-import { recordProviderFailureCooldown, type ModelSelectionSuccess } from "../broker.ts";
+import { registeredProfileIds, type ModelSelectionSuccess } from "../broker.ts";
 import type { FanoutPlanPayload, FanoutSeatPlan } from "../fanout-join.ts";
 import { finalizeFanoutChild } from "../fanout-join.ts";
 import type { WorkflowNodeExecutionRecord } from "../ports.ts";
@@ -8,12 +8,10 @@ import type { RunState } from "../state.ts";
 import { compilePrompt } from "../prompt-compiler.ts";
 import { nodeOutputAt } from "../state.ts";
 import {
-  createRegisteredWorktree, resolveNodeSkills, selectSeat, worktreeBranchItemKey, worktreeBranchName,
+  createRegisteredWorktree, resolveNodeSkills, reuseLastThread, selectSeat, spawnWithCascade,
+  worktreeBranchItemKey, worktreeBranchName, type SeatSelectionResult,
 } from "./agent.ts";
 import { artifactFor, failure, type ExecutorContext, type ExecutorOutcome } from "./types.ts";
-type SeatSelection =
-  | { readonly ok: true; readonly value: ModelSelectionSuccess }
-  | { readonly ok: false; readonly error: string };
 function resolveItems(
   state: RunState, node: FanoutNodeSpec,
 ): readonly Readonly<Record<string, unknown>>[] | null {
@@ -85,7 +83,7 @@ export async function executeFanout(ctx: ExecutorContext): Promise<ExecutorOutco
   if (plans.length === 0) return failure("fanout_items_unresolved");
   const usedVendors: string[] = [];
   const usedQuotaPools: string[] = [];
-  const selections: SeatSelection[] = [];
+  const selections: SeatSelectionResult[] = [];
   for (let index = 0; index < plans.length; index += 1) {
     const seat = await selectSeat({
       ports: ctx.ports, state: ctx.state, profileId: node.child.profile,
@@ -162,6 +160,8 @@ export async function executeFanout(ctx: ExecutorContext): Promise<ExecutorOutco
       workspace: { mode: node.workspaceMode, path: workspacePath, allowedScope: plan.scope, branch },
       nodeExecId: seatExecId, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
       fence: ctx.fence, itemKey: plan.itemKey,
+      commitReducer: node.commitReducer, outputSchema: node.child.outputSchema,
+      availableProfiles: await registeredProfileIds(ctx.ports),
     });
     let beforeFingerprint: TreeFingerprint | null = null;
     if (node.workspaceMode === "repo_tree_readonly") {
@@ -177,51 +177,56 @@ export async function executeFanout(ctx: ExecutorContext): Promise<ExecutorOutco
       .sort((left, right) => right.visitIndex - left.visitIndex)[0];
     let threadId: string | null = null;
     let reuseCount = 0;
-    const nonce = ctx.ports.hash.randomNonce();
-    if (reuse?.mode === "reuse_last_visit" && previous?.threadId) {
-      const alive = await ctx.ports.threads.get(previous.threadId);
-      const sameModel = previous.model === candidate.model && previous.providerId === candidate.providerId;
-      const withinCount = previous.reuseCount < reuse.maxReuses;
-      const withinDelta = reuse.maxDeltaBytes === undefined || prompt.byteLength <= reuse.maxDeltaBytes;
-      if (sameModel && withinCount && alive.status !== "missing" && withinDelta) {
-        try {
-        await ctx.ports.threads.send(previous.threadId, prompt.prompt);
-        threadId = previous.threadId;
-        reuseCount = previous.reuseCount + 1;
-        } catch (error) {
-          await recordProviderFailureCooldown(ctx.ports,
-            { providerId: candidate.providerId, model: candidate.model, quotaPoolKey },
-        `thread_send_failed: ${String(error)}`);
-        await failChild(ctx, row, `thread_send_failed: ${error instanceof Error ? error.message : String(error)}`);
-        continue;
-        }
-      }
-    }
     let inlineOutput: string | undefined;
-    if (!threadId) {
-      try {
+    const nonce = ctx.ports.hash.randomNonce();
+    const spawned = await spawnWithCascade({
+      ports: ctx.ports, profileId: node.child.profile, first: selection, hostId: run.hostId,
+      select: async () => {
+        const next = await selectSeat({
+          ports: ctx.ports, state: ctx.state, profileId: node.child.profile,
+          heterogeneity: node.child.heterogeneity, usedVendors: [...usedVendors],
+          usedQuotaPools: [...usedQuotaPools],
+          excludeVendorOf: node.child.heterogeneity?.excludeVendorOf ?? [],
+        });
+        if (next.ok) {
+          if (!usedVendors.includes(next.value.vendorFamily)) usedVendors.push(next.value.vendorFamily);
+          if (next.value.quotaPoolKey && !usedQuotaPools.includes(next.value.quotaPoolKey)) {
+            usedQuotaPools.push(next.value.quotaPoolKey);
+          }
+        }
+        return next;
+      },
+      spawn: async (selected, resolved) => {
+        const reused = await reuseLastThread({
+          ports: ctx.ports, previous, reuse, candidate: resolved, prompt: prompt.prompt });
+        if (reused !== null) {
+          threadId = reused.threadId;
+          reuseCount = reused.reuseCount;
+          return { threadId: reused.threadId, providerId: selected.candidate.providerId, model: selected.candidate.model };
+        }
         const handle = await ctx.ports.threads.spawn({
           runId: run.id, nodeExecId: seatExecId,
           title: `${run.title} · ${node.label} · ${plan.itemKey}`,
-          prompt: prompt.prompt, providerId: candidate.providerId, model: candidate.model,
-          reasoningLevel: candidate.reasoningLevel, skills, nonce,
+          prompt: prompt.prompt, providerId: resolved.providerId, model: resolved.model,
+          reasoningLevel: resolved.reasoningLevel, skills, nonce,
           parentThreadId: run.originThreadId,
           projectId: run.projectId, environmentId: run.environmentId, hostId: run.hostId,
           workspaceMode: node.workspaceMode, workspacePath, visitIndex: ctx.visitIndex,
-        attempt: ctx.exec.attempt,
-      });
+          attempt: ctx.exec.attempt,
+        });
         threadId = handle.threadId;
         inlineOutput = handle.output;
-      } catch (error) {
-        await recordProviderFailureCooldown(ctx.ports,
-          { providerId: candidate.providerId, model: candidate.model, quotaPoolKey },
-        `thread_spawn_failed: ${String(error)}`);
-        await failChild(ctx, row, `thread_spawn_failed: ${error instanceof Error ? error.message : String(error)}`);
-        continue;
-      }
+        return handle;
+      },
+    });
+    if (!spawned.ok) {
+      await failChild(ctx, row, spawned.error);
+      continue;
     }
     row = {
-      ...row, threadId, spawnNonce: nonce, workspacePath, beforeFingerprint, reuseCount };
+      ...row, threadId, spawnNonce: nonce, workspacePath, beforeFingerprint, reuseCount,
+      providerId: spawned.candidate.providerId, model: spawned.candidate.model,
+      vendorFamily: spawned.value.vendorFamily, quotaPoolKey: spawned.value.quotaPoolKey };
     await ctx.ports.store.putNodeExecution(row);
     if (inlineOutput !== undefined) {
       await finalizeFanoutChild(ctx.ports, ctx.state, node, row, inlineOutput);

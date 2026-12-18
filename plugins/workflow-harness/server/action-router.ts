@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext, PluginAgentToolContext } from "@get-bb/plugin-sdk";
 import { WORKFLOW_ACTIONS, WORKFLOW_ACTION_NAMES, toRpcMethodName, workflowHarnessRpcContract, type WorkflowActionName } from "../lib/contracts.ts";
 import type { WorkflowSpec } from "../lib/compile-spec.ts";
-import { CapabilityProfileSchema, type CapabilityProfile, type PresetScope, type WritablePresetScope } from "../lib/domain-types.ts";
+import { CapabilityProfileSchema, type CapabilityProfile, type GateTier, type PresetScope, type WritablePresetScope } from "../lib/domain-types.ts";
 import {
   nodeSkills, nodeWorkspaceMode, type WorkflowGraph,
 } from "../lib/graph-ir.ts";
@@ -58,18 +58,23 @@ export interface WorkflowActionRuntime {
   createRunFromPreset(input: CreateRunFromPresetInput): Promise<{
     readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord;
     readonly rewrites?: readonly SliceRewriteNotice[]; readonly requiresDiffBase?: boolean;
+    readonly missingGateTiers?: readonly GateTier[];
   }>;
   /** Compile one node into a one-node graph, prove it against policy, and freeze it. */
   runNodePack(input: NodePackRunRequest): Promise<{ readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord }>;
   createDynamicRun(input: {
-    readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
+    readonly projectId: string; readonly environmentPath: string;
+    readonly projectKey?: string | undefined; readonly hostId?: string | undefined;
+    readonly environmentId?: string | null | undefined; readonly baseBranch?: string | undefined;
     readonly request: string; readonly spec?: WorkflowSpec;
     readonly basePresetId?: string; readonly basePresetScope?: PresetScope;
     readonly startFromNodeId?: string; readonly diffBaseRef?: string;
-    readonly originThreadId?: string | null;
+    readonly originThreadId?: string | null; readonly title?: string | undefined;
+    readonly runInput?: Readonly<Record<string, unknown>> | undefined;
   }): Promise<{
     readonly runId: string; readonly graph: WorkflowGraph; readonly graphHash: string;
     readonly violations: readonly PolicyViolation[]; readonly rewrites?: readonly SliceRewriteNotice[];
+    readonly missingGateTiers?: readonly GateTier[];
   }>;
   promoteRunToPreset(input: {
     readonly runId: string; readonly id: string; readonly scope: PresetScope;
@@ -113,6 +118,7 @@ export function toRunSummary(run: WorkflowRunRecord) {
   return { runId: run.id, title: run.title, status: run.status, presetId: run.presetId,
     presetScope: run.presetScope, graphHash: run.graphHash, graphVersion: run.graphVersion,
     graph: run.graph, originThreadId: run.originThreadId, environmentPath: run.environmentPath,
+    projectId: run.projectId, baseBranch: run.baseBranch, baseSha: run.baseSha,
     runInput: run.runInput, createdAt: run.createdAt, updatedAt: run.updatedAt };
 }
 function outputSummaryOf(output: unknown): string | null {
@@ -211,21 +217,33 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       return { ok: result.ok, violations: result.violations.map(violationSummary), warnings: effective.relaxationWarnings.map((warning) => warning.message) };
     }
     case "run.synthesize": {
+      const projectId = (input["projectId"] as string | undefined) ?? caller.projectId ?? inputProjectKey ?? presetProjectKey;
+      if (!projectId) throw new WorkflowActionError("PROJECT_ID_REQUIRED");
+      const targetPath = (input["environmentPath"] as string | undefined) ?? inputRepoPath ?? repoPath;
+      if (!targetPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
       const result = await runtime.createDynamicRun({
-        projectId: String(input["projectId"]), environmentPath: String(input["environmentPath"]),
-        ...maybe(input["baseBranch"] as string | undefined, "baseBranch"), request: String(input["request"]),
+        projectId, environmentPath: targetPath,
+        ...maybe(input["projectKey"] as string | undefined, "projectKey"),
+        ...maybe(input["hostId"] as string | undefined, "hostId"),
+        ...maybe(input["environmentId"] as string | null | undefined, "environmentId"),
+        ...maybe(input["baseBranch"] as string | undefined, "baseBranch"),
+        request: String(input["request"]),
         ...maybe(input["spec"] as WorkflowSpec | undefined, "spec"),
         ...maybe(input["basePresetId"] as string | undefined, "basePresetId"),
         ...maybe(input["basePresetScope"] as PresetScope | undefined, "basePresetScope"),
         ...maybe(input["startFromNodeId"] as string | undefined, "startFromNodeId"),
         ...maybe(input["diffBaseRef"] as string | undefined, "diffBaseRef"),
-        originThreadId: caller.threadId ?? null,
+        ...maybe(input["runInput"] as Readonly<Record<string, unknown>> | undefined, "runInput"),
+        ...maybe(input["title"] as string | undefined, "title"),
+        originThreadId: input["originThreadId"] !== undefined
+          ? input["originThreadId"] as string | null : caller.threadId ?? null,
       });
       runtime.notify(result.runId);
       return {
         runId: result.runId, graph: result.graph, graphHash: result.graphHash,
         violations: result.violations.map(violationSummary),
         ...maybe(result.rewrites, "rewrites"),
+        ...maybe(result.missingGateTiers?.length ? result.missingGateTiers : undefined, "missingGateTiers"),
       };
     }
     case "run.create": {
@@ -250,9 +268,19 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
         runId: result.runId, graphHash: result.graphHash, status: result.run.status, graph: result.run.graph,
         ...maybe(result.rewrites, "rewrites"),
         ...maybe(result.requiresDiffBase, "requiresDiffBase"),
+        ...maybe(result.missingGateTiers?.length ? result.missingGateTiers : undefined, "missingGateTiers"),
       };
     }
     case "run.approve_graph": {
+      // A draft may predate the project's gate configuration. Refresh the frozen
+      // policy snapshot while the run is still awaiting approval, so newly
+      // configured gates take effect on the graph being approved (#P0-5).
+      const draft = await runtime.getRunOrThrow(runId);
+      if (draft.status === "awaiting_graph_approval") {
+        await store.putRun({
+          ...draft, policy: toPolicySnapshot(runtime.getEffectivePolicy(draft.projectId)),
+          updatedAt: clock.nowMs() });
+      }
       const result = await engine.approveGraph({
         runId, graphHash: String(input["graphHash"]),
         ...maybe(input["editedGraph"] as WorkflowGraph | undefined, "editedGraph"), callerVerifiedUi: caller.callerVerifiedUi,

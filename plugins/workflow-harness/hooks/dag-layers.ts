@@ -1,10 +1,10 @@
 import {
   deliveryKindOf, type WorkflowGraph, type WorkflowNodeSpec,
-} from "../../lib/graph-ir.ts";
-import { computeDominators, indexGraph } from "../../lib/graph-query.ts";
-import type { NodeId } from "../../lib/ids.ts";
-import type { GlobalPolicy } from "../../lib/policy.ts";
-import { collectNodeReferences } from "../../lib/policy-structure.ts";
+} from "../lib/graph-ir.ts";
+import { computeDominators, indexGraph } from "../lib/graph-query.ts";
+import type { NodeId } from "../lib/ids.ts";
+import type { GlobalPolicy } from "../lib/policy.ts";
+import { collectNodeReferences } from "../lib/policy-structure.ts";
 
 /**
  * Pure layout and safety math for the DAG canvas.

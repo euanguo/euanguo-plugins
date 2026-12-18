@@ -44,13 +44,16 @@ const CATALOG_ACTIONS = {
       repoPath: z.string().trim().min(1).max(4096).optional(),
       includeModels: z.boolean().optional(),
       includeSkills: z.boolean().optional(),
-      includeOpenSpec: z.boolean().optional() }),
+      includeOpenSpec: z.boolean().optional(),
+      /** Drop verbose descriptions and reasoning levels to keep the payload small. */
+      compact: z.boolean().optional() }),
     output: z.strictObject({
       projects: z.array(CatalogProjectSchema).max(500),
       providers: z.array(CatalogProviderSchema).max(200),
       skills: z.array(z.strictObject({
         name: z.string().min(1).max(200), description: z.string().max(4000).nullable(), isClassB: z.boolean() })).max(2000),
-      openspecChanges: z.array(z.string().min(1).max(200)).max(512) }),
+      openspecChanges: z.array(z.string().min(1).max(200)).max(512),
+      openspecRoot: z.string().max(4096).nullable().optional() }),
     access: "read",
     cliPath: "workflow-harness catalog list",
     summary: "List live BB projects, environments, providers, models, skills, and OpenSpec changes." },

@@ -82,7 +82,9 @@ function blockedNodes(state: RunState, retries: ReadonlyMap<string, number>): re
   return state.graph.nodes.flatMap((node) => {
     const progress = nodeProgress(state, node.id);
     const allowance = retries.get(retryKey(node.id, progress.visitIndex)) ?? 0;
-    if (progress.failedAttempts === 0 || isNodeReady(state, node.id, allowance)) return [];
+    // A node with an open execution is working, not blocked: a retry that is
+    // already dispatched must never mark the run `blocked` (#P0-3).
+    if (progress.open !== null || progress.failedAttempts === 0 || isNodeReady(state, node.id, allowance)) return [];
     return [{
       nodeId: node.id, code: "node_failed",
       message: `${progress.failedAttempts} attempt(s) failed at visit ${progress.visitIndex}` }];

@@ -156,7 +156,7 @@ function presetBlock(mention: WorkflowMentionRef, preset: PresetRecord, policy: 
     "3. **中段切入（跳过已完成前置，保留全部下游门禁与 UI 签收）**：",
     `   wh_call("run.create", { "presetId": ${JSON.stringify(mention.id)}, "presetScope": ${JSON.stringify(mention.scope)}, "startFromNodeId": "<下方可起跑节点id>", "diffBaseRef": "<若已有提交则填基准分支或SHA>", "runInput": { "task": "${TASK_PLACEHOLDER}", "priorContext": "<已有设计或实现摘要>" } })`,
     `4. **仅需单步**：改调 \`wh_call("node_pack.run", { "fromPreset": { "presetId": ${JSON.stringify(mention.id)}, "presetScope": ${JSON.stringify(mention.scope)}, "nodeId": "<节点id>" }, "task": "${TASK_PLACEHOLDER}" })\` 或只读直答。`,
-    "5. 若现有预设均不匹配，可用 `wh_call(\"run.synthesize\", { \"projectId\": ..., \"environmentPath\": ..., \"request\": ..., \"spec\": ... })` 提交真实结构化图草稿。",
+    "5. 若现有预设均不匹配，可用 `wh_call(\"run.synthesize\", { \"request\": \"<任务描述>\", \"spec\": <WorkflowSpec>, \"runInput\": { \"task\": \"...\" } })` 提交真实结构化图草稿（`projectId` / `environmentPath` / `hostId` / `environmentId` / `originThreadId` / `title` 都可省略，按调用方上下文自动补齐；`basePresetId` + `startFromNodeId` 可改跑预设切片）。",
     "6. 运行必先进入 `awaiting_graph_approval` 由人在画布审批，严禁代替人批准或编造节点结果。",
     "",
     "## 节点入口表",

@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { WorkflowSpecSchema, compileWorkflowSpec, type WorkflowSpec } from "../lib/compile-spec.ts";
-import type { PresetScope } from "../lib/domain-types.ts";
+import type { PresetScope, GateTier } from "../lib/domain-types.ts";
 import type { WorkflowGraph } from "../lib/graph-ir.ts";
 import { sliceGraphFromEntry, type SliceRewriteNotice } from "../lib/graph-slice.ts";
 import {
@@ -30,7 +30,7 @@ export interface RunFactoryDeps {
     readonly target: ResolvedRunTarget; readonly originThreadId: string | null;
     readonly runInput: Readonly<Record<string, unknown>>; readonly runId?: string;
     readonly enforcePolicy?: boolean;
-  }) => Promise<{ runId: string; graphHash: string; run: WorkflowRunRecord; violations: readonly PolicyViolation[] }>;
+  }) => Promise<{ runId: string; graphHash: string; run: WorkflowRunRecord; violations: readonly PolicyViolation[]; missingGateTiers: readonly GateTier[] }>;
 }
 
 function applyMidGraphSlice(input: {
@@ -85,6 +85,7 @@ export function createRunFactories(deps: RunFactoryDeps) {
       ...created,
       ...(sliced.rewrites === undefined ? {} : { rewrites: sliced.rewrites }),
       ...(sliced.requiresDiffBase === undefined ? {} : { requiresDiffBase: sliced.requiresDiffBase }),
+      ...(created.missingGateTiers.length === 0 ? {} : { missingGateTiers: created.missingGateTiers }),
     };
   }
 
@@ -134,14 +135,19 @@ export function createRunFactories(deps: RunFactoryDeps) {
   }
 
   async function createDynamicRun(input: {
-    readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
+    readonly projectId: string; readonly environmentPath: string;
+    readonly projectKey?: string | undefined; readonly hostId?: string | undefined;
+    readonly environmentId?: string | null | undefined; readonly baseBranch?: string | undefined;
     readonly request: string; readonly spec?: WorkflowSpec;
     readonly basePresetId?: string; readonly basePresetScope?: PresetScope;
     readonly startFromNodeId?: string; readonly diffBaseRef?: string;
-    readonly originThreadId?: string | null;
+    readonly originThreadId?: string | null; readonly title?: string | undefined;
+    readonly runInput?: Readonly<Record<string, unknown>> | undefined;
   }) {
     const target = await resolveRunTarget(deps.bb, {
       projectId: input.projectId, environmentPath: input.environmentPath,
+      ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
+      ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
       ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
     }, deps.resolveHostId);
     if (!target.environmentPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
@@ -165,20 +171,22 @@ export function createRunFactories(deps: RunFactoryDeps) {
       baseGraph = picked.graph;
       title = `Synthesized: ${short}`.slice(0, 160);
     }
-    const runInput: Record<string, unknown> = { task: input.request, request: input.request };
+    const runInput: Record<string, unknown> = {
+      ...(input.runInput ?? {}), task: input.request, request: input.request };
     if (input.diffBaseRef) runInput["diffBaseRef"] = input.diffBaseRef;
     const sliced = applyMidGraphSlice({
       baseGraph, ...(input.startFromNodeId ? { startFromNodeId: input.startFromNodeId } : {}),
       policy: toPolicySnapshot(deps.getEffectivePolicy(input.projectId)), runInput,
     });
     const created = await deps.persistDraftRun({
-      graph: sliced.graph, title, presetId: null, presetScope: "dynamic",
-      projectId: input.projectId, projectKey: input.projectId, target,
+      graph: sliced.graph, title: input.title ?? title, presetId: null, presetScope: "dynamic",
+      projectId: input.projectId, projectKey: input.projectKey ?? input.projectId, target,
       originThreadId: input.originThreadId ?? null, runInput, enforcePolicy: false,
     });
     return {
       runId: created.runId, graph: sliced.graph, graphHash: created.graphHash, violations: created.violations,
       ...(sliced.rewrites === undefined ? {} : { rewrites: sliced.rewrites }),
+      ...(created.missingGateTiers.length === 0 ? {} : { missingGateTiers: created.missingGateTiers }),
     };
   }
 

@@ -9,7 +9,7 @@ import {
 } from "@xyflow/react";
 import { graphNodeMap, type WorkflowGraph, type WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { NodeId } from "../../lib/ids.ts";
-import type { NodeRuntime } from "./dag-layers.ts";
+import type { NodeRuntime } from "../../hooks/dag-layers.ts";
 import { FlowNodeView, type FlowNodeData, type WorkflowFlowNode } from "./FlowNode.tsx";
 import {
   WorkflowForwardEdge, WorkflowLoopBackEdge, type EdgeInsertPoint, type ForwardEdgeData,
@@ -19,7 +19,7 @@ import {
   computeFlowLayout, connectedNeighborhood, fitBounds, fitViewport, initialViewport,
   type FlowDirection,
 } from "./flow-layout.ts";
-import { createQuickInsertNode, type QuickInsertKind } from "./graph-draft.ts";
+import { createQuickInsertNode, type QuickInsertKind } from "../../hooks/graph-draft.ts";
 import { clonePackNodeForGraph, type InsertPreset } from "./insert-presets.ts";
 import { kindTone } from "./node-visuals.ts";
 

@@ -12,7 +12,7 @@ import { WorkflowDagCanvas } from "../graph/WorkflowDagCanvas.tsx";
 import { NodeEditDrawer, WorkbenchDrawer } from "../workbench/WorkbenchDrawer.tsx";
 import {
   graphToSpec, insertNodeOnEdge, patchNode, setFanoutEntries, type DraftResult, type NodePatch,
-} from "../graph/graph-draft.ts";
+} from "../../hooks/graph-draft.ts";
 import { PRESET_SCOPE_LABELS, WRITABLE_SCOPES } from "../ui/catalog-pickers.tsx";
 import { WORKFLOW_PLAY_ICON, WORKFLOW_SAVE_ICON } from "../ui/workflow-glyphs.tsx";
 import { validateGraphAgainstPolicy, type GlobalPolicy, type PolicyViolation } from "../../lib/policy.ts";

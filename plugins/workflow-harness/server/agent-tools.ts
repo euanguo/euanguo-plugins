@@ -45,7 +45,12 @@ export function registerWorkflowTools(
         const action = WORKFLOW_ACTIONS[params.action as WorkflowActionName];
         if (!action) return toolError("UNKNOWN_ACTION", params.action);
         if (action.access === "ui_only_human") return toolError("UI_ONLY_REQUIRES_CLIENT", `${params.action} must be decided in the BB UI`);
-        return toolOk(await execute(params.action, params.params ?? {}, agentToolCallerContext(ctx)));
+        // The catalog payload is the one read that overflows a tool result, so
+        // the agent surface asks for the compact form unless it opted out.
+        const input = params.action === "catalog.list" && params.params?.["compact"] === undefined
+          ? { ...(params.params ?? {}), compact: true }
+          : params.params ?? {};
+        return toolOk(await execute(params.action, input, agentToolCallerContext(ctx)));
       } catch (error) { return toolErrorFrom(error); }
     } });
   bb.agents.registerTool({
@@ -75,7 +80,10 @@ export function registerWorkflowTools(
         if (!record) return toolError("UNKNOWN_EXECUTION", params.nodeExecId);
         if (record.threadId !== ctx.threadId) return toolError("THREAD_MISMATCH", "this execution belongs to another thread");
         const result = await runtime.engine.submitNodeOutput({ runId: record.runId, nodeExecId: record.id, visitIndex: params.visitIndex, attempt: params.attempt, fence: params.fence, output: params.output });
-        if (result.accepted) await runtime.driveRun(record.runId);
+        // A settled execution (passed or failed) must drive the engine: a
+        // rejected submission that failed the node would otherwise leave the
+        // run stuck in `running` forever (#P0-2).
+        if (result.accepted || result.status === "failed") await runtime.driveRun(record.runId);
         runtime.notify(record.runId);
         return toolOk(result);
       } catch (error) { return toolErrorFrom(error); }

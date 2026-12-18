@@ -25,6 +25,23 @@ export function gateKindLabel(kind: string | null | undefined): string {
     : "人工确认";
 }
 
+/**
+ * A cascade row is healthy when its provider is live and the model is in that
+ * provider's catalog — exactly, or as a vendor-prefixed / `provider:model` id
+ * (#P0-3). An empty catalog, or no catalog at all, cannot refute a row.
+ */
+export function candidateMatchesProvider(
+  candidate: ModelCandidate,
+  providers: readonly CatalogProviderView[],
+): boolean {
+  if (providers.length === 0) return true;
+  const provider = providers.find((entry) => entry.id === candidate.providerId);
+  if (!provider?.available) return false;
+  if (provider.models.length === 0) return true;
+  return provider.models.some((entry) => entry.model === candidate.model ||
+    entry.model.endsWith(`/${candidate.model}`) || entry.model.endsWith(`:${candidate.model}`));
+}
+
 export const PRESET_SCOPE_LABELS: Record<PresetScope, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
   builtin: { label: "内置", variant: "outline" },
   global: { label: "全局", variant: "secondary" },

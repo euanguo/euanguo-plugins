@@ -2,12 +2,17 @@ import { canonicalJsonStringify } from "../lib/canonical-json.ts";
 import type { RunStatus } from "../lib/domain-types.ts";
 import type { WorkflowGraph } from "../lib/graph-ir.ts";
 import { validateGraphAgainstPolicy } from "../lib/policy.ts";
-import { recordProviderFailureCooldown } from "./broker.ts";
+import { loadCooldowns, loadProfile, recordProviderFailureCooldown, selectModel } from "./broker.ts";
 import { EngineError } from "./execution.ts";
+import { fanoutPayloadOf } from "./fanout-join.ts";
 import { finalizeExecution, resolveExecNode } from "./finalize.ts";
+import { resolveNodeSkills } from "./executors/agent.ts";
 import { failure, pass, type ExecutorOutcome } from "./executors/types.ts";
+import { compilePrompt } from "./prompt-compiler.ts";
 import { acquireCheckoutLock, releaseCheckoutLock, verifyMutation } from "./mutation-gate.ts";
-import type { KernelPorts, WorkflowRunRecord } from "./ports.ts";
+import type {
+  KernelPorts, WorkflowNodeExecutionRecord, WorkflowRunRecord,
+} from "./ports.ts";
 import { guardArtifactWaive, isBlockingFinding, parseFindingState } from "./reducers/finding-reducer.ts";
 import { activeDurationMs, bumpRetryAllowance, findExecution, isOpen, type RunState } from "./state.ts";
 export type RejectionCode =
@@ -273,6 +278,91 @@ export async function onThreadSettledControl(deps: RunControlDeps, input: {
     return deps.submitExecution(target.runId, fresh.id, input.output);
   });
 }
+/**
+ * Step one failed thread down the profile cascade (#P0-3).
+ *
+ * A single agent gets an automatic retry allowance so `driveRun` re-dispatches
+ * the next healthy model; a fan-out seat gets a replacement child row while the
+ * failed row stays behind as `stale` audit history, so the join still sees one
+ * live seat per item. Returns true when a fallback was staged.
+ */
+async function cascadeThreadFailure(
+  deps: RunControlDeps, state: RunState, failed: WorkflowNodeExecutionRecord, error: string,
+): Promise<boolean> {
+  const parent = failed.parentExecId === null ? null
+    : state.executions.find((record) => record.id === failed.parentExecId) ?? null;
+  const node = state.index.nodeMap.get(parent?.nodeId ?? failed.nodeId);
+  const agentSeat = failed.parentExecId === null && node?.kind === "agent";
+  const seatProfile = agentSeat && node.kind === "agent" ? node.profile
+    : node?.kind === "fanout" && failed.parentExecId !== null ? node.child.profile : null;
+  if (!node || seatProfile === null) return false;
+  const profile = await loadProfile(deps.ports, seatProfile);
+  if (!profile) return false;
+  const siblings = state.executions.filter((record) => agentSeat
+    ? record.parentExecId === null && record.nodeId === failed.nodeId &&
+      record.visitIndex === failed.visitIndex && record.status === "failed"
+    : record.parentExecId === failed.parentExecId && record.itemKey === failed.itemKey && record.id !== failed.id);
+  if (siblings.length >= profile.modelCascade.length - 1) return false;
+  const next = selectModel({ profile, usedVendors: [], usedQuotaPools: [], excludedVendors: [],
+    cooldowns: await loadCooldowns(deps.ports), nowMs: deps.ports.clock.nowMs() });
+  const resolved = !next.ok ? null
+    : deps.ports.threads.resolveCandidate === undefined ? next.candidate
+      : await deps.ports.threads.resolveCandidate(next.candidate, state.run.hostId);
+  if (!next.ok || resolved === null) return false;
+  const from = `${failed.providerId ?? "?"}/${failed.model ?? "?"}`;
+  const to = `${resolved.providerId}/${resolved.model}`;
+  const eventKey = `cascade:${failed.id}:${failed.attempt}`;
+  if (agentSeat) {
+    await bumpRetryAllowance(deps.ports, state.run.id, failed.nodeId, failed.visitIndex);
+    await deps.emit(state.run.id, eventKey, "node_cascade_fallback",
+      { nodeId: failed.nodeId, visitIndex: failed.visitIndex, from, to, error }, failed.id);
+    return true;
+  }
+  if (node.kind !== "fanout" || parent === null) return false;
+  const plan = fanoutPayloadOf(state, parent.id)?.plans.find((entry) => entry.itemKey === failed.itemKey);
+  const skills = await resolveNodeSkills(deps.ports, state, node.child.skills);
+  if (!plan || skills.length !== node.child.skills.length) return false;
+  const workspacePath = failed.workspacePath ?? state.run.environmentPath;
+  const prompt = await compilePrompt({
+    ports: deps.ports, state, label: `${node.child.label} · ${failed.itemKey}`,
+    instructions: `${node.child.instructions}\n\n# Item\n${JSON.stringify(plan.entry)}`,
+    inputs: node.child.inputs, skills,
+    workspace: { mode: node.workspaceMode, path: workspacePath, allowedScope: [...failed.allowedScope], branch: null },
+    nodeExecId: failed.id, visitIndex: failed.visitIndex, attempt: failed.attempt,
+    fence: failed.fence, itemKey: failed.itemKey,
+    commitReducer: node.commitReducer, outputSchema: node.child.outputSchema });
+  const nonce = deps.ports.hash.randomNonce();
+  const replacementId = `${failed.parentExecId}:${failed.itemKey}:fb${siblings.length + 1}`;
+  let threadId: string;
+  try {
+    const handle = await deps.ports.threads.spawn({
+      runId: state.run.id, nodeExecId: replacementId,
+      title: `${state.run.title} · ${node.label} · ${failed.itemKey}`,
+      prompt: prompt.prompt, providerId: resolved.providerId, model: resolved.model,
+      reasoningLevel: resolved.reasoningLevel, skills, nonce,
+      parentThreadId: state.run.originThreadId, projectId: state.run.projectId,
+      environmentId: state.run.environmentId, hostId: state.run.hostId,
+      workspaceMode: node.workspaceMode, workspacePath,
+      visitIndex: failed.visitIndex, attempt: failed.attempt });
+    threadId = handle.threadId;
+  } catch (spawnError) {
+    await recordProviderFailureCooldown(deps.ports,
+      { providerId: resolved.providerId, model: resolved.model, quotaPoolKey: next.quotaPoolKey },
+      `thread_spawn_failed: ${String(spawnError)}`);
+    return false;
+  }
+  const now = deps.ports.clock.nowMs();
+  // Stale first: the live-seat uniqueness only counts non-stale rows, so the
+  // replacement can take the seat. The failed row keeps its error for audit.
+  await deps.ports.store.putNodeExecution({ ...failed, status: "stale" });
+  await deps.ports.store.insertNodeExecution({
+    ...failed, id: replacementId, status: "running", threadId, spawnNonce: nonce,
+    providerId: resolved.providerId, model: resolved.model, vendorFamily: next.vendorFamily,
+    quotaPoolKey: next.quotaPoolKey, output: null, error: null, startedAt: now, finishedAt: null });
+  await deps.emit(state.run.id, eventKey, "fanout_seat_cascade_fallback",
+    { nodeId: node.id, itemKey: failed.itemKey, replacementId, from, to, error }, failed.id);
+  return true;
+}
 export async function failExecutionByThreadControl(deps: RunControlDeps, input: {
   readonly threadId: string; readonly error?: string; readonly runId?: string;
 }): Promise<{ readonly runId: string; readonly nodeExecId: string; readonly accepted: boolean } | null> {
@@ -293,10 +383,12 @@ export async function failExecutionByThreadControl(deps: RunControlDeps, input: 
     if (fresh?.status !== "running") return null;
     const now = deps.ports.clock.nowMs();
     const error = input.error ?? "thread_failed";
-    await deps.ports.store.putNodeExecution({ ...fresh, status: "failed", error, finishedAt: now });
-    await recordProviderFailureCooldown(deps.ports, fresh, error);
+    const settled = { ...fresh, status: "failed" as const, error, finishedAt: now };
+    await deps.ports.store.putNodeExecution(settled);
+    await recordProviderFailureCooldown(deps.ports, settled, error);
     await deps.emit(target.runId, `thread_failed:${fresh.id}:${now}`, "thread_failed",
       { threadId: input.threadId, error }, fresh.id);
+    await cascadeThreadFailure(deps, state, settled, error);
     return { runId: target.runId, nodeExecId: fresh.id, accepted: true };
   });
 }

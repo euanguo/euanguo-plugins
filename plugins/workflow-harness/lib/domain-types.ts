@@ -46,6 +46,30 @@ export const TreeFingerprintSchema = z.strictObject({
 });
 export type TreeFingerprint = z.infer<typeof TreeFingerprintSchema>;
 
+/** Which part of a tree fingerprint moved between two captures. */
+export type FingerprintDriftField = "status" | "untracked" | "gitMeta" | "externalSpec" | "ignored" | "entryCount";
+/**
+ * Compare two captures. Ignored content is excluded by default: a background
+ * dev server writing a `.gitignore`d database or cache is not a tree mutation
+ * for a read-only agent or a gate ledger (#P0-1). Pass `includeIgnored` when the
+ * comparison really is about ignored bytes.
+ */
+export function diffTreeFingerprints(
+  before: TreeFingerprint, after: TreeFingerprint,
+  options: { readonly includeIgnored?: boolean } = {},
+): readonly FingerprintDriftField[] {
+  const drift: FingerprintDriftField[] = [];
+  if (before.statusDigest !== after.statusDigest) drift.push("status");
+  if (before.untrackedDigest !== after.untrackedDigest) drift.push("untracked");
+  if (before.gitMetaDigest !== after.gitMetaDigest) drift.push("gitMeta");
+  if (before.externalSpecDigest !== after.externalSpecDigest) drift.push("externalSpec");
+  if (options.includeIgnored === true) {
+    if (before.ignoredDigest !== after.ignoredDigest) drift.push("ignored");
+    if (before.entryCount !== after.entryCount) drift.push("entryCount");
+  }
+  return drift;
+}
+
 export const GitMetaSnapshotSchema = z.strictObject({
   configDigest: Sha256HexSchema, hooksDigest: Sha256HexSchema,
   infoDigest: Sha256HexSchema, attributesDigest: Sha256HexSchema, capturedAt: EpochMsSchema,

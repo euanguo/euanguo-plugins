@@ -1,7 +1,7 @@
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { nodeSkills, nodeWorkspaceMode, type WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { NodeId } from "../../lib/ids.ts";
-import type { NodeRuntime } from "./dag-layers.ts";
+import type { NodeRuntime } from "../../hooks/dag-layers.ts";
 import {
   fanoutSeats, heterogeneityOf, kindTone, NODE_KIND_LABELS, nodeOperationLabel,
   nodeProfileOf, statusMeta, workspaceLabel, workspaceShortLabel, type StatusMeta,

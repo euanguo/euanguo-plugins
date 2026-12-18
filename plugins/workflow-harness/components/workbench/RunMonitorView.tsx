@@ -9,13 +9,13 @@ import { Skeleton } from "@bb-ui/skeleton";
 import {
   applySkips, graphToSpec, insertNodeOnEdge, patchNode, policySnapshot, sameGraph, setFanoutEntries,
   type NodePatch,
-} from "../graph/graph-draft.ts";
-import { canDisableNode, disableBlockers, summarizeExecutions } from "../graph/dag-layers.ts";
+} from "../../hooks/graph-draft.ts";
+import { canDisableNode, disableBlockers, summarizeExecutions } from "../../hooks/dag-layers.ts";
 import { statusMeta } from "../graph/node-visuals.ts";
 import { WorkflowDagCanvas } from "../graph/WorkflowDagCanvas.tsx";
-import { validateGraphAgainstPolicy, type PolicyViolation } from "../../lib/policy.ts";
+import { validateGraphAgainstPolicy, missingGateTiersForGraph, type PolicyViolation } from "../../lib/policy.ts";
 import type { WorkflowGraph } from "../../lib/graph-ir.ts";
-import type { WritablePresetScope } from "../../lib/domain-types.ts";
+import type { GateTier, WritablePresetScope } from "../../lib/domain-types.ts";
 import { HumanGateDialog } from "../gate/HumanGateDialog.tsx";
 import { PRESET_SCOPE_LABELS } from "../ui/catalog-pickers.tsx";
 import {
@@ -76,6 +76,9 @@ function runMoves(run: RunSummary, actions: WorkflowActionState): readonly RunMo
 const SCOPES: readonly WritablePresetScope[] = [
   "global", "project_external", "project_repo"];
 
+const GATE_TIER_LABELS: Record<GateTier, string> = {
+  fast: "快速门禁", milestone: "里程碑门禁", holdout: "holdout 门禁" };
+
 export interface RunMonitorViewProps {
   readonly runs: readonly RunSummary[];
   readonly runsLoading: boolean;
@@ -124,6 +127,9 @@ export function RunMonitorView({
   const dirty = draft !== null && frozen !== null && !sameGraph(draft, frozen);
   const violations = useMemo<readonly PolicyViolation[]>(
     () => (draft === null || policy === null ? [] : validateGraphAgainstPolicy(draft, policy).violations),
+    [draft, policy]);
+  const missingGates = useMemo<readonly GateTier[]>(
+    () => (draft === null || policy === null ? [] : missingGateTiersForGraph(draft, policy)),
     [draft, policy]);
   const blockers = useMemo(
     () => (base === null || policy === null ? new Map<string, string>() : disableBlockers(base, policy)),
@@ -184,6 +190,24 @@ export function RunMonitorView({
       id: draft.id, title: draft.title, scope, spec: graphToSpec(draft), overwrite: true,
       ...(projectKey === null ? {} : { projectKey }), ...(repoPath === null ? {} : { repoPath }) });
     if (saved) setSaveOpen(false);
+  };
+
+  /** Detect this repository's own gate commands and fold in the non-empty tiers. */
+  const fillProjectGates = async () => {
+    const runProjectId = run?.projectId ?? projectKey;
+    if (run === null || !runProjectId) return;
+    const detected = await actions.detectGates(run.environmentPath);
+    if (!detected) return;
+    const current = policyQuery.data?.project ?? {};
+    const next = {
+      ...current,
+      gates: {
+        ...(current.gates ?? {}),
+        ...(detected.fast.length > 0 ? { fast: detected.fast } : {}),
+        ...(detected.milestone.length > 0 ? { milestone: detected.milestone } : {}),
+        ...(detected.holdout.length > 0 ? { holdout: detected.holdout } : {}) } };
+    const saved = await actions.updatePolicy(runProjectId, next);
+    if (saved) policyQuery.refresh();
   };
 
   const openGate = (artifactId: string | null) => {
@@ -296,6 +320,20 @@ export function RunMonitorView({
                 ))} </>
             )}
           </div>
+
+          {approvals && missingGates.length > 0 ? (
+            <Alert className="min-w-0 basis-full border-amber-500/40 bg-amber-500/10 py-1.5">
+              <AlertDescription className="flex min-w-0 flex-wrap items-center gap-2 text-[11px] text-amber-800 dark:text-amber-200">
+                <span className="min-w-0 flex-1 break-words">
+                  项目门禁未配置：{missingGates.map((tier) => GATE_TIER_LABELS[tier]).join("、")}。批准的图会在这些门禁上直接失败。
+                </span>
+                <Button type="button" size="sm" variant="outline" disabled={busy}
+                  onClick={() => void fillProjectGates()}>
+                  自动探测并填入项目门禁
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
 
           {proofOpen || blocked ? (
             <ul className="min-w-0 basis-full space-y-0.5">

@@ -66,8 +66,8 @@ exception list.
 
 | Gate | Script | What it enforces |
 | --- | --- | --- |
-| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 17,800, `host/` ≤ 6,000, total ≤ 24,200. Currently **17,624 / 4,960 / 23,533** over 122 production files, max file **452**. |
-| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **800 static imports, 4 layers, 0 cycles**. |
+| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 17,800, `host/` ≤ 6,000, total ≤ 24,200. Currently **17,522 / 4,960 / 24,037** over 122 production files, max file **463**. |
+| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **808 static imports, 4 layers, 0 cycles**. |
 
 `bb-ui/`, `dist/`, `node_modules/`, `test/`, and `scripts/` are mirrors, output,
 fixtures, or the gate itself, so they are excluded from both walls.
@@ -89,7 +89,7 @@ kernel/       # Layer 1 — pure graph engine (no SDK, no SQLite)
 host/         # Layer 2 — machine physics: git hardening, worktrees, gates
 server/       # Layer 3a — thin BB server adapters (store, RPC, CLI)
 components/   # Layer 3b — React UI on @bb-ui/* primitives
-hooks/        # Layer 3b — one RPC query/mutation surface for the UI
+hooks/        # Layer 3b — renderer-free UI logic: RPC query/mutation surface, draft edits, DAG math, catalog vocabulary
 presets/      # built-in preset JSON and default capability profiles
 node-packs/   # built-in single-node skill packs
 server.ts / host.ts / app.tsx   # thin entry shells
@@ -97,7 +97,7 @@ skills/       # chat operator skill
 scripts/      # the structural and boundary gates
 ```
 
-The test suite is **256 tests across 73 suites** (`npm run test`), all on real
+The test suite is **280 tests across 82 suites** (`npm run test`), all on real
 SQLite, real git fixtures, and a pure Dagre layout module.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the domain model, policy

@@ -1,8 +1,8 @@
 import {
   canonicalJsonStringify, WorkflowGraphSchema, type HeterogeneityPolicy, type WorkflowGraph, type WorkflowNodeSpec,
-} from "../../lib/graph-ir.ts";
-import type { NodeId } from "../../lib/ids.ts";
-import type { EffectivePolicy, GlobalPolicy } from "../../lib/policy.ts";
+} from "../lib/graph-ir.ts";
+import type { NodeId } from "../lib/ids.ts";
+import type { EffectivePolicy, GlobalPolicy } from "../lib/policy.ts";
 
 /**
  * Pure draft edits for the pre-approval hot editor.

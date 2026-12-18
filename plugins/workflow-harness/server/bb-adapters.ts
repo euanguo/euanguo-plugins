@@ -8,6 +8,7 @@ import type {
   ResolvedSkill, ThreadHandle, ThreadSnapshot, ThreadSpawnRequest,
   WorkflowHostPort, WorkflowSkillPort, WorkflowThreadPort,
 } from "../kernel/ports.ts";
+import type { ModelCandidate } from "../lib/domain-types.ts";
 /**
  * BB SDK adapters for the kernel's narrow ports.
  *
@@ -118,12 +119,70 @@ function isThreadMissing(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /thread_not_found|thread[^\n]*(?:not found|does not exist|deleted)/iu.test(message);
 }
+interface ProviderCatalog {
+  readonly list?: (args?: { readonly hostId?: string }) => Promise<readonly { readonly id: string; readonly available?: boolean }[]>;
+  readonly models?: (args: { readonly providerId: string; readonly hostId?: string; readonly preferCached?: boolean }) => Promise<{ readonly models?: readonly { readonly model: string }[] }>;
+}
+const CANDIDATE_CACHE_MS = 60_000;
+type ProviderModels = Map<string, { available: boolean; models: string[] }>;
+/**
+ * Resolve one profile candidate against the live host catalog.
+ *
+ * A model id on a real machine may carry a vendor prefix
+ * (`pi/vendor/deepseek-v4.1-flash-free` vs `deepseek-v4.1-flash-free`), so an
+ * exact match is not the only healthy answer. An unreachable catalog fails
+ * open (test doubles, disconnected host); an unavailable provider or an
+ * unmatchable model fails closed so the cascade moves on (#P0-3).
+ */
+function createCandidateResolver(
+  bb: BbPluginApi,
+): (candidate: ModelCandidate, hostId?: string) => Promise<ModelCandidate | null> {
+  const cache = new Map<string, { at: number; providers: ProviderModels }>();
+  async function providersFor(hostId: string | undefined): Promise<ProviderModels> {
+    const key = hostId ?? "";
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < CANDIDATE_CACHE_MS) return hit.providers;
+    const catalog = (bb as unknown as { readonly sdk?: { readonly providers?: ProviderCatalog } }).sdk?.providers ?? {};
+    const providers: ProviderModels = new Map();
+    let listed: readonly { readonly id: string; readonly available?: boolean }[];
+    try {
+      listed = (await catalog.list?.(hostId === undefined ? undefined : { hostId })) ?? [];
+    } catch { return providers; }
+    for (const provider of listed) {
+      // A provider that does not enumerate models cannot be validated: an empty
+      // list means "trust the profile", never "nothing is runnable".
+      let models: string[] = [];
+      if (provider.available !== false) {
+        try {
+          const result = await catalog.models?.({
+            providerId: provider.id, ...(hostId === undefined ? {} : { hostId }), preferCached: true });
+          models = (result?.models ?? []).map((model) => model.model);
+        } catch { models = []; }
+      }
+      providers.set(provider.id, { available: provider.available !== false, models });
+    }
+    cache.set(key, { at: Date.now(), providers });
+    return providers;
+  }
+  return async (candidate, hostId) => {
+    const providers = await providersFor(hostId);
+    if (providers.size === 0) return candidate;
+    const provider = providers.get(candidate.providerId);
+    if (!provider?.available) return null;
+    if (provider.models.length === 0 || provider.models.includes(candidate.model)) return candidate;
+    const matches = provider.models.filter((model) =>
+      model.endsWith(`/${candidate.model}`) || model.endsWith(`:${candidate.model}`));
+    return matches.length === 1 ? { ...candidate, model: matches[0] as string } : null;
+  };
+}
 /** ThreadPort over bb.sdk.threads with spawn-nonce binding and UI gates. */
 export function createThreadPort(
   bb: BbPluginApi,
   options: { readonly spawnNonces: SpawnNonceRegistry; readonly getHostId: () => string },
 ): WorkflowThreadPort {
+  const resolveCandidate = createCandidateResolver(bb);
   return {
+    resolveCandidate: (candidate, hostId) => resolveCandidate(candidate, hostId ?? options.getHostId()),
     async spawn(request: ThreadSpawnRequest): Promise<ThreadHandle> {
       const nonce = options.spawnNonces.issue(
         { runId: request.runId, nodeExecId: request.nodeExecId, visitIndex: request.visitIndex, attempt: request.attempt },

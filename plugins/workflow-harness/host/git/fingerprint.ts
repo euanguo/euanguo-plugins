@@ -146,12 +146,19 @@ export async function captureWorkspaceFingerprint(
   ignoredLines.sort();
 
   const gitMeta = await snapshotGitMeta(repoRoot);
+  // Ignored entries (`!!`) travel only through `ignoredDigest`: hashing the raw
+  // porcelain stream here would make a `.gitignore`d WAL file or cache directory
+  // look like a tree mutation to every read-only agent and gate ledger (#P0-1).
+  const trackedStatus = records
+    .filter((record) => record.code !== "!!")
+    .map((record) => `${record.code} ${record.path}${record.previousPath === undefined ? "" : ` ${record.previousPath}`}`)
+    .sort();
   // Mode and scopes are deliberately absent: the fingerprint describes the
   // tree, so a gate ledger captured under one workspace mode stays comparable
   // with the tree the MutationGate checks afterwards.
   const statusDigest = sha256Lines([
     `head ${headSha ?? "unborn"}`,
-    `status ${sha256Hex(statusResult.stdout)}`,
+    `status ${sha256Lines(trackedStatus)}`,
     `diff ${sha256Hex(
       `${diffResult.stdout}\u0000${unstagedResult?.stdout ?? ""}`,
     )}`,

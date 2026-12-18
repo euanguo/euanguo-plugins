@@ -44,8 +44,11 @@ description: "Operate BB Workflow Harness declarative workflow graphs from user 
   `wh_status`, `wh_submit_node`, `wh_request_gate`.
 - Two read-only discovery actions behind the UI pickers: `catalog.list` (live BB
   projects, environments, providers, models, reasoning levels, leaf skills, and
-  optional OpenSpec changes) and `policy.detect_gates` (a repository's own
+  OpenSpec changes) and `policy.detect_gates` (a repository's own
   `fast` / `milestone` / `holdout` gate commands plus the files they came from).
+  `catalog.list` with a `repoPath` scans OpenSpec changes by default and returns
+  the resolved `openspecRoot`; pass `compact: true` (the agent-tool default) for
+  a payload that fits a tool result.
 
 ## 2. Presets
 
@@ -66,6 +69,7 @@ graph hash, and policy snapshot, so editing a preset never changes a live run.
 Useful commands:
 
 ```sh
+bb workflow-harness --help
 bb workflow-harness catalog list --json
 bb workflow-harness policy detect-gates --repo-path /repos/acme-app --json
 bb workflow-harness preset list --json
@@ -113,8 +117,23 @@ bb workflow-harness node-pack run research --project-id proj_sample0001 --enviro
   loop) fail closed.
 - `run.synthesize` compiles a real AI-authored `spec` (`WorkflowSpec`) or slices
   an existing `basePresetId` (+ optional `startFromNodeId`) into a dynamic draft
-  when no preset fits directly.
-- Both land in `failed`-safe pre-approval state, `awaiting_graph_approval`.
+  when no preset fits directly. It takes the same target fields as `run.create`
+  (`projectId`, `projectKey`, `repoPath`, `environmentPath`, `environmentId`,
+  `hostId`, `baseBranch`, `originThreadId`, `title`, `runInput`) and auto-fills
+  project/environment from the calling thread when they are omitted:
+
+  ```sh
+  bb workflow-harness call run.synthesize --params '{"request": "harden the importer", "basePresetId": "poteto-engineering", "runInput": {"task": "harden the importer"}}'
+  ```
+
+- Both land in `failed`-safe pre-approval state, `awaiting_graph_approval`. When
+  the graph references a `project_gates` tier the effective policy has no
+  commands for, the response carries `missingGateTiers` and the canvas shows an
+  amber warning with one-click detection; fix the project policy **before**
+  approval, because `run.approve_graph` refreshes the draft's frozen policy
+  snapshot at that moment.
+- `run.status` / `run.list` report `projectId`, `baseBranch`, and `baseSha`, so
+  the diff anchor of a run is readable without a second call.
 - Approval is a human UI decision. `run.approve_graph` accepts the frozen
   `graphHash` plus an optional `editedGraph`; the server re-validates the edit,
   increments the graph version, recomputes the hash, and executes that graph.
@@ -134,6 +153,16 @@ bb workflow-harness node-pack run research --project-id proj_sample0001 --enviro
 - `wh_submit_node` requires the exact `nodeExecId`, `visitIndex`, `attempt`, and
   `fence` from the prompt. Stale tuples and submissions from another thread are
   rejected.
+- A rejected submission that settles the node `failed` (for example
+  `readonly_tree_drift (status)` or `invalid_wave_plan`) drives the engine at
+  once, so the run moves to `blocked` or to the next cascade seat instead of
+  staying `running`. Report the failure text, which now names the drifted
+  fingerprint fields, and the `node_cascade_fallback` /
+  `fanout_seat_cascade_fallback` event when a fallback fired.
+- Worker prompts carry an `# Output Contract` section with the exact
+  `expand_wave_plan` / `review_verdict` / `replan_slice` JSON shape and the
+  registered `profile` ids. Follow it verbatim; do not search plugin sources for
+  the schema, and do not invent a `profile` id that is not listed.
 - `wh_request_gate` records `clarification`, `approval`, or one-per-finding
   `dispute` requests. It never self-approves a human gate.
 - CLI non-read actions from inside a thread fail with
@@ -149,7 +178,9 @@ bb workflow-harness node-pack run research --project-id proj_sample0001 --enviro
 - Findings are reduced, not concatenated: report open P0/P1 findings and the
   deterministic `effectivePassed` value, never a single reviewer's `pass`.
 - A "non-heterogeneous" event means model degradation happened and was recorded;
-  surface it instead of hiding it.
+  surface it instead of hiding it. A `node_cascade_fallback` or
+  `fanout_seat_cascade_fallback` event means the next model in the profile
+  cascade took over after a provider refused the model or the spawn.
 - Failures fail closed: an unconfigured gate tier, a protected-path write, a
   stale fence, or a missing scope snapshot is a refusal, not a warning.
 

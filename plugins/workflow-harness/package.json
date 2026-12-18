@@ -50,6 +50,7 @@
     "bb-ui.json",
     "components/",
     "docs/",
+    "hooks/",
     "host/",
     "kernel/",
     "lib/",

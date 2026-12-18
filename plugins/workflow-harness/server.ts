@@ -3,10 +3,10 @@ import { canonicalJsonStringify } from "./lib/canonical-json.ts";
 import { DEFAULT_CAPABILITY_PROFILES, DEFAULT_PROFILE_IDS } from "./lib/default-profiles.ts";
 import {
   DEFAULT_GLOBAL_POLICY, GlobalPolicySchema, ProjectPolicySchema, mergePoliciesMonotonic,
-  validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy, type PolicyViolation,
-  type ProjectPolicy,
+  missingGateTiersForGraph, validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy,
+  type PolicyViolation, type ProjectPolicy,
 } from "./lib/policy.ts";
-import type { PresetScope } from "./lib/domain-types.ts";
+import type { GateTier, PresetScope } from "./lib/domain-types.ts";
 import { createWorkflowEngine, type WorkflowEngine } from "./kernel/engine.ts";
 import type {
   ClockPort, HashPort, KernelPorts, LoggerPort, WorkflowHostPort, WorkflowNodeExecutionRecord,
@@ -17,6 +17,7 @@ import {
   createSpawnNonceRegistry, createThreadPort, type SpawnNonceBinding, type SpawnNonceRegistry,
 } from "./server/bb-adapters.ts";
 import { createWorkflowActionExecutor } from "./server/agent-tools.ts";
+import { maybe } from "./server/action-errors.ts";
 import { readBbCatalog, type BbCatalogInput } from "./server/bb-catalog.ts";
 import {
   toPolicySnapshot, WorkflowActionError, type ActionCallerContext, type WorkflowActionRuntime,
@@ -54,6 +55,25 @@ const TOMBSTONE_KEY = "managed_threads.tombstones";
 const MAX_TRACKED = 2_000;
 const READONLY_TOOLS = ["wh_status"] as const;
 const MANAGED_TOOLS = ["wh_status", "wh_submit_node", "wh_request_gate"] as const;
+/**
+ * The richest failure text an event carries.
+ *
+ * `thread.failed` reports the latest error message; `turn.failed` only carries
+ * a provider classification. Keeping both means a real cause such as
+ * "Failed to resolve Pi model …" is not replaced by a generic code (#P0-3).
+ */
+function failureDetail(event: unknown): string | undefined {
+  const record = (event ?? {}) as {
+    readonly error?: unknown; readonly detail?: unknown;
+    readonly errorInfo?: { readonly message?: unknown; readonly providerCode?: unknown; readonly category?: unknown };
+  };
+  const info = record.errorInfo;
+  const parts = [record.error, record.detail, info?.message, info?.providerCode, info?.category]
+    .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+    .map((value) => value.trim());
+  const unique = [...new Set(parts)];
+  return unique.length === 0 ? undefined : unique.join(" · ").slice(0, 4000);
+}
 function seedDefaults(store: WorkflowSqliteStore): void {
   if (store.getConfigSync("policy:global") === null) store.setConfigSync("policy:global", DEFAULT_GLOBAL_POLICY);
   for (const profile of DEFAULT_CAPABILITY_PROFILES) {
@@ -227,7 +247,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     readonly enforcePolicy?: boolean;
   }): Promise<{
     runId: string; graphHash: string; run: WorkflowRunRecord;
-    violations: readonly PolicyViolation[];
+    violations: readonly PolicyViolation[]; missingGateTiers: readonly GateTier[];
   }> {
     const policy = toPolicySnapshot(getEffectivePolicy(input.projectId));
     const validation = validateGraphAgainstPolicy(input.graph, policy);
@@ -250,7 +270,8 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     lastProjectKey = input.projectKey;
     lastRepoPath = run.environmentPath;
     notify(runId);
-    return { runId, graphHash: run.graphHash, run, violations: validation.violations };
+    return { runId, graphHash: run.graphHash, run, violations: validation.violations,
+      missingGateTiers: missingGateTiersForGraph(input.graph, policy) };
   }
   const { createRunFromPreset, runNodePack, createDynamicRun } = createRunFactories({
     bb, presetStore, nodePackStore, getEffectivePolicy,
@@ -314,8 +335,12 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     registerWorkflowCli(bb, runtime);
     const fail = (label: string) => (error: unknown) => logger.error(`workflow-harness ${label} handler failed`, { error: String(error) });
     bb.events.on("thread.idle", (event) => { void handleThreadSettled({ threadId: event.thread.id, output: event.lastAssistantText ?? null }).catch(fail("thread.idle")); });
-    bb.events.on("thread.failed", (event) => { void handleThreadFailed({ threadId: event.thread.id, ...(event.error === null ? {} : { error: event.error }) }).catch(fail("thread.failed")); });
-    bb.events.on("turn.failed", (event) => { void handleThreadFailed({ threadId: event.threadId, error: event.errorInfo?.providerCode ?? "turn_failed" }).catch(fail("turn.failed")); });
+    bb.events.on("thread.failed", (event) => {
+      void handleThreadFailed({ threadId: event.thread.id, ...maybe(failureDetail(event), "error") }).catch(fail("thread.failed"));
+    });
+    bb.events.on("turn.failed", (event) => {
+      void handleThreadFailed({ threadId: event.threadId, ...maybe(failureDetail(event), "error") }).catch(fail("turn.failed"));
+    });
     if (typeof bb.ui?.registerMentionProvider === "function") {
       bb.ui.registerMentionProvider(createWorkflowMentionProvider({
         bb, nodePackStore, presetStore, skills,

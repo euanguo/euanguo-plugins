@@ -42,13 +42,19 @@ layer.
 | **M4 · catalog + policy editing** *(landed)* | Live BB catalog pickers (`catalog.list`), project gate auto-detection (`policy.detect_gates`), editable global + project policy, preset DAG preview/node edit inside Settings, workbench project filter and in-page config dialog | landed within the core budget |
 | **M5 · single-node packs + composer cascading picker** *(landed)* | First-class `node_pack.*` actions and a four-tier pack store, three builtin packs, the composer icon + two-column cascading popup (packs, whole presets, and one node lifted out of any preset), a pack manager with one-click node extraction, and the Wave 1 canvas polish | raised the ceiling once to `core` 17,800 / `host` 6,000 / total 24,200 |
 | **M6 · three-space workbench** *(landed)* | `/workflow-harness` rebuilt as 运行 · 工作室 · 配置 with one header, a full-bleed canvas, an on-demand right drawer, inline graph approval, and a full-bleed studio. The two modal surfaces (`GraphApprovalDialog`, `PresetManager`, `NodePackManager`) were deleted, not relocated | landed inside the unchanged M5 ceiling |
+| **M7 · dogfooding hardening** *(landed)* | Nine real-run findings fixed end to end: ignored-file drift false positives with named drift fields, zombie `running` runs after a rejected submission, live model resolution plus sync/async cascade fallback, exact reducer contracts in worker prompts, missing-gate warnings and approval-time policy refresh, `run.synthesize` target parity, compact catalog reads, CLI `--help`, and deduplicated slice rewrites with diff anchors in `run.status` | 122 production files; `core` 17,520 / `host` 4,960 / total 24,035 |
 
-Measured after M6 over **119 production files**: `core` **17,754 / 17,800**,
-`host/` **4,941 / 6,000**, total **23,641 / 24,200**, largest file **452 lines**,
-**775** static imports across 4 layers with 0 cycles, and **248 tests in 70
-suites**. M6 removed roughly 1,000 lines of modal chrome (`GraphApprovalDialog`
-345, `PresetManager` 278, `NodePackManager` 293, and a slimmer `NewRunDialog`)
-and spent that room on the workbench, so the ceiling did not move. Budgets are
+Measured after M7 over **122 production files**: `core` **17,520 / 17,800**,
+`host/` **4,960 / 6,000**, total **24,035 / 24,200**, largest file **463 lines**,
+**808** static imports across 4 layers with 0 cycles, and **280 tests in 82
+suites**. M7 added the drift helper, the cascade fallback (sync and async), the
+prompt output contract, and the approval-time checks without moving the
+ceiling: the three duplicate `fingerprintDrifted` predicates became one
+`diffTreeFingerprints`, the thread-reuse and spawn-cascade blocks are shared by
+the agent and fan-out executors, `run.create` and `run.synthesize` share one
+target schema, and the two pure-logic modules that shipped inside
+`components/graph/` (`dag-layers.ts`, `graph-draft.ts`) moved to `hooks/`,
+where the rest of the renderer-free UI logic already lives. Budgets are
 enforced by `scripts/check-structure.mjs`: they ratchet down between milestones,
 and M5 raised that ceiling exactly once for the new surfaces (recorded above
 rather than hidden in a diff). The per-file wall never moved; the structural wall
@@ -62,6 +68,7 @@ kernel/       Layer 1  pure graph engine: scheduler, executors, reducers, broker
 host/         Layer 2  machine physics: hardened git, worktrees, gate runner
 server/       Layer 3a thin BB adapters: store, action router, host port
 components/   Layer 3b React UI on @bb-ui/* primitives
+hooks/        Layer 3b renderer-free UI logic: catalog vocabulary, draft edits, DAG math
 server.ts, host.ts, app.tsx        thin entry shells
 ```
 
@@ -73,6 +80,7 @@ server.ts, host.ts, app.tsx        thin entry shells
 | `kernel/**` | `lib/**`, pure utility packages | `node:fs`, `node:child_process`, `@get-bb/plugin-sdk*`, `better-sqlite3`, `react`, `host/**`, `server/**`, `components/**`, entry shells |
 | `host/**` | `lib/**`, `node:*` | `@get-bb/plugin-sdk*`, `react`, `kernel/**`, `server/**`, `components/**`, entry shells |
 | `components/**` | `lib/**`, `hooks/**`, `bb-ui/**`, `@get-bb/plugin-sdk/app`, `react` | `node:*`, `@get-bb/plugin-sdk` (root or non-`app`), `kernel/**`, `host/**`, `server/**`, entry shells |
+| `hooks/**` | `lib/**`, `react`, `@get-bb/plugin-sdk/app` | `node:*`, `kernel/**`, `host/**`, `server/**`, `components/**` |
 
 The same script rejects cycles across all production files and raw
 `<button>` / `<input>` / `<select>` / `<textarea>` in `components/`: form
@@ -125,7 +133,7 @@ not exist.
 
 | Mode | Guarantee |
 | --- | --- |
-| `repo_tree_readonly` | Fingerprint before and after: status, ignored entries, untracked content hashes, `.git` metadata hash. Any write is rejected. Honest label: this locks the repository tree, not an OS sandbox. |
+| `repo_tree_readonly` | Fingerprint before and after: non-ignored status, untracked content hashes, `.git` metadata hash. Ignored entries (`!!`) move `ignoredDigest` only, so a background dev server writing a `.gitignore`d WAL file or cache never looks like drift; real drift fails with the exact field list (`readonly_tree_drift (status, untracked, …)`). Honest label: this locks the repository tree, not an OS sandbox. |
 | `worktree` | Isolated `git worktree` per execution item. |
 | `scoped_inplace` | Shared checkout with statically non-empty, pairwise disjoint `allowedScope`, plus per-file post-submit hashes frozen at the frontier. |
 | `shared_checkout` | Serial exclusive use; statically refused alongside any concurrent writer. |
@@ -137,7 +145,7 @@ not exist.
 | `lib/ids.ts` | Node, profile, preset, run, and artifact identifier regexes |
 | `lib/canonical-json.ts` | Deterministic serializer for graph hashes and snapshots; rejects cycles, non-finite numbers, and functions |
 | `lib/condition.ts` | Recursive `Condition` schema, pure evaluator, `Object.hasOwn` path walker that refuses `__proto__`, `constructor`, and `prototype` |
-| `lib/domain-types.ts` | Workspace modes, run/node/worktree/artifact statuses, fingerprints, gate ledger, findings, review verdicts, wave plans, slice replans, capability profiles |
+| `lib/domain-types.ts` | Workspace modes, run/node/worktree/artifact statuses, fingerprints, gate ledger, findings, review verdicts, wave plans, slice replans, capability profiles, and the one `diffTreeFingerprints` comparison every drift check uses |
 | `lib/node-schemas.ts` | The five node primitives, input bindings, heterogeneity, fan-out join policies, host operations, human gates, routers |
 | `lib/graph-ir.ts` | Graph/edge schemas, graph queries over nodes, and the mutating/delivery classifiers the policy uses |
 | `lib/graph-query.ts` | Adjacency, reachability, Kahn topological order, exact dominators, path intersections |
@@ -149,7 +157,7 @@ not exist.
 | `lib/policy-structure.ts` | Ids, entry, edge endpoints, references, reachability |
 | `lib/policy-concurrency.ts` | Exclusive checkouts, dynamic/empty/overlapping scopes, protected globs |
 | `lib/policy-delivery.ts` | Dominator and mutation-free-path proof for every delivery |
-| `lib/policy.ts` | Policy facade, caps, Class-B skills, git/read-only/UI-only guards |
+| `lib/policy.ts` | Policy facade, caps, Class-B skills, git/read-only/UI-only guards, and `missingGateTiersForGraph` (the draft-time warning for unconfigured gate tiers) |
 | `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 25-method host RPC contract plus `jobProgress` / `gateProgress` signals; the three repository-document methods take an optional `subdir` (`workflows` \| `node-packs`) so packs add no new host method |
 | `lib/default-profiles.ts` | Built-in capability profiles seeded into `wh_config` when absent |
 | `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts-node-packs.ts`, `lib/contracts.ts` | Single-source 35-action registry and the RPC contract derived from it with zero schema duplication |
@@ -186,11 +194,11 @@ atomically:
 | `server/mention-provider.ts` | One `@` provider for packs, presets, and single preset nodes: bounded inline instruction blocks and exact `wh_call` instructions |
 | `server/run-target.ts` | Best-effort host/environment/path/base-branch resolution shared by every run entry point |
 | `server/store-paths.ts`, `server/atomic-json.ts`, `server/action-errors.ts` | Shared store identities, atomic JSON writes, and action error codes |
-| `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry |
+| `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry, and `resolveCandidate`: a 60-second-cached read of the live provider/model catalog that maps a profile candidate onto this host (exact, vendor-prefixed, or `provider:model`) and fails open when no catalog is reachable |
 | `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks, fenced submissions, and the global-vs-project policy split |
-| `server/bb-catalog.ts` | One defensive read of live BB projects, environments, providers, models, and skills for the UI pickers; every SDK area is optional |
+| `server/bb-catalog.ts` | One defensive read of live BB projects, environments, providers, models, and skills for the UI pickers; every SDK area is optional. A `repoPath` scans OpenSpec changes by default and returns the resolved `openspecRoot`; `compact` drops descriptions and reasoning levels so the payload fits an agent-tool result |
 | `server/agent-tools.ts` | The four chat tools (`wh_call`, `wh_status`, `wh_submit_node`, `wh_request_gate`) plus the one shared action executor the entry point wires |
-| `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher; help descriptors are one kebab-case top-level group per `cliPath` prefix because BB rejects any `commands[i].name` that is not `[a-z0-9-]+` |
+| `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher; `--help` / `-h` / `help` / a bare invocation print the plugin summary and every usage line and exit 0, and a refusal is printed as `CODE: message` exactly once; help descriptors are one kebab-case top-level group per `cliPath` prefix because BB rejects any `commands[i].name` that is not `[a-z0-9-]+` |
 
 `bb.agents.configure` is synchronous and has three tiers: side-chat forks and
 historical/descendant managed threads get `wh_status` only; an active managed
@@ -210,7 +218,7 @@ constraint is never described as a physical lock.
 | 1 | Zero-gate delivery lock | Every path to `git_local_commit`, `merge_worktrees`, or `merge_selected_worktree` is dominated by `host_exec(project_gates)` with no writer between | One `MutationGate` verifies executed count, command-set hash, tree fingerprint, exit code; unconfigured tier is `blocked_unconfigured` |
 | 2 | `.git/` RCE hardening | Non-git directories refused for `worktree` and `repo_tree_readonly` | All git calls inject empty `core.hooksPath`, disable fsmonitor/untracked cache, `GIT_CONFIG_NOSYSTEM=1`, `--no-verify`; `.git` metadata snapshot compared before and after |
 | 3 | Tier-1 redlines and checkout mutual exclusion | `allowedScope` may not cover protected globs; no unordered concurrent `shared_checkout`; concurrent `scoped_inplace` requires static, non-empty, non-overlapping scopes | A global checkout write lock serializes merges; per-file hashes re-verified at the frontier; merge re-scans protected globs and anti-goodhart rules |
-| 4 | Read-only tree lock | No write operation or non-allowlisted command in `repo_tree_readonly` | Expanded fingerprint (status, ignored, untracked content, `.git` metadata, external spec root); one byte of drift rejects the submission |
+| 4 | Read-only tree lock | No write operation or non-allowlisted command in `repo_tree_readonly` | Expanded fingerprint (non-ignored status, untracked content, `.git` metadata, external spec root); one byte of non-ignored drift rejects the submission and names the field list. Ignored content is compared only when a caller asks for it (`includeIgnored`), so a `.gitignore`d database WAL is never a false positive |
 | 5 | Bounded loops and budgets | Removing `loop_back` edges leaves a DAG; every loop edge comes from a bounded router | The broker hard-caps total nodes, fan-out width, cost, and active duration (human waiting time excluded) |
 | 6 | Real-human gate lock | `ui_only` gate kinds cannot be configured as `auto_if` or `chat_or_ui` | RPC handlers verify the caller is the client and the owner; thread-side gates go through the BB input request; waiving a P0 finding outside a real client is refused |
 | 7 | Skill recursion guard (advisory boundary) | Orchestration-class skills (`interrogate`, `arena`, `swarm`) are rejected inside leaf nodes | CLI handlers refuse mutating commands from inside a managed thread; prompts open with a three-line host-precedence notice, explicitly marked advisory |
@@ -230,7 +238,9 @@ without an `await`.
    thread/model/vendor/quota pool, workspace mode and path, scope JSON,
    before/after fingerprints, post-submit hashes, output and error. Parent
    attempts are unique per `(run_id, node_id, visit_index, attempt)`; child
-   rows are unique per `(run_id, parent_exec_id, item_key)`.
+   rows are unique per `(run_id, parent_exec_id, item_key)` among **live** rows
+   (`status != 'stale'`), so a cascade replacement can take the seat of a stale
+   failed attempt whose row stays behind as audit history.
 3. `wh_artifacts` — typed payloads by kind and key.
 4. `wh_events` — append-only audit stream, `UNIQUE(run_id, event_key)`.
 5. `wh_run_worktrees` — registry of created worktrees and branches so crash
@@ -614,7 +624,7 @@ npm run typecheck        # tsc --noEmit
 npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
 npm run lint             # biome
 npm run lint:boundaries  # dependency wall + structural wall
-npm run test             # 248 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog, node packs, mention wire format, flow layout + loop branches + initial viewport
+npm run test             # 280 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog, node packs, mention wire format, flow layout + loop branches + initial viewport, dogfooding regressions
 npm run build            # bb plugin build .
 npm run check            # all of the above
 ```
@@ -629,3 +639,20 @@ This repository is public. Fixtures, docs, and tests use neutral placeholders
 (`acme-app`, `proj_sample0001`, `/repos/acme-app`) and never real machine paths,
 live BB identifiers, private remotes, or internal project names.
 `npm run check:sanitize` enforces it.
+
+## 12. Dogfooding hardening — the nine findings
+
+One table, one row per real-run failure, so a regression has a name to fail on.
+`test/dogfood-fixes.test.ts` covers every row.
+
+| ID | Failure seen in a real run | Fix |
+| --- | --- | --- |
+| **P0-1** | A background dev server wrote a `.gitignore`d WAL file and every read-only agent plus the gate ledger failed with a bare `readonly_tree_drift` | `statusDigest` hashes only non-ignored status records; one `diffTreeFingerprints` (default: status/untracked/gitMeta/externalSpec) replaces three duplicate predicates, and a failure now names the fields: `readonly_tree_drift (status, untracked)`; `stale_ledger_fingerprint` gets the same detail |
+| **P0-2** | `wh_submit_node` rejected a submission that settled the node `failed`, so `driveRun` was skipped and the run stayed `running` forever | The tool drives the engine when the execution settled (`accepted || status === "failed"`); a fenced-out `stale_fence` still does not drive |
+| **P0-3** | A builtin profile named `pi/deepseek-v4.1-flash-free` / `claude-code/claude-sonnet-4-5` on a host that prefixes model ids or lacks the provider: the spawn either threw or failed asynchronously after `thread.start`, hiding the real cause | `WorkflowThreadPort.resolveCandidate` reads the live catalog (60 s cache, fail-open without one); `spawnWithCascade` retries down `modelCascade` on an unresolvable candidate or a spawn throw; `failExecutionByThread` cascades an async `thread.failed` — an agent gets `bumpRetryAllowance` + `node_cascade_fallback`, a fan-out seat gets a `stale` row + a `${parent}:${item}:fb${n}` replacement + `fanout_seat_cascade_fallback`, and the join ignores stale rows. Event listeners now keep the richest provider error text |
+| **P0-4** | `plan_waves` workers burned a dozen tool calls reading plugin sources to discover the `commitReducer` JSON shape | `compilePrompt` emits an `# Output Contract` before `# Submission`: the exact `WavePlan` / `ReviewVerdictOutput` / `SliceReplan` shapes, their superRefine rules, the registered `profile` ids, and any node `outputSchema` |
+| **P0-5** | A graph with `project_gates` was approved against an empty `policy.gates`, and project policy edited after `run.create` never reached the draft | `missingGateTiersForGraph` is reported by `run.create` / `run.synthesize`, the canvas shows an amber warning with one-click gate detection, and `run.approve_graph` refreshes the draft's policy snapshot while it is still `awaiting_graph_approval` |
+| **P1-6** | `run.synthesize` rejected `projectKey` / `hostId` / `environmentId` / `originThreadId` / `runInput` / `title` and demanded `projectId` + `environmentPath` even when the caller carried them | One strict `RunTargetInputSchema` is shared with `run.create`; both actions auto-fill project/environment from the caller and merge `runInput` with `{ task, request }`. `projectPolicy` stays strictly rejected |
+| **P1-7** | `catalog.list` returned >12 KB and defaulted `includeOpenSpec` to false even with `repoPath` | A `repoPath` scans OpenSpec by default and returns `openspecRoot`; `compact` (the agent-tool default for this action) drops descriptions and reasoning levels |
+| **P1-8** | `bb workflow-harness --help` failed with `UNKNOWN_COMMAND: UNKNOWN_COMMAND: --help` | `--help` / `-h` / `help` / bare argv print the summary and every usage line and exit 0; refusals print `error.message` once, since the error already carries `CODE: ` |
+| **P2-9** | Mid-graph slicing emitted duplicate rewrite notices, and `run.status` hid the diff anchor | `waveSliceDefaults.inheritInputsFrom` pushes `dropped_slice_inherit`, notices are deduplicated by `(nodeId, kind, targetNodeId)`, and `run.status` / `run.list` carry `projectId`, `baseBranch`, `baseSha` |

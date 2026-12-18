@@ -199,6 +199,8 @@ export const openspecChangeReadSchema = z.strictObject({
 export const openspecOpOutputSchema = z.strictObject({
   ok: z.boolean(), op: z.enum(["validate", "archive", "list", "read", "create", "update"]),
   outputDigest: Sha256HexSchema.optional(), archivedPath: z.string().min(1).max(4096).nullable(),
+  /** The external spec root this operation resolved, so a caller can display it. */
+  openspecRoot: z.string().min(1).max(4096).optional(),
   changes: z.array(openspecChangeSummarySchema).max(256).optional(),
   change: openspecChangeReadSchema.optional(),
   create: z.strictObject({

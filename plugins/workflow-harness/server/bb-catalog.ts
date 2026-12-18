@@ -18,6 +18,7 @@ export interface BbCatalogInput {
   readonly includeModels?: boolean | undefined;
   readonly includeSkills?: boolean | undefined;
   readonly includeOpenSpec?: boolean | undefined;
+  readonly compact?: boolean | undefined;
 }
 
 interface EnvLike {
@@ -87,6 +88,9 @@ function reasoningLevelsOf(raw: readonly unknown[] | undefined): string[] {
 }
 
 export async function readBbCatalog(bb: BbPluginApi, ports: KernelPorts, input: BbCatalogInput) {
+  // `compact` exists because this payload is read by an agent tool with a hard
+  // output cap: descriptions and reasoning levels stay off unless asked for.
+  const compact = input.compact === true;
   const sdk = ((bb as unknown as { readonly sdk?: CatalogSdk }).sdk ?? {}) as CatalogSdk;
   const listedProjects = await attempt(() => sdk.projects?.list?.({}), []);
   const environments = await attempt(() => sdk.environments?.list?.({ limit: 500 }), []);
@@ -150,10 +154,10 @@ export async function readBbCatalog(bb: BbPluginApi, ports: KernelPorts, input: 
       });
             return (result?.models ?? []).slice(0, 500).map((model) => ({
               model: model.model,
-              displayName: model.displayName || model.model,
+              displayName: compact ? model.model : model.displayName || model.model,
               isDefault: model.isDefault === true,
-              reasoningLevels: reasoningLevelsOf(model.supportedReasoningEfforts),
-        defaultReasoningLevel: model.defaultReasoningEffort || null }));
+              reasoningLevels: compact ? [] : reasoningLevelsOf(model.supportedReasoningEfforts),
+        defaultReasoningLevel: compact ? null : model.defaultReasoningEffort || null }));
         },
           [],
         )
@@ -182,7 +186,7 @@ export async function readBbCatalog(bb: BbPluginApi, ports: KernelPorts, input: 
         if (byName.has(skill.name)) continue;
               byName.set(skill.name, {
                 name: skill.name,
-                description: skill.description ?? null,
+                description: compact ? null : skill.description ?? null,
         isClassB: isClassBOrchestratorSkill(skill.name),
       });
         }
@@ -191,14 +195,18 @@ export async function readBbCatalog(bb: BbPluginApi, ports: KernelPorts, input: 
           [],
         );
 
+  // A `repoPath` means the caller has a checkout in hand, so an OpenSpec scan
+  // is the useful default; `includeOpenSpec: false` still opts out (#P1-7).
+  let openspecRoot: string | null = null;
   const openspecChanges =
-    input.includeOpenSpec === true && input.repoPath
+    input.repoPath !== undefined && input.includeOpenSpec !== false
       ? await attempt(
         async () => {
         const result = await ports.host.openspecOp({
               op: "list",
         repoPath: String(input.repoPath),
       });
+            openspecRoot = result.openspecRoot ?? null;
             return (result.changes ?? [])
               .filter((change) => !change.archived)
               .map((change) => change.id)
@@ -212,5 +220,6 @@ export async function readBbCatalog(bb: BbPluginApi, ports: KernelPorts, input: 
     projects,
     providers: providerEntries,
     skills,
-    openspecChanges };
+    openspecChanges,
+    ...(openspecRoot === null ? {} : { openspecRoot }) };
 }

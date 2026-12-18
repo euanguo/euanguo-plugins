@@ -1,4 +1,5 @@
 import type { InputBinding, WorkspaceMode } from "../lib/graph-ir.ts";
+import type { AgentCommitReducer } from "../lib/node-schemas.ts";
 import { readConditionPath } from "../lib/condition.ts";
 import { canonicalJsonStringify } from "../lib/canonical-json.ts";
 import type { ResolvedSkill, KernelPorts } from "./ports.ts";
@@ -51,6 +52,12 @@ export interface CompilePromptInput {
   readonly attempt: number;
   readonly fence: number;
   readonly itemKey?: string | null;
+  /** The reducer that will judge this output, so the contract is exact. */
+  readonly commitReducer?: AgentCommitReducer | undefined;
+  /** A node-authored JSON schema, appended when present. */
+  readonly outputSchema?: Readonly<Record<string, unknown>> | undefined;
+  /** Registered profile ids; a wave plan must name one of these. */
+  readonly availableProfiles?: readonly string[] | undefined;
 }
 export interface CompiledPrompt {
   readonly prompt: string;
@@ -183,6 +190,43 @@ async function resolveBinding(
       return "(unsupported binding)";
   }
 }
+/**
+ * The exact JSON shape each commit reducer validates.
+ *
+ * A worker that has to reverse-engineer the shape spends a dozen tool calls
+ * reading plugin sources; naming it once here is cheaper and cannot drift from
+ * the zod schemas the reducers actually parse (#P0-4).
+ */
+const REDUCER_CONTRACTS: Readonly<Partial<Record<AgentCommitReducer, string>>> = {
+  expand_wave_plan: [
+    '{"planKey":"<^[a-z0-9][a-z0-9._-]{0,63}$>","summary":"<1..4000 chars>","slices":[{"sliceKey":"<^[a-z][a-z0-9_-]{0,47}$>","title":"<1..160>","dependsOn":["<sliceKey>"],"workspaceMode":"scoped_inplace"|"worktree","profile":"<profile id>","skills":["<skill name>"],"allowedScope":["<repo glob>"],"verifyCommands":["<command>"],"instructions":"<optional, 1..8000>"}]}',
+    "Rules the kernel enforces: 1..24 slices with unique sliceKey; `skills` and `instructions` are optional, every other key is required; workspaceMode \"scoped_inplace\" needs a non-empty allowedScope; every dependsOn entry must name a sliceKey declared in this plan, with no self-reference and no cycle.",
+  ].join("\n"),
+  review_verdict: [
+    '{"verdict":"pass"|"fail","summary":"<1..4000 chars>","findings":[{"findingKey":"<^[a-z0-9][a-z0-9._:-]{0,127}$>","chainKey":"<same grammar, optional>","severity":"P0"|"P1"|"P2"|"P3","status":"open"|"waived"|"closed","title":"<1..240>","detail":"<1..8000>","file":"<repo path>","line":1,"proof":"<evidence>"}],"closures":[{"findingKey":"<existing findingKey>","proof":"<8..8000 chars>"}]}',
+    "Rules the kernel enforces: unknown keys are rejected; findings and closures are 0..256 items each; a closure names an existing findingKey and carries real proof, and the kernel reduces the finding ledger itself.",
+  ].join("\n"),
+  replan_slice: [
+    '{"sliceKey":"<failed slice key>","reason":"<1..4000 chars>","replacements":[{"sliceKey":"<^[a-z][a-z0-9_-]{0,47}$>","title":"<1..160>","workspaceMode":"scoped_inplace"|"worktree","allowedScope":["<repo glob>"],"profile":"<profile id>","skills":["<skill name>"],"verifyCommands":["<command>"]}]}',
+    "Rules the kernel enforces: 2..3 replacements; allowedScope and verifyCommands are required and non-empty; unknown keys are rejected.",
+  ].join("\n"),
+  record_decisions: "Submit one JSON object holding the decisions you recorded. It is stored verbatim as the run's decision record, so keep keys stable and values explicit.",
+};
+function outputContract(input: CompilePromptInput): string | null {
+  const lines: string[] = [];
+  const reducer = input.commitReducer;
+  const body = reducer === undefined ? undefined : REDUCER_CONTRACTS[reducer];
+  if (body !== undefined) lines.push(body);
+  if ((reducer === "expand_wave_plan" || reducer === "replan_slice") &&
+    input.availableProfiles !== undefined && input.availableProfiles.length > 0) {
+    lines.push(`valid \`profile\` ids on this machine: ${input.availableProfiles.join(", ")}`);
+  }
+  if (input.outputSchema !== undefined) {
+    lines.push(`Also conform to this JSON schema (extra or missing keys are rejected):\n${bounded(renderJson(input.outputSchema))}`);
+  }
+  if (lines.length === 0) return null;
+  return `# Output Contract\nSubmit exactly one JSON value, no prose and no Markdown fence.\n\n${lines.join("\n\n")}`;
+}
 function renderSkills(skills: readonly ResolvedSkill[]): string {
   if (skills.length === 0) return "(no skills mounted)";
   return skills
@@ -211,6 +255,8 @@ export async function compilePrompt(
   }
   if (rendered.length > 0) sections.push(`# Inputs\n${rendered.join("\n\n")}`);
   sections.push(`# Skills\n${renderSkills(input.skills)}`);
+  const contract = outputContract(input);
+  if (contract !== null) sections.push(contract);
   sections.push(
     `# Submission\nwh_submit_node({"nodeExecId":"${input.nodeExecId}","visitIndex":${input.visitIndex},"attempt":${input.attempt},"fence":${input.fence},"output": <your JSON output>})\n` +
       "A submission with a stale fence, a different visit, or a different attempt is rejected by the kernel.",

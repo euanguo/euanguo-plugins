@@ -9,7 +9,7 @@ import { Pill } from "@bb-ui/pill";
 import { Skeleton } from "@bb-ui/skeleton";
 import { useWorkflowNodePack, useWorkflowPolicy } from "../../hooks/use-workflow-data.ts";
 import { EXECUTION_LABELS } from "../../hooks/composer-picker-logic.ts";
-import { policySnapshot } from "../graph/graph-draft.ts";
+import { policySnapshot } from "../../hooks/graph-draft.ts";
 import { PRESET_SCOPE_LABELS } from "../ui/catalog-pickers.tsx";
 import { WORKFLOW_MARK_ICON, WORKFLOW_NODE_ICON, WORKFLOW_PLAY_ICON } from "../ui/workflow-glyphs.tsx";
 import { NodePackEditorView } from "./NodePackEditorView.tsx";

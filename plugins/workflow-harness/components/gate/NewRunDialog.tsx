@@ -16,7 +16,7 @@ import {
 import { WORKFLOW_PLAY_ICON } from "../ui/workflow-glyphs.tsx";
 import { inspectEntryPoints } from "../../lib/graph-slice.ts";
 import { DEFAULT_GLOBAL_POLICY } from "../../lib/policy.ts";
-import { policySnapshot } from "../graph/graph-draft.ts";
+import { policySnapshot } from "../../hooks/graph-draft.ts";
 import type {
   CatalogProjectView, PresetSummary, WorkflowActionState, WorkflowGraphView,
 } from "../../hooks/use-workflow-data.ts";

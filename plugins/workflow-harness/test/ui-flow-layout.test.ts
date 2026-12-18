@@ -13,7 +13,7 @@ import {
   type FlowLayout,
   type FlowNodeBox,
 } from "../components/graph/flow-layout.ts";
-import { computeStepTimeline, findLoopOnlyBranches } from "../components/graph/dag-layers.ts";
+import { computeStepTimeline, findLoopOnlyBranches } from "../hooks/dag-layers.ts";
 import { heterogeneityOf, nodeOperationLabel } from "../components/graph/node-visuals.ts";
 import { agent, fanout, graph, humanGate, loopBack, readonlyAgent, sequence } from "./support/fixtures.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";

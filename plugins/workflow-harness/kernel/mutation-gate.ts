@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CheckLedgerEntrySchema } from "../lib/domain-types.ts";
+import { CheckLedgerEntrySchema, diffTreeFingerprints } from "../lib/domain-types.ts";
 import {
   canonicalJsonStringify, isProjectGatesNode, type WorkflowGraph, type WorkflowNodeSpec,
 } from "../lib/graph-ir.ts";
@@ -72,16 +72,6 @@ async function latestGateProof(
   const parsed = GateProofSchema.safeParse(latest.output);
   if (!parsed.success) return null;
   return { proof: parsed.data, executedAt: latest.finishedAt ?? 0 };
-}
-function fingerprintDrifted(
-  recorded: GateProof["ledger"]["treeFingerprint"], current: GateProof["ledger"]["treeFingerprint"],
-): boolean {
-  return recorded.statusDigest !== current.statusDigest ||
-    recorded.ignoredDigest !== current.ignoredDigest ||
-    recorded.untrackedDigest !== current.untrackedDigest ||
-    recorded.gitMetaDigest !== current.gitMetaDigest ||
-    recorded.externalSpecDigest !== current.externalSpecDigest ||
-    recorded.entryCount !== current.entryCount;
 }
 function block(
   code: MutationBlockCode, message: string, ledger: GateProof["ledger"] | null, files: readonly string[] = [],
@@ -209,8 +199,10 @@ export async function verifyMutation(
   const current = await ports.host.captureWorkspaceFingerprint({
     repoPath: input.run.environmentPath, workspaceMode: "shared_checkout",
   });
-  if (fingerprintDrifted(gate.proof.ledger.treeFingerprint, current)) {
-    return block("stale_ledger_fingerprint", "the tree changed after the gate ran; re-run project_gates", gate.proof.ledger);
+  const drift = diffTreeFingerprints(gate.proof.ledger.treeFingerprint, current);
+  if (drift.length > 0) {
+    return block("stale_ledger_fingerprint",
+      `the tree changed after the gate ran (${drift.join(", ")}); re-run project_gates`, gate.proof.ledger);
   }
   const diff = await ports.host.readDiff({
     repoPath: input.run.environmentPath, base: input.base, baseSha: input.run.baseSha, mode: "stat",

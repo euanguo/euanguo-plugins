@@ -7,7 +7,7 @@ import {
   disableBlockers,
   loopJumpsOf,
   summarizeExecutions,
-} from "../components/graph/dag-layers.ts";
+} from "../hooks/dag-layers.ts";
 import {
   applySkips,
   bypassNode,
@@ -19,7 +19,7 @@ import {
   sameGraph,
   setFanoutEntries,
   type QuickInsertKind,
-} from "../components/graph/graph-draft.ts";
+} from "../hooks/graph-draft.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";
 import { WorkflowNodeSpecSchema, type WorkflowGraph } from "../lib/graph-ir.ts";
 import { mergePoliciesMonotonic, validateGraphAgainstPolicy } from "../lib/policy.ts";

@@ -1,8 +1,9 @@
 import type { AgentNodeSpec, HeterogeneityPolicy } from "../../lib/graph-ir.ts";
 import {
-  ReviewVerdictOutputSchema, SliceReplanSchema, WavePlanSchema, type TreeFingerprint,
+  ReviewVerdictOutputSchema, SliceReplanSchema, WavePlanSchema, diffTreeFingerprints,
+  type ModelCandidate, type TreeFingerprint,
 } from "../../lib/domain-types.ts";
-import { inferVendorFamily, loadCooldowns, loadProfile, recordProviderFailureCooldown, selectModel, type ModelSelectionSuccess } from "../broker.ts";
+import { inferVendorFamily, loadCooldowns, loadProfile, recordProviderFailureCooldown, registeredProfileIds, selectModel, type ModelSelectionSuccess } from "../broker.ts";
 import { compilePrompt } from "../prompt-compiler.ts";
 import {
   parseFindingState, reduceReviewVerdict, type FindingState,
@@ -11,7 +12,7 @@ import {
   compileSliceReplanPatch, compileWavePlanPatch, GraphPatchError, type GraphPatch,
 } from "../reducers/wave-plan-compiler.ts";
 import type {
-  KernelPorts, WorkflowArtifactRecord, WorkflowNodeExecutionRecord, WorkflowWorktreeRecord,
+  KernelPorts, ThreadHandle, WorkflowArtifactRecord, WorkflowNodeExecutionRecord, WorkflowWorktreeRecord,
 } from "../ports.ts";
 import { latestExecution, type RunState } from "../state.ts";
 import { artifactFor, failure, parseJsonOutput, pass, type ExecutorContext, type ExecutorOutcome } from "./types.ts";
@@ -51,6 +52,75 @@ export async function selectSeat(input: {
     return { ok: false, error: `heterogeneity_exhausted: ${selection.reasons.join("; ")}` };
   }
   return { ok: true, value: selection };
+}
+export type SpawnAttempt =
+  | { readonly ok: true; readonly value: ModelSelectionSuccess; readonly candidate: ModelCandidate }
+  | { readonly ok: false; readonly error: string };
+/**
+ * Select → resolve on the live host → spawn, stepping down the profile cascade.
+ *
+ * A stale builtin model id, an unavailable provider, or a spawn that throws in
+ * `thread.start` must try the next healthy candidate instead of failing the
+ * node (#P0-3). Shared by the single-agent and fan-out executors so both seats
+ * obey one rule; `first` seeds the candidate the caller already picked for
+ * heterogeneity.
+ */
+export async function spawnWithCascade(input: {
+  readonly ports: KernelPorts; readonly profileId: string;
+  /** The host the run targets; resolution is per host, not global. */
+  readonly hostId?: string | undefined;
+  readonly first?: SeatSelectionResult | undefined;
+  readonly select: () => Promise<SeatSelectionResult>;
+  readonly spawn: (seat: ModelSelectionSuccess, candidate: ModelCandidate) => Promise<ThreadHandle>;
+}): Promise<SpawnAttempt> {
+  const profile = await loadProfile(input.ports, input.profileId);
+  const attempts = Math.max(1, profile?.modelCascade.length ?? 1);
+  let pending = input.first;
+  let last = "no_healthy_candidate";
+  for (let index = 0; index < attempts; index += 1) {
+    const selected = pending ?? (await input.select());
+    pending = undefined;
+    if (!selected.ok) return { ok: false, error: selected.error };
+    const seat = selected.value;
+    const resolved = input.ports.threads.resolveCandidate === undefined
+      ? seat.candidate
+      : await input.ports.threads.resolveCandidate(seat.candidate, input.hostId);
+    if (resolved === null) {
+      last = `model_unavailable_on_host: ${seat.candidate.providerId}/${seat.candidate.model}`;
+      await recordProviderFailureCooldown(input.ports,
+        { providerId: seat.candidate.providerId, model: seat.candidate.model, quotaPoolKey: seat.quotaPoolKey }, last);
+      continue;
+    }
+    const value = resolved === seat.candidate ? seat : { ...seat, candidate: resolved };
+    try {
+      await input.spawn(value, resolved);
+      return { ok: true, value, candidate: resolved };
+    } catch (error) {
+      last = `thread_spawn_failed: ${error instanceof Error ? error.message : String(error)}`;
+      await recordProviderFailureCooldown(input.ports,
+        { providerId: resolved.providerId, model: resolved.model, quotaPoolKey: seat.quotaPoolKey }, last);
+    }
+  }
+  return { ok: false, error: last };
+}
+/**
+ * Reuse the last passing visit's thread when model, count, delta, and liveness
+ * all agree; otherwise the caller cold-spawns. Shared by the agent and fan-out
+ * executors so the four guards can never diverge.
+ */
+export async function reuseLastThread(input: {
+  readonly ports: KernelPorts; readonly previous: WorkflowNodeExecutionRecord | undefined;
+  readonly reuse: { readonly mode: string; readonly maxReuses: number; readonly maxDeltaBytes?: number | undefined } | undefined;
+  readonly candidate: ModelCandidate; readonly prompt: string;
+}): Promise<{ readonly threadId: string; readonly reuseCount: number } | null> {
+  const { previous, reuse, candidate } = input;
+  if (reuse?.mode !== "reuse_last_visit" || !previous?.threadId) return null;
+  if (previous.model !== candidate.model || previous.providerId !== candidate.providerId) return null;
+  if (previous.reuseCount >= reuse.maxReuses) return null;
+  if (reuse.maxDeltaBytes !== undefined && input.prompt.length > reuse.maxDeltaBytes) return null;
+  if ((await input.ports.threads.get(previous.threadId)).status === "missing") return null;
+  await input.ports.threads.send(previous.threadId, input.prompt);
+  return { threadId: previous.threadId, reuseCount: previous.reuseCount + 1 };
 }
 export interface CreatedWorktree {
   readonly record: WorkflowWorktreeRecord; readonly path: string;
@@ -121,10 +191,9 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
     excludeVendorOf: node.heterogeneity?.excludeVendorOf ?? [],
   });
   if (!seat.ok) return failure(seat.error);
-  const { candidate, vendorFamily, quotaPoolKey, degraded } = seat.value;
-  if (degraded) {
+  if (seat.value.degraded) {
     await ctx.emit(`agent:${ctx.exec.id}:non_heterogeneous_degraded`, "non_heterogeneous_degraded", {
-      nodeId: node.id, providerId: candidate.providerId, model: candidate.model,
+      nodeId: node.id, providerId: seat.value.candidate.providerId, model: seat.value.candidate.model,
     });
   }
   const skills = await resolveNodeSkills(ctx.ports, ctx.state, node.skills);
@@ -156,6 +225,8 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
     workspace: { mode: node.workspaceMode, path: workspacePath, allowedScope: node.allowedScope ?? [], branch },
     nodeExecId: ctx.exec.id, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
     fence: ctx.fence, itemKey: ctx.exec.itemKey,
+    commitReducer: node.commitReducer, outputSchema: node.outputSchema,
+    availableProfiles: await registeredProfileIds(ctx.ports),
   });
   const reuse = node.threadReuse;
   const previous = ctx.state.executions
@@ -163,25 +234,22 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
     .sort((left, right) => right.visitIndex - left.visitIndex)[0];
   let threadId: string | null = null;
   let reuseCount = 0;
-  if (reuse?.mode === "reuse_last_visit" && previous?.threadId) {
-    const alive = await ctx.ports.threads.get(previous.threadId);
-    const sameModel = previous.model === candidate.model && previous.providerId === candidate.providerId;
-    const withinCount = previous.reuseCount < reuse.maxReuses;
-    const withinDelta = reuse.maxDeltaBytes === undefined || prompt.byteLength <= reuse.maxDeltaBytes;
-    if (sameModel && withinCount && alive.status !== "missing" && withinDelta) {
-      try {
-        await ctx.ports.threads.send(previous.threadId, prompt.prompt);
-        threadId = previous.threadId;
-        reuseCount = previous.reuseCount + 1;
-      } catch (error) {
-        await recordProviderFailureCooldown(ctx.ports, { providerId: candidate.providerId, model: candidate.model, quotaPoolKey }, `thread_send_failed: ${String(error)}`);
-        return failure(`thread_send_failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-  }
   const nonce = ctx.ports.hash.randomNonce();
-  if (!threadId) {
-    try {
+  const spawned = await spawnWithCascade({
+    ports: ctx.ports, profileId: node.profile, first: seat, hostId: run.hostId,
+    select: () => selectSeat({
+      ports: ctx.ports, state: ctx.state, profileId: node.profile,
+      heterogeneity: node.heterogeneity, usedVendors: [], usedQuotaPools: [],
+      excludeVendorOf: node.heterogeneity?.excludeVendorOf ?? [],
+    }),
+    spawn: async (selected, candidate) => {
+      const reused = await reuseLastThread({
+        ports: ctx.ports, previous, reuse, candidate, prompt: prompt.prompt });
+      if (reused !== null) {
+        threadId = reused.threadId;
+        reuseCount = reused.reuseCount;
+        return { threadId: reused.threadId, providerId: selected.candidate.providerId, model: selected.candidate.model };
+      }
       const handle = await ctx.ports.threads.spawn({
         runId: run.id, nodeExecId: ctx.exec.id, title: `${run.title} · ${node.label}`,
         prompt: prompt.prompt, providerId: candidate.providerId, model: candidate.model,
@@ -190,23 +258,16 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
         workspaceMode: node.workspaceMode, workspacePath, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
       });
       threadId = handle.threadId;
-    } catch (error) {
-      await recordProviderFailureCooldown(ctx.ports, { providerId: candidate.providerId, model: candidate.model, quotaPoolKey }, `thread_spawn_failed: ${String(error)}`);
-      return failure(`thread_spawn_failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
+      return handle;
+    },
+  });
+  if (!spawned.ok) return failure(spawned.error);
+  const { candidate, vendorFamily, quotaPoolKey } = spawned.value;
   await ctx.ports.store.putNodeExecution({
     ...ctx.exec, threadId, spawnNonce: nonce, providerId: candidate.providerId,
     model: candidate.model, vendorFamily: vendorFamily || inferVendorFamily(candidate.providerId, candidate.model),
     quotaPoolKey, workspacePath, beforeFingerprint, reuseCount });
   return { status: "deferred", output: { threadId, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt } };
-}
-function fingerprintDrifted(before: TreeFingerprint, after: TreeFingerprint): boolean {
-  return before.statusDigest !== after.statusDigest || before.ignoredDigest !== after.ignoredDigest ||
-    before.untrackedDigest !== after.untrackedDigest ||
-    // `.git` metadata is part of the fingerprint: a hook edit is drift too.
-    before.gitMetaDigest !== after.gitMetaDigest ||
-    before.externalSpecDigest !== after.externalSpecDigest || before.entryCount !== after.entryCount;
 }
 /** Pixel-free patch for the attempt row; readonly fields stay immutable. */
 export interface NodeRecordPatch {
@@ -277,8 +338,11 @@ export async function applyAgentSubmission(input: {
       repoPath: state.run.environmentPath, workspaceMode: node.workspaceMode, scopes: node.allowedScope ?? [],
     });
     recordPatch.afterFingerprint = after;
-    if (fingerprintDrifted(before, after)) {
-      return { outcome: failure("readonly_tree_drift"), artifacts: [], recordPatch };
+    const drift = diffTreeFingerprints(before, after);
+    if (drift.length > 0) {
+      return {
+        outcome: failure(`readonly_tree_drift (${drift.join(", ")})`, { driftFields: drift }),
+        artifacts: [], recordPatch };
     }
   }
   if (node.workspaceMode === "scoped_inplace") {

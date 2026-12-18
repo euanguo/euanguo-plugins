@@ -8,7 +8,7 @@ import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { PolicyViolation } from "../../lib/policy.ts";
 import type { CatalogSkillView, ProfileRecord } from "../../hooks/use-workflow-data.ts";
 import { NodeEditor } from "../graph/NodeEditor.tsx";
-import type { NodePatch } from "../graph/graph-draft.ts";
+import type { NodePatch } from "../../hooks/graph-draft.ts";
 
 /**
  * The on-demand right-hand drawer, and the editor that fills it before approval.

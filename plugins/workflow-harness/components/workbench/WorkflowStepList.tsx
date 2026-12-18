@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Button } from "@bb-ui/button";
 import type { WorkflowGraph, WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { NodeId } from "../../lib/ids.ts";
-import { computeStepTimeline, loopJumpsOf, type LoopJump } from "../graph/dag-layers.ts";
+import { computeStepTimeline, loopJumpsOf, type LoopJump } from "../../hooks/dag-layers.ts";
 import { nodeOperationLabel } from "../graph/node-visuals.ts";
 
 /**

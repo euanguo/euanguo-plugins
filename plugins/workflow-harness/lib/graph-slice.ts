@@ -11,7 +11,7 @@ import type { PolicyViolation } from "./policy-types.ts";
 /** Pure Layer-0 graph slicing for mid-graph entry and single-node lifting. */
 export const SliceRewriteNoticeSchema = z.strictObject({
   nodeId: NodeIdSchema,
-  kind: z.enum(["dropped_node_output", "downgraded_diff_base", "trimmed_exclude_vendor"]),
+  kind: z.enum(["dropped_node_output", "dropped_slice_inherit", "downgraded_diff_base", "trimmed_exclude_vendor"]),
   targetNodeId: NodeIdSchema,
 });
 export type SliceRewriteNotice = z.infer<typeof SliceRewriteNoticeSchema>;
@@ -68,7 +68,7 @@ export function rewriteNodeForKeptSet<N extends WorkflowNodeSpec>(
     if (waveSliceDefaults?.inheritInputsFrom) {
       const keptInherit = waveSliceDefaults.inheritInputsFrom.filter((up) => {
         if (keptIds.has(up)) return true;
-        rewrites.push({ nodeId: node.id, kind: "dropped_node_output", targetNodeId: up });
+        rewrites.push({ nodeId: node.id, kind: "dropped_slice_inherit", targetNodeId: up });
         return false;
       });
       waveSliceDefaults = {
@@ -176,6 +176,10 @@ export function sliceGraphFromEntry(graph: WorkflowGraph, startFromNodeId: NodeI
     nodes.push(rewritten.node);
     rewrites.push(...rewritten.rewrites);
   }
+  // One pruned upstream can be named by both an input binding and a wave-slice
+  // default; the notice list is an audit of distinct edges, not a call log (#P2-9).
+  const notices = [...new Map(rewrites.map((notice) =>
+    [`${notice.nodeId}\u0000${notice.kind}\u0000${notice.targetNodeId}`, notice])).values()];
   const sliced: WorkflowGraph = {
     schemaVersion: GRAPH_SCHEMA_VERSION, id: graph.id, title: graph.title,
     ...(graph.description === undefined ? {} : { description: graph.description }),
@@ -190,7 +194,7 @@ export function sliceGraphFromEntry(graph: WorkflowGraph, startFromNodeId: NodeI
       violations: validation.violations,
     };
   }
-  return { ok: true, graph: sliced, prunedNodeIds, rewrites, requiresDiffBase: usesRunBaseDiff(sliced) };
+  return { ok: true, graph: sliced, prunedNodeIds, rewrites: notices, requiresDiffBase: usesRunBaseDiff(sliced) };
 }
 
 /** Evaluate every node in `graph` as a candidate mid-graph entry point. */

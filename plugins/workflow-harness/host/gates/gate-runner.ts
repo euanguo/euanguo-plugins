@@ -1,9 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { canonicalJsonStringify } from "../../lib/canonical-json.ts";
-import type {
-  CheckLedgerEntry, GateTier, TreeFingerprint,
-} from "../../lib/domain-types.ts";
+import { diffTreeFingerprints, type CheckLedgerEntry, type GateTier, type TreeFingerprint } from "../../lib/domain-types.ts";
 import { captureWorkspaceFingerprint } from "../git/fingerprint.ts";
 import { sha256Hex } from "../support/hash.ts";
 import { assertManagedWorktreePath } from "../worktree/paths.ts";
@@ -401,13 +399,7 @@ export async function executeReadOnlyProbes(
       repoPath: cwd,
       workspaceMode: "worktree",
     });
-    const mutated =
-      before.statusDigest !== after.statusDigest ||
-      before.ignoredDigest !== after.ignoredDigest ||
-      before.untrackedDigest !== after.untrackedDigest ||
-      before.gitMetaDigest !== after.gitMetaDigest ||
-      before.externalSpecDigest !== after.externalSpecDigest ||
-      before.entryCount !== after.entryCount;
+    const mutated = diffTreeFingerprints(before, after).length > 0;
     results.push({
       probeKey: probe.probeKey,
       exitCode: mutated && result.exitCode === 0 ? 1 : result.exitCode,

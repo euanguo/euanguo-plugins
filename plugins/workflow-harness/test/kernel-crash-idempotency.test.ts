@@ -322,7 +322,9 @@ describe("kernel crash idempotency", () => {
     harness.test.host.state.treeDigest = "tree-1";
     const submitted = await submit(harness, work, { inspected: true });
     assert.equal(submitted.accepted, false);
-    assert.equal(submitted.error, "readonly_tree_drift");
+    assert.ok(submitted.error?.startsWith("readonly_tree_drift"), submitted.error);
+    assert.match(submitted.error ?? "", /status/u);
+    assert.match(submitted.error ?? "", /untracked/u);
 
     const record = (await executions(harness)).find((entry) => entry.id === work.nodeExecId);
     assert.equal(record?.status, "failed");

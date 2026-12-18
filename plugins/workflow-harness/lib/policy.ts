@@ -1,6 +1,7 @@
 import {
   isWriteSideHostOperation, nodeSkills, nodeWorkspaceMode, type WorkflowGraph,
 } from "./graph-ir.ts";
+import type { GateTier } from "./domain-types.ts";
 import { indexGraph, topologicalOrder } from "./graph-query.ts";
 import { checkConcurrency, checkScopes } from "./policy-concurrency.ts";
 import { checkGates } from "./policy-delivery.ts";
@@ -29,6 +30,25 @@ export {
 export type {
   PolicyValidationOptions, PolicyValidationResult, PolicyViolation,
 } from "./policy-types.ts";
+
+/**
+ * Gate tiers this graph references but the policy has no commands for.
+ *
+ * The runtime fails closed at the write itself when a tier is unconfigured;
+ * naming the gap while the draft is still editable is far cheaper than
+ * discovering it after approval (#P0-5).
+ */
+export function missingGateTiersForGraph(
+  graph: WorkflowGraph, policy: GlobalPolicy,
+): readonly GateTier[] {
+  const missing = new Set<GateTier>();
+  for (const node of graph.nodes) {
+    if (node.kind !== "host_exec" || node.operation.kind !== "project_gates") continue;
+    const tier = node.operation.tier;
+    if ((policy.gates[tier] ?? []).length === 0) missing.add(tier);
+  }
+  return [...missing];
+}
 
 /**
  * Validate one graph against the effective policy.

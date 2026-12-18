@@ -187,6 +187,12 @@ export interface WorkflowThreadPort {
   output(threadId: string): Promise<string>;
   /** Thread-bound UI gate; BB maps this to `bb.ui.requestInput()`. */
   requestHumanInput(request: HumanInputRequest): Promise<HumanInputResult>;
+  /**
+   * Map a profile candidate onto the live host catalog before a spawn, so a
+   * vendor-prefixed or renamed model is resolved instead of failing (#P0-3).
+   * `null` means this host cannot run the candidate at all.
+   */
+  resolveCandidate?(candidate: ModelCandidate, hostId?: string): Promise<ModelCandidate | null>;
 }
 /* ------------------------------------------------------- skills + clocks --- */
 export interface SkillResolutionRequest {

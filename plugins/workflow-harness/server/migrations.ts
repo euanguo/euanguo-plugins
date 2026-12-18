@@ -82,4 +82,12 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
      WHERE parent_exec_id IS NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_wh_node_executions_child
      ON wh_node_executions(run_id, parent_exec_id, item_key)
-     WHERE parent_exec_id IS NOT NULL` ];
+     WHERE parent_exec_id IS NOT NULL`,
+  // A stale seat is audit history, not a live seat: when the kernel cascades a
+  // failed fan-out child to the next healthy model it keeps the failed row
+  // (status `stale`, error intact) and inserts a replacement for the same item
+  // (#P0-3). The live-seat uniqueness therefore excludes stale rows.
+  `DROP INDEX IF EXISTS idx_wh_node_executions_child`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_wh_node_executions_child
+     ON wh_node_executions(run_id, parent_exec_id, item_key)
+     WHERE parent_exec_id IS NOT NULL AND status != 'stale'` ];

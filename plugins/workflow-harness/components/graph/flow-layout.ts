@@ -2,7 +2,7 @@ import dagre from "@dagrejs/dagre";
 import type { WorkflowGraph } from "../../lib/graph-ir.ts";
 import { indexGraph, reachableFrom, reachableTo } from "../../lib/graph-query.ts";
 import type { NodeId } from "../../lib/ids.ts";
-import { findLoopOnlyBranches, loopJumpsOf } from "./dag-layers.ts";
+import { findLoopOnlyBranches, loopJumpsOf } from "../../hooks/dag-layers.ts";
 
 /**
  * Pure rank layout for the flow canvas.

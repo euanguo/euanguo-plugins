@@ -7,7 +7,7 @@ import { Textarea } from "@bb-ui/textarea";
 import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { CatalogSkillView, ProfileRecord } from "../../hooks/use-workflow-data.ts";
 import { SkillPicker } from "../ui/catalog-pickers.tsx";
-import type { NodePatch } from "./graph-draft.ts";
+import type { NodePatch } from "../../hooks/graph-draft.ts";
 import { useRowIds } from "./row-identity.ts";
 
 /** Node parameter editor; every change round-trips through `patchNode`. */

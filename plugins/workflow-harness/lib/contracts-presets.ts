@@ -2,7 +2,7 @@ import { z } from "zod";
 import { WorkflowSpecSchema } from "./compile-spec.ts";
 import type { WorkflowActionDefinition } from "./action-types.ts";
 import {
-  EpochMsSchema, GitObjectIdSchema, GitRefSchema, NodeExecStatusSchema, PresetScopeSchema,
+  EpochMsSchema, GateTierSchema, GitObjectIdSchema, GitRefSchema, NodeExecStatusSchema, PresetScopeSchema,
   PresetSummarySchema, RunStatusSchema, Sha256HexSchema, WritablePresetScopeSchema,
 } from "./domain-types.ts";
 import { WorkflowGraphSchema } from "./graph-ir.ts";
@@ -32,9 +32,28 @@ export const RunStatusSummarySchema = z.strictObject({
   originThreadId: z.string().min(1).max(120).nullable(),
   environmentPath: z.string().min(1).max(4096),
   runInput: z.record(z.string(), z.unknown()),
+  /** The exact project, branch, and diff anchor the run froze (#P2-9). */
+  projectId: z.string().min(1).max(120).optional(),
+  baseBranch: z.string().min(1).max(200).optional(),
+  baseSha: GitObjectIdSchema.nullable().optional(),
   createdAt: EpochMsSchema,
   updatedAt: EpochMsSchema,
 });
+/** Where a draft run should live; shared by `run.create` and `run.synthesize`. */
+const RunTargetInputSchema = z.strictObject({
+  projectId: z.string().trim().min(1).max(120).optional(),
+  projectKey: z.string().trim().min(1).max(120).optional(),
+  repoPath: z.string().trim().min(1).max(4096).optional(),
+  environmentPath: z.string().trim().min(1).max(4096).optional(),
+  environmentId: z.string().trim().min(1).max(120).nullable().optional(),
+  hostId: z.string().trim().min(1).max(120).optional(),
+  baseBranch: z.string().trim().min(1).max(200).optional(),
+  originThreadId: z.string().trim().min(1).max(120).nullable().optional(),
+  title: z.string().trim().min(1).max(160).optional(),
+  runInput: z.record(z.string(), z.unknown()).optional(),
+});
+/** Gate tiers this graph needs but the policy cannot run (#P0-5). */
+const MissingGateTiersSchema = z.array(GateTierSchema).max(3).optional();
 export const NodeExecutionSummarySchema = z.strictObject({
   execId: z.string().min(1).max(160),
   nodeId: NodeIdSchema,
@@ -124,10 +143,7 @@ export const PRESET_AND_RUN_ACTIONS = {
     cliPath: "workflow-harness preset validate",
     summary: "Run the full static policy proof on a graph." },
   "run.synthesize": {
-    input: z.strictObject({
-      projectId: z.string().trim().min(1).max(120),
-      environmentPath: z.string().trim().min(1).max(4096),
-      baseBranch: z.string().trim().min(1).max(200).optional(),
+    input: RunTargetInputSchema.extend({
       request: z.string().trim().min(1).max(20_000),
       spec: WorkflowSpecSchema.optional(),
       basePresetId: PresetIdSchema.optional(),
@@ -139,33 +155,25 @@ export const PRESET_AND_RUN_ACTIONS = {
       graph: WorkflowGraphSchema,
       graphHash: GraphHashSchema,
       violations: z.array(PolicyViolationSummarySchema).max(256),
-      rewrites: z.array(SliceRewriteNoticeSchema).max(64).optional() }),
+      rewrites: z.array(SliceRewriteNoticeSchema).max(64).optional(),
+      missingGateTiers: MissingGateTiersSchema }),
     access: "operator",
     cliPath: "workflow-harness run synthesize",
     summary: "Compile a real AI-synthesized spec or sliced preset draft awaiting approval." },
   "run.create": {
-    input: z.strictObject({
+    input: RunTargetInputSchema.extend({
       presetId: PresetIdSchema,
       presetScope: PresetScopeSchema.optional(),
-      projectId: z.string().trim().min(1).max(120).optional(),
-      projectKey: z.string().trim().min(1).max(120).optional(),
-      repoPath: z.string().trim().min(1).max(4096).optional(),
-      environmentPath: z.string().trim().min(1).max(4096).optional(),
-      environmentId: z.string().trim().min(1).max(120).nullable().optional(),
-      hostId: z.string().trim().min(1).max(120).optional(),
-      baseBranch: z.string().trim().min(1).max(200).optional(),
       startFromNodeId: NodeIdSchema.optional(),
-      diffBaseRef: GitRefSchema.optional(),
-      originThreadId: z.string().trim().min(1).max(120).nullable().optional(),
-      title: z.string().trim().min(1).max(160).optional(),
-      runInput: z.record(z.string(), z.unknown()).optional() }),
+      diffBaseRef: GitRefSchema.optional() }),
     output: z.strictObject({
       runId: RunIdSchema,
       graphHash: GraphHashSchema,
       status: RunStatusSchema,
       graph: WorkflowGraphSchema,
       rewrites: z.array(SliceRewriteNoticeSchema).max(64).optional(),
-      requiresDiffBase: z.boolean().optional() }),
+      requiresDiffBase: z.boolean().optional(),
+      missingGateTiers: MissingGateTiersSchema }),
     access: "operator",
     cliPath: "workflow-harness run create",
     summary: "Create a draft run from one preset (full or sliced from startFromNodeId)." },

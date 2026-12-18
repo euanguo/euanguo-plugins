@@ -1,5 +1,5 @@
 import type { FanoutNodeSpec } from "../lib/graph-ir.ts";
-import { ReviewVerdictOutputSchema, type ReviewVerdictOutput } from "../lib/domain-types.ts";
+import { ReviewVerdictOutputSchema, diffTreeFingerprints, type ReviewVerdictOutput } from "../lib/domain-types.ts";
 import { firstScopeOverlap } from "../lib/scope-glob.ts";
 import { acquireCheckoutLock, releaseCheckoutLock, verifyMutation, verifyPostMerge } from "./mutation-gate.ts";
 import { finalizeExecution } from "./finalize.ts";
@@ -32,13 +32,12 @@ export interface SeatResult {
   readonly worktreePath: string | null;
   readonly hashes: Readonly<Record<string, string>> | null;
 }
-function fingerprintDrifted(
-  before: NonNullable<WorkflowNodeExecutionRecord["beforeFingerprint"]>,
-  after: NonNullable<WorkflowNodeExecutionRecord["afterFingerprint"]>,
-): boolean {
-  return before.statusDigest !== after.statusDigest || before.ignoredDigest !== after.ignoredDigest ||
-    before.untrackedDigest !== after.untrackedDigest || before.gitMetaDigest !== after.gitMetaDigest ||
-    before.externalSpecDigest !== after.externalSpecDigest || before.entryCount !== after.entryCount;
+/** The one `fanout_plan` artifact for a parent execution, validated. */
+export function fanoutPayloadOf(state: RunState, parentExecId: string): FanoutPlanPayload | null {
+  const artifact = state.artifacts.find((entry) => entry.kind === "fanout_plan" &&
+    (entry.payload as { parentExecId?: string } | null)?.parentExecId === parentExecId);
+  const payload = artifact?.payload as FanoutPlanPayload | undefined;
+  return payload !== undefined && Array.isArray(payload.plans) ? payload : null;
 }
 export async function finalizeFanoutChild(
   ports: KernelPorts,
@@ -56,8 +55,10 @@ export async function finalizeFanoutChild(
         repoPath: state.run.environmentPath, workspaceMode: node.workspaceMode, scopes: [...child.allowedScope],
       });
       next = { ...next, afterFingerprint: after };
-      if (fingerprintDrifted(before, after)) {
-        return finalizeExecution(ports, state, next, failure("readonly_tree_drift"));
+      const drift = diffTreeFingerprints(before, after);
+      if (drift.length > 0) {
+        return finalizeExecution(ports, state, next,
+          failure(`readonly_tree_drift (${drift.join(", ")})`, { driftFields: drift }));
       }
     }
   }
@@ -224,7 +225,10 @@ export async function convergeReadyFanouts(
   for (const parent of parents) {
     const node = state.index.nodeMap.get(parent.nodeId);
     if (node?.kind !== "fanout") continue;
-    const children = state.executions.filter((record) => record.parentExecId === parent.id);
+    // A stale seat is audit history from a cascade fallback (#P0-3): only the
+    // live replacement row for an item may decide the join.
+    const children = state.executions.filter((record) =>
+      record.parentExecId === parent.id && record.status !== "stale");
     if (children.length === 0) continue;
     const passed = children.filter((record) => record.status === "passed");
     const required = node.joinPolicy === "quorum"
@@ -242,11 +246,8 @@ export async function convergeReadyFanouts(
       });
       }
     }
-    const artifact = state.artifacts.find((entry) =>
-      entry.kind === "fanout_plan" &&
-      (entry.payload as { parentExecId?: string } | null)?.parentExecId === parent.id);
-    const payload = artifact?.payload as FanoutPlanPayload | undefined;
-    if (!payload || !Array.isArray(payload.plans)) {
+    const payload = fanoutPayloadOf(state, parent.id);
+    if (!payload) {
       finalized.push(await finalizeExecution(ports, state, parent, failure("fanout_plan_missing")));
       continue;
     }

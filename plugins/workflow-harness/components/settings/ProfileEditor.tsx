@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card } from "@bb-ui/card";
 import { EmptyState } from "@bb-ui/empty-state";
@@ -7,7 +8,7 @@ import type { CapabilityProfile, ModelCandidate } from "../../lib/domain-types.t
 import type {
   CatalogProviderView, CatalogSkillView, WorkflowActionState,
 } from "../../hooks/use-workflow-data.ts";
-import { defaultCandidateOf } from "../../hooks/catalog-logic.ts";
+import { candidateMatchesProvider, defaultCandidateOf } from "../../hooks/catalog-logic.ts";
 import { ProviderModelPicker, SkillPicker } from "../ui/catalog-pickers.tsx";
 import { useRowIds } from "../graph/row-identity.ts";
 
@@ -118,6 +119,12 @@ export function ProfilesEditor({
                     移除
                   </Button>
                 </div>
+                {providers.length > 0 && !candidateMatchesProvider(entry, providers) ? (
+                  <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
+                    title="当前机器未找到这个 provider / model，请改用目录里的可选值">
+                    未匹配
+                  </Badge>
+                ) : null}
                 <ModelRow
                   providers={providers}
                   value={entry}

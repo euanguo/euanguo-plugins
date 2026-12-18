@@ -82,6 +82,7 @@ export async function executeOpenSpecOp(
         ok: true,
         op: "list",
         archivedPath: null,
+        openspecRoot: root.openspecRoot,
         changes: listChanges(root).map((entry) => ({
           ...entry, specFiles: [...entry.specFiles],
         })),

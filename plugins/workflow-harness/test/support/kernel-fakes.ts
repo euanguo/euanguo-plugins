@@ -61,11 +61,17 @@ export function createMemoryStore(): MemoryStore {
     },
     async insertNodeExecution(record) {
       if (executions.has(record.id)) throw new Error(`duplicate execution id ${record.id}`);
-      const clash = [...executions.values()].some((current) =>
-        current.runId === record.runId && current.nodeId === record.nodeId &&
-        current.visitIndex === record.visitIndex && current.attempt === record.attempt &&
-        current.parentExecId === record.parentExecId &&
-        (record.parentExecId === null || current.itemKey === record.itemKey));
+  const clash = [...executions.values()].some((current) => {
+    if (current.runId !== record.runId || current.nodeId !== record.nodeId) return false;
+    if (record.parentExecId === null) {
+      return current.parentExecId === null && current.visitIndex === record.visitIndex &&
+        current.attempt === record.attempt;
+    }
+    // Live-seat uniqueness: a stale seat is audit history and never blocks its
+    // cascade replacement (#P0-3), matching the partial index in migrations.
+    return current.parentExecId === record.parentExecId && current.itemKey === record.itemKey &&
+      current.status !== "stale";
+  });
       if (clash) throw new Error(`duplicate attempt ${record.nodeId}/${record.visitIndex}/${record.attempt}`);
       executions.set(record.id, record);
       writes.push(`insertNodeExecution:${record.id}`);

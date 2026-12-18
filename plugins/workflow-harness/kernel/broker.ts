@@ -46,10 +46,18 @@ export function profileConfigKey(profileId: string): string {
   return `profile:${profileId}`;
 }
 
-/** Profiles live in `wh_config`; a missing profile fails closed, never guesses. */
+/**
+ * Profiles live in `wh_config`; a missing profile fails closed, never guesses.
+ * The registered id list is also what a wave-plan worker is allowed to name.
+ */
 export async function loadProfile(ports: KernelPorts, profileId: string): Promise<CapabilityProfile | null> {
   const parsed = CapabilityProfileSchema.safeParse(await ports.store.getConfig(profileConfigKey(profileId)));
   return parsed.success ? parsed.data : null;
+}
+
+export async function registeredProfileIds(ports: KernelPorts): Promise<readonly string[]> {
+  const raw = await ports.store.getConfig("broker.profile_ids");
+  return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
 export async function loadCooldowns(ports: KernelPorts): Promise<readonly CooldownRecord[]> {
