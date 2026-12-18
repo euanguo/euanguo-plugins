@@ -1,6 +1,5 @@
 import type { BbPluginApi, PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
 import { canonicalJsonStringify } from "./lib/canonical-json.ts";
-import { SKELETON_PRESET_IDS, WorkflowSpecSchema, compileWorkflowSpec, type SkeletonId } from "./lib/compile-spec.ts";
 import { DEFAULT_CAPABILITY_PROFILES, DEFAULT_PROFILE_IDS } from "./lib/default-profiles.ts";
 import {
   DEFAULT_GLOBAL_POLICY, GlobalPolicySchema, ProjectPolicySchema, mergePoliciesMonotonic,
@@ -20,19 +19,15 @@ import {
 import { createWorkflowActionExecutor } from "./server/agent-tools.ts";
 import { readBbCatalog, type BbCatalogInput } from "./server/bb-catalog.ts";
 import {
-  toPolicySnapshot, WorkflowActionError, type ActionCallerContext,
-  type CreateRunFromPresetInput, type WorkflowActionRuntime,
+  toPolicySnapshot, WorkflowActionError, type ActionCallerContext, type WorkflowActionRuntime,
 } from "./server/action-router.ts";
 import { registerWorkflowCli } from "./server/cli-register.ts";
 import { WORKFLOW_HARNESS_MIGRATIONS } from "./server/migrations.ts";
 import { createPresetStore, type PresetStore } from "./server/preset-store.ts";
 import { createNodePackStore, type NodePackStore } from "./server/node-pack-store.ts";
 import { createWorkflowMentionProvider } from "./server/mention-provider.ts";
-import { resolveRunTarget, type ResolvedRunTarget } from "./server/run-target.ts";
-import type { NodePackRunRequest } from "./server/node-pack-actions.ts";
-import {
-  assertNodePackAtomicSkills, compileLiftedNodeToGraph, compileNodePackToGraph, type WorkflowNodePack,
-} from "./lib/node-pack.ts";
+import { createRunFactories } from "./server/run-factory.ts";
+import type { ResolvedRunTarget } from "./server/run-target.ts";
 import type { WorkflowGraph } from "./lib/graph-ir.ts";
 import { createWorkflowSqliteStore, type SqlDatabaseLike, type WorkflowSqliteStore } from "./server/store-sqlite.ts";
 /** Server entry: store, presets, adapters, engine, actions, events. */
@@ -257,102 +252,10 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     notify(runId);
     return { runId, graphHash: run.graphHash, run, violations: validation.violations };
   }
-  async function createRunFromPreset(input: CreateRunFromPresetInput) {
-    const projectId = input.projectId ?? input.projectKey;
-    if (!projectId) throw new WorkflowActionError("PROJECT_ID_REQUIRED");
-    const projectKey = input.projectKey ?? projectId;
-    const target = await resolveRunTarget(bb, {
-      projectId, ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
-      ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
-      ...(input.environmentPath === undefined ? {} : { environmentPath: input.environmentPath }),
-      ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
-      ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
-    }, () => resolveHostId());
-    if (!target.environmentPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
-    const preset = await presetStore.getPreset(input.presetId, {
-      ...(input.presetScope === undefined ? {} : { scope: input.presetScope }),
-      projectKey, repoPath: target.environmentPath });
-    if (!preset) throw new WorkflowActionError("PRESET_NOT_FOUND", input.presetId);
-    return persistDraftRun({
-      graph: preset.graph, title: input.title ?? preset.title,
-      presetId: preset.id, presetScope: preset.scope, projectId, projectKey, target,
-      originThreadId: input.originThreadId ?? null, runInput: input.runInput ?? {},
-      ...(input.runId === undefined ? {} : { runId: input.runId }) });
-  }
-  /**
-   * One node in, one frozen one-node graph out: a stored pack or a node lifted
-   * from a preset. The same static policy proof and `ui_only` locks apply, so a
-   * single-node run can never bypass a project wall.
-   */
-  async function runNodePack(input: NodePackRunRequest) {
-    const projectId = input.projectId;
-    if (!projectId) throw new WorkflowActionError("PROJECT_ID_REQUIRED");
-    const projectKey = input.projectKey ?? projectId;
-    const target = await resolveRunTarget(bb, {
-      projectId, ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
-      ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }),
-      ...(input.environmentPath === undefined ? {} : { environmentPath: input.environmentPath }),
-      ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
-      ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
-    }, () => resolveHostId());
-    if (!target.environmentPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
-    const lookup = { projectKey, repoPath: target.environmentPath };
-    let graph: WorkflowGraph;
-    let title: string;
-    if (input.fromPreset) {
-      const preset = await presetStore.getPreset(input.fromPreset.presetId, {
-        ...(input.fromPreset.presetScope === undefined ? {} : { scope: input.fromPreset.presetScope }),
-        ...lookup });
-      if (!preset) throw new WorkflowActionError("PRESET_NOT_FOUND", input.fromPreset.presetId);
-      const node = preset.graph.nodes.find((entry) => entry.id === input.fromPreset?.nodeId);
-      if (!node) throw new WorkflowActionError("PRESET_NODE_NOT_FOUND", input.fromPreset.nodeId);
-      if (node.kind !== "agent" && node.kind !== "fanout") throw new WorkflowActionError("NODE_PACK_NODE_NOT_RUNNABLE", `${node.id} is a ${node.kind}`);
-      assertNodePackAtomicSkills(node);
-      graph = compileLiftedNodeToGraph(preset, node);
-      title = graph.title;
-    } else {
-      const pack = await nodePackStore.getNodePack(String(input.id), {
-        ...(input.scope === undefined ? {} : { scope: input.scope }),
-        ...lookup });
-      if (!pack) throw new WorkflowActionError("NODE_PACK_NOT_FOUND", String(input.id));
-      assertNodePackAtomicSkills(pack.node);
-      const document: WorkflowNodePack = {
-        schemaVersion: 1, id: pack.id, title: pack.title,
-        ...(pack.description === undefined ? {} : { description: pack.description }),
-        executionMode: pack.executionMode, node: pack.node };
-      graph = compileNodePackToGraph(document);
-      title = pack.title;
-    }
-    const runInput = {
-      ...(input.runInput ?? {}),
-      ...(input.task === undefined ? {} : { task: input.task }) };
-    return persistDraftRun({
-      graph, title: input.title ?? title, presetId: null, presetScope: "dynamic",
-      projectId, projectKey, target,
-      originThreadId: input.originThreadId ?? null, runInput });
-  }
-  async function createDynamicRun(input: {
-    readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
-    readonly request: string; readonly skeletonId?: SkeletonId;
-    readonly originThreadId?: string | null;
-  }) {
-    const presetId = SKELETON_PRESET_IDS[input.skeletonId ?? "tdd_fix"];
-    const preset = await presetStore.getPreset(presetId);
-    if (!preset) throw new WorkflowActionError("PRESET_NOT_FOUND", presetId);
-    const short = input.request.length > 80 ? `${input.request.slice(0, 77)}...` : input.request;
-    const spec = WorkflowSpecSchema.parse({ ...preset.spec, title: `Synthesized: ${short}` });
-    const graph = compileWorkflowSpec(spec);
-    const target = await resolveRunTarget(bb, {
-      projectId: input.projectId, environmentPath: input.environmentPath,
-      ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
-    }, () => resolveHostId());
-    const created = await persistDraftRun({
-      graph, title: spec.title, presetId: null, presetScope: "dynamic",
-      projectId: input.projectId, projectKey: input.projectId, target,
-      originThreadId: input.originThreadId ?? null,
-      runInput: { request: input.request }, enforcePolicy: false });
-    return { runId: created.runId, graph, graphHash: created.graphHash, violations: created.violations };
-  }
+  const { createRunFromPreset, runNodePack, createDynamicRun } = createRunFactories({
+    bb, presetStore, nodePackStore, getEffectivePolicy,
+    resolveHostId: () => resolveHostId(), persistDraftRun,
+  });
   async function promoteRunToPreset(input: {
     readonly runId: string; readonly id: string; readonly scope: PresetScope;
     readonly title: string; readonly description?: string;
@@ -416,7 +319,8 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     if (typeof bb.ui?.registerMentionProvider === "function") {
       bb.ui.registerMentionProvider(createWorkflowMentionProvider({
         bb, nodePackStore, presetStore, skills,
-        getDefaultProjectKey: () => lastProjectKey }));
+        getDefaultProjectKey: () => lastProjectKey,
+        getEffectivePolicy: (projectId) => toPolicySnapshot(getEffectivePolicy(projectId)) }));
     }
     bb.onDispose(() => runtime.dispose());
   }

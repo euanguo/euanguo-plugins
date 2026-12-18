@@ -35,7 +35,7 @@ function inputReferences(
   return references;
 }
 
-function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[] {
+export function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[] {
   const references: NodeReference[] = [];
   switch (node.kind) {
     case "agent": {
@@ -45,6 +45,9 @@ function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[]
           target: excluded,
         label: `${node.id}.heterogeneity.excludeVendorOf`,
       });
+      }
+      for (const upstream of node.waveSliceDefaults?.inheritInputsFrom ?? []) {
+        references.push({ target: upstream, label: `${node.id}.waveSliceDefaults.inheritInputsFrom` });
       }
       break;
     }
@@ -75,6 +78,10 @@ function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[]
           target: operation.selectionFrom.nodeId,
         label: `${node.id}.selectionFrom`,
       });
+      } else if (operation.kind === "merge_worktree") {
+        for (const sourceId of operation.fromNodeIds) {
+          references.push({ target: sourceId, label: `${node.id}.fromNodeIds` });
+        }
       } else if (operation.kind === "cleanup_worktrees") {
         references.push({
           target: operation.fromNodeId,

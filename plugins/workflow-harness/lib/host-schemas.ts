@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
-  CheckLedgerEntrySchema, EpochMsSchema, GateTierSchema, GitObjectIdSchema, RepoScopePatternSchema,
-  Sha256HexSchema, WorkspaceModeSchema, WorktreeStateSchema,
+  CheckLedgerEntrySchema, EpochMsSchema, GateTierSchema, GitObjectIdSchema, GitRefSchema,
+  RepoScopePatternSchema, Sha256HexSchema, WorkspaceModeSchema, WorktreeStateSchema,
 } from "./domain-types.ts";
 import {
   OpaqueIdSchema, PresetIdSchema, RunIdSchema,
@@ -51,12 +51,17 @@ export const OutputTailSchema = z.string().max(200_000);
 export const JobStatusSchema = z.enum(["running", "succeeded", "failed", "cancelled"]);
 export const readDataDirectoryInputSchema = z.strictObject({});
 export const readDataDirectoryOutputSchema = z.strictObject({ dataDir: z.string().min(1) });
-export const inspectWorkspaceInputSchema = z.strictObject({ repoPath: RepoPathSchema });
+export const inspectWorkspaceInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  diffBaseRef: GitRefSchema.optional(),
+  baseBranch: BranchSchema.optional(),
+});
 export const inspectWorkspaceOutputSchema = z.strictObject({
   path: RepoPathSchema, exists: z.boolean(), isGitRepo: z.boolean(),
   repositoryRoot: z.string().nullable(), commonDir: z.string().nullable(),
   branch: z.string().nullable(), headSha: GitObjectIdSchema.nullable(), remoteUrl: z.string().nullable(),
   dirtyPaths: z.array(RelativePathSchema).max(10_000), hasUnmergedPaths: z.boolean(),
+  resolvedDiffBaseSha: GitObjectIdSchema.nullable().optional(),
 });
 export const captureWorkspaceFingerprintInputSchema = z.strictObject({ repoPath: RepoPathSchema, workspaceMode: WorkspaceModeSchema, scopes: z.array(RepoScopePatternSchema).max(64).optional() });
 export const captureScopedFileHashesInputSchema = z.strictObject({ repoPath: RepoPathSchema, scopes: z.array(RepoScopePatternSchema).min(1).max(64), includeUntracked: z.boolean() });

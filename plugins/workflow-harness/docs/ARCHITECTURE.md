@@ -262,23 +262,41 @@ bounded remediation, milestone gate, local commit), `arena-interrogate` (two
 heterogeneous candidate worktrees, host-verified reproduction probes, a
 cross-judge winner, merge, cleanup), `research-rfc` (read-only parallel
 investigation and synthesis), `openspec-delivery` (multi-wave OpenSpec
-delivery with a pre-checked remediation loop), and `poteto-engineering`
-(end-to-end engineering workflow composing pstack atomic craft and principle
-skills across domain modeling, design approval, subtract-first TDD, blind
+delivery with post-approval slice expansion, guarded worktree merge barriers,
+and a pre-checked remediation loop), and `poteto-engineering` (adaptive pstack
+engineering workflow with a dynamic `route_execution` branch choosing single-wave
+TDD or multi-wave parallel Wave DAG after design approval, followed by blind
 blast-radius/simplicity review, bounded remediation, comment-stripping polish,
 milestone gates, and UI sign-off). `presets/default-profiles.json` seeds the
 six capability profiles.
 
 Two run entry points exist and both end in the same approval drawer:
 
-- `run.create({ presetId, presetScope, projectId, projectKey, repoPath,
-  environmentPath, environmentId, hostId, originThreadId, runInput })` freezes
-  the resolved preset's compiled graph and policy snapshot. This is the only way
-  a custom global or project preset runs its own graph; nothing maps it onto a
-  builtin skeleton. An OpenSpec preset receives its `changeId` through
-  `runInput`.
-- `run.synthesize({ projectId, environmentPath, request, skeletonId })` drafts a
-  dynamic graph from a pre-proved skeleton and freezes it in `wh_runs` only.
+- `run.create({ presetId, presetScope, startFromNodeId, diffBaseRef, projectId,
+  projectKey, repoPath, environmentPath, environmentId, hostId, originThreadId,
+  runInput })` freezes the resolved preset's compiled graph (or its Layer-0
+  `sliceGraphFromEntry` suffix starting at `startFromNodeId`, with soft upstream
+  references rewritten audibly and `diffBaseRef` / `merge-base` anchored at
+  `startRun`) plus its effective policy snapshot. Illegal mid-graph entries
+  (bypassing `project_gates`, inside a loop body, or empty pre-check loops) fail
+  closed before the run is created.
+- `run.synthesize({ projectId, environmentPath, request, spec, basePresetId,
+  basePresetScope, startFromNodeId, diffBaseRef })` compiles a real AI-authored
+  `WorkflowSpec` or slices an existing preset into a dynamic draft frozen in
+  `wh_runs` only (no hardcoded skeleton table).
+
+When a workflow preset is mentioned in chat, `server/mention-provider.ts` emits
+an entry routing table computed by `inspectEntryPoints(graph, policy)` so the
+chat AI inspects conversation context and git state read-only and routes directly
+to a full run, a mid-graph `startFromNodeId` run, or a single-step pack, with
+human approval still enforced in the canvas. Wave expansion (`expand_wave_plan`)
+splices slices *after* an immediate `approve_graph` gate, inherits coder skills
+and upstream design inputs via `waveSliceDefaults`, and auto-generates a
+`host_exec(merge_worktree)` barrier (guarded by `verifyWorktreeCandidate` +
+`verifyPostMerge` and enforced statically by `ORPHAN_WORKTREE_WRITER`) for every
+layer containing `worktree` slices. Branch reconvergence is handled deterministically
+by `computeLiveNodes` in `kernel/state.ts` and dominator-based `areMutuallyExclusive`
+in `lib/graph-query.ts`.
 
 `storeDataDir` is BB's plugin storage directory
 (`bb.storage.experimental_directory()`). Resolution merges the four tiers by id

@@ -116,6 +116,28 @@ async function scanTreeGuard(
   }
   return null;
 }
+export async function verifyWorktreeCandidate(
+  ports: KernelPorts,
+  input: {
+    readonly run: WorkflowRunRecord; readonly worktreePath: string;
+    readonly allowedScope: readonly string[]; readonly justifications: readonly string[];
+    readonly checkoutLockToken: string;
+  },
+): Promise<MutationDecision> {
+  const lock = CheckoutLockSchema.safeParse(await ports.store.getConfig(checkoutLockKey(input.run.projectKey)));
+  if (!lock.success || lock.data.runId !== input.run.id || lock.data.token !== input.checkoutLockToken) {
+    return block("blocked_checkout_locked", "the checkout write lock is not held by this run", null);
+  }
+  if (!input.run.baseSha) {
+    return block("base_sha_missing", "run has no baseSha anchor for candidate worktree verification", null);
+  }
+  const blocked = await scanTreeGuard(ports, {
+    repoPath: input.worktreePath, run: input.run, baseSha: input.run.baseSha,
+    allowedScope: input.allowedScope, justifications: input.justifications,
+  });
+  return blocked ?? { allowed: true, code: "allowed", message: "candidate worktree verified", ledger: null, files: [] };
+}
+
 export async function verifyPostMerge(
   ports: KernelPorts,
   input: {

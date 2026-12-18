@@ -31,11 +31,11 @@ export {
   FanoutItemSourceSchema, FanoutJoinPolicySchema, FanoutNodeSpecSchema, HeterogeneityPolicySchema,
   HostExecNodeSpecSchema, HostExecOperationSchema, HumanGateNodeSpecSchema, HumanGatePolicySchema,
   InputBindingSchema, InputSourceSchema, PreMergeGuardSchema, RouterMaxVisitsPolicySchema, RouterNodeSpecSchema,
-  RouterRouteSchema, ThreadReuseSchema, WorkflowNodeSpecSchema, type AgentCommitReducer, type AgentNodeSpec,
-  type ChildScopeBinding, type FanoutChildSpec, type FanoutItemSource, type FanoutJoinPolicy, type FanoutNodeSpec,
-  type HeterogeneityPolicy, type HostExecNodeSpec, type HostExecOperation, type HumanGateNodeSpec,
-  type HumanGatePolicy, type InputBinding, type InputSource, type RouterNodeSpec, type RouterRoute,
-  type StructuredLeafNodeSpec, type WorkflowNodeSpec,
+  RouterRouteSchema, ThreadReuseSchema, WaveSliceDefaultsSchema, WorkflowNodeSpecSchema, type AgentCommitReducer,
+  type AgentNodeSpec, type ChildScopeBinding, type FanoutChildSpec, type FanoutItemSource, type FanoutJoinPolicy,
+  type FanoutNodeSpec, type HeterogeneityPolicy, type HostExecNodeSpec, type HostExecOperation,
+  type HumanGateNodeSpec, type HumanGatePolicy, type InputBinding, type InputSource, type RouterNodeSpec,
+  type RouterRoute, type StructuredLeafNodeSpec, type WaveSliceDefaults, type WorkflowNodeSpec,
 } from "./node-schemas.ts";
 
 export const GRAPH_SCHEMA_VERSION = 1;
@@ -117,6 +117,7 @@ export function isMutatingHostOperation(
     case "git_checkpoint":
     case "git_local_commit":
     case "merge_selected_worktree":
+    case "merge_worktree":
     case "cleanup_worktrees":
       return true;
     case "openspec_op":
@@ -134,6 +135,7 @@ export function isWriteSideHostOperation(
     case "git_checkpoint":
     case "git_local_commit":
     case "merge_selected_worktree":
+    case "merge_worktree":
       return true;
     case "openspec_op":
       return operation.op === "archive";

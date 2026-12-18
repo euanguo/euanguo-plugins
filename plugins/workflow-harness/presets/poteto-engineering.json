@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "poteto-engineering",
   "title": "Poteto Engineering (pstack)",
-  "description": "基于 pstack 原子原则与工艺技能的端到端工程流（不依赖 OpenSpec）：目标复述与第一性原理设计 → 人工审批 → 先减后加 TDD 实现 → 快速门禁 → 爆炸半径与简洁度双席盲审 → 根因修复循环 → 删废注释与结构编码 → 里程碑终检与 UI 签收后提交。",
+  "description": "基于 pstack 原子原则的自适应工程流（不依赖 OpenSpec）：目标复述与域建模 → 人工审批 → 按复杂度动态分流「单波次 TDD 直推」或「多波次 Wave DAG 并行拆片 + 审批后执行」→ 爆炸半径与简洁度双席盲审 → 根因修复循环 → 删废注释与结构编码 → 终检与 UI 签收后提交。",
   "steps": [
     {
       "kind": "agent",
       "id": "architect_design",
       "label": "Restate goals and model the domain",
-      "description": "只读阶段：先用自己的话复述真实目标，再从第一性原理设计数据结构、类型边界与可验证切分。",
+      "description": "只读阶段：复述目标、从第一性原理设计数据结构与边界，并输出 executionMode（single 或 wave）决定单波次直推还是多波次并行。",
       "profile": "planner",
       "skills": [
         "in-your-own-words",
@@ -26,14 +26,14 @@
           }
         }
       ],
-      "instructions": "Work strictly read-only. First restate the user's real goal and constraints in your own words. Then design from first principles: sketch core data structures, state transitions, type signatures, and module boundaries, identify what can be deleted before adding anything, and propose the smallest sequence of verifiable units. Cite real file:line paths only.",
+      "instructions": "Work strictly read-only. First restate the user's real goal and constraints in your own words. Then design from first principles: sketch core data structures, state transitions, type signatures, and module boundaries, identify what can be deleted before adding anything, and propose the smallest sequence of verifiable units. End with a fenced JSON block containing {\"executionMode\":\"single\"|\"wave\",\"summary\":\"...\"}: pick \"wave\" only when the work splits into multiple independent module scopes worth running in parallel, otherwise \"single\". Cite real file:line paths only.",
       "timeoutSec": 1800
     },
     {
       "kind": "human_gate",
       "id": "approve_design",
       "label": "Approve architecture and scope",
-      "description": "动手写代码前的人工确认门：核对架构方向、删减清单与改动范围。",
+      "description": "动手写代码前的人工确认门：核对架构方向、删减清单以及单波次/多波次判定。",
       "gateKind": "approval",
       "policy": "chat_or_ui",
       "payloadInputs": [
@@ -47,57 +47,161 @@
       ]
     },
     {
-      "kind": "agent",
-      "id": "implement",
-      "label": "Subtract first and implement in verifiable TDD units",
-      "description": "先删死路径再按最小可验证单元实现，同步迁移所有调用方不留兼容层，并用真实单测自证。",
-      "profile": "coder_strong",
-      "skills": [
-        "principle-subtract-before-you-add",
-        "principle-sequence-verifiable-units",
-        "principle-migrate-callers-then-delete-legacy-apis",
-        "tdd",
-        "principle-prove-it-works"
-      ],
-      "workspaceMode": "scoped_inplace",
-      "allowedScope": [
-        "src/**",
-        "packages/**",
-        "apps/**",
-        "lib/**",
-        "test/**",
-        "tests/**"
-      ],
-      "inputs": [
+      "kind": "branch",
+      "id": "route_execution",
+      "label": "Route single-wave vs multi-wave execution",
+      "description": "根据架构阶段的复杂度判定（或 run.executionMode 覆盖）动态分流：跨模块大改动走多波次并行 DAG，单模块直接 TDD 实现。",
+      "cases": [
         {
-          "as": "task",
-          "source": {
-            "kind": "run_input"
-          }
-        },
-        {
-          "as": "design",
-          "source": {
-            "kind": "node_output",
-            "nodeId": "architect_design"
-          }
+          "label": "多波次并行",
+          "when": {
+            "kind": "anyOf",
+            "items": [
+              {
+                "kind": "cmp",
+                "path": "architect_design.executionMode",
+                "op": "eq",
+                "value": "wave"
+              },
+              {
+                "kind": "cmp",
+                "path": "run.executionMode",
+                "op": "eq",
+                "value": "wave"
+              }
+            ]
+          },
+          "thenSteps": [
+            {
+              "kind": "agent",
+              "id": "plan_waves",
+              "label": "Expand into a verifiable multi-wave DAG",
+              "description": "只读拆解跨模块任务为互不写冲突的多波次可验证切片，交由宿主展开到审批门之后再并行执行。",
+              "profile": "planner",
+              "skills": [
+                "principle-sequence-verifiable-units",
+                "principle-subtract-before-you-add"
+              ],
+              "workspaceMode": "repo_tree_readonly",
+              "inputs": [
+                {
+                  "as": "task",
+                  "source": {
+                    "kind": "run_input"
+                  }
+                },
+                {
+                  "as": "design",
+                  "source": {
+                    "kind": "node_output",
+                    "nodeId": "architect_design"
+                  }
+                }
+              ],
+              "instructions": "Return one WavePlan JSON object. Split the approved architecture into small verifiable slices with static allowedScope, verifyCommands, and explicit dependsOn. Prefer scoped_inplace with disjoint scopes; use worktree only when isolation is required (the host auto-adds a guarded merge_worktree barrier). Slices will be spliced after approve_wave_plan so the human approves before code is edited.",
+              "commitReducer": "expand_wave_plan",
+              "waveSliceDefaults": {
+                "skills": [
+                  "principle-subtract-before-you-add",
+                  "principle-sequence-verifiable-units",
+                  "principle-migrate-callers-then-delete-legacy-apis",
+                  "tdd",
+                  "principle-prove-it-works"
+                ],
+                "inheritInputsFrom": [
+                  "architect_design"
+                ]
+              },
+              "timeoutSec": 1800
+            },
+            {
+              "kind": "human_gate",
+              "id": "approve_wave_plan",
+              "label": "Approve expanded wave DAG",
+              "description": "仅限界面确认：审阅宿主展开后的多波次切片 DAG 与合并屏障，确认后再开始并行改代码。",
+              "gateKind": "approve_graph",
+              "policy": "ui_only",
+              "payloadInputs": [
+                {
+                  "as": "plan",
+                  "source": {
+                    "kind": "node_output",
+                    "nodeId": "plan_waves"
+                  }
+                }
+              ]
+            },
+            {
+              "kind": "host_exec",
+              "id": "wave_gates",
+              "label": "Run milestone project gates over wave output",
+              "description": "所有波次切片与合并落地后，宿主异步跑里程碑门禁校验整树。",
+              "workspaceMode": "shared_checkout",
+              "executionMode": "async_host_job",
+              "operation": {
+                "kind": "project_gates",
+                "tier": "milestone"
+              },
+              "timeoutSec": 3600
+            }
+          ]
         }
       ],
-      "instructions": "Follow the approved architecture. Remove dead paths and redundant abstractions first, then build in small verifiable units with failing-first tests where cheap and direct. Migrate every caller and delete replaced internal APIs in the same pass—no compatibility shims. Verify against real outputs before finishing.",
-      "maxRetries": 1,
-      "timeoutSec": 2400
-    },
-    {
-      "kind": "host_exec",
-      "id": "fast_gates",
-      "label": "Run fast project gates",
-      "description": "宿主执行快速项目门禁（lint / 类型检查 / 单测），先过客观检查再进评审。",
-      "workspaceMode": "shared_checkout",
-      "operation": {
-        "kind": "project_gates",
-        "tier": "fast"
-      },
-      "timeoutSec": 900
+      "fallback": [
+        {
+          "kind": "agent",
+          "id": "implement",
+          "label": "Subtract first and implement in verifiable TDD units",
+          "description": "单波次直推：先删死路径再按最小可验证单元实现，同步迁移所有调用方不留兼容层，并用真实单测自证。",
+          "profile": "coder_strong",
+          "skills": [
+            "principle-subtract-before-you-add",
+            "principle-sequence-verifiable-units",
+            "principle-migrate-callers-then-delete-legacy-apis",
+            "tdd",
+            "principle-prove-it-works"
+          ],
+          "workspaceMode": "scoped_inplace",
+          "allowedScope": [
+            "src/**",
+            "packages/**",
+            "apps/**",
+            "lib/**",
+            "test/**",
+            "tests/**"
+          ],
+          "inputs": [
+            {
+              "as": "task",
+              "source": {
+                "kind": "run_input"
+              }
+            },
+            {
+              "as": "design",
+              "source": {
+                "kind": "node_output",
+                "nodeId": "architect_design"
+              }
+            }
+          ],
+          "instructions": "Follow the approved architecture. Remove dead paths and redundant abstractions first, then build in small verifiable units with failing-first tests where cheap and direct. Migrate every caller and delete replaced internal APIs in the same pass—no compatibility shims. Verify against real outputs before finishing.",
+          "maxRetries": 1,
+          "timeoutSec": 2400
+        },
+        {
+          "kind": "host_exec",
+          "id": "fast_gates",
+          "label": "Run fast project gates",
+          "description": "宿主执行快速项目门禁（lint / 类型检查 / 单测），先过客观检查再进评审。",
+          "workspaceMode": "shared_checkout",
+          "operation": {
+            "kind": "project_gates",
+            "tier": "fast"
+          },
+          "timeoutSec": 900
+        }
+      ]
     },
     {
       "kind": "fanout",

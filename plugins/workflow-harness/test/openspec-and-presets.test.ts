@@ -680,15 +680,35 @@ describe("kernel simulation · openspec-delivery", () => {
     assert.deepEqual(
       expanded.graph.nodes.map((node) => node.id).sort(),
       ["approve_plan", "archive_spec", "blind_review", "blind_review_again", "commit_delivery",
-        "delivery_signoff", "final_gates", "milestone_gates", "plan_waves", "remediate",
-        "remediation_loop", "reverify_gates", "simplify", "spec_review", "w1", "w2a", "w2b", "w3"].sort(),
+        "delivery_signoff", "final_gates", "merge_notify-delivery_l2", "milestone_gates", "plan_waves",
+        "remediate", "remediation_loop", "reverify_gates", "simplify", "spec_review",
+        "w1", "w2a", "w2b", "w3"].sort(),
     );
+    // Slices are spliced AFTER approve_plan so the human reviews the expanded DAG before any slice runs.
     assert.deepEqual(
       expanded.graph.edges.filter((edge) => edge.from === "plan_waves").map((edge) => edge.to),
+      ["approve_plan"],
+    );
+    assert.deepEqual(
+      expanded.graph.edges.filter((edge) => edge.from === "approve_plan").map((edge) => edge.to),
       ["w1"],
     );
 
-    // 2 · wave layers 1 and 2, then a worktree slice that fails twice.
+    // 2 · the plan gate is UI-only and blocks all slices until approved.
+    const gated = await engine.stepRun(harness.runId);
+    assert.equal(gated.status, "awaiting_human");
+    assert.equal(gated.pendingGates[0]?.nodeId, "approve_plan");
+    const notAClient = await engine.resolveGate({
+      runId: harness.runId, nodeId: "approve_plan", decision: "approve", callerVerifiedUi: false,
+    });
+    assert.equal(notAClient.accepted, false);
+    assert.equal(notAClient.code, "ui_only_requires_client");
+    const planApproved = await engine.resolveGate({
+      runId: harness.runId, nodeId: "approve_plan", decision: "approve", callerVerifiedUi: true,
+    });
+    assert.equal(planApproved.accepted, true);
+
+    // 3 · wave layers 1 and 2, then a worktree slice that fails twice.
     const layer1 = await engine.stepRun(harness.runId);
     await submit(harness, lastDispatch(layer1, "w1"), { slice: "w1" });
     const layer2 = await engine.stepRun(harness.runId);
@@ -737,22 +757,9 @@ describe("kernel simulation · openspec-delivery", () => {
     const executions = await test.store.listNodeExecutions(harness.runId);
     assert.equal(executions.filter((record) => record.nodeId === "w1").length, 1, "upstream work never re-runs");
 
-    // 3 · the plan gate is UI-only and blocks everything after it.
-    const gated = await engine.stepRun(harness.runId);
-    assert.equal(gated.status, "awaiting_human");
-    assert.equal(gated.pendingGates[0]?.nodeId, "approve_plan");
-    const notAClient = await engine.resolveGate({
-      runId: harness.runId, nodeId: "approve_plan", decision: "approve", callerVerifiedUi: false,
-    });
-    assert.equal(notAClient.accepted, false);
-    assert.equal(notAClient.code, "ui_only_requires_client");
-    const planApproved = await engine.resolveGate({
-      runId: harness.runId, nodeId: "approve_plan", decision: "approve", callerVerifiedUi: true,
-    });
-    assert.equal(planApproved.accepted, true);
-
-    // 4 · milestone gates, the blind panel that raises a P1, one remediation round.
+    // 4 · companion merge_worktree merges w3a/w3b, then milestone gates, blind panel, remediation.
     const reviewed = await engine.stepRun(harness.runId);
+    lastDispatch(reviewed, "merge_notify-delivery_l2");
     lastDispatch(reviewed, "milestone_gates");
     lastDispatch(reviewed, "blind_review");
     const remediate = lastDispatch(reviewed, "remediate");

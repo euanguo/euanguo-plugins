@@ -33,10 +33,15 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin wo
 - **Composer picker**: one icon (or `⌘⇧W`) opens a two-column popup with every
   pack and preset by tier; a preset cascades open so any single step can be
   inserted inline or run on the engine alone.
-- **Two entry points**: `run.create` freezes one resolved preset's exact graph;
-  `run.synthesize` drafts a skeleton-first dynamic graph. Both land in the same
-  pre-approval drawer. `node_pack.run` freezes a one-node graph through the same
-  approval and policy gates.
+- **Smart entry routing & mid-graph slicing**: `run.create` freezes a preset's
+  full graph or a policy-proved mid-graph suffix (`startFromNodeId` +
+  `diffBaseRef`); `run.synthesize` compiles real AI-authored `WorkflowSpec`
+  graphs or sliced presets; `node_pack.run` freezes one-node graphs. All land in
+  the same pre-approval drawer.
+- **Adaptive single/multi-wave `poteto-engineering`**: routes dynamically after
+  design approval between single-wave TDD and a multi-wave parallel Wave DAG
+  spliced after `approve_wave_plan`, with automatic guarded `merge_worktree`
+  barriers for isolated slices.
 - **Safe 3-Control hot edit**: skip/rewire optional nodes, edit parameters and
   fan-out seats, or save the draft as a preset. Approval submits the edited graph
   itself, so what the person approved is what executes.
@@ -61,8 +66,8 @@ exception list.
 
 | Gate | Script | What it enforces |
 | --- | --- | --- |
-| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 17,800, `host/` ≤ 6,000, total ≤ 24,200. Currently **17,754 / 4,941 / 23,641** over 119 production files, max file **452**. |
-| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **775 static imports, 4 layers, 0 cycles**. |
+| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 17,800, `host/` ≤ 6,000, total ≤ 24,200. Currently **17,624 / 4,960 / 23,533** over 122 production files, max file **452**. |
+| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **800 static imports, 4 layers, 0 cycles**. |
 
 `bb-ui/`, `dist/`, `node_modules/`, `test/`, and `scripts/` are mirrors, output,
 fixtures, or the gate itself, so they are excluded from both walls.
@@ -92,7 +97,7 @@ skills/       # chat operator skill
 scripts/      # the structural and boundary gates
 ```
 
-The test suite is **248 tests across 70 suites** (`npm run test`), all on real
+The test suite is **256 tests across 73 suites** (`npm run test`), all on real
 SQLite, real git fixtures, and a pure Dagre layout module.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the domain model, policy

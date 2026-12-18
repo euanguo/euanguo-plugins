@@ -24,11 +24,13 @@ description: "Operate BB Workflow Harness declarative workflow graphs from user 
   a reviewable research artifact.
 - **`openspec-delivery`** (builtin): multi-wave OpenSpec delivery with a
   pre-checked remediation loop and a delivery sign-off gate.
-- **`poteto-engineering`** (builtin): end-to-end engineering workflow built from
-  pstack atomic craft and principle skills (first-principles domain design,
-  approval gate, subtract-first TDD, blind blast-radius/simplicity review,
-  bounded remediation, comment-stripping polish, milestone gates, and UI
-  sign-off).
+- **`poteto-engineering`** (builtin): adaptive engineering workflow built from
+  pstack atomic craft and principle skills — first-principles domain design,
+  approval gate, dynamic branch routing (`route_execution`) between single-wave
+  subtract-first TDD and multi-wave parallel Wave DAG (`plan_waves` →
+  `approve_wave_plan` → slices + auto `merge_worktree` → `wave_gates`), blind
+  blast-radius/simplicity review, bounded remediation, comment-stripping polish,
+  milestone gates, and UI sign-off.
 - Five builtin single-node skill packs: `research` (read-only multi-source
   investigation), `code-review` (read-only review with P0/P1/P2 evidence),
   `parallel-research` (two read-only seats, engine-managed),
@@ -101,11 +103,17 @@ bb workflow-harness node-pack run research --project-id proj_sample0001 --enviro
 
 ## 3. Starting and approving a run
 
-- `run.create` is the only way to run one preset's own graph. Pass `presetId`,
-  `presetScope`, `projectId`, `projectKey`, `environmentPath`, `environmentId`,
-  `hostId`, and `originThreadId`; an OpenSpec preset takes `runInput.changeId`.
-  A custom global or project preset runs exactly what it declares.
-- `run.synthesize` drafts a skeleton-first dynamic graph when no preset fits.
+- `run.create` runs a preset's full graph or a policy-proved mid-graph suffix.
+  Pass `presetId`, `presetScope`, optional `startFromNodeId` (for mid-graph
+  entry) and `diffBaseRef` (git ref/SHA when commits already exist; otherwise
+  auto `merge-base` against `baseBranch`), `projectId`, `projectKey`,
+  `environmentPath`, `environmentId`, `hostId`, and `originThreadId`; an
+  OpenSpec preset takes `runInput.changeId`. Illegal mid-graph entries (such as
+  skipping `project_gates`, entering inside a loop body, or an empty pre-check
+  loop) fail closed.
+- `run.synthesize` compiles a real AI-authored `spec` (`WorkflowSpec`) or slices
+  an existing `basePresetId` (+ optional `startFromNodeId`) into a dynamic draft
+  when no preset fits directly.
 - Both land in `failed`-safe pre-approval state, `awaiting_graph_approval`.
 - Approval is a human UI decision. `run.approve_graph` accepts the frozen
   `graphHash` plus an optional `editedGraph`; the server re-validates the edit,

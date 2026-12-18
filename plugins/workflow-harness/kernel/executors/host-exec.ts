@@ -2,7 +2,7 @@ import { readConditionPath, type HostExecNodeSpec } from "../../lib/graph-ir.ts"
 import type { z } from "zod";
 import type * as HostSchemas from "../../lib/host-schemas.ts";
 type ProbeRequest = z.infer<typeof HostSchemas.readOnlyProbeSchema>;
-import { verifyMutation, verifyPostMerge } from "../mutation-gate.ts";
+import { verifyMutation, verifyPostMerge, verifyWorktreeCandidate } from "../mutation-gate.ts";
 import type { WorkflowArtifactRecord } from "../ports.ts";
 import { nodeOutputAt } from "../state.ts";
 import {
@@ -251,6 +251,48 @@ export async function executeHostExec(
       });
       }
       return pass({ merged: true, selectionKey, headSha: merged.headSha });
+    }
+    case "merge_worktree": {
+      const worktrees = await ctx.ports.store.listWorktrees(run.id);
+      const mergedNodes: string[] = [];
+      let lastHeadSha: string | null = null;
+      for (const sourceNodeId of operation.fromNodeIds) {
+        const sourceNode = ctx.state.index.nodeMap.get(sourceNodeId);
+        const allowedScope = sourceNode?.kind === "agent" ? (sourceNode.allowedScope ?? []) : [];
+        const latestExec = [...ctx.state.executions]
+          .filter((record) => record.nodeId === sourceNodeId && record.parentExecId === null && record.status === "passed")
+          .sort((left, right) => right.visitIndex - left.visitIndex || right.attempt - left.attempt)[0];
+        const candidate = worktrees.find((record) =>
+          (latestExec ? record.nodeExecId === latestExec.id : record.itemKey === sourceNodeId) &&
+          (record.state === "active" || record.state === "kept"),
+        );
+        if (!candidate) return failure("candidate_worktree_missing", { nodeId: sourceNodeId });
+        const justifications = [`wave merge ${sourceNodeId}`];
+        const guard = await verifyWorktreeCandidate(ctx.ports, {
+          run, worktreePath: candidate.path, allowedScope, justifications,
+          checkoutLockToken: ctx.checkoutLockToken,
+        });
+        if (!guard.allowed) {
+          return failure(`mutation_blocked: ${guard.code}`, { nodeId: sourceNodeId, message: guard.message, files: guard.files });
+        }
+        const merged = await ctx.ports.host.mergeWorktree({
+          repoPath, worktreePath: candidate.path, selectionKey: sourceNodeId,
+          strategy: "reverse_merge_self_heal", message: `${node.label}: ${sourceNodeId}`,
+        });
+        if (!merged.merged) return failure("merge_conflict", { nodeId: sourceNodeId, conflicts: merged.conflicts });
+        await ctx.ports.host.cleanupWorktree({ repoPath, worktreePath: candidate.path, deleteBranch: false });
+        await ctx.ports.store.putWorktree({
+          ...candidate, state: "cleaned", headSha: merged.headSha ?? candidate.headSha,
+          updatedAt: ctx.ports.clock.nowMs(),
+        });
+        const post = await verifyPostMerge(ctx.ports, { run, allowedScope, justifications });
+        if (post) {
+          return failure(`mutation_blocked: ${post.code}`, { nodeId: sourceNodeId, message: post.message, files: post.files });
+        }
+        mergedNodes.push(sourceNodeId);
+        lastHeadSha = merged.headSha;
+      }
+      return pass({ merged: true, mergedNodes, headSha: lastHeadSha });
     }
     case "cleanup_worktrees": {
       const executions = ctx.state.executions.filter(

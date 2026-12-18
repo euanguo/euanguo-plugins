@@ -146,7 +146,9 @@ describe("single-node pack schema", () => {
     const lifted = graph.nodes[0];
     assert.equal(lifted?.kind, "agent");
     if (lifted?.kind === "agent") {
-      assert.deepEqual(lifted.inputs.map((entry) => entry.as), ["task"]);
+      assert.deepEqual(lifted.inputs.map((entry) => entry.as), ["task", "diff"]);
+      const diffInput = lifted.inputs.find((entry) => entry.as === "diff");
+      assert.deepEqual(diffInput?.source, { kind: "git_diff", base: "run_base", mode: "stat" });
     }
     const fanoutSource: unknown = JSON.parse(
       readFileSync(new URL("../node-packs/parallel-research.json", import.meta.url), "utf8"),
@@ -631,7 +633,9 @@ describe("mention provider", () => {
         experimental_signal: new AbortController().signal });
       assert.ok(items.some((item) => item.id === "node:builtin:research"));
       const resolved = await provider.resolve("node:builtin:code-review");
+      assert.match(resolved.context, /随包技能 1\//u);
       assert.match(resolved.context, /ce-code-review/u);
+      assert.doesNotMatch(resolved.context, /未能解析的技能/u);
     } finally {
       runtime.dispose();
     }

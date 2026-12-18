@@ -1,11 +1,12 @@
 import { z } from "zod";
 import type { BbPluginApi, ExperimentalPluginRpcHandlerContext, PluginAgentToolContext } from "@get-bb/plugin-sdk";
 import { WORKFLOW_ACTIONS, WORKFLOW_ACTION_NAMES, toRpcMethodName, workflowHarnessRpcContract, type WorkflowActionName } from "../lib/contracts.ts";
-import type { SkeletonId } from "../lib/compile-spec.ts";
+import type { WorkflowSpec } from "../lib/compile-spec.ts";
 import { CapabilityProfileSchema, type CapabilityProfile, type PresetScope, type WritablePresetScope } from "../lib/domain-types.ts";
 import {
   nodeSkills, nodeWorkspaceMode, type WorkflowGraph,
 } from "../lib/graph-ir.ts";
+import type { SliceRewriteNotice } from "../lib/graph-slice.ts";
 import { mergePoliciesMonotonic, validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy, type ProjectPolicy } from "../lib/policy.ts";
 import type { PolicyViolation } from "../lib/policy-types.ts";
 import { COOLDOWN_CONFIG_KEY, CooldownRecordSchema } from "../kernel/broker.ts";
@@ -38,7 +39,8 @@ export interface CreateRunFromPresetInput {
   readonly presetId: string; readonly presetScope?: PresetScope;
   readonly projectId?: string; readonly projectKey?: string; readonly hostId?: string;
   readonly environmentId?: string | null; readonly environmentPath?: string; readonly repoPath?: string;
-  readonly baseBranch?: string; readonly originThreadId?: string | null;
+  readonly baseBranch?: string; readonly startFromNodeId?: string; readonly diffBaseRef?: string;
+  readonly originThreadId?: string | null;
   readonly title?: string; readonly runInput?: Readonly<Record<string, unknown>>; readonly runId?: string;
 }
 export type { NodePackRunRequest } from "./node-pack-actions.ts";
@@ -53,14 +55,22 @@ export interface WorkflowActionRuntime {
   readCatalog?(input: BbCatalogInput): Promise<BbCatalogResult>;
   /** Resolve the active BB host, or switch to `hostId` when the caller names one. */
   activateHost?(hostId?: string | null): Promise<string>;
-  createRunFromPreset(input: CreateRunFromPresetInput): Promise<{ readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord }>;
+  createRunFromPreset(input: CreateRunFromPresetInput): Promise<{
+    readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord;
+    readonly rewrites?: readonly SliceRewriteNotice[]; readonly requiresDiffBase?: boolean;
+  }>;
   /** Compile one node into a one-node graph, prove it against policy, and freeze it. */
   runNodePack(input: NodePackRunRequest): Promise<{ readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord }>;
   createDynamicRun(input: {
     readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
-    readonly request: string; readonly skeletonId?: SkeletonId;
+    readonly request: string; readonly spec?: WorkflowSpec;
+    readonly basePresetId?: string; readonly basePresetScope?: PresetScope;
+    readonly startFromNodeId?: string; readonly diffBaseRef?: string;
     readonly originThreadId?: string | null;
-  }): Promise<{ readonly runId: string; readonly graph: WorkflowGraph; readonly graphHash: string; readonly violations: readonly PolicyViolation[] }>;
+  }): Promise<{
+    readonly runId: string; readonly graph: WorkflowGraph; readonly graphHash: string;
+    readonly violations: readonly PolicyViolation[]; readonly rewrites?: readonly SliceRewriteNotice[];
+  }>;
   promoteRunToPreset(input: {
     readonly runId: string; readonly id: string; readonly scope: PresetScope;
     readonly title: string; readonly description?: string;
@@ -204,11 +214,19 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       const result = await runtime.createDynamicRun({
         projectId: String(input["projectId"]), environmentPath: String(input["environmentPath"]),
         ...maybe(input["baseBranch"] as string | undefined, "baseBranch"), request: String(input["request"]),
-        ...maybe(input["skeletonId"] as SkeletonId | undefined, "skeletonId"),
+        ...maybe(input["spec"] as WorkflowSpec | undefined, "spec"),
+        ...maybe(input["basePresetId"] as string | undefined, "basePresetId"),
+        ...maybe(input["basePresetScope"] as PresetScope | undefined, "basePresetScope"),
+        ...maybe(input["startFromNodeId"] as string | undefined, "startFromNodeId"),
+        ...maybe(input["diffBaseRef"] as string | undefined, "diffBaseRef"),
         originThreadId: caller.threadId ?? null,
       });
       runtime.notify(result.runId);
-      return { runId: result.runId, graph: result.graph, graphHash: result.graphHash, violations: result.violations.map(violationSummary) };
+      return {
+        runId: result.runId, graph: result.graph, graphHash: result.graphHash,
+        violations: result.violations.map(violationSummary),
+        ...maybe(result.rewrites, "rewrites"),
+      };
     }
     case "run.create": {
       const projectId = (input["projectId"] as string | undefined) ?? caller.projectId ?? inputProjectKey ?? presetProjectKey;
@@ -221,12 +239,18 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
         ...maybe(input["hostId"] as string | undefined, "hostId"),
         ...maybe(input["environmentId"] as string | undefined, "environmentId"),
         environmentPath: targetPath, ...maybe(input["baseBranch"] as string | undefined, "baseBranch"),
+        ...maybe(input["startFromNodeId"] as string | undefined, "startFromNodeId"),
+        ...maybe(input["diffBaseRef"] as string | undefined, "diffBaseRef"),
         originThreadId: input["originThreadId"] !== undefined ? input["originThreadId"] as string | null : caller.threadId ?? null,
         ...maybe(input["title"] as string | undefined, "title"),
         runInput: (input["runInput"] as Readonly<Record<string, unknown>> | undefined) ?? {},
       });
       runtime.notify(result.runId);
-      return { runId: result.runId, graphHash: result.graphHash, status: result.run.status, graph: result.run.graph };
+      return {
+        runId: result.runId, graphHash: result.graphHash, status: result.run.status, graph: result.run.graph,
+        ...maybe(result.rewrites, "rewrites"),
+        ...maybe(result.requiresDiffBase, "requiresDiffBase"),
+      };
     }
     case "run.approve_graph": {
       const result = await engine.approveGraph({

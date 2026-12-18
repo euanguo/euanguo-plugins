@@ -58,7 +58,9 @@ export function deliveryScopes(state: RunState, nodeId: string): readonly string
 
 export function needsCheckoutLock(node: WorkflowNodeSpec): boolean {
   if (node.kind === "host_exec") {
-    return node.operation.kind === "git_local_commit" || node.operation.kind === "merge_selected_worktree";
+    return node.operation.kind === "git_local_commit" ||
+      node.operation.kind === "merge_selected_worktree" ||
+      node.operation.kind === "merge_worktree";
   }
   return node.kind === "fanout" && node.joinPolicy === "merge_worktrees";
 }

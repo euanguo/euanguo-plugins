@@ -466,7 +466,7 @@ describe("kernel simulation · wave plans", () => {
     assert.equal(expanded.graphVersion, 2);
     assert.deepEqual(
       expanded.graph.nodes.map((node) => node.id).sort(),
-      ["commit", "final_gate", "planner", "w1", "w2a", "w2b", "w3"],
+      ["commit", "final_gate", "merge_wave-one_l2", "planner", "w1", "w2a", "w2b", "w3"],
     );
 
     const w1Step = await harness.engine.stepRun(harness.runId);
@@ -525,8 +525,13 @@ describe("kernel simulation · wave plans", () => {
     await submit(harness, lastDispatch(replacements, "w3a"), { slice: "w3a" });
     await submit(harness, lastDispatch(replacements, "w3b"), { slice: "w3b" });
     const delivery = await harness.engine.stepRun(harness.runId);
+    lastDispatch(delivery, "merge_wave-one_l2");
     lastDispatch(delivery, "final_gate");
     lastDispatch(delivery, "commit");
+    assert.deepEqual(
+      harness.test.host.state.merges.map((entry) => entry.selectionKey).sort(),
+      ["w3a", "w3b"],
+    );
 
     // Upstream work is preserved: w1 ran exactly once across both patches.
     const executions = await harness.test.store.listNodeExecutions(harness.runId);

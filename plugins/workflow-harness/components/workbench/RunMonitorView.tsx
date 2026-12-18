@@ -256,6 +256,11 @@ export function RunMonitorView({
           {run?.presetScope ? (
             <Badge variant="secondary" className="shrink-0">{PRESET_SCOPE_LABELS[run.presetScope].label}</Badge>
           ) : null}
+          {run?.runInput?.["_midGraph"] === true ? (
+            <Badge variant="outline" className="shrink-0">
+              中段起跑 · 跳 {typeof run.runInput["_prunedCount"] === "number" ? run.runInput["_prunedCount"] : 0} 步
+            </Badge>
+          ) : null}
           {dirty ? <Badge variant="secondary" className="shrink-0">已热改</Badge> : null}
           {draft?.description ? (
             <p className="min-w-0 basis-full truncate text-[11px] text-muted-foreground" title={draft.description}>{draft.description}</p>

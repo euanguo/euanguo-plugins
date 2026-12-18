@@ -65,8 +65,17 @@
           }
         }
       ],
-      "instructions": "Return one wave plan. Every slice must be a single verifiable unit with a static allowedScope and at least one verify command; declare dependsOn so sibling slices never write the same files. The host compiles this plan into real graph nodes and re-proves the whole graph against policy before a slice runs.",
+      "instructions": "Return one wave plan. Every slice must be a single verifiable unit with a static allowedScope and at least one verify command; declare dependsOn so sibling slices never write the same files. Prefer scoped_inplace with disjoint scopes; use worktree only when isolation is needed (the host auto-adds a guarded merge_worktree barrier). The host splices slices after approve_plan so the human approves the expanded DAG first.",
       "commitReducer": "expand_wave_plan",
+      "waveSliceDefaults": {
+        "skills": [
+          "tdd",
+          "principle-prove-it-works"
+        ],
+        "inheritInputsFrom": [
+          "spec_review"
+        ]
+      },
       "timeoutSec": 1800
     },
     {

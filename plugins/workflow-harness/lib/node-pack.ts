@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { nodeSkills, type WorkflowGraph } from "./graph-ir.ts";
+import { rewriteNodeForKeptSet } from "./graph-slice.ts";
 import { NodeIdSchema, PresetIdSchema } from "./ids.ts";
 import {
-  AgentNodeSpecSchema, FanoutNodeSpecSchema, type InputSource,
+  AgentNodeSpecSchema, FanoutNodeSpecSchema,
 } from "./node-schemas.ts";
 import { isClassBOrchestratorSkill } from "./policy-schema.ts";
 
@@ -92,37 +93,21 @@ export function liftedNodeGraphId(presetId: string, nodeId: string): string {
   return cleaned.replace(/^[^a-z0-9]+/u, "").slice(0, 80) || "node";
 }
 
-/**
- * Inputs a one-node run can still satisfy.
- *
- * A lifted node keeps its `task` binding and drops everything that pointed at a
- * sibling node (`node_output`, a per-visit git diff): in a one-node graph those
- * references are dangling by construction, and silently keeping them would make
- * every mid-workflow step fail its policy proof.
- */
-function keepsInput(binding: { readonly source: InputSource }): boolean {
-  const { source } = binding;
-  if (source.kind === "node_output") return false;
-  return !(source.kind === "git_diff" && typeof source.base === "object");
-}
-
 /** The node as it can actually run alone; refuses shapes that need a graph. */
 function liftNode(node: NodePackNode): NodePackNode {
-  if (node.kind === "agent") {
-    const inputs = node.inputs.filter(keepsInput);
-    return inputs.length === node.inputs.length ? node : { ...node, inputs };
+  if (node.kind === "fanout") {
+    if (node.items.kind === "from_output") {
+      throw new Error(
+        `NODE_PACK_NODE_NOT_RUNNABLE: fan-out items come from node ${JSON.stringify(node.items.nodeId)}`,
+      );
+    }
+    if (node.joinPolicy === "merge_worktrees") {
+      throw new Error(
+        "NODE_PACK_NODE_NOT_RUNNABLE: a worktree merge needs its own gate proof, so it cannot run as one node",
+      );
+    }
   }
-  if (node.items.kind === "from_output") {
-    throw new Error(
-      `NODE_PACK_NODE_NOT_RUNNABLE: fan-out items come from node ${JSON.stringify(node.items.nodeId)}`,
-    );
-  }
-  if (node.joinPolicy === "merge_worktrees") {
-    throw new Error(
-      "NODE_PACK_NODE_NOT_RUNNABLE: a worktree merge needs its own gate proof, so it cannot run as one node",
-    );
-  }
-  return { ...node, child: { ...node.child, inputs: node.child.inputs.filter(keepsInput) } };
+  return rewriteNodeForKeptSet(node, new Set([node.id])).node;
 }
 
 /** Compile one preset node into the one-node graph a single-step run executes. */

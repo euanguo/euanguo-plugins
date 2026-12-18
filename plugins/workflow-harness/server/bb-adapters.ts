@@ -232,10 +232,16 @@ export function createThreadPort(
 export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
   return {
     async resolveSkills(request): Promise<readonly ResolvedSkill[]> {
-      const listed = await bb.sdk.skills.list({
-        projectId: request.projectId,
-        environmentId: request.environmentId,
-      });
+      let projectId = request.projectId;
+      if (!projectId) {
+        try {
+          const sdk = (bb as unknown as { sdk?: { projects?: { list?: (args?: { limit?: number }) => Promise<readonly { readonly id: string }[]> } } }).sdk;
+          projectId = (await sdk?.projects?.list?.({ limit: 1 }))?.[0]?.id ?? "";
+        } catch { /* fall through */ }
+      }
+      if (!projectId) return [];
+      const environmentId = request.environmentId && request.environmentId.length > 0 ? request.environmentId : null;
+      const listed = await bb.sdk.skills.list({ projectId, environmentId } as never);
       const byName = new Map<string, (typeof listed.skills)[number]>();
       for (const skill of listed.skills) {
         if (!byName.has(skill.name)) byName.set(skill.name, skill);
@@ -246,13 +252,10 @@ export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
         if (!skill) continue;
         let body = skill.description ?? "";
         try {
-        const content = await bb.sdk.skills.getContent({
-            projectId: request.projectId,
-            environmentId: request.environmentId,
-            skillId: skill.id,
-        path: "SKILL.md",
-      });
-        if (content.content.length > 0) body = content.content;
+          const content = await bb.sdk.skills.getContent({
+            projectId, environmentId, skillId: skill.id, path: "SKILL.md",
+          } as never);
+          if (content.content.length > 0) body = content.content;
         } catch {
           // A listed skill without readable content still mounts with its description.
         }

@@ -61,6 +61,36 @@ export interface NodeProgress {
   readonly failedAttempts: number;
   readonly executions: readonly WorkflowNodeExecutionRecord[];
 }
+/**
+ * Nodes still live in this run: a router that has already settled only keeps
+ * its selected `routeTo` target(s) alive, so reconvergence barriers after an
+ * exclusive `branch` wait for active arms and never deadlock on untaken arms.
+ */
+function computeLiveNodes(state: RunState): ReadonlySet<NodeId> {
+  const live = new Set<NodeId>();
+  const queue: NodeId[] = [state.graph.entryNodeId];
+  for (const record of state.executions) {
+    if (record.parentExecId === null && state.index.nodeMap.has(record.nodeId)) queue.push(record.nodeId);
+  }
+  while (queue.length > 0) {
+    const current = queue.shift();
+    if (current === undefined || live.has(current)) continue;
+    live.add(current);
+    const node = state.index.nodeMap.get(current);
+    if (node?.kind === "router") {
+      const passed = passedExecutions(state, current);
+      if (passed.length > 0) {
+        for (const record of passed) {
+          if (record.routeTo && state.index.nodeMap.has(record.routeTo)) queue.push(record.routeTo);
+        }
+        continue;
+      }
+    }
+    for (const next of state.index.outgoing.get(current) ?? []) queue.push(next);
+  }
+  return live;
+}
+
 export function countActivations(state: RunState, nodeId: NodeId): number {
   let count = state.graph.entryNodeId === nodeId ? 1 : 0;
   for (const record of state.executions) {
@@ -68,11 +98,12 @@ export function countActivations(state: RunState, nodeId: NodeId): number {
     const source = state.index.nodeMap.get(record.nodeId);
     if (source?.kind === "router" && record.routeTo === nodeId) count += 1;
   }
+  const live = computeLiveNodes(state);
   const reachable = reachableFrom(state.index, nodeId, true);
   const predecessors = (state.index.forwardIncoming.get(nodeId) ?? [])
     .filter((pred) => state.index.nodeMap.get(pred)?.kind !== "router");
   const loopPreds = predecessors.filter((pred) => reachable.has(pred));
-  const forwardPreds = predecessors.filter((pred) => !reachable.has(pred));
+  const forwardPreds = predecessors.filter((pred) => !reachable.has(pred) && live.has(pred));
   for (const pred of loopPreds) count += passedExecutions(state, pred).length;
   if (forwardPreds.length > 0) {
     let maxVisit = -1;
@@ -107,7 +138,9 @@ export function nodeProgress(state: RunState, nodeId: NodeId): NodeProgress {
  * barrier is what makes a fan-in node run once per round, not once per token.
  */
 function barrierSatisfied(state: RunState, nodeId: NodeId, visitIndex: number): boolean {
+  const live = computeLiveNodes(state);
   for (const predecessor of state.index.forwardIncoming.get(nodeId) ?? []) {
+    if (!live.has(predecessor)) continue;
     const activations = countActivations(state, predecessor);
     if (activations === 0) continue;
     const reactivated = activations > visitIndex;

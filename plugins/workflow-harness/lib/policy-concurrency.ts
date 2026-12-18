@@ -1,8 +1,8 @@
 import {
-  nodeWorkspaceMode, type WorkflowGraph, type WorkflowNodeSpec,
+  deliveryKindOf, nodeWorkspaceMode, type WorkflowGraph, type WorkflowNodeSpec,
 } from "./graph-ir.ts";
 import {
-  mutuallyUnreachable, type GraphIndex,
+  canReach, canRunConcurrently, computeDominators, type GraphIndex,
 } from "./graph-query.ts";
 import type { NodeId } from "./ids.ts";
 import type { GlobalPolicy } from "./policy-schema.ts";
@@ -124,13 +124,14 @@ export function checkScopes(
     }
   }
 
+  const dominators = computeDominators(index, graph.entryNodeId);
   for (let i = 0; i < holders.length; i += 1) {
     for (let j = i + 1; j < holders.length; j += 1) {
       const left = holders[i];
       const right = holders[j];
       if (!left || !right) continue;
       const sameNode = left.nodeId === right.nodeId;
-      if (!sameNode && !mutuallyUnreachable(index, left.nodeId, right.nodeId)) {
+      if (!sameNode && !canRunConcurrently(index, left.nodeId, right.nodeId, dominators)) {
         continue;
       }
       const overlap = firstScopeOverlap(left.scopes, right.scopes);
@@ -151,6 +152,7 @@ export function checkConcurrency(
   graph: WorkflowGraph,
   violations: Violations,
 ): void {
+  const dominators = computeDominators(index, graph.entryNodeId);
   const shared: WorkflowNodeSpec[] = graph.nodes.filter(
     (node) => nodeWorkspaceMode(node) === "shared_checkout",
   );
@@ -159,7 +161,7 @@ export function checkConcurrency(
       const left = shared[i];
       const right = shared[j];
       if (!left || !right) continue;
-      if (!mutuallyUnreachable(index, left.id, right.id)) continue;
+      if (!canRunConcurrently(index, left.id, right.id, dominators)) continue;
       record(
         violations,
         "CONCURRENT_SHARED_CHECKOUT",
@@ -178,7 +180,7 @@ export function checkConcurrency(
     for (const writer of checkoutWriters) {
       if (writer.id === exclusive.id) continue;
       if (nodeWorkspaceMode(writer) === "shared_checkout") continue;
-      if (!mutuallyUnreachable(index, exclusive.id, writer.id)) continue;
+      if (!canRunConcurrently(index, exclusive.id, writer.id, dominators)) continue;
       record(
         violations,
         "CONCURRENT_SHARED_CHECKOUT",
@@ -186,6 +188,31 @@ export function checkConcurrency(
         [exclusive.id, writer.id],
       );
     }
+  }
+
+  // A standalone worktree agent that feeds a local commit without a downstream
+  // merge/cleanup node strands its edits outside the checkout that gets gated.
+  const deliveries = graph.nodes.filter((node) => deliveryKindOf(node) === "local_commit");
+  if (deliveries.length === 0) return;
+  const consumedWorktrees = new Set<NodeId>();
+  for (const node of graph.nodes) {
+    if (node.kind !== "host_exec") continue;
+    if (node.operation.kind === "merge_worktree") {
+      for (const sourceId of node.operation.fromNodeIds) consumedWorktrees.add(sourceId);
+    } else if (node.operation.kind === "cleanup_worktrees") {
+      consumedWorktrees.add(node.operation.fromNodeId);
+    }
+  }
+  for (const node of graph.nodes) {
+    if (node.kind !== "agent" || node.workspaceMode !== "worktree") continue;
+    if (consumedWorktrees.has(node.id)) continue;
+    if (!deliveries.some((delivery) => canReach(index, node.id, delivery.id, true))) continue;
+    record(
+      violations,
+      "ORPHAN_WORKTREE_WRITER",
+      `worktree agent "${node.id}" reaches a delivery commit without a merge_worktree or cleanup_worktrees consumer`,
+      [node.id],
+    );
   }
 }
 

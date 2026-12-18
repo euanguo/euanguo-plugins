@@ -1,9 +1,10 @@
 import {
-  collectConditionNodeIds, deliveryKindOf, type InputBinding, type WorkflowGraph, type WorkflowNodeSpec,
+  deliveryKindOf, type WorkflowGraph, type WorkflowNodeSpec,
 } from "../../lib/graph-ir.ts";
 import { computeDominators, indexGraph } from "../../lib/graph-query.ts";
 import type { NodeId } from "../../lib/ids.ts";
 import type { GlobalPolicy } from "../../lib/policy.ts";
+import { collectNodeReferences } from "../../lib/policy-structure.ts";
 
 /**
  * Pure layout and safety math for the DAG canvas.
@@ -258,35 +259,9 @@ export function summarizeExecutions(
   );
 }
 
-function bindingRefs(bindings: readonly InputBinding[]): NodeId[] {
-  return bindings.flatMap((binding) =>
-    binding.source.kind === "node_output" ? [binding.source.nodeId] : [],
-  );
-}
-
 /** Every node id a node points at, by input binding, condition, or operation. */
 export function collectNodeRefs(node: WorkflowNodeSpec): readonly NodeId[] {
-  switch (node.kind) {
-    case "agent":
-      return [...bindingRefs(node.inputs), ...(node.heterogeneity?.excludeVendorOf ?? [])];
-    case "fanout":
-      return [
-        ...(node.items.kind === "from_output" ? [node.items.nodeId] : []),
-        ...bindingRefs(node.child.inputs), ...(node.child.heterogeneity?.excludeVendorOf ?? [])];
-    case "host_exec": {
-      const operation = node.operation;
-      if (operation.kind === "read_only_probes") return [operation.probesFrom.nodeId];
-      if (operation.kind === "merge_selected_worktree") return [operation.selectionFrom.nodeId];
-      if (operation.kind === "cleanup_worktrees") return [operation.fromNodeId];
-      return [];
-    }
-    case "human_gate":
-      return [...bindingRefs(node.payloadInputs), ...(node.autoIf ? collectConditionNodeIds(node.autoIf) : [])];
-    case "router":
-      return [node.defaultTo, ...node.routes.flatMap((route) => [route.to, ...collectConditionNodeIds(route.when)])];
-    default:
-      return [];
-  }
+  return collectNodeReferences(node).map((reference) => reference.target);
 }
 
 function allow(): DisableDecision {

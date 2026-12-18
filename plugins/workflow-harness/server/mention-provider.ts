@@ -1,10 +1,12 @@
 import type { BbPluginApi, PluginMentionProviderRegistration } from "@get-bb/plugin-sdk";
 import { nodeSkills } from "../lib/graph-ir.ts";
+import { inspectEntryPoints } from "../lib/graph-slice.ts";
 import { WORKFLOW_MARK_ICON, WORKFLOW_NODE_ICON } from "../lib/icon-names.ts";
 import {
   encodeWorkflowMentionId, mentionExecutionMode, parseWorkflowMentionId, type NodePackNode, type NodePackScope,
   type WorkflowMentionRef,
 } from "../lib/node-pack.ts";
+import { DEFAULT_GLOBAL_POLICY, type GlobalPolicy } from "../lib/policy.ts";
 import type { ResolvedSkill, WorkflowSkillPort } from "../kernel/ports.ts";
 import type { NodePackRecord, NodePackStore } from "./node-pack-store.ts";
 import type { PresetRecord, PresetStore } from "./preset-store.ts";
@@ -40,14 +42,21 @@ interface ResolvedTarget {
 
 type EnvLike = { readonly id: string; readonly path?: string | null; readonly status?: string | null };
 type EnvList = { list?: (args: { projectId: string; limit: number }) => Promise<readonly EnvLike[]> };
-type ProjectGet = { get?: (args: { projectId: string }) => Promise<{
-  sources?: readonly { readonly path: string; readonly isDefault?: boolean }[];
-}> };
+type ProjectGet = {
+  get?: (args: { projectId: string }) => Promise<{
+    sources?: readonly { readonly path: string; readonly isDefault?: boolean }[];
+  }>;
+  list?: (args?: { limit?: number }) => Promise<readonly { readonly id: string }[]>;
+};
 
-/** Best-effort workspace lookup; without an SDK only builtin/global tiers load. */
-async function resolveTarget(bb: BbPluginApi, projectKey: string | undefined): Promise<ResolvedTarget> {
-  if (!projectKey) return {};
+/** Best-effort workspace lookup; falls back to the first BB project on cold starts. */
+async function resolveTarget(bb: BbPluginApi, initialProjectKey: string | undefined): Promise<ResolvedTarget> {
   const sdk = (bb as unknown as { sdk?: { environments?: EnvList; projects?: ProjectGet } }).sdk;
+  let projectKey = initialProjectKey;
+  if (!projectKey) {
+    try { projectKey = (await sdk?.projects?.list?.({ limit: 1 }))?.[0]?.id; } catch { /* no projects */ }
+  }
+  if (!projectKey) return {};
   try {
     const listed = await sdk?.environments?.list?.({ projectId: projectKey, limit: 50 });
     const match = (listed ?? []).find((env) =>
@@ -125,18 +134,33 @@ function engineBlock(mention: WorkflowMentionRef, title: string): string {
   ].join("\n");
 }
 
-function presetBlock(mention: WorkflowMentionRef, title: string): string {
+function presetBlock(mention: WorkflowMentionRef, preset: PresetRecord, policy: GlobalPolicy): string {
+  const reports = inspectEntryPoints(preset.graph, policy);
+  const byId = new Map(reports.map((report) => [report.nodeId, report]));
+  const rows = preset.graph.nodes.map((node) => {
+    const report = byId.get(node.id);
+    const status = report?.eligible
+      ? (report.requiresDiffBase ? "可中段起跑(需diff基准)" : "可起跑")
+      : `不可作起点(${report?.reason ?? "BLOCKED"})`;
+    const note = node.description ? ` — ${node.description.slice(0, 72)}` : "";
+    return `- \`${node.id}\` (${node.kind}) [${status}]：${node.label}${note}`;
+  });
   return [
-    `# 工作流预设：${title}`,
+    `# 工作流预设：${preset.title}`,
+    ...(preset.description ? ["", preset.description] : []),
     "",
-    "这一项是整套工作流。请用 `wh_call` 从该预设创建运行：",
+    "## 入口路由协议（先只读判现状，再直接调起，由用户在画布一键批准）",
+    "1. 只读检查本对话已有结论与本地 `git status` / `git log -n 5`，判断该从头运行、中段切入还是仅跑单步。",
+    "2. **从头完整运行**：",
+    `   wh_call("run.create", { "presetId": ${JSON.stringify(mention.id)}, "presetScope": ${JSON.stringify(mention.scope)}, "runInput": { "task": "${TASK_PLACEHOLDER}" } })`,
+    "3. **中段切入（跳过已完成前置，保留全部下游门禁与 UI 签收）**：",
+    `   wh_call("run.create", { "presetId": ${JSON.stringify(mention.id)}, "presetScope": ${JSON.stringify(mention.scope)}, "startFromNodeId": "<下方可起跑节点id>", "diffBaseRef": "<若已有提交则填基准分支或SHA>", "runInput": { "task": "${TASK_PLACEHOLDER}", "priorContext": "<已有设计或实现摘要>" } })`,
+    `4. **仅需单步**：改调 \`wh_call("node_pack.run", { "fromPreset": { "presetId": ${JSON.stringify(mention.id)}, "presetScope": ${JSON.stringify(mention.scope)}, "nodeId": "<节点id>" }, "task": "${TASK_PLACEHOLDER}" })\` 或只读直答。`,
+    "5. 若现有预设均不匹配，可用 `wh_call(\"run.synthesize\", { \"projectId\": ..., \"environmentPath\": ..., \"request\": ..., \"spec\": ... })` 提交真实结构化图草稿。",
+    "6. 运行必先进入 `awaiting_graph_approval` 由人在画布审批，严禁代替人批准或编造节点结果。",
     "",
-    `wh_call("run.create", { "presetId": ${JSON.stringify(mention.id)}, "presetScope": ${JSON.stringify(mention.scope)}, "runInput": { "task": "${TASK_PLACEHOLDER}" } })`,
-    "",
-    "要求：",
-    "1. 只从上面这一层预设取图，不要改写成固定阶段流水线。",
-    "2. 运行先进入 `awaiting_graph_approval`，由人在 UI 审批后再 `run.start`。",
-    "3. 之后用 `run.status` 汇报，不要编造节点结果。",
+    "## 节点入口表",
+    ...rows,
   ].join("\n");
 }
 
@@ -146,6 +170,7 @@ export interface WorkflowMentionProviderOptions {
   readonly presetStore: PresetStore;
   readonly skills: WorkflowSkillPort;
   readonly getDefaultProjectKey?: () => string | null;
+  readonly getEffectivePolicy?: (projectId?: string | null) => GlobalPolicy;
 }
 
 export function createWorkflowMentionProvider(
@@ -158,9 +183,13 @@ export function createWorkflowMentionProvider(
     target: ResolvedTarget,
     names: readonly string[],
   ): Promise<{ resolved: readonly ResolvedSkill[]; unresolved: readonly string[] }> {
-    if (!projectKey || names.length === 0) return { resolved: [], unresolved: [...names] };
+    if (names.length === 0) return { resolved: [], unresolved: [] };
     try {
-      const resolved = await skills.resolveSkills({ projectId: projectKey, environmentId: target.environmentId ?? "", names });
+      const resolved = await skills.resolveSkills({
+        projectId: target.projectKey ?? projectKey ?? "",
+        environmentId: target.environmentId ?? null,
+        names,
+      });
       const found = new Set(resolved.map((skill) => skill.name));
       return { resolved, unresolved: names.filter((name) => !found.has(name)) };
     } catch {
@@ -193,7 +222,7 @@ export function createWorkflowMentionProvider(
           icon: WORKFLOW_NODE_ICON,
         }));
       for (const preset of presets.slice(0, MAX_SEARCH_ITEMS - items.length)) {
-        const scope = preset.scope === "dynamic" ? "global" : preset.scope;
+        const scope = preset.scope;
         if (!matches(preset.id, preset.title, ...preset.graph.nodes.map((node) => node.label))) continue;
         items.push({
           id: located("preset", preset.id, scope),
@@ -215,7 +244,8 @@ export function createWorkflowMentionProvider(
       if (mention.kind === "preset") {
         const preset = await presetStore.getPreset(mention.id, { scope: mention.scope, ...location });
         if (!preset) throw new Error(`PRESET_NOT_FOUND: ${mention.id}`);
-        return { context: presetBlock(mention, preset.title) };
+        const policy = options.getEffectivePolicy?.(target.projectKey ?? projectKey ?? null) ?? DEFAULT_GLOBAL_POLICY;
+        return { context: presetBlock(mention, preset, policy) };
       }
       if (mention.nodeId !== undefined) {
         const preset = await presetStore.getPreset(mention.id, { scope: mention.scope, ...location });

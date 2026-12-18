@@ -8,7 +8,7 @@ import { applyAgentSubmission } from "./executors/agent.ts";
 import type { ExecutorOutcome } from "./executors/types.ts";
 import { convergeReadyFanouts, finalizeFanoutChild } from "./fanout-join.ts";
 import type { KernelPorts, WorkflowNodeExecutionRecord, WorkflowRunRecord } from "./ports.ts";
-import { compileSliceReplanPatch, sliceGateNodeId } from "./reducers/wave-plan-compiler.ts";
+import { compileSliceReplanPatch } from "./reducers/wave-plan-compiler.ts";
 import { reconcileRuns, type ReconcileReport } from "./reconcile.ts";
 import {
   approveGraphControl, cancelRunControl, failExecutionByThreadControl,
@@ -225,14 +225,25 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
         }
         const validation = validateGraphAgainstPolicy(run.graph, run.policy);
         if (!validation.ok) throw new EngineError("graph_policy_violation", undefined, validation.violations);
-        const inspection = await ports.host.inspectWorkspace({ repoPath: run.environmentPath });
+        const diffBaseRef = typeof run.runInput["diffBaseRef"] === "string" && run.runInput["diffBaseRef"].trim().length > 0
+          ? run.runInput["diffBaseRef"].trim() : undefined;
+        const midGraph = run.runInput["_midGraph"] === true;
+        const inspection = await ports.host.inspectWorkspace({
+          repoPath: run.environmentPath,
+          ...(diffBaseRef !== undefined
+            ? { diffBaseRef }
+            : midGraph && run.baseBranch.length > 0
+              ? { baseBranch: run.baseBranch }
+              : {}),
+        });
         const now = ports.clock.nowMs();
+        const resolvedBase = run.baseSha ?? inspection.resolvedDiffBaseSha ?? inspection.headSha;
         const next: WorkflowRunRecord = {
-          ...run, status: "running", baseSha: run.baseSha ?? inspection.headSha,
-        activeSince: now, updatedAt: now };
+          ...run, status: "running", baseSha: resolvedBase,
+          activeSince: now, updatedAt: now };
         await ports.store.putRun(next);
         await emit(runId, `run:${runId}:started`, "run_started",
-        { graphVersion: run.graphVersion, graphHash: run.graphHash });
+          { graphVersion: run.graphVersion, graphHash: run.graphHash, baseSha: resolvedBase });
         return { status: next.status };
       });
     },
@@ -280,7 +291,7 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
         await ports.store.putRun(run);
         }
         for (const record of state.executions) {
-        if (record.nodeId !== input.failedNodeId && record.nodeId !== sliceGateNodeId(input.failedNodeId)) continue;
+        if (record.nodeId !== input.failedNodeId) continue;
         if (record.parentExecId !== null) continue;
         if (record.status !== "failed" && record.status !== "running") continue;
         await ports.store.putNodeExecution({ ...record, status: "stale", finishedAt: now });

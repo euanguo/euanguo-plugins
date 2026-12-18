@@ -190,7 +190,7 @@ export interface WorkflowThreadPort {
 }
 /* ------------------------------------------------------- skills + clocks --- */
 export interface SkillResolutionRequest {
-  readonly projectId: string; readonly environmentId: string; readonly names: readonly string[];
+  readonly projectId: string; readonly environmentId: string | null; readonly names: readonly string[];
 }
 export interface WorkflowSkillPort {
   resolveSkills(request: SkillResolutionRequest): Promise<readonly ResolvedSkill[]>;

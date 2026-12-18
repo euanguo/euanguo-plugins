@@ -75,8 +75,8 @@ const COMMIT_REDUCER_LABELS: Record<AgentCommitReducer, string> = {
 
 const HOST_EXEC_LABELS: Record<string, string> = {
   read_only_probes: "只读探针", git_checkpoint: "git 检查点", git_local_commit: "本地提交",
-  merge_selected_worktree: "合入选中的 worktree", cleanup_worktrees: "清理 worktree",
-  anti_goodhart_guard: "Anti-Goodhart 守卫" };
+  merge_selected_worktree: "合入选中的 worktree", merge_worktree: "合并波次 worktree",
+  cleanup_worktrees: "清理 worktree", anti_goodhart_guard: "Anti-Goodhart 守卫" };
 
 function hostExecLabel(node: Extract<WorkflowNodeSpec, { kind: "host_exec" }>): string {
   const operation = node.operation;

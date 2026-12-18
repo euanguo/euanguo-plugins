@@ -1,11 +1,12 @@
 import { z } from "zod";
-import { SKELETON_IDS, WorkflowSpecSchema } from "./compile-spec.ts";
+import { WorkflowSpecSchema } from "./compile-spec.ts";
 import type { WorkflowActionDefinition } from "./action-types.ts";
 import {
-  EpochMsSchema, GitObjectIdSchema, NodeExecStatusSchema, PresetScopeSchema, PresetSummarySchema, RunStatusSchema,
-  Sha256HexSchema, WritablePresetScopeSchema,
+  EpochMsSchema, GitObjectIdSchema, GitRefSchema, NodeExecStatusSchema, PresetScopeSchema,
+  PresetSummarySchema, RunStatusSchema, Sha256HexSchema, WritablePresetScopeSchema,
 } from "./domain-types.ts";
 import { WorkflowGraphSchema } from "./graph-ir.ts";
+import { SliceRewriteNoticeSchema } from "./graph-slice.ts";
 import {
   NodeIdSchema, PresetIdSchema, RunIdSchema,
 } from "./ids.ts";
@@ -128,15 +129,20 @@ export const PRESET_AND_RUN_ACTIONS = {
       environmentPath: z.string().trim().min(1).max(4096),
       baseBranch: z.string().trim().min(1).max(200).optional(),
       request: z.string().trim().min(1).max(20_000),
-      skeletonId: z.enum(SKELETON_IDS).optional() }),
+      spec: WorkflowSpecSchema.optional(),
+      basePresetId: PresetIdSchema.optional(),
+      basePresetScope: PresetScopeSchema.optional(),
+      startFromNodeId: NodeIdSchema.optional(),
+      diffBaseRef: GitRefSchema.optional() }),
     output: z.strictObject({
       runId: RunIdSchema,
       graph: WorkflowGraphSchema,
       graphHash: GraphHashSchema,
-      violations: z.array(PolicyViolationSummarySchema).max(256) }),
+      violations: z.array(PolicyViolationSummarySchema).max(256),
+      rewrites: z.array(SliceRewriteNoticeSchema).max(64).optional() }),
     access: "operator",
     cliPath: "workflow-harness run synthesize",
-    summary: "Skeleton-first synthesis of a draft graph awaiting approval." },
+    summary: "Compile a real AI-synthesized spec or sliced preset draft awaiting approval." },
   "run.create": {
     input: z.strictObject({
       presetId: PresetIdSchema,
@@ -148,6 +154,8 @@ export const PRESET_AND_RUN_ACTIONS = {
       environmentId: z.string().trim().min(1).max(120).nullable().optional(),
       hostId: z.string().trim().min(1).max(120).optional(),
       baseBranch: z.string().trim().min(1).max(200).optional(),
+      startFromNodeId: NodeIdSchema.optional(),
+      diffBaseRef: GitRefSchema.optional(),
       originThreadId: z.string().trim().min(1).max(120).nullable().optional(),
       title: z.string().trim().min(1).max(160).optional(),
       runInput: z.record(z.string(), z.unknown()).optional() }),
@@ -155,10 +163,12 @@ export const PRESET_AND_RUN_ACTIONS = {
       runId: RunIdSchema,
       graphHash: GraphHashSchema,
       status: RunStatusSchema,
-      graph: WorkflowGraphSchema }),
+      graph: WorkflowGraphSchema,
+      rewrites: z.array(SliceRewriteNoticeSchema).max(64).optional(),
+      requiresDiffBase: z.boolean().optional() }),
     access: "operator",
     cliPath: "workflow-harness run create",
-    summary: "Create a draft run from one resolved preset's exact graph." },
+    summary: "Create a draft run from one preset (full or sliced from startFromNodeId)." },
   "run.approve_graph": {
     input: z.strictObject({
       runId: RunIdSchema,

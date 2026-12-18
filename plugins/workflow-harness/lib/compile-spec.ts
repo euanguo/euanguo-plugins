@@ -13,14 +13,3 @@ export {
   type WorkflowSpec, type WorkflowSpecInput,
 } from "./flow-spec.ts";
 export { compileWorkflowSpec } from "./compile-flow.ts";
-
-export const SKELETON_IDS = ["tdd_fix", "arena_interrogate", "parallel_research", "openspec_delivery"] as const;
-
-export type SkeletonId = (typeof SKELETON_IDS)[number];
-
-/** Builtin preset backing each legacy skeleton id; no duplicated graph data. */
-export const SKELETON_PRESET_IDS: Readonly<Record<SkeletonId, string>> = {
-  tdd_fix: "tdd-bugfix",
-  arena_interrogate: "arena-interrogate",
-  parallel_research: "research-rfc",
-  openspec_delivery: "openspec-delivery" };

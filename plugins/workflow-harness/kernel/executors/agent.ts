@@ -314,7 +314,8 @@ export async function applyAgentSubmission(input: {
     try {
       const patch = compileWavePlanPatch({
         graph: state.graph, anchorNodeId: node.id, plan: parsed.data,
-        policy: state.run.policy, skills: node.skills,
+        policy: state.run.policy,
+        ...(node.waveSliceDefaults === undefined ? {} : { sliceDefaults: node.waveSliceDefaults }),
       });
       const artifacts = [artifactFor({
         runId: state.run.id, nodeExecId: exec.id, kind: "wave_plan",

@@ -14,9 +14,13 @@ declarative workflow graph:
 - **Hard walls where prompts used to be.** Delivery gates, protected paths,
   read-only tree locks, and real-human approvals are enforced by host code and
   fail closed, not by asking a model to behave.
-- **Two honest entry points.** `run.create` freezes one resolved preset's exact
-  graph — including custom global and project presets — while `run.synthesize`
-  drafts a skeleton-first dynamic graph. Both open the same pre-approval drawer.
+- **Smart entry routing & mid-graph slicing.** `run.create` accepts an optional
+  `startFromNodeId` and `diffBaseRef` to start mid-workflow via pure Layer-0
+  graph slicing (`sliceGraphFromEntry`) while preserving the full 0-Gate
+  delivery lock and UI-only gates; `run.synthesize` compiles real AI-authored
+  specs or sliced presets with no hardcoded skeleton table. Both open the same
+  pre-approval drawer, and preset `@` mentions supply an entry routing table so
+  chat AI can jump straight to the right stage.
 - **Streaming DAG canvas.** `@xyflow/react` for the surface, `@dagrejs/dagre`
   for rank layout, and two custom card/edge components: icon-led cards with a
   status ring and a policy footer, forward edges that march while work moves,

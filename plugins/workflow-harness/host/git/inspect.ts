@@ -29,6 +29,7 @@ export interface InspectedWorkspace {
   readonly remoteUrl: string | null;
   readonly dirtyPaths: string[];
   readonly hasUnmergedPaths: boolean;
+  readonly resolvedDiffBaseSha?: string | null;
 }
 
 function isUnmergedCode(code: string): boolean {
@@ -79,6 +80,8 @@ export function statusRecordsToDirtyPaths(
 
 export async function inspectWorkspace(input: {
   readonly repoPath: string;
+  readonly diffBaseRef?: string | undefined;
+  readonly baseBranch?: string | undefined;
 }): Promise<InspectedWorkspace> {
   const repoPath = input.repoPath.trim();
   if (!existsSync(repoPath)) {
@@ -128,6 +131,24 @@ export async function inspectWorkspace(input: {
   const rawBranch = branchResult.ok ? branchResult.stdout.trim() : "";
   const remoteUrl = remoteResult.ok ? remoteResult.stdout.trim() : "";
 
+  const headSha = headResult.ok && headResult.stdout.trim().length > 0 ? headResult.stdout.trim() : null;
+  let resolvedDiffBaseSha: string | null | undefined;
+  if (input.diffBaseRef) {
+    const verified = await runGit({ cwd: repoPath, args: ["rev-parse", "--verify", `${input.diffBaseRef}^{commit}`] });
+    if (!verified.ok || verified.stdout.trim().length === 0) {
+      throw new Error(`INVALID_DIFF_BASE_REF: ${input.diffBaseRef} is not a valid commit or ref`);
+    }
+    resolvedDiffBaseSha = verified.stdout.trim();
+  } else if (input.baseBranch && headSha !== null) {
+    for (const candidate of [input.baseBranch, `origin/${input.baseBranch}`]) {
+      const mergeBase = await runGit({ cwd: repoPath, args: ["merge-base", "HEAD", candidate] });
+      if (mergeBase.ok && mergeBase.stdout.trim().length > 0) {
+        resolvedDiffBaseSha = mergeBase.stdout.trim();
+        break;
+      }
+    }
+  }
+
   return {
     path: repoPath,
     exists: true,
@@ -135,13 +156,11 @@ export async function inspectWorkspace(input: {
     repositoryRoot: directories.repoRoot,
     commonDir: directories.commonDir,
     branch: rawBranch.length === 0 || rawBranch === "HEAD" ? null : rawBranch,
-    headSha:
-      headResult.ok && headResult.stdout.trim().length > 0
-        ? headResult.stdout.trim()
-        : null,
+    headSha,
     remoteUrl: remoteUrl.length > 0 ? remoteUrl : null,
     dirtyPaths: statusRecordsToDirtyPaths(records),
     hasUnmergedPaths: records.some((record) => isUnmergedCode(record.code)),
+    ...(resolvedDiffBaseSha === undefined ? {} : { resolvedDiffBaseSha }),
   };
 }
 
