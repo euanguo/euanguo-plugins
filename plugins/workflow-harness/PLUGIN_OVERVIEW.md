@@ -27,10 +27,6 @@ declarative workflow graph:
 - **Real human gates.** A `ui_only` gate drawer renders input forms from
   `formSchema`, and a `pendingInteraction` card answers `bb.ui.requestInput`
   requests inline in the thread.
-- **Read-only legacy migration.** `migration.import_spec_harness` (settings tab
-  and `bb workflow-harness migrate-spec-harness`) opens the old plugin's SQLite
-  database read-only, previews a diff, and imports capability cascades, gates,
-  holdouts, and protected globs without ever writing the source.
 
 Four built-in presets ship: `tdd-bugfix`, `arena-interrogate`, `research-rfc`,
 and `openspec-delivery`. Presets resolve across `builtin` < `global` <

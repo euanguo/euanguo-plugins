@@ -1,14 +1,14 @@
 ---
 name: workflow-harness
-description: "Operate BB Workflow Harness declarative workflow graphs from user chat: inspect and fork four-tier presets, create a run from a preset or synthesize a dynamic graph, read status, answer clarification gates, and preview the read-only spec-harness asset migration."
+description: "Operate BB Workflow Harness declarative workflow graphs from user chat: inspect and fork four-tier presets, create a run from a preset or synthesize a dynamic graph, read status, and answer clarification gates."
 ---
 
 # Workflow Harness Operator Protocol
 
 > **Status: M3.** The pure graph kernel, hardened host layer, SQLite `5 + 1`
 > store, four builtin presets, four-tier preset library, streaming DAG canvas,
-> Safe 3-Control hot edit, human-gate surfaces, RPC/CLI/agent-tool APIs, and the
-> read-only `spec-harness` migration are shipped.
+> Safe 3-Control hot edit, human-gate surfaces, and RPC/CLI/agent-tool APIs are
+> shipped.
 
 ## 1. What ships today
 
@@ -28,8 +28,6 @@ description: "Operate BB Workflow Harness declarative workflow graphs from user 
   writable tier.
 - `bb workflow-harness` CLI, plugin RPC, and four chat tools: `wh_call`,
   `wh_status`, `wh_submit_node`, `wh_request_gate`.
-- Settings → 迁移 provides a dry-run preview and apply for the legacy
-  `spec-harness` assets.
 
 ## 2. Presets
 
@@ -102,22 +100,7 @@ bb workflow-harness call preset.validate --params '{"graph": {...}}'
 - Failures fail closed: an unconfigured gate tier, a protected-path write, a
   stale fence, or a missing scope snapshot is a refusal, not a warning.
 
-## 6. Legacy migration
-
-- `bb workflow-harness migrate-spec-harness <dbPath> [--project <key>]
-  [--dry-run | --apply]` opens the old SQLite database read-only and never
-  writes it.
-- A missing flag is a preview (`dryRun` defaults to true); only `--apply` (or a
-  verified-client `dryRun: false`) writes. The result lists imported profile ids,
-  per-project gate/holdout/glob counts, and warnings.
-- Imported cascades come first and existing candidates are kept as fallbacks;
-  gates and protected globs are unioned monotonically. `externalSpecsBaseDir`
-  is reported as a warning because the external OpenSpec root is host-owned, not
-  a project-policy field.
-- A real write requires a verified client (Settings UI) or an explicit CLI run
-  outside a managed thread.
-
-## 7. Boundaries
+## 6. Boundaries
 
 - Never mount orchestration-class skills (`interrogate`, `arena`, `swarm`,
   `poteto-mode`, `figure-it-out`) inside leaf worker nodes.

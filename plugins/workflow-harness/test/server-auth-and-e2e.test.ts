@@ -431,7 +431,6 @@ describe("K-05 / K-06 auth hardening", () => {
         ["run", "list", "--json"],
         ["policy", "get", "--json"],
         ["artifact", "list", "--run-id", "run_sample0001", "--json"],
-        ["migrate-spec-harness", path.join(dataDir, "missing.sqlite"), "--dry-run", "--json"],
       ];
       for (const argv of invocations) {
         const result = await state.cli.run(argv, ctx);

@@ -9,8 +9,7 @@ may write to a checkout.
 > static policy proofs, pure graph kernel, hardened host physics, real SQLite
 > `5 + 1` store, four-tier preset library, streaming DAG canvas with Safe
 > 3-Control hot editing, human-gate drawer and inline gate card, settings surface,
-> RPC/CLI/agent tools, and the read-only `spec-harness` asset migration are
-> landed. Covered by real SQLite, auth-matrix, and real-git end-to-end tests.
+> RPC/CLI/agent tools are landed. Covered by real SQLite, auth-matrix, and real-git end-to-end tests.
 
 ## Install
 
@@ -30,9 +29,6 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin wo
 - **Safe 3-Control hot edit**: skip/rewire optional nodes, edit parameters and
   fan-out seats, or save the draft as a preset. Approval submits the edited graph
   itself, so what the person approved is what executes.
-- **Read-only migration**: `bb workflow-harness migrate-spec-harness` (and the
-  settings UI) imports legacy cascades, gates, holdouts, and protected globs with
-  a dry-run preview.
 - **Inline human gates**: `bb.ui.requestInput` requests rendered with
   `workflow-harness-gate` show an approve/reject/answer card in the thread.
 
@@ -75,7 +71,7 @@ npm run lint:boundaries
 lib/          # Layer 0 — pure domain: graph IR, policy, contracts (no Node, no SDK, no React)
 kernel/       # Layer 1 — pure graph engine (no SDK, no SQLite)
 host/         # Layer 2 — machine physics: git hardening, worktrees, gates
-server/       # Layer 3a — thin BB server adapters (store, RPC, CLI, migration)
+server/       # Layer 3a — thin BB server adapters (store, RPC, CLI)
 components/   # Layer 3b — React UI on @bb-ui/* primitives
 hooks/        # Layer 3b — one RPC query/mutation surface for the UI
 presets/      # built-in preset JSON and default capability profiles

@@ -5,21 +5,21 @@ import { ConfirmDeleteDialog, ConfirmDeleteDialogContent } from "@bb-ui/confirm-
 import { EmptyState } from "@bb-ui/empty-state";
 import { Input } from "@bb-ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
-import { SettingsRow, SettingsRowList, SettingsSection, SettingsWithControl } from "@bb-ui/settings-section";
+import { SettingsRow, SettingsRowList, SettingsSection } from "@bb-ui/settings-section";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { useBbContext, type PluginSettingsSectionProps } from "@get-bb/plugin-sdk/app";
 import type { PresetScope, WritablePresetScope } from "../../lib/domain-types.ts";
 import {
   useWorkflowActions, useWorkflowPolicy, useWorkflowPresets, useWorkflowProfiles,
-  type ActionInput, type ActionOutput, type PresetSummary, type WorkflowActionState,
+  type ActionInput, type PresetSummary, type WorkflowActionState,
 } from "../../hooks/use-workflow-data.ts";
 import { PolicyEditor } from "./PolicyEditor.tsx";
 import { ProfilesEditor } from "./ProfileEditor.tsx";
 
 /**
  * Settings for what decides a run's behavior: which preset it started from,
- * which model cascade a profile may use, how tight the hard policy is, and the
- * read-only M3 import from the legacy plugin. Preset ids resolve top-down, so
+ * which model cascade a profile may use, and how tight the hard policy is.
+ * Preset ids resolve top-down, so
  * each row names the scope it won from and every read/write is project-scoped;
  * a write may target a new id, which is how a builtin is forked under a name.
  */
@@ -41,19 +41,18 @@ export function WorkflowSettingsSection(_props: PluginSettingsSectionProps) {
   const profiles = useWorkflowProfiles();
   const policy = useWorkflowPolicy(projectKey);
   const actions = useWorkflowActions();
-  const [tab, setTab] = useState<"presets" | "profiles" | "policy" | "migration">("presets");
+  const [tab, setTab] = useState<"presets" | "profiles" | "policy">("presets");
 
   return (
     <SettingsSection
       title="Workflow Harness"
-      description="四层预设、能力画像与级联、硬安全策略，以及从 spec-harness 的只读导入。写操作落到唯一物理真相所在的那一层。"
+      description="四层预设、能力画像与级联、硬安全策略。写操作落到唯一物理真相所在的那一层。"
     >
       <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)}>
         <TabsList className="w-full">
           <TabsTrigger value="presets" className="flex-1">预设</TabsTrigger>
           <TabsTrigger value="profiles" className="flex-1">能力画像</TabsTrigger>
           <TabsTrigger value="policy" className="flex-1">硬安全策略</TabsTrigger>
-          <TabsTrigger value="migration" className="flex-1">迁移</TabsTrigger>
         </TabsList>
         <TabsContent value="presets" className="min-w-0">
           <PresetManager
@@ -77,9 +76,6 @@ export function WorkflowSettingsSection(_props: PluginSettingsSectionProps) {
           ) : (
             <EmptyState message={policy.error ?? "正在读取策略…"} />
           )}
-        </TabsContent>
-        <TabsContent value="migration" className="min-w-0">
-          <SpecHarnessImport actions={actions} />
         </TabsContent>
       </Tabs>
     </SettingsSection>
@@ -226,92 +222,6 @@ function PresetManager({
           />
         ) : null}
       </ConfirmDeleteDialog>
-    </div>
-  );
-}
-
-type ImportResult = ActionOutput<"migration.import_spec_harness">;
-
-function SpecHarnessImport({ actions }: { readonly actions: WorkflowActionState }) {
-  const [dbPath, setDbPath] = useState("");
-  const [projectKey, setProjectKey] = useState("");
-  const [preview, setPreview] = useState<ImportResult | null>(null);
-  const busy = actions.pending !== null;
-
-  const runImport = async (dryRun: boolean) => {
-    if (!dbPath.trim()) return;
-    const result = await actions.importSpecHarness({
-      specHarnessDbPath: dbPath.trim(),
-      ...(projectKey.trim() ? { projectKey: projectKey.trim() } : {}),
-      dryRun,
-    });
-    if (result) setPreview(result);
-  };
-
-  return (
-    <div className="min-w-0 space-y-3">
-      <SettingsRowList>
-        <SettingsWithControl label="spec-harness 数据库路径"
-          description="只读打开旧插件的 SQLite 库；源库与源文件永远不会被写入。">
-          <Input value={dbPath} onChange={(event) => setDbPath(event.target.value)}
-            aria-label="spec-harness 数据库路径" placeholder="/data/sample-portal/spec-harness.db" className="min-w-0" />
-        </SettingsWithControl>
-        <SettingsWithControl label="只导入某个项目（可选）"
-          description="匹配 spec-harness 的 project_key 或 bb_project_id。">
-          <Input value={projectKey} onChange={(event) => setProjectKey(event.target.value)}
-            aria-label="项目 key" placeholder="acme-app" className="min-w-0" />
-        </SettingsWithControl>
-        <SettingsRow className="flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={busy || !dbPath.trim()}
-            onClick={() => void runImport(true)}>
-            Dry-Run 预览
-          </Button>
-          <Button type="button" size="sm"
-            disabled={busy || preview === null || !preview.sourceFound || preview.dryRun === false}
-            onClick={() => void runImport(false)}>
-            应用导入
-          </Button>
-          <span className="text-[11px] text-muted-foreground">
-            先预览再应用；级联按顺序合并，门禁与受保护 glob 只做单调收紧。
-          </span>
-        </SettingsRow>
-      </SettingsRowList>
-
-      {preview ? (
-        <div className="space-y-2 rounded-md border border-border px-3 py-2 text-xs">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <Badge variant={preview.sourceFound ? "secondary" : "destructive"}>
-              {preview.sourceFound ? "源库已读取" : "源库缺失"}
-            </Badge>
-            <Badge variant="outline">{preview.dryRun ? "Dry-Run" : "已应用"}</Badge>
-            <span className="text-muted-foreground">
-              {preview.importedProfiles.length} 个画像 · {preview.importedPolicies.length} 个项目策略 ·{" "}
-              {preview.importedHoldoutsCount} 条 holdout
-            </span>
-          </div>
-          {preview.importedProfiles.length > 0 ? (
-            <p className="text-[11px] text-muted-foreground">
-              画像：{preview.importedProfiles.map((profile) => `${profile.id}（${profile.candidates.length} 级）`).join("、")}
-            </p>
-          ) : null}
-          {preview.importedPolicies.map((policy) => (
-            <p key={policy.projectId} className="text-[11px] text-muted-foreground">
-              <span className="font-mono text-foreground">{policy.projectId}</span>：fast {policy.fast.length} ·
-              milestone {policy.milestone.length} · holdout {policy.holdout.length} · globs {policy.protectedGlobs.length}
-            </p>
-          ))}
-          {preview.warnings.length > 0 ? (
-            <ul className="space-y-0.5">
-              {preview.warnings.slice(0, 8).map((warning) => (
-                <li key={warning} className="text-[11px] text-amber-700 dark:text-amber-300">{warning}</li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-[11px] text-muted-foreground">没有警告。</p>
-          )}
-        </div>
-      ) : null}
-      {actions.error ? <p className="text-xs text-destructive">{actions.error}</p> : null}
     </div>
   );
 }

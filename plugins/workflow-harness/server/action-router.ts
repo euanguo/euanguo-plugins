@@ -10,7 +10,6 @@ import { COOLDOWN_CONFIG_KEY, CooldownRecordSchema } from "../kernel/broker.ts";
 import type { StepResult, WorkflowEngine } from "../kernel/engine.ts";
 import type { KernelPorts, WorkflowArtifactRecord, WorkflowNodeExecutionRecord, WorkflowRunRecord } from "../kernel/ports.ts";
 import { canOpenDispute, parseFindingState } from "../kernel/reducers/finding-reducer.ts";
-import { importSpecHarnessAssets } from "./migrate-spec-harness.ts";
 import type { SpawnNonceRegistry } from "./bb-adapters.ts";
 import type { PresetStore } from "./preset-store.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
@@ -354,17 +353,6 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       store.setConfigSync(`policy:project:${projectId}`, project);
       runtime.notify();
       return { effective };
-    }
-    case "migration.import_spec_harness": {
-      const dryRun = input["dryRun"] !== false;
-      if (!dryRun && !(caller.callerVerifiedUi || (caller.kind === "cli" && !caller.threadId))) {
-        throw new WorkflowActionError("FORBIDDEN_MIGRATION_WRITE", "a real import requires a verified client or an explicit CLI run outside a thread");
-      }
-      const result = importSpecHarnessAssets({ store }, {
-        ...maybe(input["specHarnessDbPath"] as string | undefined, "specHarnessDbPath"),
-        ...maybe(input["projectKey"] as string | undefined, "projectKey"), dryRun });
-      if (!dryRun) runtime.notify();
-      return result;
     }
     default: throw new WorkflowActionError("UNHANDLED_ACTION", actionName);
   }

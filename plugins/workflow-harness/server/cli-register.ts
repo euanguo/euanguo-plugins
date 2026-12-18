@@ -21,11 +21,6 @@ for (const actionName of WORKFLOW_ACTION_NAMES) {
   COMMAND_MAP.set(tokens.join(":"), actionName);
 }
 
-/** Usage lines that the generic `<subcommand|...>` shape cannot express. */
-const COMMAND_USAGE: Readonly<Record<string, string>> = {
-  "migrate-spec-harness": "bb workflow-harness migrate-spec-harness [<db>] [--project <key>] [--dry-run|--apply] [--json]",
-};
-
 /**
  * BB validates every descriptor as `{ name: /^[a-z0-9-]+$/, summary, usage }`,
  * so each entry is one top-level group derived from the actions' `cliPath`s
@@ -48,9 +43,9 @@ function commandDescriptors(): PluginCliCommandInfo[] {
     ...[...groups].map(([name, group]) => ({
       name,
       summary: group.subcommands.length > 0 ? `${name} subcommands: ${group.subcommands.join(", ")}` : group.summary,
-      usage: COMMAND_USAGE[name] ?? (group.subcommands.length > 0
+      usage: group.subcommands.length > 0
         ? `bb workflow-harness ${name} <${group.subcommands.join("|")}> [args] --json`
-        : `bb workflow-harness ${name} [options] --json`),
+        : `bb workflow-harness ${name} [options] --json`,
     })),
   ];
 }
@@ -114,12 +109,6 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
           if (actionName === "preset.get" || actionName === "preset.delete") merged["id"] = positionals[0];
           else if (["run.status", "run.start", "run.approve_graph", "run.pause", "run.resume", "run.cancel", "run.rollback"].includes(actionName)) merged["runId"] = positionals[0];
           else if (actionName === "run.retry_node") { merged["runId"] = positionals[0]; merged["nodeId"] = positionals[1]; }
-        }
-        if (actionName === "migration.import_spec_harness") {
-          if (positionals[0] !== undefined) merged["specHarnessDbPath"] = positionals[0];
-          if (merged["dbPath"] !== undefined) { merged["specHarnessDbPath"] ??= merged["dbPath"]; delete merged["dbPath"]; }
-          if (merged["project"] !== undefined) { merged["projectKey"] ??= merged["project"]; delete merged["project"]; }
-          if (merged["apply"] === true) { merged["dryRun"] = false; delete merged["apply"]; }
         }
         const result = await executeAction(runtime, actionName, parseParams(merged), cliCallerContext(ctx));
         return { exitCode: 0, stdout: `${JSON.stringify(result, null, 2)}\n` };

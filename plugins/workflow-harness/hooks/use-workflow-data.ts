@@ -282,9 +282,6 @@ export interface WorkflowActionState {
     editedGraph?: WorkflowGraphView,
   ) => Promise<ActionOutput<"run.approve_graph"> | null>;
   readonly synthesize: (input: ActionInput<"run.synthesize">) => Promise<ActionOutput<"run.synthesize"> | null>;
-  readonly importSpecHarness: (
-    input: ActionInput<"migration.import_spec_harness">,
-  ) => Promise<ActionOutput<"migration.import_spec_harness"> | null>;
   readonly pause: (runId: string, reason?: string) => Promise<ActionOutput<"run.pause"> | null>;
   readonly resume: (runId: string) => Promise<ActionOutput<"run.resume"> | null>;
   readonly cancel: (runId: string, reason?: string) => Promise<ActionOutput<"run.cancel"> | null>;
@@ -352,7 +349,6 @@ export function useWorkflowActions(): WorkflowActionState {
     approveGraph: (runId, graphHash, editedGraph) =>
       call("run.approve_graph", { runId, graphHash, ...(editedGraph === undefined ? {} : { editedGraph }) }),
     synthesize: (input) => call("run.synthesize", input),
-    importSpecHarness: (input) => call("migration.import_spec_harness", input),
     pause: (runId, reason) => call("run.pause", { runId, ...(reason ? { reason } : {}) }),
     resume: (runId) => call("run.resume", { runId }),
     cancel: (runId, reason) => call("run.cancel", { runId, ...(reason ? { reason } : {}) }),
