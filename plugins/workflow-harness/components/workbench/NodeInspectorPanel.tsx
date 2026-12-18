@@ -7,10 +7,10 @@ import { Pill } from "@bb-ui/pill";
 import { Separator } from "@bb-ui/separator";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import {
-  kindTone, NODE_KIND_LABELS, nodeOperationLabel, nodeProfileOf, nodeSkillsOf, statusMeta,
+  kindTone, NODE_KIND_LABELS, nodeOperationLabel, nodeProfileOf, statusMeta,
 } from "../graph/node-visuals.ts";
 import { WORKFLOW_RETRY_ICON } from "../ui/workflow-glyphs.tsx";
-import { nodeWorkspaceMode, type WorkflowNodeSpec } from "../../lib/graph-ir.ts";
+import { nodeSkills, nodeWorkspaceMode, type WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { ArtifactSummary, RunNodeSummary, WorkflowActionState } from "../../hooks/use-workflow-data.ts";
 
 /**
@@ -161,7 +161,7 @@ export function NodeInspectorPanel({
         {workspace ? <Pill variant="secondary" size="sm">
           {workspace === "repo_tree_readonly" ? "仓库树只读 · 非 OS 沙箱" : workspace}
         </Pill> : null}
-        {nodeSkillsOf(node).map((skill) => <Pill key={skill} variant="outline" size="sm">{skill}</Pill>)}
+        {nodeSkills(node).map((skill) => <Pill key={skill} variant="outline" size="sm">{skill}</Pill>)}
       </div>
 
       <Separator />

@@ -50,8 +50,8 @@ exception list.
 
 | Gate | Script | What it enforces |
 | --- | --- | --- |
-| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 16,000, `host/` ≤ 6,000, total ≤ 22,000. Currently **15,935 / 4,993 / 21,333** over 91 production files, max file **487**. |
-| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **578 static imports, 4 layers, 0 cycles**. |
+| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 16,000, `host/` ≤ 6,000, total ≤ 22,000. Currently **15,844 / 4,993 / 21,399** over 97 production files, max file **459**. |
+| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **621 static imports, 4 layers, 0 cycles**. |
 
 `bb-ui/`, `dist/`, `node_modules/`, `test/`, and `scripts/` are mirrors, output,
 fixtures, or the gate itself, so they are excluded from both walls.
@@ -80,8 +80,8 @@ skills/       # chat operator skill
 scripts/      # the structural and boundary gates
 ```
 
-The test suite is **185 tests across 53 suites** (`npm run test`), all on real
-SQLite and real git fixtures.
+The test suite is **213 tests across 62 suites** (`npm run test`), all on real
+SQLite, real git fixtures, and a pure Dagre layout module.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the domain model, policy
 walls, storage schema, and milestone plan.

@@ -41,10 +41,10 @@ layer.
 | **M3 · UI alignment** *(landed)* | Canvas reads `run.status.graph`, hot-edit approval submits `editedGraph`, inline `pendingInteraction` gate card, living docs and skill | landed |
 | **M4 · catalog + policy editing** *(landed)* | Live BB catalog pickers (`catalog.list`), project gate auto-detection (`policy.detect_gates`), editable global + project policy, preset DAG preview/node edit inside Settings, workbench project filter and in-page config dialog | landed within the core budget |
 
-Measured at M4 over **94 production files**: `core` **15,207 / 16,000**,
-`host/` **4,993 / 6,000**, total **20,738 / 22,000**, largest file **451 lines**,
-**611** static imports across 4 layers with 0 cycles, and **194 tests in 59
-suites**. Budgets are enforced by `scripts/check-structure.mjs` and never move
+Measured after the Wave 1 React Flow canvas over **97 production files**: `core`
+**15,844 / 16,000**, `host/` **4,993 / 6,000**, total **21,399 / 22,000**, largest
+file **459 lines**, **621** static imports across 4 layers with 0 cycles, and
+**213 tests in 62 suites**. Budgets are enforced by `scripts/check-structure.mjs` and never move
 up; the structural wall is the reason the kernel cannot grow a 12,000-line
 `runtime.ts`.
 
@@ -278,12 +278,18 @@ archived runs.
 
 ## 8. Canvas, inspector, and human gates
 
-Topological layers are laid out with normal document flow (`flex`/`grid`);
-fan-out items expand in place and push downstream layers down, so cards never
-overlap at 360px or under 768px. `ResizeObserver` plus `getBoundingClientRect()`
-draws forward Bezier connectors in one SVG layer; `loop_back` edges collapse to
-a side dashed stub with a visit badge. The CLI preview is a fifteen-line
-topological walk over the same graph IR.
+The canvas is `@xyflow/react` (MIT) with geometry from `@dagrejs/dagre` (MIT),
+kept in one pure module (`components/graph/flow-layout.ts`): only forward edges
+enter the rank graph, so a `loop_back` can never bend the ranks, and cards carry
+fixed footprints so the same graph always lays out identically. `loop_back`
+edges are lifted out as numbered outer lanes, drawn as dashed amber arcs outside
+the graph bounds with a visit-cap badge. The viewport is fitted from the same
+pure math (`fitViewport`) and handed to React Flow as a `defaultViewport`, so the
+first paint is already framed instead of waiting for an animated fit callback.
+Each canvas owns its own `ReactFlowProvider`, and wheel zoom is enabled only for
+the full Workbench surface — dialogs, settings, and the 360px thread tab never
+trap scroll. The CLI preview remains a fifteen-line topological walk over the
+same graph IR.
 
 **The canvas is rendered from `run.status.graph`.** There is no in-memory graph
 cache and no preset-graph fallback: a page reload, a `run.create` from a custom
@@ -370,7 +376,7 @@ npm run typecheck        # tsc --noEmit
 npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
 npm run lint             # biome
 npm run lint:boundaries  # dependency wall + structural wall
-npm run test             # 194 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog + policy scopes
+npm run test             # 213 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog, flow layout
 npm run build            # bb plugin build .
 npm run check            # all of the above
 ```

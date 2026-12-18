@@ -192,7 +192,7 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
 
       {graph ? (
         <div className="rounded-lg border border-border p-2">
-          <WorkflowDagCanvas graph={graph} runtimeByNode={runtime} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} compact />
+          <WorkflowDagCanvas graph={graph} runtimeByNode={runtime} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} compact heightClassName="h-[300px]" />
         </div>
       ) : runId !== null ? (
         <EmptyState message={detail.error ?? "正在读取运行图…"} />

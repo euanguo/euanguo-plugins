@@ -17,10 +17,12 @@ declarative workflow graph:
 - **Two honest entry points.** `run.create` freezes one resolved preset's exact
   graph — including custom global and project presets — while `run.synthesize`
   drafts a skeleton-first dynamic graph. Both open the same pre-approval drawer.
-- **Streaming DAG canvas.** Nodes lay out by topology in normal document flow,
-  fan-out expands in place, and connectors are drawn from live element geometry.
-  The canvas renders `run.status.graph`, so a reload or a dynamic
-  `expand_wave_plan` patch shows exactly what the engine will execute.
+- **Streaming DAG canvas.** `@xyflow/react` for the surface, `@dagrejs/dagre`
+  for rank layout, and two custom card/edge components: icon-led cards with a
+  status ring and a policy footer, forward edges that march while work moves,
+  and `loop_back` edges arcing outside the graph on numbered lanes. The canvas
+  renders `run.status.graph`, so a reload or a dynamic `expand_wave_plan` patch
+  shows exactly what the engine will execute.
 - **Safe 3-Control hot edit.** Skip and rewire optional nodes, edit parameters,
   profiles, and fan-out seats, or save the draft into any writable preset tier.
   Approval sends the edited graph itself, so the person's changes execute.

@@ -241,7 +241,7 @@ function ApprovalBody({
 
         <div className="grid min-w-0 gap-3 @min-[52rem]:grid-cols-[minmax(0,1fr)_19rem]">
           <div className="min-w-0 rounded-lg border border-border p-3">
-            <WorkflowDagCanvas graph={draft} blockedReasons={blockers} selectedNodeId={selectedId} onSelectNode={setSelectedId} />
+            <WorkflowDagCanvas graph={draft} blockedReasons={blockers} selectedNodeId={selectedId} onSelectNode={setSelectedId} surface="dialog" />
           </div>
 
           <div className="min-w-0 space-y-2.5 rounded-lg border border-border p-3">

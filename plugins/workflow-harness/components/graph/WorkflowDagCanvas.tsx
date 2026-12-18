@@ -1,27 +1,34 @@
-import {
-  useCallback,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import "@xyflow/react/dist/style.css";
+import "./workflow-flow.css";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@bb-ui/button";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
+import {
+  Background, BackgroundVariant, MiniMap, Panel, ReactFlow, ReactFlowProvider,
+  useReactFlow, type EdgeTypes, type NodeTypes,
+} from "@xyflow/react";
 import { graphNodeMap, type WorkflowGraph } from "../../lib/graph-ir.ts";
 import type { NodeId } from "../../lib/ids.ts";
-import { computeDagLayers, type NodeRuntime } from "./dag-layers.ts";
-import { NodeCard } from "./NodeCard.tsx";
+import type { NodeRuntime } from "./dag-layers.ts";
+import { FlowNodeView, type FlowNodeData, type WorkflowFlowNode } from "./FlowNode.tsx";
+import {
+  WorkflowForwardEdge, WorkflowLoopBackEdge, type ForwardEdgeData, type LoopEdgeData,
+  type WorkflowForwardEdge as ForwardEdge, type WorkflowLoopEdge as LoopEdge,
+} from "./FlowEdge.tsx";
+import { computeFlowLayout, type FlowBounds, type FlowDirection } from "./flow-layout.ts";
+import { kindTone } from "./node-visuals.ts";
 
 /**
- * Layered document-flow DAG with a measured SVG overlay.
+ * The streaming DAG canvas, powered by React Flow and Dagre.
  *
- * Rows are ordinary flex/grid layers, so a fan-out that expands in place pushes
- * every later layer down and cards never overlap — at 360px, in a sidebar, or
- * under 768px. The overlay only draws what the DOM already laid out: it measures
- * `[data-node-id]` rects under a `ResizeObserver` and repaints Bezier forward
- * edges. `loop_back` edges never enter the overlay; they become side badges.
+ * Geometry comes from one pure layout pass (`flow-layout.ts`), so every surface
+ * paints the identical picture and nothing overlaps at any width. Each instance
+ * owns its own provider, which keeps a Workbench canvas and an open approval
+ * dialog independent, and wheel zoom is confined to the full-page Workbench so
+ * dialogs, settings, and thread tabs never hijack scroll.
  */
+
+export type WorkflowCanvasSurface = "workbench" | "dialog" | "compact";
 
 export interface WorkflowDagCanvasProps {
   readonly graph: WorkflowGraph;
@@ -31,242 +38,223 @@ export interface WorkflowDagCanvasProps {
   readonly onSelectNode?: (nodeId: NodeId) => void;
   readonly compact?: boolean;
   readonly className?: string;
+  /** Where the canvas lives; decides defaults for direction, height, and wheel. */
+  readonly surface?: WorkflowCanvasSurface;
+  readonly heightClassName?: string;
 }
 
-interface Rect {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
+const NODE_TYPES: NodeTypes = { workflow: FlowNodeView };
+const EDGE_TYPES: EdgeTypes = { forward: WorkflowForwardEdge, loopBack: WorkflowLoopBackEdge };
+const SURFACE_HEIGHT: Record<WorkflowCanvasSurface, string> = {
+  workbench: "h-[520px] @min-[64rem]:h-[560px]", dialog: "h-[360px]", compact: "h-[250px]",
+};
+const FIT_PADDING = 0.16;
+const FIT_MAX_ZOOM = 1.05;
+
+/**
+ * React Flow's own fit math, computed here so a fit never depends on the
+ * library's asynchronous `fitView` queue: same padding, same clamp, same centre.
+ */
+function fitViewport(bounds: FlowBounds, width: number, height: number, compact: boolean) {
+  const spanX = Math.max(bounds.maxX - bounds.minX, 1);
+  const spanY = Math.max(bounds.maxY - bounds.minY, 1);
+  const zoom = Math.min(width / (spanX * (1 + FIT_PADDING)), height / (spanY * (1 + FIT_PADDING)));
+  const clamped = Math.min(Math.max(zoom, compact ? 0.12 : 0.5), FIT_MAX_ZOOM);
+  return {
+    x: width / 2 - ((bounds.minX + bounds.maxX) / 2) * clamped,
+    y: height / 2 - ((bounds.minY + bounds.maxY) / 2) * clamped,
+    zoom: clamped,
+  };
 }
 
-interface Connector {
-  readonly id: string;
-  readonly d: string;
-  readonly active: boolean;
+interface ToolbarProps {
+  readonly direction: FlowDirection;
+  readonly onDirection: (direction: FlowDirection) => void;
+  readonly onFit: () => void;
+  readonly compact: boolean;
+  readonly minimap: boolean;
+  readonly minimapAvailable: boolean;
+  readonly onMinimap: () => void;
 }
 
-interface Box {
-  readonly width: number;
-  readonly height: number;
+/** Icon strokes for the toolbar; 14px marks read faster than five labels. */
+const TOOL_PATHS = {
+  flip: ["M4.5 8.5h11l-3-3", "M19.5 15.5h-11l3 3"],
+  zoomIn: ["M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", "M15.8 15.8L20 20", "M11 8v6", "M8 11h6"],
+  zoomOut: ["M11 4.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13z", "M15.8 15.8L20 20", "M8 11h6"],
+  fit: ["M4.5 9V4.5H9", "M19.5 9V4.5H15", "M4.5 15v4.5H9", "M19.5 15v4.5H15"],
+  map: ["M4.5 6.5l4.5-2 6 2 4.5-2v13l-4.5 2-6-2-4.5 2z", "M9 4.5v13", "M15 6.5v13"],
+} as const;
+
+function ToolIcon({ paths }: { readonly paths: readonly string[] }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="size-3.5">
+      {paths.map((d) => <path key={d} d={d} />)}
+    </svg>
+  );
 }
 
-function verticalPath(from: Rect, to: Rect): string {
-  const x1 = from.left + from.width / 2;
-  const y1 = from.top + from.height;
-  const x2 = to.left + to.width / 2;
-  const y2 = to.top;
-  const bend = Math.max(12, (y2 - y1) / 2);
-  return `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`;
+/** Native `@bb-ui/button` controls; React Flow's own `<Controls>` is not used. */
+function CanvasToolbar({ direction, onDirection, onFit, compact, minimap, minimapAvailable, onMinimap }: ToolbarProps) {
+  const { zoomIn, zoomOut } = useReactFlow();
+  return (
+    <Panel position="top-right" className="wh-flow-toolbar">
+      <Button type="button" size="sm" variant="ghost" className="px-2"
+        aria-label={direction === "LR" ? "切换为纵向布局" : "切换为横向布局"}
+        onClick={() => onDirection(direction === "LR" ? "TB" : "LR")}>
+        <ToolIcon paths={TOOL_PATHS.flip} />
+      </Button>
+      {compact ? null : (
+        <>
+          <Button type="button" size="sm" variant="ghost" className="px-2" aria-label="放大画布"
+            onClick={() => void zoomIn({ duration: 160 })}><ToolIcon paths={TOOL_PATHS.zoomIn} /></Button>
+          <Button type="button" size="sm" variant="ghost" className="px-2" aria-label="缩小画布"
+            onClick={() => void zoomOut({ duration: 160 })}><ToolIcon paths={TOOL_PATHS.zoomOut} /></Button>
+        </>
+      )}
+      <Button type="button" size="sm" variant="ghost" className="px-2" aria-label="缩放到全图"
+        onClick={onFit}><ToolIcon paths={TOOL_PATHS.fit} /></Button>
+      {minimapAvailable ? (
+        <Button type="button" size="sm" variant={minimap ? "secondary" : "ghost"} className="px-2"
+          aria-pressed={minimap} aria-label="显示或隐藏小地图" onClick={onMinimap}>
+          <ToolIcon paths={TOOL_PATHS.map} />
+        </Button>
+      ) : null}
+    </Panel>
+  );
 }
 
-/** A same-row or backward edge goes around the side instead of through cards. */
-function sidePath(from: Rect, to: Rect): string {
-  const forward = to.left >= from.left;
-  const x1 = forward ? from.left + from.width : from.left;
-  const y1 = from.top + from.height / 2;
-  const x2 = forward ? to.left : to.left + to.width;
-  const y2 = to.top + to.height / 2;
-  const bend = Math.max(24, Math.abs(x2 - x1) / 2);
-  const sign = forward ? 1 : -1;
-  return `M ${x1} ${y1} C ${x1 + sign * bend} ${y1}, ${x2 - sign * bend} ${y2}, ${x2} ${y2}`;
-}
-
-export function WorkflowDagCanvas({
-  graph,
-  runtimeByNode,
-  blockedReasons,
-  selectedNodeId = null,
-  onSelectNode,
-  compact = false,
-  className }: WorkflowDagCanvasProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const frameRef = useRef<number | null>(null);
-  const [connectors, setConnectors] = useState<readonly Connector[]>([]);
-  const [box, setBox] = useState<Box>({ width: 0, height: 0 });
-  const [focusNodeId, setFocusNodeId] = useState<NodeId | null>(null);
-  const markerId = `wh-arrow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
-  const layout = useMemo(() => computeDagLayers(graph), [graph]);
+function FlowSurface({
+  graph, runtimeByNode, blockedReasons, selectedNodeId = null, onSelectNode,
+  compact = false, surface, className, heightClassName,
+}: WorkflowDagCanvasProps & { readonly surface: WorkflowCanvasSurface }) {
+  const [direction, setDirection] = useState<FlowDirection>(surface === "compact" ? "TB" : "LR");
+  const [minimap, setMinimap] = useState(surface === "workbench" && graph.nodes.length >= 6);
+  const host = useRef<HTMLDivElement | null>(null);
+  const [pane, setPane] = useState({ width: 0, height: 0 });
+  const { setViewport } = useReactFlow();
+  const layout = useMemo(() => computeFlowLayout(graph, { direction, compact }), [graph, direction, compact]);
   const nodesById = useMemo(() => graphNodeMap(graph), [graph]);
+  const boxesById = useMemo(() => new Map(layout.nodes.map((box) => [box.id, box])), [layout]);
 
-  const measure = useCallback(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const origin = container.getBoundingClientRect();
-    const rects = new Map<string, Rect>();
-    for (const element of container.querySelectorAll<HTMLElement>("[data-node-id]")) {
-      const id = element.dataset["nodeId"];
-      if (!id) continue;
-      const rect = element.getBoundingClientRect();
-      rects.set(id, {
-        left: rect.left - origin.left,
-        top: rect.top - origin.top,
-        width: rect.width,
-        height: rect.height,
-      });
+  const flowNodes = useMemo<WorkflowFlowNode[]>(
+    () => layout.nodes.flatMap((box) => {
+      const node = nodesById.get(box.id);
+      if (!node) return [];
+      const data: FlowNodeData = {
+        node,
+        runtime: runtimeByNode?.get(box.id),
+        blockedReason: blockedReasons?.get(box.id) ?? null,
+        compact,
+        horizontal: direction === "LR",
+        onSelect: onSelectNode };
+      return [{
+        id: box.id, type: "workflow", position: { x: box.x, y: box.y },
+        width: box.width, height: box.height, draggable: false, selectable: true,
+        selected: box.id === selectedNodeId, ariaLabel: node.label, data }];
+    }),
+    [layout, nodesById, runtimeByNode, blockedReasons, selectedNodeId, compact, direction, onSelectNode],
+  );
+
+  const flowEdges = useMemo<(ForwardEdge | LoopEdge)[]>(() => {
+    const edges: (ForwardEdge | LoopEdge)[] = graph.edges.flatMap((edge, index) => {
+      if (edge.kind === "loop_back") return [];
+      const from = runtimeByNode?.get(edge.from)?.status;
+      const to = runtimeByNode?.get(edge.to)?.status;
+      const data: ForwardEdgeData = {
+        active: from === "passed" && (to === "running" || to === "awaiting_human"),
+        done: from === "passed" && to === "passed",
+        highlighted: selectedNodeId === edge.from || selectedNodeId === edge.to,
+        label: edge.label ?? null };
+      return [{
+        id: `f${index}:${edge.from}->${edge.to}`, type: "forward" as const,
+        source: edge.from, target: edge.to, selectable: false, data }];
+    });
+    for (const loop of layout.loopEdges) {
+      const source = boxesById.get(loop.source);
+      const target = boxesById.get(loop.target);
+      if (!source || !target) continue;
+      const data: LoopEdgeData = {
+        direction, bounds: layout.bounds, source, target, lane: loop.spanOffset,
+        maxVisits: loop.maxVisits, label: loop.label,
+        highlighted: selectedNodeId === loop.target,
+        onFocus: (nodeId) => onSelectNode?.(nodeId) };
+      edges.push({
+        id: loop.id, type: "loopBack", source: loop.source, target: loop.target,
+        selectable: false, data });
     }
+    return edges;
+  }, [graph, runtimeByNode, selectedNodeId, direction, layout, boxesById, onSelectNode]);
 
-    const active = new Set<string>();
-    const selected = selectedNodeId ?? focusNodeId;
-    if (selected) {
-      active.add(selected);
-      for (const edge of graph.edges) {
-        if (edge.from === selected) active.add(edge.to);
-        if (edge.to === selected) active.add(edge.from);
-      }
-    }
-
-    const next: Connector[] = [];
-    for (const [index, edge] of graph.edges.entries()) {
-      if (edge.kind !== "sequence") continue;
-      const from = rects.get(edge.from);
-      const to = rects.get(edge.to);
-      if (!from || !to) continue;
-      const sameRow = to.top < from.top + from.height;
-      next.push({
-        id: `${edge.from}-${edge.to}-${index}`,
-        d: sameRow ? sidePath(from, to) : verticalPath(from, to),
-        active: active.has(edge.from) && active.has(edge.to),
-      });
-    }
-
-    setConnectors(next);
-    setBox({ width: container.clientWidth, height: container.scrollHeight });
-  }, [focusNodeId, graph, selectedNodeId]);
-
+  // Measure synchronously, before the canvas paints: a fit computed from a real
+  // box from the first frame beats one that waits for a measurement callback.
   useLayoutEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
-    const schedule = () => {
-      if (frameRef.current !== null) return;
-      frameRef.current = requestAnimationFrame(() => {
-        frameRef.current = null;
-        measure();
-      });
+    const element = host.current;
+    if (!element) return;
+    const measure = () => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      setPane((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
     };
-    schedule();
-    const observer = new ResizeObserver(schedule);
-    observer.observe(container);
-    for (const element of container.querySelectorAll("[data-node-id]")) {
-      observer.observe(element);
-    }
-    window.addEventListener("resize", schedule);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", schedule);
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
-      }
-    };
-  }, [measure]);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
-  if (graph.nodes.length === 0) {
+  const fit = () => {
+    if (pane.width === 0 || pane.height === 0) return;
+    void setViewport(fitViewport(layout.bounds, pane.width, pane.height, compact), { duration: 160 });
+  };
+
+  // Selection is owned by the page: ignore React Flow's own node diff.
+  const onNodesChange = useCallback(() => undefined, []);
+  // The shape key carries geometry, so React Flow re-mounts (and re-fits) only
+  // when the graph actually moved — never on a status repaint.
+  const shape = layout.nodes.map((box) => `${box.id}:${Math.round(box.x)},${Math.round(box.y)}`).join(";");
+  const minimapAvailable = !compact && graph.nodes.length >= 5;
+  const wheel = surface === "workbench";
+
+  return (
+    <div ref={host} className={`wh-flow-canvas min-w-0 ${heightClassName ?? SURFACE_HEIGHT[surface]} ${className ?? ""}`}>
+      {pane.width === 0 || pane.height === 0 ? null : (
+        <ReactFlow
+        key={`${direction}|${shape}|${compact}`}
+        defaultViewport={fitViewport(layout.bounds, pane.width, pane.height, compact)}
+        nodes={flowNodes} edges={flowEdges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
+        onNodesChange={onNodesChange}
+        nodesDraggable={false} nodesConnectable={false} nodesFocusable={false} elementsSelectable
+        panOnDrag zoomOnDoubleClick={false} minZoom={0.2} maxZoom={1.6}
+        zoomOnScroll={wheel} preventScrolling={wheel}
+        aria-label="工作流图画布"
+      >
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1} />
+        {minimapAvailable && minimap ? (
+          <MiniMap pannable zoomable position="bottom-right" className="wh-flow-minimap"
+            nodeColor={(node) => kindTone((node.data as FlowNodeData).node.kind).minimap} />
+        ) : null}
+        <CanvasToolbar direction={direction} onDirection={setDirection} onFit={fit}
+          compact={compact} minimap={minimap} minimapAvailable={minimapAvailable}
+          onMinimap={() => setMinimap(!minimap)} />
+        </ReactFlow>
+      )}
+    </div>
+  );
+}
+
+export function WorkflowDagCanvas(props: WorkflowDagCanvasProps) {
+  const surface = props.surface ?? (props.compact === true ? "compact" : "workbench");
+  if (props.graph.nodes.length === 0) {
     return (
-      <EmptyStatePanel className={className}>
+      <EmptyStatePanel className={props.className}>
         运行快照里没有任何节点；请换一个预设，或先合成一张图。
       </EmptyStatePanel>
     );
   }
-
   return (
-    <div className={className}>
-      <div className="@container relative min-w-0">
-        <svg
-          aria-hidden
-          className="pointer-events-none absolute left-0 top-0 z-0 text-border"
-          width={box.width}
-          height={box.height}
-          viewBox={`0 0 ${Math.max(1, box.width)} ${Math.max(1, box.height)}`}
-        >
-          <defs>
-            <marker
-              id={markerId}
-              viewBox="0 0 8 8"
-              refX={6}
-              refY={4}
-              markerWidth={5}
-              markerHeight={5}
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 0 L 8 4 L 0 8 z" fill="currentColor" />
-            </marker>
-          </defs>
-          {connectors.map((connector) => (
-            <path
-              key={connector.id}
-              d={connector.d}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={connector.active ? 2 : 1.25}
-              strokeDasharray={connector.active ? undefined : "4 3"}
-              markerEnd={`url(#${markerId})`}
-              className={connector.active ? "text-primary" : undefined}
-            />
-        ))}
-        </svg>
-
-        <div ref={containerRef} className="relative z-10 flex min-w-0 flex-col gap-5">
-          {layout.layers.map((layer) => (
-            <div key={layer.depth} className="min-w-0">
-              <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-subtle-foreground">
-                第 {layer.depth + 1} 层
-              </p>
-              <div className="grid min-w-0 gap-2 @min-[30rem]:grid-cols-2 @min-[52rem]:grid-cols-3">
-                {layer.nodeIds.map((nodeId) => {
-        const node = nodesById.get(nodeId);
-        if (!node) return null;
-                  return (
-                    <NodeCard
-                      key={node.id}
-                      node={node}
-                      runtime={runtimeByNode?.get(node.id)}
-                      selected={selectedNodeId === node.id}
-                      highlighted={focusNodeId === node.id}
-                      blockedReason={blockedReasons?.get(node.id) ?? null}
-                      compact={compact}
-                      onSelect={(id) => {
-        setFocusNodeId(id);
-        onSelectNode?.(id);
-        }}
-                    />
-                );
-        })}
-              </div>
-            </div>
-        ))}
-        </div>
-      </div>
-
-      {layout.loopJumps.length > 0 ? (
-        <div className="mt-3 flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-medium text-subtle-foreground">回跳边</span>
-          {layout.loopJumps.map((jump) => (
-            <Button
-              key={`${jump.from}-${jump.to}`}
-        type="button"
-              size="sm"
-              variant={focusNodeId === jump.to ? "secondary" : "outline"}
-              className="gap-1 font-mono"
-              onClick={() => {
-        setFocusNodeId(jump.to);
-        onSelectNode?.(jump.to);
-        }}
-            >
-              ↺ max {jump.maxVisits}
-              <span className="truncate text-[11px] font-sans text-subtle-foreground">
-                {jump.from} → {jump.to}
-              </span>
-            </Button>
-        ))}
-        </div>
-      ) : null}
-
-      {layout.cyclic.length > 0 ? (
-        <p className="mt-2 text-[11px] text-destructive">
-          正向边仍有环：{layout.cyclic.join("、")}；策略校验会拒绝这张图。
-        </p>
-      ) : null}
-    </div>
+    <ReactFlowProvider>
+      <FlowSurface {...props} surface={surface} />
+    </ReactFlowProvider>
   );
 }

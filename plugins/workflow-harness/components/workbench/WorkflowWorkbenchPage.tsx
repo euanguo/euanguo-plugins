@@ -306,7 +306,7 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
         ) : (
             <div className="grid min-w-0 gap-3 @min-[64rem]:grid-cols-[minmax(0,1fr)_21rem]">
               <div className="min-w-0 rounded-lg border border-border p-3">
-                <WorkflowDagCanvas graph={graph} runtimeByNode={runtime} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} />
+                <WorkflowDagCanvas graph={graph} runtimeByNode={runtime} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} surface="workbench" />
               </div>
               <NodeInspectorPanel
                 runId={runId} nodeId={selectedNodeId} graphNodes={graph.nodes}
