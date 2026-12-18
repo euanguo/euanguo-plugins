@@ -1,0 +1,56 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "formatter": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "suspicious": {
+        "noControlCharactersInRegex": "off",
+        "noAssignInExpressions": "warn",
+        "useIterableCallbackReturn": "warn",
+        "noConfusingVoidType": "warn"
+      },
+      "style": {
+        "useTemplate": "warn",
+        "noNonNullAssertion": "warn",
+        "useImportType": "warn"
+      },
+      "complexity": {
+        "noAdjacentSpacesInRegex": "warn",
+        "useOptionalChain": "warn",
+        "noUselessSwitchCase": "warn",
+        "noUselessEscapeInRegex": "warn",
+        "noUselessContinue": "warn"
+      },
+      "a11y": {
+        "noLabelWithoutControl": "warn",
+        "useAriaPropsSupportedByRole": "warn",
+        "noStaticElementInteractions": "warn",
+        "useAnchorContent": "warn",
+        "useSemanticElements": "warn",
+        "noNoninteractiveTabindex": "warn",
+        "useFocusableInteractive": "warn",
+        "noAutofocus": "warn"
+      }
+    }
+  },
+  "files": {
+    "includes": [
+      "app.tsx",
+      "components/**/*.ts",
+      "components/**/*.tsx",
+      "hooks/**/*.ts",
+      "hooks/**/*.tsx",
+      "host/**/*.ts",
+      "kernel/**/*.ts",
+      "lib/**/*.ts",
+      "server/**/*.ts",
+      "server.ts",
+      "host.ts",
+      "test/**/*.ts"
+    ]
+  }
+}

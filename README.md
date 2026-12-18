@@ -25,6 +25,7 @@ Personal multi-harness collection of plugins, themes, guards, and shared UI prim
 | Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout, and sandboxed CodeGraph across Git worktrees without touching repo files. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, 3-tab Feature Hub (`Threads` / `Delivery` / `Brief`), decoupled projects/workspaces, and agent access control. |
 | Spec Harness | [`plugins/spec-harness`](plugins/spec-harness) | Deterministic OpenSpec delivery gate for BB: adaptive `lite`/`standard`/`strict` tracks, ordered per-stage model cascades with same-provider thread reuse and cross-provider handoff, host-run Fast/Milestone/Holdout gates, Anti-Goodhart diff guards, and Fail-Closed heterogeneous review. |
+| Workflow Harness | [`plugins/workflow-harness`](plugins/workflow-harness) | Declarative workflow graph engine for BB: structured specs compiled to a five-primitive graph IR, host-enforced policy walls, a `5 + 1` table store, and a streaming DAG canvas. Ships M0 — scaffold plus the 500-line structural wall and four-layer boundary gate. |
 
 ### Agent & Composer Workflows
 
@@ -83,6 +84,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin in
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin model-picker-pro
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spawn-target
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spec-harness
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin workflow-harness
 ```
 
 Or pin a semver range over a plugin's release tags:

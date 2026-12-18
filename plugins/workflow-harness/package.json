@@ -1,0 +1,123 @@
+{
+  "name": "bb-plugin-workflow-harness",
+  "version": "0.1.0",
+  "description": "Declarative workflow graph engine for BB: structured specs compiled to a five-primitive graph IR, hard host-side policy walls, host-verified gates, and a streaming DAG canvas.",
+  "license": "MIT",
+  "author": "euanguo",
+  "private": true,
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "workflow",
+    "workflow-harness",
+    "graph",
+    "dag",
+    "orchestration",
+    "gates"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22.16",
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.252"
+  },
+  "bb": {
+    "name": "Workflow Harness",
+    "description": "Declarative workflow graph engine: structured specs compiled to a normalized graph IR, five orthogonal node primitives, host-verified gates, and a streaming DAG canvas.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "host": "./host.ts",
+    "skills": [
+      "skills"
+    ]
+  },
+  "bbMarketplace": {
+    "category": "tasks-and-workflows",
+    "secondaryCategories": [
+      "code-and-reviews"
+    ]
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.css",
+    "dist/**/*.meta.json",
+    "!dist/**/*.map",
+    "assets/",
+    "bb-ui/",
+    "bb-ui.json",
+    "components/",
+    "docs/",
+    "host/",
+    "kernel/",
+    "lib/",
+    "presets/",
+    "scripts/",
+    "server/",
+    "skills/",
+    "app.tsx",
+    "host.ts",
+    "server.ts",
+    "tsconfig.json",
+    "README.md",
+    "PLUGIN_OVERVIEW.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@radix-ui/react-collapsible": "^1.1.4",
+    "@radix-ui/react-dialog": "^1.3.2",
+    "@radix-ui/react-dropdown-menu": "^2.2.2",
+    "@radix-ui/react-label": "^2.1.17",
+    "@radix-ui/react-progress": "^1.1.3",
+    "@radix-ui/react-radio-group": "^1.2.4",
+    "@radix-ui/react-scroll-area": "^1.2.4",
+    "@radix-ui/react-select": "^2.4.2",
+    "@radix-ui/react-separator": "^1.1.3",
+    "@radix-ui/react-slot": "^1.3.3",
+    "@radix-ui/react-tabs": "^1.1.4",
+    "@radix-ui/react-tooltip": "^1.4.2",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.7",
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@radix-ui/react-alert-dialog": "^1.2.2",
+    "@radix-ui/react-dialog": "^1.3.2",
+    "@radix-ui/react-dropdown-menu": "^2.2.2",
+    "@radix-ui/react-select": "^2.4.2",
+    "@radix-ui/react-tooltip": "^1.4.2",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.8",
+    "tailwind-merge": "^3.7.3",
+    "typescript": "^7.0.0",
+    "vaul": "^1.1.2"
+  },
+  "scripts": {
+    "dev": "bb plugin dev .",
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit",
+    "typecheck:strict": "tsc --noEmit -p tsconfig.source-strict.json",
+    "lint": "biome lint .",
+    "lint:boundaries": "node scripts/check-boundaries.mjs && node scripts/check-structure.mjs",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "check": "npm run typecheck && npm run typecheck:strict && npm run lint && npm run lint:boundaries && npm run test && npm run build",
+    "clean": "rm -rf dist"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
+    "directory": "plugins/workflow-harness"
+  },
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/workflow-harness#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/euanguo-plugins/issues"
+  }
+}

@@ -1,0 +1,234 @@
+# Workflow Harness — Architecture
+
+> Source of truth for this package. Any change to graph shapes, policy walls,
+> storage, RPC/host contracts, agent surfaces, or `@bb-ui/*` wiring updates this
+> file in the same change.
+
+## 1. What this plugin is
+
+A BB plugin that executes a declared workflow as a graph instead of a fixed
+stage pipeline. The authoring surface is a structured spec; the execution
+surface is a normalized graph IR. Everything that must not be bypassed — gate
+proof, protected paths, read-only trees, real-human approvals — lives in host
+code and fails closed. Models are workers and reviewers, never the enforcement
+layer.
+
+**Design invariants**
+
+1. Data structures come first: graph IR, strongly typed conditions, and a
+   `5 + 1` table schema are fixed before behavior.
+2. Storage is minimal; domain invariants are not. Findings, wave plans, and
+   scope decisions are reduced by pure functions in the kernel, not delegated to
+   prompt discipline.
+3. Boundaries are physical: `lib/` has no external dependency, `kernel/` never
+   imports the BB SDK or SQLite (it talks through `ports.ts`).
+4. Operations are idempotent: one run lock across `await`, SQLite transactions
+   for atomic persistence, fencing tokens and a worktree registry for restart
+   convergence.
+5. Laziness is a feature: no handwritten expression parser, no YAML dependency,
+   no pixel-coordinate layout, no untyped adapter ids.
+6. Lessons live in structure: the structural wall and the dependency wall are
+   part of `npm run check` from M0.
+
+## 2. Milestones and budgets
+
+| Milestone | Scope | Production LOC |
+| --- | --- | ---: |
+| **M0 · foundation** | Scaffold, registry, `bb-ui`, biome, dual strict tsconfigs, structural + boundary gates | ~600 |
+| **M1 · kernel + flagship presets** | `lib/` (spec, condition AST, policy dominators), `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, two presets | ~9,500 |
+| **M2 · canvas + dynamic synthesis** | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | ~9,500 (cumulative ≤ 19,600) |
+| **M3 · migration and retirement** | Asset migration from the previous harness, performance/LOC benchmarks, docs and skill, then freeze the old plugin | ~1,800 (final ≤ 22,000) |
+
+Budgets are enforced by `scripts/check-structure.mjs`: `core` (`lib/`, `kernel/`,
+`server/`, `components/`, `server.ts`, `host.ts`, `app.tsx`) ≤ 16,000, `host/` ≤
+6,000, total production ≤ 22,000, and no file over 500 lines with zero
+exemptions. The structural wall is the reason the kernel cannot grow a
+12,000-line `runtime.ts`.
+
+## 3. Layers and the dependency wall
+
+```text
+lib/          Layer 0  pure domain: graph IR, spec compiler, policy, contracts
+kernel/       Layer 1  pure graph engine: scheduler, executors, reducers, broker
+host/         Layer 2  machine physics: hardened git, worktrees, gate runner
+server/       Layer 3a thin BB adapters: store, action router, host port
+components/   Layer 3b React UI on @bb-ui/* primitives
+server.ts, host.ts, app.tsx        thin entry shells
+```
+
+`scripts/check-boundaries.mjs` enforces the direction:
+
+| Layer | May import | Must never import |
+| --- | --- | --- |
+| `lib/**` | pure utility packages (`zod`) | `node:*`, `@get-bb/plugin-sdk*`, `better-sqlite3`, `react`/`react-dom`, any layer above |
+| `kernel/**` | `lib/**`, pure utility packages | `node:fs`, `node:child_process`, `@get-bb/plugin-sdk*`, `better-sqlite3`, `react`, `host/**`, `server/**`, `components/**`, entry shells |
+| `host/**` | `lib/**`, `node:*` | `@get-bb/plugin-sdk*`, `react`, `kernel/**`, `server/**`, `components/**`, entry shells |
+| `components/**` | `lib/**`, `hooks/**`, `bb-ui/**`, `@get-bb/plugin-sdk/app`, `react` | `node:*`, `@get-bb/plugin-sdk` (root or non-`app`), `kernel/**`, `host/**`, `server/**`, entry shells |
+
+The same script rejects cycles across all production files and raw
+`<button>` / `<input>` / `<select>` / `<textarea>` in `components/`: form
+controls come from `@bb-ui/*`, and `@bb-ui/card` may be the clickable container.
+
+## 4. Domain model — Layer 0
+
+### 4.1 Authoring spec compiles to one graph
+
+`WorkflowSpec` is what a person or an agent writes: structured `steps`,
+`parallel`, and bounded `loop { maxVisits, until, body }`. `lib/compile-spec.ts`
+turns it into a normalized `WorkflowGraph` with explicit `sequence` and
+`loop_back` edges. Handwritten illegal cycles and forgotten edges stop existing
+at the type level and at compile time.
+
+### 4.2 Five orthogonal node primitives
+
+| Primitive | Purpose |
+| --- | --- |
+| `agent` | One model worker with a capability profile, declared inputs, workspace mode, optional deterministic commit reducer, optional bounded thread reuse |
+| `fanout` | Flat parallel items (arena, blind panel, parallel research) with join policy, optional pre-merge guard, optional worktree seeding |
+| `host_exec` | Host-executed work: project gates (`fast` / `milestone` / `holdout`), read-only probes, git checkpoint/commit, worktree merge or cleanup, anti-goodhart scan, OpenSpec validate/archive |
+| `human_gate` | `approve_graph`, `approval`, `clarification`, `p0_waiver`, `dispute`, `delivery_signoff`, `input_form` |
+| `router` | Bounded branch selection over typed conditions, with `maxVisits` and an escalation policy |
+
+`fanout` stays flat and purpose-built. Multi-wave dependency graphs grow through
+a **graph patch**: a planner agent returns a typed `WavePlan` with one slice per
+wave member, and the kernel compiles it into real nodes plus `host_exec` fast
+gates, then writes a new `graph_version` atomically. Every patch re-passes the
+full policy validation; completed upstream nodes never re-run.
+
+### 4.3 One condition type, no expression parser
+
+```ts
+type Condition =
+  | { kind: "allOf"; items: readonly Condition[] }
+  | { kind: "anyOf"; items: readonly Condition[] }
+  | { kind: "not"; item: Condition }
+  | { kind: "cmp"; path: string; op: "eq" | "neq" | "gt" | "gte" | "lt" | "in" | "empty"; value?: unknown }
+  | { kind: "has_open_findings"; minSeverity: "P0" | "P1" | "P2" }
+  | { kind: "node_passed"; nodeId: NodeId }
+  | { kind: "all_items_passed"; nodeId: NodeId };
+```
+
+It is ~80 lines, has no prototype-chain risk, and renders directly as readable
+chips in the UI. An agent cannot produce a syntax error in a grammar that does
+not exist.
+
+### 4.4 Workspace modes
+
+| Mode | Guarantee |
+| --- | --- |
+| `repo_tree_readonly` | Fingerprint before and after: status, ignored entries, untracked content hashes, `.git` metadata hash. Any write is rejected. Honest label: this locks the repository tree, not an OS sandbox. |
+| `worktree` | Isolated `git worktree` per execution item. |
+| `scoped_inplace` | Shared checkout with statically non-empty, pairwise disjoint `allowedScope`, plus per-file post-submit hashes frozen at the frontier. |
+| `shared_checkout` | Serial exclusive use; statically refused alongside any concurrent writer. |
+
+### 4.5 Findings and verdicts
+
+`kernel/reducers/finding-reducer.ts` (~220 lines, pure) reduces a review verdict
+atomically:
+
+1. Silence never closes a finding: an open finding absent from `closures[]`
+   stays open.
+2. Cross-seat dedupe by chain key and `file:line ±5`; a seat claiming closure
+   while another seat re-raises it keeps it open.
+3. Promotion revokes a waiver: a waived P1 re-raised as P0 reopens automatically.
+4. One dispute per artifact, enforced by the kernel.
+5. It returns a boolean `effectivePassed`; routers read `has_open_findings(P1)`
+   and never a single seat's `verdict` string.
+
+## 5. Policy walls
+
+Six host-physical invariants and one explicitly advisory guardrail. A soft
+constraint is never described as a physical lock.
+
+| # | Policy | Static entry check | Runtime check (fail-closed) |
+| --- | --- | --- | --- |
+| 1 | Zero-gate delivery lock | Every path to `git_local_commit`, `merge_worktrees`, or `merge_selected_worktree` is dominated by `host_exec(project_gates)` with no writer between | One `MutationGate` verifies executed count, command-set hash, tree fingerprint, exit code; unconfigured tier is `blocked_unconfigured` |
+| 2 | `.git/` RCE hardening | Non-git directories refused for `worktree` and `repo_tree_readonly` | All git calls inject empty `core.hooksPath`, disable fsmonitor/untracked cache, `GIT_CONFIG_NOSYSTEM=1`, `--no-verify`; `.git` metadata snapshot compared before and after |
+| 3 | Tier-1 redlines and checkout mutual exclusion | `allowedScope` may not cover protected globs; no unordered concurrent `shared_checkout`; concurrent `scoped_inplace` requires static, non-empty, non-overlapping scopes | A global checkout write lock serializes merges; per-file hashes re-verified at the frontier; merge re-scans protected globs and anti-goodhart rules |
+| 4 | Read-only tree lock | No write operation or non-allowlisted command in `repo_tree_readonly` | Expanded fingerprint (status, ignored, untracked content, `.git` metadata, external spec root); one byte of drift rejects the submission |
+| 5 | Bounded loops and budgets | Removing `loop_back` edges leaves a DAG; every loop edge comes from a bounded router | The broker hard-caps total nodes, fan-out width, cost, and active duration (human waiting time excluded) |
+| 6 | Real-human gate lock | `ui_only` gate kinds cannot be configured as `auto_if` or `chat_or_ui` | RPC handlers verify the caller is the client and the owner; thread-side gates go through the BB input request; waiving a P0 finding outside a real client is refused |
+| 7 | Skill recursion guard (advisory boundary) | Orchestration-class skills (`interrogate`, `arena`, `swarm`) are rejected inside leaf nodes | CLI handlers refuse mutating commands from inside a managed thread; prompts open with a three-line host-precedence notice, explicitly marked advisory |
+
+## 6. Persistence — `5 + 1` orthogonal tables
+
+Implemented in `server/store-sqlite.ts`; the kernel only knows `StorePort`.
+
+1. `wh_runs` — project/host/environment identity, preset id and scope, graph
+   version/hash/json, frozen policy snapshot, status, base and checkpoint SHAs,
+   active duration, spend.
+2. `wh_node_executions` — one row per node visit and attempt, with fence token,
+   thread/model/vendor/quota pool, workspace mode and path, scope JSON,
+   before/after fingerprints, post-submit hashes, output and error.
+   `UNIQUE(run_id, node_id, visit_index, attempt)`.
+3. `wh_artifacts` — typed payloads by kind and key.
+4. `wh_events` — append-only audit stream, `UNIQUE(run_id, event_key)`.
+5. `wh_run_worktrees` — registry of created worktrees and branches so crash
+   leftovers and BB environments can be reconciled.
+6. `wh_config` — global settings, capability profiles, cooldown pools, per
+   project policy, preset index, managed-thread tombstones.
+
+Concurrency: `withRunLock(runId)` serializes across `await`; SQLite transactions
+cover single writes only. Every dispatch increments a fence; a submit carrying a
+stale `(nodeExecId, visitIndex, attempt, fence)` tuple is refused. Long host work
+(jumbo builds, end-to-end holdouts) runs as `host_job.{start,poll,cancel}` plus
+progress signals instead of holding a 30-minute RPC open.
+
+## 7. Presets — one physical truth per scope
+
+| Priority | Scope | Location | Behavior |
+| ---: | --- | --- | --- |
+| 1 | `builtin` | `presets/*.json` in the plugin (read-only) | Edit forks to a higher scope |
+| 2 | `global` | `<hostDataDir>/presets/<id>.json` | Personal workflows across projects and hosts |
+| 3 | `project_external` | `<hostDataDir>/projects/<projectKey>/presets/<id>.json` | Project-specific, zero git footprint |
+| 4 | `project_repo` | `<repo>/.bb/workflows/<id>.json` | Team-shared, versioned with the repository |
+| — | `dynamic` | frozen into `wh_runs.graph_json` only | One-off synthesized graph; promotable to any scope above |
+
+Capability profiles follow the same global → project inheritance. Hard policy
+inherits monotonically: a project policy may only tighten the global one
+(extra protected globs, lower budgets, more `ui_only` gates). Loosening requires
+an explicit, visibly flagged unlock. Starting a run freezes the resolved preset,
+graph hash, and policy snapshot, so later preset edits never touch live or
+archived runs.
+
+## 8. Canvas
+
+Topological layers are laid out with normal document flow (`flex`/`grid`);
+fan-out items expand in place and push downstream layers down, so cards never
+overlap at 360px or under 768px. `ResizeObserver` plus `getBoundingClientRect()`
+draws forward Bezier connectors in one SVG layer; `loop_back` edges collapse to
+a side dashed stub with a visit badge. The CLI preview is a fifteen-line
+topological walk that prints Mermaid `flowchart TD`.
+
+Pre-approval editing is three safe moves instead of a fragile edge-dragging
+editor: enable/skip toggles (greyed out when a downstream `node_output` or a
+required gate depends on the node), node parameter hot-editing in an
+`@bb-ui/dialog` drawer with live policy validation, and fan-out seat
+add/remove plus preset promotion.
+
+UI constraints: `@bb-ui/dialog` (never the mirror `sheet`, which lacks the
+responsive drawer shell), `@bb-ui/card`, `@bb-ui/badge`, `@bb-ui/button`,
+`@bb-ui/settings-section`, and no raw form controls.
+
+## 9. Gates and commands
+
+```sh
+npm run typecheck        # tsc --noEmit
+npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
+npm run lint             # biome
+npm run lint:boundaries  # dependency wall + structural wall
+npm run test             # gate rejection fixtures + real-plugin pass
+npm run build            # bb plugin build .
+npm run check            # all of the above
+```
+
+`typecheck:strict` deliberately covers the hand-written source layers and the
+entry shells, not the generated `bb-ui/` mirror: the mirror is never edited by
+hand and must stay byte-identical to BB's registry.
+
+## 10. Public-repository hygiene
+
+This repository is public. Fixtures, docs, and tests use neutral placeholders
+(`acme-app`, `proj_sample0001`, `/repos/acme-app`) and never real machine paths,
+live BB identifiers, private remotes, or internal project names.
+`npm run check:sanitize` enforces it.
