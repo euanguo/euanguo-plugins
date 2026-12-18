@@ -1,3 +1,4 @@
+import "./components/workbench/workbench.css";
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import { WorkflowComposerAction } from "./components/composer/WorkflowComposerAction.tsx";
 import {

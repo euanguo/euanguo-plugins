@@ -6,7 +6,9 @@ import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
-import { SkillPicker, PRESET_SCOPE_LABELS, WRITABLE_SCOPES } from "../ui/catalog-pickers.tsx";
+import {
+  PRESET_SCOPE_LABELS, SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS, SkillPicker, WRITABLE_SCOPES,
+} from "../ui/catalog-pickers.tsx";
 import { WORKFLOW_PLAY_ICON, WORKFLOW_SAVE_ICON } from "../ui/workflow-glyphs.tsx";
 import {
   draftFromNode, draftToSaveInput, emptyDraft, type NodePackDraft, type PackWorkspaceMode,
@@ -97,8 +99,8 @@ export function NodePackEditorView({
         <Input value={draft.title} aria-label="技能包名称" className="min-w-[8rem] flex-1"
           onChange={(event) => update({ title: event.target.value })} />
         <Select value={scope} onValueChange={(next) => setScope(next as WritablePresetScope)}>
-          <SelectTrigger aria-label="写入层级" className="w-28"><SelectValue placeholder="层级" /></SelectTrigger>
-          <SelectContent> {WRITABLE_SCOPES.map((entry) => (
+          <SelectTrigger aria-label="写入层级" className={`${SELECT_TRIGGER_CLASS} w-28`}><SelectValue placeholder="层级" /></SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}> {WRITABLE_SCOPES.map((entry) => (
               <SelectItem key={entry.scope} value={entry.scope} disabled={!writable(entry.scope)}>
                 {PRESET_SCOPE_LABELS[entry.scope].label}
               </SelectItem>
@@ -127,7 +129,7 @@ export function NodePackEditorView({
 
           <section className="min-w-0 space-y-2">
         <h3 className="text-xs font-semibold text-foreground">身份</h3>
-            <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               <Input value={draft.id} aria-label="技能包 ID" placeholder="id：research" className="font-mono"
                 onChange={(event) => update({ id: event.target.value })} />
               <Input value={draft.description} aria-label="技能包备注" placeholder="备注：说明这个单节点主要干嘛的（可选）"
@@ -137,7 +139,7 @@ export function NodePackEditorView({
 
           <section className="min-w-0 space-y-2">
         <h3 className="text-xs font-semibold text-foreground">怎么跑</h3>
-            <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+            <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
               {MODES.map((entry) => {
                 const active = draft.executionMode === entry.mode;
                 return (
@@ -156,17 +158,17 @@ export function NodePackEditorView({
             </div>
           </section>
 
-          <section className="grid min-w-0 gap-2 sm:grid-cols-3">
+          <section className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-3">
             <Select value={draft.kind} onValueChange={(next) => update({ kind: next === "fanout" ? "fanout" : "agent" })}>
-              <SelectTrigger aria-label="节点类型"><SelectValue placeholder="节点类型" /></SelectTrigger>
-              <SelectContent>
+              <SelectTrigger aria-label="节点类型" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="节点类型" /></SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
                 <SelectItem value="agent">模型节点</SelectItem>
                 <SelectItem value="fanout">并行扇出</SelectItem>
               </SelectContent>
               </Select>
             <Select value={draft.profile} onValueChange={(next) => update({ profile: next })}>
-              <SelectTrigger aria-label="能力画像"><SelectValue placeholder="能力画像" /></SelectTrigger>
-              <SelectContent>
+              <SelectTrigger aria-label="能力画像" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="能力画像" /></SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
                 {profiles.map((profile) => (
                   <SelectItem key={profile.id} value={profile.id}>{profile.label}</SelectItem>
                 ))}
@@ -176,8 +178,8 @@ export function NodePackEditorView({
               </SelectContent>
             </Select>
             <Select value={draft.workspaceMode} onValueChange={(next) => update({ workspaceMode: next as PackWorkspaceMode })}>
-              <SelectTrigger aria-label="工作区"><SelectValue placeholder="工作区" /></SelectTrigger>
-              <SelectContent>
+              <SelectTrigger aria-label="工作区" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="工作区" /></SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
                 {(Object.keys(WORKSPACE_LABELS) as PackWorkspaceMode[]).map((mode) => (
                   <SelectItem key={mode} value={mode}>{WORKSPACE_LABELS[mode]}</SelectItem>
                 ))}

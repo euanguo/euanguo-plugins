@@ -13,7 +13,9 @@ import { NodeEditDrawer, WorkbenchDrawer } from "../workbench/WorkbenchDrawer.ts
 import {
   graphToSpec, insertNodeOnEdge, patchNode, setFanoutEntries, type DraftResult, type NodePatch,
 } from "../../hooks/graph-draft.ts";
-import { PRESET_SCOPE_LABELS, WRITABLE_SCOPES } from "../ui/catalog-pickers.tsx";
+import {
+  PRESET_SCOPE_LABELS, SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS, WRITABLE_SCOPES,
+} from "../ui/catalog-pickers.tsx";
 import { WORKFLOW_PLAY_ICON, WORKFLOW_SAVE_ICON } from "../ui/workflow-glyphs.tsx";
 import { validateGraphAgainstPolicy, type GlobalPolicy, type PolicyViolation } from "../../lib/policy.ts";
 import { extractedPackId } from "../../hooks/node-pack-draft.ts";
@@ -145,8 +147,8 @@ export function PresetAuthoringView({
         <Input value={targetId} aria-label="模板 ID" className="w-28 font-mono sm:w-32" disabled={graph === null}
           onChange={(event) => setTargetId(event.target.value)} />
         <Select value={scope} onValueChange={(next) => setScope(next as WritablePresetScope)}>
-          <SelectTrigger aria-label="写入层级" className="w-28"><SelectValue placeholder="层级" /></SelectTrigger>
-          <SelectContent> {WRITABLE_SCOPES.map((entry) => (
+          <SelectTrigger aria-label="写入层级" className={`${SELECT_TRIGGER_CLASS} w-28`}><SelectValue placeholder="层级" /></SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}> {WRITABLE_SCOPES.map((entry) => (
               <SelectItem key={entry.scope} value={entry.scope} disabled={!writable(entry.scope)}>
                 {PRESET_SCOPE_LABELS[entry.scope].label}
               </SelectItem>

@@ -30,10 +30,13 @@ export function WorkbenchDrawer({ title, subtitle, onClose, children }: {
 
   return (
     <>
-      <div className="absolute inset-0 z-20 bg-background/50 backdrop-blur-[1px] md:hidden" aria-hidden onClick={onClose} />
+      <div className="fixed inset-0 z-30 bg-black/40 md:hidden" aria-hidden onClick={onClose} />
       <aside aria-label="节点详情"
-        className="wh-workbench-drawer absolute inset-x-0 top-6 bottom-0 z-30 flex min-w-0 flex-col rounded-t-xl border-t border-border bg-card shadow-2xl md:static md:inset-auto md:z-auto md:w-[22rem] md:shrink-0 md:rounded-none md:border-t-0 md:border-l md:shadow-none">
-        <div className="flex min-w-0 items-start gap-1.5 border-b border-border/70 px-3 py-2">
+        className="wh-workbench-drawer fixed inset-x-0 bottom-0 z-40 flex max-h-[62dvh] min-w-0 flex-col rounded-t-xl border-t border-border bg-card shadow-2xl md:static md:inset-auto md:z-auto md:max-h-none md:w-[22rem] md:shrink-0 md:rounded-none md:border-t-0 md:border-l md:shadow-none">
+        <div className="flex shrink-0 justify-center pt-2 pb-0.5 md:hidden" aria-hidden>
+          <span className="h-1 w-10 rounded-full bg-muted-foreground/25" />
+        </div>
+        <div className="flex shrink-0 min-w-0 items-start gap-1.5 border-b border-border/70 px-3 py-2">
           <div className="min-w-0 flex-1">
             <p className="min-w-0 truncate text-xs font-semibold text-foreground">{title}</p>
             <p className="min-w-0 truncate text-[11px] text-subtle-foreground">{subtitle}</p>

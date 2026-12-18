@@ -65,7 +65,7 @@ export function ProfilesEditor({
   };
 
   return (
-    <div className="grid min-w-0 gap-3 @min-[44rem]:grid-cols-[13rem_minmax(0,1fr)]">
+    <div className="grid min-w-0 grid-cols-1 gap-3 @min-[44rem]:grid-cols-[13rem_minmax(0,1fr)]">
       <ul className="grid min-w-0 grid-cols-2 gap-1.5 @min-[44rem]:block @min-[44rem]:space-y-1">
         {profiles.map((profile) => (
           <li key={profile.id} className="min-w-0">
@@ -94,7 +94,7 @@ export function ProfilesEditor({
           <p className="text-[11px] text-muted-foreground">
             画像只有全局一层；项目差异靠硬策略收紧，不靠第二份画像。
           </p>
-          <div className="grid min-w-0 gap-2 @min-[32rem]:grid-cols-3">
+          <div className="grid min-w-0 grid-cols-1 gap-2 @min-[32rem]:grid-cols-3">
             <Input value={draft.label} aria-label="画像名称" onChange={(event) => update({ label: event.target.value })} />
             <Input value={draft.quotaPoolKey ?? ""} aria-label="配额池" placeholder="配额池（可选）" onChange={(event) => update({ ...(event.target.value ? { quotaPoolKey: event.target.value } : { quotaPoolKey: undefined }) })} />
             <Input value={draft.maxConcurrency === undefined ? "" : String(draft.maxConcurrency)}
@@ -110,7 +110,7 @@ export function ProfilesEditor({
           <div className="space-y-1">
             <p className="text-xs font-medium text-foreground">模型级联（按序回退）</p>
             {draft.modelCascade.map((entry, index) => (
-              <div key={cascadeIds[index]} className="min-w-0 space-y-1 rounded-md border border-border px-1.5 py-1">
+              <div key={cascadeIds[index]} className="min-w-0 space-y-1.5 overflow-hidden rounded-md border border-border p-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="text-[11px] text-muted-foreground">第 {index + 1} 级</span>
                   <Button type="button" size="sm" variant="ghost" className="ml-auto" onClick={() => move(index, -1)}>↑</Button>

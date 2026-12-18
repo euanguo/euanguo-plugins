@@ -120,7 +120,7 @@ function InsertMenu({ transition, groups, onPick, onCancel }: InsertMenuProps) {
         <p className="min-w-0 truncate px-1 pb-1.5 text-[11px] text-muted-foreground">
           在「{transition.from}」与「{transition.to}」之间插入
         </p>
-        <div className="wh-scroll max-h-[min(16rem,52dvh)] overflow-y-auto">
+        <div className="wh-scroll max-h-[min(14rem,42dvh)] overflow-y-auto">
           {groups.map((group) => (
             <div key={group.title} className="pb-1">
               <p className="px-1 pt-1 pb-0.5 text-[10px] font-medium tracking-wide text-subtle-foreground">{group.title}</p>

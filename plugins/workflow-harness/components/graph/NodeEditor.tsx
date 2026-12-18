@@ -6,7 +6,7 @@ import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { CatalogSkillView, ProfileRecord } from "../../hooks/use-workflow-data.ts";
-import { SkillPicker } from "../ui/catalog-pickers.tsx";
+import { SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS, SkillPicker } from "../ui/catalog-pickers.tsx";
 import type { NodePatch } from "../../hooks/graph-draft.ts";
 import { useRowIds } from "./row-identity.ts";
 
@@ -45,8 +45,8 @@ export function NodeEditor({
       {child ? (
         <>
           <Select value={child.profile} onValueChange={(value) => onPatch({ profile: value })}>
-            <SelectTrigger aria-label="能力画像"><SelectValue placeholder="选择能力画像" /></SelectTrigger>
-            <SelectContent>
+            <SelectTrigger aria-label="能力画像" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="选择能力画像" /></SelectTrigger>
+            <SelectContent className={SELECT_CONTENT_CLASS}>
               {profiles.map((entry) => <SelectItem key={entry.id} value={entry.id}>{entry.label}</SelectItem>)}
               {profiles.some((entry) => entry.id === child.profile) ? null : (
                 <SelectItem value={child.profile}>{child.profile}（自定义）</SelectItem>
@@ -55,8 +55,8 @@ export function NodeEditor({
           </Select>
 
           <Select value={workspaceMode} onValueChange={(value) => onPatch({ workspaceMode: value as NodePatch["workspaceMode"] })}>
-            <SelectTrigger aria-label="工作区模式"><SelectValue placeholder="工作区模式" /></SelectTrigger>
-            <SelectContent>
+            <SelectTrigger aria-label="工作区模式" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="工作区模式" /></SelectTrigger>
+            <SelectContent className={SELECT_CONTENT_CLASS}>
               {WORKSPACE_MODE_OPTIONS.map((entry) => (
                 <SelectItem key={entry.value} value={entry.value}>{entry.label}</SelectItem>
               ))}

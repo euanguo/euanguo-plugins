@@ -188,7 +188,7 @@ export function PolicyEditor({
       ) : null}
 
       {editingGlobal ? null : (
-        <div className="rounded-lg border border-border p-3">
+        <div className="min-w-0 overflow-hidden rounded-lg border border-border p-3">
           <p className="text-xs font-semibold text-foreground">全局底线（继承，只读）</p>
           <div className="mt-1 flex min-w-0 flex-wrap gap-1">
             {CAP_FIELDS.map((field) => (
@@ -202,7 +202,7 @@ export function PolicyEditor({
         </div>
       )}
 
-      <div className="space-y-2 rounded-lg border border-border p-3">
+      <div className="min-w-0 space-y-2 overflow-hidden rounded-lg border border-border p-3">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <p className="text-xs font-semibold text-foreground">
             {editingGlobal ? "全局底线（所有项目的默认上限）" : "项目收紧覆盖"}
@@ -223,7 +223,7 @@ export function PolicyEditor({
             </div>
             <GateTierEditor gates={active.gates} onChange={(gates) => patchActive({ gates })} />
             {detectedFrom.length > 0 ? (
-              <p className="text-[11px] text-muted-foreground">识别来源：{detectedFrom.join("、")}</p>
+              <p className="min-w-0 break-words text-[11px] text-muted-foreground">识别来源：{detectedFrom.join("、")}</p>
             ) : null}
           </div>
         )}
@@ -266,7 +266,7 @@ function CapGrid({ numbers, onChange, placeholder }: {
   readonly placeholder: string;
 }) {
   return (
-    <div className="grid min-w-0 gap-2 @min-[34rem]:grid-cols-3">
+    <div className="grid min-w-0 grid-cols-1 gap-2 @min-[34rem]:grid-cols-3">
       {CAP_FIELDS.map((field) => (
         <div key={field.key} className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
           <span className="block truncate">{field.label}</span>
@@ -283,7 +283,7 @@ function GateTierEditor({ gates, onChange }: {
   readonly onChange: (gates: GateDraft) => void;
 }) {
   return (
-    <div className="grid min-w-0 gap-2 @min-[34rem]:grid-cols-3">
+    <div className="grid min-w-0 grid-cols-1 gap-2 @min-[34rem]:grid-cols-3">
       {TIERS.map(({ tier, label, hint }) => (
         <div key={tier} className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
           <span className="block truncate">{label}</span>
@@ -305,9 +305,9 @@ function GlobEditor({ globs, glob, onGlob, onChange }: {
       <p className="text-[11px] text-muted-foreground">受保护的 glob（这些路径改动会被拦下）</p>
       <div className="flex min-w-0 flex-wrap gap-1">
         {globs.map((entry) => (
-          <span key={entry} className="inline-flex min-w-0 items-center gap-0.5">
-            <Pill variant="outline" size="sm">{entry}</Pill>
-            <Button type="button" size="sm" variant="ghost" aria-label={`移除 glob ${entry}`} onClick={() => onChange(globs.filter((item) => item !== entry))}>
+          <span key={entry} className="inline-flex max-w-full min-w-0 items-center gap-0.5">
+            <Pill variant="outline" size="sm" className="min-w-0 max-w-full truncate">{entry}</Pill>
+            <Button type="button" size="sm" variant="ghost" className="shrink-0" aria-label={`移除 glob ${entry}`} onClick={() => onChange(globs.filter((item) => item !== entry))}>
               移除
             </Button>
           </span>

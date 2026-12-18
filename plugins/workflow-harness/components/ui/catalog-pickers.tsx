@@ -25,6 +25,14 @@ export type { CatalogEnvironmentView, CatalogProjectView } from "../../hooks/cat
  * person to type an opaque project, environment, model, or skill id.
  */
 
+/** Shared containment for `@bb-ui/select` triggers and mobile bottom sheets. */
+export const SELECT_TRIGGER_CLASS =
+  "min-w-0 max-w-full gap-1.5 overflow-hidden [&>span]:block [&>span]:min-w-0 [&>span]:flex-1 [&>span]:truncate [&>span]:text-left [&_svg]:shrink-0";
+export const SELECT_CONTENT_CLASS =
+  "max-h-[min(52dvh,calc(92dvh-var(--bb-drawer-keyboard-inset,0px)-6rem))] md:max-h-96 md:max-w-[min(32rem,calc(100vw-2rem))] overscroll-contain overflow-x-hidden [&_[role=option]>span:last-child]:min-w-0 [&_[role=option]>span:last-child]:break-words";
+export const COMPACT_DIALOG_SHELL_CLASS =
+  "max-h-[min(66dvh,calc(92dvh-var(--bb-drawer-keyboard-inset,0px)-2rem))]";
+
 export function ProjectSelect({
   projects, value, onChange, label = "项目", allLabel, disabled = false, loading = false,
 }: {
@@ -48,8 +56,8 @@ export function ProjectSelect({
   const stray = value !== null && !projects.some((project) => project.id === value);
   return (
     <Select value={current} onValueChange={(next) => onChange(next === ALL_PROJECTS ? null : next)} disabled={disabled}>
-      <SelectTrigger aria-label={label}><SelectValue placeholder={label} /></SelectTrigger>
-      <SelectContent>
+      <SelectTrigger aria-label={label} className={SELECT_TRIGGER_CLASS}><SelectValue placeholder={label} /></SelectTrigger>
+      <SelectContent className={SELECT_CONTENT_CLASS}>
         {allLabel === undefined ? null : <SelectItem value={ALL_PROJECTS}>{allLabel}</SelectItem>}
         {projects.map((project) => (
           <SelectItem key={project.id} value={project.id}>
@@ -81,8 +89,8 @@ export function EnvironmentSelect({
       onValueChange={(next) => onChange(environments.find((env) => env.id === next) ?? null)}
       disabled={disabled}
     >
-      <SelectTrigger aria-label="工作区"><SelectValue placeholder="选择工作区" /></SelectTrigger>
-      <SelectContent>
+      <SelectTrigger aria-label="工作区" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="选择工作区" /></SelectTrigger>
+      <SelectContent className={SELECT_CONTENT_CLASS}>
         {environments.map((env) => (
           <SelectItem key={env.id} value={env.id}>
             {env.name} · {env.baseBranch ?? "默认分支"}
@@ -129,14 +137,14 @@ export function ProviderModelPicker({
     });
   };
   return (
-    <div className="grid min-w-0 gap-1.5 @min-[32rem]:grid-cols-3">
+    <div className="grid min-w-0 grid-cols-1 gap-1.5 @min-[32rem]:grid-cols-3">
       {manualProvider ? (
         <div className="flex min-w-0 items-center gap-1">
           <Input value={value.providerId} aria-label="服务商 ID" placeholder="服务商 ID"
-            disabled={disabled}
+            className="min-w-0 flex-1" disabled={disabled}
             onChange={(event) => onChange({ ...value, providerId: event.target.value })} />
           {providers.length === 0 ? null : (
-            <Button type="button" size="sm" variant="ghost" disabled={disabled}
+            <Button type="button" size="sm" variant="ghost" className="shrink-0" disabled={disabled}
               onClick={() => {
                 setCustomProvider(false);
                 onChange({ providerId: "", model: "" });
@@ -158,8 +166,8 @@ export function ProviderModelPicker({
             pickProvider(next);
           }}
         >
-          <SelectTrigger aria-label="服务商"><SelectValue placeholder="选择服务商" /></SelectTrigger>
-          <SelectContent>
+          <SelectTrigger aria-label="服务商" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="选择服务商" /></SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}>
             {providers.map((entry) => (
               <SelectItem key={entry.id} value={entry.id}>
                 {entry.available ? entry.name : `${entry.name}（不可用）`}
@@ -172,8 +180,8 @@ export function ProviderModelPicker({
 
       {provider === null && !customProvider && providers.length > 0 ? (
         <Select value="" disabled>
-          <SelectTrigger aria-label="模型"><SelectValue placeholder="先选择服务商" /></SelectTrigger>
-          <SelectContent><SelectItem value={NO_VALUE}>先选择服务商</SelectItem></SelectContent>
+          <SelectTrigger aria-label="模型" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="先选择服务商" /></SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}><SelectItem value={NO_VALUE}>先选择服务商</SelectItem></SelectContent>
         </Select>
       ) : customModelField ? (
         <Input value={value.model} aria-label="自定义模型" placeholder="模型 ID" disabled={disabled}
@@ -195,8 +203,8 @@ export function ProviderModelPicker({
             });
           }}
         >
-          <SelectTrigger aria-label="模型"><SelectValue placeholder="选择模型" /></SelectTrigger>
-          <SelectContent>
+          <SelectTrigger aria-label="模型" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="选择模型" /></SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}>
             {models.map((entry) => (
               <SelectItem key={entry.model} value={entry.model}>
                 {entry.displayName}{entry.isDefault ? " · 默认" : ""}
@@ -215,8 +223,8 @@ export function ProviderModelPicker({
           onChange(next === NO_VALUE ? rest : { ...rest, reasoningLevel: next });
         }}
       >
-        <SelectTrigger aria-label={levelLabel}><SelectValue placeholder={levelLabel} /></SelectTrigger>
-        <SelectContent>
+        <SelectTrigger aria-label={levelLabel} className={SELECT_TRIGGER_CLASS}><SelectValue placeholder={levelLabel} /></SelectTrigger>
+        <SelectContent className={SELECT_CONTENT_CLASS}>
           <SelectItem value={NO_VALUE}>默认</SelectItem>
           {levels.map((level) => <SelectItem key={level} value={level}>{level}</SelectItem>)}
         </SelectContent>
@@ -247,9 +255,9 @@ export function SkillPicker({
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         {selected.length === 0 ? <span className="text-[11px] text-muted-foreground">还没有挂载技能。</span> : null}
         {selected.map((name) => (
-          <span key={name} className="inline-flex min-w-0 items-center gap-0.5">
-            <Pill variant="outline" size="sm">{name}</Pill>
-            <Button type="button" size="sm" variant="ghost" aria-label={`移除技能 ${name}`} disabled={disabled} onClick={() => onChange(selected.filter((entry) => entry !== name))}>
+          <span key={name} className="inline-flex max-w-full min-w-0 items-center gap-0.5">
+            <Pill variant="outline" size="sm" className="min-w-0 max-w-full truncate">{name}</Pill>
+            <Button type="button" size="sm" variant="ghost" className="shrink-0" aria-label={`移除技能 ${name}`} disabled={disabled} onClick={() => onChange(selected.filter((entry) => entry !== name))}>
               移除
             </Button>
           </span>
@@ -257,10 +265,10 @@ export function SkillPicker({
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <Select value={NO_VALUE} disabled={disabled || addable.length === 0} onValueChange={(next) => add(next)}>
-          <SelectTrigger aria-label="添加技能" className="min-w-0 flex-1">
+          <SelectTrigger aria-label="添加技能" className={`${SELECT_TRIGGER_CLASS} flex-1`}>
             <SelectValue placeholder={addable.length === 0 ? "没有可添加的原子技能" : "添加原子技能"} />
           </SelectTrigger>
-          <SelectContent>
+          <SelectContent className={SELECT_CONTENT_CLASS}>
             <SelectItem value={NO_VALUE}>选择技能…</SelectItem>
             {addable.map((skill) => (
               <SelectItem key={skill.name} value={skill.name}>
@@ -269,7 +277,7 @@ export function SkillPicker({
             ))}
           </SelectContent>
         </Select>
-        <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => setCustom(!custom)}>
+        <Button type="button" size="sm" variant="ghost" className="shrink-0" disabled={disabled} onClick={() => setCustom(!custom)}>
           手填技能名
         </Button>
       </div>

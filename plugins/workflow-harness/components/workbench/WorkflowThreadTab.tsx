@@ -16,6 +16,7 @@ import {
 import { HumanGateDialog } from "../gate/HumanGateDialog.tsx";
 import { NewRunDialog } from "../gate/NewRunDialog.tsx";
 import { statusMeta } from "../graph/node-visuals.ts";
+import { SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS } from "../ui/catalog-pickers.tsx";
 import { WORKFLOW_GATE_ICON, WORKFLOW_MARK_ICON, WORKFLOW_PLAY_ICON, WORKFLOW_SPARKLES_ICON } from "../ui/workflow-glyphs.tsx";
 import { WorkflowStepList } from "./WorkflowStepList.tsx";
 
@@ -87,8 +88,8 @@ export function WorkflowThreadTab({ threadId }: ExperimentalThreadTabProps) {
 
       <div className="flex min-w-0 items-center gap-1.5">
         <Select value={runId ?? ""} onValueChange={setPickedRunId}>
-          <SelectTrigger aria-label="选择运行" className="min-w-0 flex-1"><SelectValue placeholder="没有运行" /></SelectTrigger>
-          <SelectContent>
+          <SelectTrigger aria-label="选择运行" className={`${SELECT_TRIGGER_CLASS} flex-1`}><SelectValue placeholder="没有运行" /></SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}>
             {visibleRuns.map((entry) => <SelectItem key={entry.runId} value={entry.runId}>{entry.title}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -147,7 +148,7 @@ export function WorkflowThreadTab({ threadId }: ExperimentalThreadTabProps) {
       ) : null}
 
       <NewRunDialog open={newRunOpen} onOpenChange={setNewRunOpen} projectId={projectId}
-        originThreadId={threadId} projects={catalog.data?.projects ?? []} actions={actions}
+        originThreadId={threadId} projects={catalog.data?.projects ?? []} loadingProjects={catalog.loading} actions={actions}
         onDraft={(next) => {
           setPickedRunId(next.runId);
           navigate.toPluginPanel(PANEL_PATH, { subPath: `run/${next.runId}` });

@@ -49,16 +49,18 @@ export function WorkflowSettingsSection({
       {embedded ? null : (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="shrink-0 text-[11px] text-muted-foreground">作用域</span>
-          <ProjectSelect projects={projects} value={scopeId} onChange={setScopeId}
-            allLabel="全局配置" label="作用域" loading={catalog.loading} />
-          <Button type="button" size="sm" variant="outline" className="ml-auto"
+          <div className="min-w-0 flex-1 basis-44">
+            <ProjectSelect projects={projects} value={scopeId} onChange={setScopeId}
+              allLabel="全局配置" label="作用域" loading={catalog.loading} />
+          </div>
+          <Button type="button" size="sm" variant="outline" className="ml-auto shrink-0"
             onClick={() => navigate.toPluginPanel("workflow-harness", { subPath: "studio" })}>
             前往工作室编排工作流与单节点 ↗
           </Button>
         </div>
       )}
       {project ? (
-        <p className="text-[11px] text-subtle-foreground">
+        <p className="min-w-0 break-all text-[11px] text-subtle-foreground">
           「{project.name}」的门禁自动检测用 {repoPath ?? "该项目的默认路径"}。
         </p>
       ) : null}
@@ -87,7 +89,7 @@ export function WorkflowSettingsSection({
 
   if (embedded) return body;
   return (
-    <SettingsSection title="Workflow Harness" description="能力画像与级联、硬安全策略。工作流与单节点技能包在工作室里编排。">
+    <SettingsSection title="Workflow Harness" description="能力画像与级联、硬安全策略。工作流与单节点技能包在工作室里编排。" bodyClassName="min-w-0 overflow-hidden">
       {body}
     </SettingsSection>
   );

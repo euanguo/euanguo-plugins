@@ -10,7 +10,9 @@ import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import type { HumanGateNodeSpec } from "../../lib/graph-ir.ts";
 import type { ArtifactSummary } from "../../hooks/use-workflow-data.ts";
-import { GATE_KIND_LABELS } from "../ui/catalog-pickers.tsx";
+import {
+  COMPACT_DIALOG_SHELL_CLASS, GATE_KIND_LABELS, SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS,
+} from "../ui/catalog-pickers.tsx";
 
 /**
  * One drawer for every human decision: approval, clarification, P0 waiver,
@@ -95,8 +97,8 @@ function FormFieldRow({
   if (field.kind === "enum") {
     return (
       <Select value={typeof value === "string" ? value : ""} onValueChange={onChange}>
-        <SelectTrigger aria-label={field.label}><SelectValue placeholder={field.label} /></SelectTrigger>
-        <SelectContent>
+        <SelectTrigger aria-label={field.label} className={SELECT_TRIGGER_CLASS}><SelectValue placeholder={field.label} /></SelectTrigger>
+        <SelectContent className={SELECT_CONTENT_CLASS}>
           {field.options.map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
         </SelectContent>
       </Select>
@@ -183,7 +185,8 @@ export function HumanGateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="wh-root flex max-h-[88dvh] min-w-0 flex-col overflow-hidden sm:max-w-2xl">
+      <DialogContent compactContentClassName={COMPACT_DIALOG_SHELL_CLASS}
+        className="wh-root flex min-h-0 min-w-0 flex-col overflow-hidden md:max-h-[85dvh] sm:max-w-2xl">
         <DialogHeader className="shrink-0">
           <DialogTitle className="min-w-0 truncate">{title}</DialogTitle>
           <DialogDescription>
@@ -232,7 +235,7 @@ export function HumanGateDialog({
               ) : null}
 
               {openFindings.length > 0 ? (
-                <p className="min-w-0 text-xs leading-5 text-muted-foreground">
+                <p className="min-w-0 break-words text-xs leading-5 text-muted-foreground">
                   本运行未关闭的评审问题（{openFindings.length}）：
                   <span className="font-mono">{openFindings.slice(0, 8).map((artifact) => artifact.artifactKey).join("、")}</span>
                 </p>
@@ -268,7 +271,7 @@ export function HumanGateDialog({
           {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
         </div>
 
-        <DialogFooter className="shrink-0 pb-[env(safe-area-inset-bottom)]">
+        <DialogFooter className="shrink-0 flex-row flex-wrap justify-end">
           {waiving ? (
             <>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>

@@ -10,7 +10,8 @@ import { Input } from "@bb-ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
 import {
-  CUSTOM_VALUE, EnvironmentSelect, NO_VALUE, PRESET_SCOPE_LABELS, ProjectSelect, defaultEnvironmentOf,
+  COMPACT_DIALOG_SHELL_CLASS, CUSTOM_VALUE, EnvironmentSelect, NO_VALUE, PRESET_SCOPE_LABELS,
+  ProjectSelect, SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS, defaultEnvironmentOf,
   environmentById, projectById,
 } from "../ui/catalog-pickers.tsx";
 import { WORKFLOW_PLAY_ICON } from "../ui/workflow-glyphs.tsx";
@@ -169,14 +170,15 @@ export function NewRunDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="wh-root flex max-h-[86dvh] min-w-0 flex-col overflow-hidden sm:max-w-xl">
+      <DialogContent compactContentClassName={COMPACT_DIALOG_SHELL_CLASS}
+        className="wh-root flex min-h-0 min-w-0 flex-col overflow-hidden md:max-h-[85dvh] sm:max-w-xl">
         <DialogHeader className="shrink-0">
           <DialogTitle>新建运行</DialogTitle>
           <DialogDescription>选模板并按需指定中段起跑节点；创建后先停在画布等你审图与启动。</DialogDescription>
         </DialogHeader>
 
         <div className="wh-scroll min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-          <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
             <ProjectSelect projects={projects} value={project} onChange={setProject} label="项目" loading={loadingProjects} />
             <EnvironmentSelect project={selected} value={environment?.id ?? null}
               onChange={(next) => { setManual(false); setEnvId(next?.id ?? null); }} />
@@ -184,8 +186,8 @@ export function NewRunDialog({
 
           <div className="min-w-0 space-y-2">
             <Select value={presetId ?? NO_VALUE} onValueChange={(next) => setPresetId(next === NO_VALUE ? null : next)}>
-              <SelectTrigger aria-label="工作流模板"><SelectValue placeholder="选择模板" /></SelectTrigger>
-              <SelectContent>
+              <SelectTrigger aria-label="工作流模板" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="选择模板" /></SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
                 <SelectItem value={NO_VALUE}>选择模板…</SelectItem>
                 {(presets.data?.presets ?? []).map((entry) => (
                   <SelectItem key={`${entry.scope}:${entry.id}`} value={entry.id}>
@@ -200,8 +202,8 @@ export function NewRunDialog({
 
             {presetGraph && entryReports.length > 1 ? (
               <Select value={startNodeId} onValueChange={setStartNodeId}>
-                <SelectTrigger aria-label="起始节点"><SelectValue placeholder="从头运行（完整流）" /></SelectTrigger>
-                <SelectContent>
+                <SelectTrigger aria-label="起始节点" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="从头运行（完整流）" /></SelectTrigger>
+                <SelectContent className={SELECT_CONTENT_CLASS}>
                   <SelectItem value={ENTRY_DEFAULT}>从头运行（完整流）</SelectItem>
                   {presetGraph.nodes.filter((node) => node.id !== presetGraph.entryNodeId).map((node) => {
                     const report = entryReports.find((entry) => entry.nodeId === node.id);
@@ -223,11 +225,11 @@ export function NewRunDialog({
             ) : null}
 
             {openspec ? (
-              <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+              <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
                 <Select value={options.includes(changeId) ? changeId : CUSTOM_VALUE}
                   onValueChange={(next) => setChangeId(next === CUSTOM_VALUE ? "" : next)}>
-                  <SelectTrigger aria-label="OpenSpec Change"><SelectValue placeholder="选择 Change" /></SelectTrigger>
-                  <SelectContent>
+                  <SelectTrigger aria-label="OpenSpec Change" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="选择 Change" /></SelectTrigger>
+                  <SelectContent className={SELECT_CONTENT_CLASS}>
                     {options.map((change) => <SelectItem key={change} value={change}>{change}</SelectItem>)}
                     <SelectItem value={CUSTOM_VALUE}>手填 / 新建 Change</SelectItem>
                   </SelectContent>
@@ -247,7 +249,7 @@ export function NewRunDialog({
                 {advanced ? "收起高级选项" : "高级：手动路径或基线分支"}
               </Button>
             </CollapsibleTrigger>
-            <CollapsibleContent className="grid min-w-0 gap-2 pt-1.5 sm:grid-cols-2">
+            <CollapsibleContent className="grid min-w-0 grid-cols-1 gap-2 pt-1.5 sm:grid-cols-2">
               <Input value={workspace} aria-label="工作区路径" placeholder="工作区路径"
                 onChange={(event) => { setManual(true); setWorkspace(event.target.value); }} />
               <Input value={branch} aria-label="基线分支" placeholder="基线分支"
@@ -259,7 +261,7 @@ export function NewRunDialog({
           {actions.error ? <Alert variant="destructive"><AlertDescription>{actions.error}</AlertDescription></Alert> : null}
         </div>
 
-        <DialogFooter className="shrink-0 pb-[env(safe-area-inset-bottom)]">
+        <DialogFooter className="shrink-0 flex-row justify-end">
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
           <Button type="button" disabled={busy} onClick={() => void start()}>
             <Icon name={WORKFLOW_PLAY_ICON} />

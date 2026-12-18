@@ -17,7 +17,7 @@ import { validateGraphAgainstPolicy, missingGateTiersForGraph, type PolicyViolat
 import type { WorkflowGraph } from "../../lib/graph-ir.ts";
 import type { GateTier, WritablePresetScope } from "../../lib/domain-types.ts";
 import { HumanGateDialog } from "../gate/HumanGateDialog.tsx";
-import { PRESET_SCOPE_LABELS } from "../ui/catalog-pickers.tsx";
+import { PRESET_SCOPE_LABELS, SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS } from "../ui/catalog-pickers.tsx";
 import {
   WORKFLOW_GATE_ICON, WORKFLOW_PAUSE_ICON, WORKFLOW_PLAY_ICON, WORKFLOW_RETRY_ICON,
   WORKFLOW_SAVE_ICON, WORKFLOW_STOP_ICON, type WorkflowIconName,
@@ -260,8 +260,8 @@ export function RunMonitorView({
       <section className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex min-w-0 items-center gap-1.5 border-b border-border/70 px-3 py-1.5 md:hidden">
           <Select value={runId ?? ""} onValueChange={onSelectRun}>
-            <SelectTrigger aria-label="切换运行" className="min-w-0 flex-1"><SelectValue placeholder="选择运行" /></SelectTrigger>
-            <SelectContent>
+            <SelectTrigger aria-label="切换运行" className={`${SELECT_TRIGGER_CLASS} flex-1`}><SelectValue placeholder="选择运行" /></SelectTrigger>
+            <SelectContent className={SELECT_CONTENT_CLASS}>
               {visible.map((entry) => (
                 <SelectItem key={entry.runId} value={entry.runId}>
                   {entry.title} · {statusMeta(entry.status).label}

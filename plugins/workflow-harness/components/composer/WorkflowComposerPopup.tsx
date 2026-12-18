@@ -213,7 +213,7 @@ export function WorkflowComposerPopup() {
   const loading = packs.loading || presets.loading;
 
   return (
-    <div className="wh-root flex max-h-[calc(88dvh-var(--bb-drawer-keyboard-inset,0px)-2rem)] w-full min-w-0 flex-col sm:max-h-[28rem] sm:w-[min(92vw,36rem)]">
+    <div className="wh-root flex max-h-[min(60dvh,calc(92dvh-var(--bb-drawer-keyboard-inset,0px)-4rem))] w-full min-w-0 flex-col md:max-h-[28rem] md:w-[min(92vw,36rem)]">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5">
         <Icon name={WORKFLOW_MARK_ICON} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 truncate text-xs font-semibold text-foreground">工作流与单节点</span>
@@ -223,7 +223,7 @@ export function WorkflowComposerPopup() {
         <Button type="button" size="sm" variant="ghost" className="ml-auto px-1.5" aria-label="关闭选择器"
           onClick={() => composer.experimental_closePopup()}>×</Button>
       </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5">
+      <div className="flex shrink-0 min-w-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5">
         <Input ref={searchRef} value={query} aria-label="搜索工作流与单节点"
           placeholder="搜索单节点技能包、工作流或节点名…" className="w-full min-w-0 sm:w-auto sm:min-w-[9rem] sm:flex-1"
           onChange={(event) => { setQuery(event.target.value); setMobileDetail(false); }} />
@@ -265,7 +265,7 @@ export function WorkflowComposerPopup() {
         </div>
       </div>
 
-      <p className="border-t border-border px-2.5 py-1.5 text-[11px] text-subtle-foreground">
+      <p className="shrink-0 border-t border-border px-2.5 py-1.5 text-[11px] text-subtle-foreground">
         点单节点即插入，点工作流展开内部步骤 · Esc 关闭
       </p>
     </div>
