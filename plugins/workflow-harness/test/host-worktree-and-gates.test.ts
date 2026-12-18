@@ -199,7 +199,6 @@ describe("slice merge integration", () => {
       repoPath: created.worktreePath,
       runId: "run_merge_clean",
       message: "feat: slice change",
-      allowPaths: [],
     });
 
     writeFileSync(path.join(repo, "integration.txt"), "integration\n");
@@ -258,7 +257,6 @@ describe("slice merge integration", () => {
       repoPath: created.worktreePath,
       runId: "run_merge_conflict",
       message: "feat: colliding slice edit",
-      allowPaths: [],
     });
     writeFileSync(
       path.join(repo, "src", "app.ts"),

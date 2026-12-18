@@ -2,7 +2,7 @@ import type { AgentNodeSpec, HeterogeneityPolicy } from "../../lib/graph-ir.ts";
 import {
   ReviewVerdictOutputSchema, SliceReplanSchema, WavePlanSchema, type TreeFingerprint,
 } from "../../lib/domain-types.ts";
-import { inferVendorFamily, loadCooldowns, loadProfile, selectModel, type ModelSelectionSuccess } from "../broker.ts";
+import { inferVendorFamily, loadCooldowns, loadProfile, recordProviderFailureCooldown, selectModel, type ModelSelectionSuccess } from "../broker.ts";
 import { compilePrompt } from "../prompt-compiler.ts";
 import {
   parseFindingState, reduceReviewVerdict, type FindingState,
@@ -15,7 +15,6 @@ import type {
 } from "../ports.ts";
 import { latestExecution, type RunState } from "../state.ts";
 import { artifactFor, failure, parseJsonOutput, pass, type ExecutorContext, type ExecutorOutcome } from "./types.ts";
-
 /**
  * The agent executor: one model worker inside a host-verified workspace.
  *
@@ -25,15 +24,12 @@ import { artifactFor, failure, parseJsonOutput, pass, type ExecutorContext, type
  * is guarded four ways and falls back to a cold spawn rather than reusing a
  * thread that drifted.
  */
-
 export type SeatSelectionResult =
   | { readonly ok: true; readonly value: ModelSelectionSuccess }
   | { readonly ok: false; readonly error: string };
-
 function vendorOfSeat(state: RunState, nodeId: string): string | null {
   return latestExecution(state, nodeId)?.vendorFamily ?? null;
 }
-
 /** Shared with the fan-out executor so seats and single agents agree. */
 export async function selectSeat(input: {
   readonly ports: KernelPorts; readonly state: RunState; readonly profileId: string;
@@ -56,12 +52,10 @@ export async function selectSeat(input: {
   }
   return { ok: true, value: selection };
 }
-
 export interface CreatedWorktree {
   readonly record: WorkflowWorktreeRecord; readonly path: string;
   readonly headSha: string; readonly branch: string;
 }
-
 /**
  * Register the worktree *before* asking git to create it.
  *
@@ -72,6 +66,7 @@ export interface CreatedWorktree {
 export async function createRegisteredWorktree(input: {
   readonly ports: KernelPorts; readonly state: RunState; readonly execId: string;
   readonly nodeId: string; readonly itemKey: string | null;
+  readonly branchItemKey?: string;
   readonly branch: string; readonly seedMode: "head" | "working_tree_snapshot";
 }): Promise<CreatedWorktree> {
   const run = input.state.run;
@@ -84,7 +79,7 @@ export async function createRegisteredWorktree(input: {
   await input.ports.store.putWorktree(record);
   const created = await input.ports.host.createWorktree({
     repoPath: run.environmentPath, runId: run.id, nodeExecId: input.execId,
-    itemKey: input.itemKey ?? input.nodeId, branch: input.branch,
+    itemKey: input.branchItemKey ?? input.itemKey ?? input.nodeId, branch: input.branch,
     baseRef: run.activeCheckpointSha ?? run.baseBranch, seedMode: input.seedMode,
   });
   const active: WorkflowWorktreeRecord = {
@@ -94,7 +89,6 @@ export async function createRegisteredWorktree(input: {
   await input.ports.store.putWorktree(active);
   return { record: active, path: created.worktreePath, headSha: created.headSha, branch: created.branch };
 }
-
 function sanitizeWorktreeSegment(raw: string, hash: KernelPorts["hash"]): string {
   const trimmed = raw.trim();
   if (trimmed.length > 0 && trimmed.length <= 64 && /^[A-Za-z0-9._-]+$/u.test(trimmed) &&
@@ -106,18 +100,20 @@ function sanitizeWorktreeSegment(raw: string, hash: KernelPorts["hash"]): string
   const base = cleaned.length > 0 ? cleaned : "item";
   return `${base}-${hash.sha256Hex(trimmed).slice(0, 8)}`;
 }
-
-export function worktreeBranchName(runId: string, itemKey: string, hash: KernelPorts["hash"]): string {
-  return `wh/${sanitizeWorktreeSegment(runId, hash)}/${sanitizeWorktreeSegment(itemKey, hash)}`;
+export function worktreeBranchItemKey(itemKey: string, visitIndex: number): string {
+  return `${itemKey}-v${visitIndex}`;
 }
-
+export function worktreeBranchName(
+  runId: string, itemKey: string, hash: KernelPorts["hash"], visitIndex = 0,
+): string {
+  return `wh/${sanitizeWorktreeSegment(runId, hash)}/${sanitizeWorktreeSegment(worktreeBranchItemKey(itemKey, visitIndex), hash)}`;
+}
 export async function resolveNodeSkills(ports: KernelPorts, state: RunState, names: readonly string[]) {
   if (names.length === 0) return [];
   return ports.skills.resolveSkills({
     projectId: state.run.projectId, environmentId: state.run.environmentId, names,
   });
 }
-
 export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcome> {
   const node = ctx.node as AgentNodeSpec;
   const run = ctx.state.run;
@@ -133,12 +129,10 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
       nodeId: node.id, providerId: candidate.providerId, model: candidate.model,
     });
   }
-
   const skills = await resolveNodeSkills(ctx.ports, ctx.state, node.skills);
   if (skills.length !== node.skills.length) {
     return failure(`skill_unresolved: wanted ${node.skills.join(", ")} but resolved ${skills.map((skill) => skill.name).join(", ") || "none"}`);
   }
-
   let workspacePath = run.environmentPath;
   let branch: string | null = null;
   let beforeFingerprint: TreeFingerprint | null = null;
@@ -147,15 +141,17 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
       repoPath: run.environmentPath, workspaceMode: node.workspaceMode, scopes: node.allowedScope ?? [],
     });
   } else if (node.workspaceMode === "worktree") {
+    const itemKey = ctx.exec.itemKey ?? node.id;
+    const branchItemKey = worktreeBranchItemKey(itemKey, ctx.visitIndex);
     const created = await createRegisteredWorktree({
       ports: ctx.ports, state: ctx.state, execId: ctx.exec.id, nodeId: node.id,
-      itemKey: ctx.exec.itemKey, branch: worktreeBranchName(run.id, ctx.exec.itemKey ?? node.id, ctx.ports.hash),
+      itemKey: ctx.exec.itemKey, branchItemKey,
+      branch: worktreeBranchName(run.id, itemKey, ctx.ports.hash, ctx.visitIndex),
       seedMode: "head",
     });
     workspacePath = created.path;
     branch = created.branch;
   }
-
   const prompt = await compilePrompt({
     ports: ctx.ports, state: ctx.state, label: node.label, instructions: node.instructions,
     inputs: node.inputs, skills,
@@ -163,7 +159,6 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
     nodeExecId: ctx.exec.id, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
     fence: ctx.fence, itemKey: ctx.exec.itemKey,
   });
-
   const reuse = node.threadReuse;
   const previous = ctx.state.executions
     .filter((record) => record.nodeId === node.id && record.status === "passed")
@@ -176,24 +171,32 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
     const withinCount = previous.reuseCount < reuse.maxReuses;
     const withinDelta = reuse.maxDeltaBytes === undefined || prompt.byteLength <= reuse.maxDeltaBytes;
     if (sameModel && withinCount && alive.status !== "missing" && withinDelta) {
-      threadId = previous.threadId;
-      reuseCount = previous.reuseCount + 1;
-      await ctx.ports.threads.send(threadId, prompt.prompt);
+      try {
+        await ctx.ports.threads.send(previous.threadId, prompt.prompt);
+        threadId = previous.threadId;
+        reuseCount = previous.reuseCount + 1;
+      } catch (error) {
+        await recordProviderFailureCooldown(ctx.ports, { providerId: candidate.providerId, model: candidate.model, quotaPoolKey }, `thread_send_failed: ${String(error)}`);
+        return failure(`thread_send_failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
-
   const nonce = ctx.ports.hash.randomNonce();
   if (!threadId) {
-    const handle = await ctx.ports.threads.spawn({
-      runId: run.id, nodeExecId: ctx.exec.id, title: `${run.title} · ${node.label}`,
-      prompt: prompt.prompt, providerId: candidate.providerId, model: candidate.model,
-      reasoningLevel: candidate.reasoningLevel, skills, nonce, parentThreadId: run.originThreadId,
-      projectId: run.projectId, environmentId: run.environmentId, hostId: run.hostId,
-      workspaceMode: node.workspaceMode, workspacePath, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
-    });
-    threadId = handle.threadId;
+    try {
+      const handle = await ctx.ports.threads.spawn({
+        runId: run.id, nodeExecId: ctx.exec.id, title: `${run.title} · ${node.label}`,
+        prompt: prompt.prompt, providerId: candidate.providerId, model: candidate.model,
+        reasoningLevel: candidate.reasoningLevel, skills, nonce, parentThreadId: run.originThreadId,
+        projectId: run.projectId, environmentId: run.environmentId, hostId: run.hostId,
+        workspaceMode: node.workspaceMode, workspacePath, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
+      });
+      threadId = handle.threadId;
+    } catch (error) {
+      await recordProviderFailureCooldown(ctx.ports, { providerId: candidate.providerId, model: candidate.model, quotaPoolKey }, `thread_spawn_failed: ${String(error)}`);
+      return failure(`thread_spawn_failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
-
   await ctx.ports.store.putNodeExecution({
     ...ctx.exec, threadId, spawnNonce: nonce, providerId: candidate.providerId,
     model: candidate.model, vendorFamily: vendorFamily || inferVendorFamily(candidate.providerId, candidate.model),
@@ -201,7 +204,6 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
   });
   return { status: "deferred", output: { threadId, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt } };
 }
-
 function fingerprintDrifted(before: TreeFingerprint, after: TreeFingerprint): boolean {
   return before.statusDigest !== after.statusDigest || before.ignoredDigest !== after.ignoredDigest ||
     before.untrackedDigest !== after.untrackedDigest ||
@@ -209,26 +211,22 @@ function fingerprintDrifted(before: TreeFingerprint, after: TreeFingerprint): bo
     before.gitMetaDigest !== after.gitMetaDigest ||
     before.externalSpecDigest !== after.externalSpecDigest || before.entryCount !== after.entryCount;
 }
-
 /** Pixel-free patch for the attempt row; readonly fields stay immutable. */
 export interface NodeRecordPatch {
   afterFingerprint?: TreeFingerprint | null;
   postSubmitHashes?: Readonly<Record<string, string>> | null;
   snapshotSha?: string | null;
 }
-
 export interface AgentSubmission {
   readonly outcome: ExecutorOutcome; readonly artifacts: readonly WorkflowArtifactRecord[];
   readonly patch?: GraphPatch; readonly recordPatch: NodeRecordPatch;
 }
-
 function findingLedger(state: RunState): FindingState[] {
   return state.artifacts
     .filter((artifact) => artifact.kind === "finding")
     .map((artifact) => parseFindingState(artifact.payload))
     .filter((finding): finding is FindingState => finding !== null);
 }
-
 function reviewVerdictSubmission(input: {
   ports: KernelPorts; state: RunState; node: AgentNodeSpec; exec: WorkflowNodeExecutionRecord;
   output: unknown; recordPatch: NodeRecordPatch;
@@ -268,7 +266,6 @@ function reviewVerdictSubmission(input: {
     recordPatch: input.recordPatch,
   };
 }
-
 /**
  * Apply a worker's submission in host code.
  *
@@ -283,7 +280,6 @@ export async function applyAgentSubmission(input: {
   const { ports, state, node, exec } = input;
   const output = parseJsonOutput(input.rawOutput);
   const recordPatch: NodeRecordPatch = {};
-
   if (node.workspaceMode === "repo_tree_readonly") {
     const before = exec.beforeFingerprint;
     if (!before) return { outcome: failure("readonly_tree_unverified"), artifacts: [], recordPatch };
@@ -295,7 +291,6 @@ export async function applyAgentSubmission(input: {
       return { outcome: failure("readonly_tree_drift"), artifacts: [], recordPatch };
     }
   }
-
   if (node.workspaceMode === "scoped_inplace") {
     const scopes = node.allowedScope ?? [];
     if (scopes.length === 0) {
@@ -308,18 +303,15 @@ export async function applyAgentSubmission(input: {
     for (const file of hashes.files) frozen[file.path] = file.sha256;
     recordPatch.postSubmitHashes = frozen;
   }
-
   const worktree = state.worktrees.find(
     (row) => row.nodeExecId === exec.id && row.state === "active",
   );
   recordPatch.snapshotSha = worktree?.headSha ?? state.run.activeCheckpointSha ?? null;
-
   const reducer = node.commitReducer;
   if (reducer === "review_verdict") {
     return reviewVerdictSubmission({ ports, state, node, exec, output, recordPatch });
   }
   const nowMs = ports.clock.nowMs();
-
   if (reducer === "record_decisions") {
     const artifacts = [artifactFor({
       runId: state.run.id, nodeExecId: exec.id, kind: "decisions",
@@ -327,7 +319,6 @@ export async function applyAgentSubmission(input: {
     })];
     return { outcome: pass(output, { artifacts }), artifacts, recordPatch };
   }
-
   if (reducer === "expand_wave_plan") {
     const parsed = WavePlanSchema.safeParse(output);
     if (!parsed.success) return { outcome: failure("invalid_wave_plan"), artifacts: [], recordPatch };
@@ -351,7 +342,6 @@ export async function applyAgentSubmission(input: {
       throw error;
     }
   }
-
   if (reducer === "replan_slice") {
     const parsed = SliceReplanSchema.safeParse(output);
     if (!parsed.success) return { outcome: failure("invalid_slice_replan"), artifacts: [], recordPatch };
@@ -376,6 +366,5 @@ export async function applyAgentSubmission(input: {
       throw error;
     }
   }
-
   return { outcome: pass(output), artifacts: [], recordPatch };
 }

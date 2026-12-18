@@ -59,6 +59,7 @@ export interface FrozenSiblingScope {
 export interface AntiGoodhartOptions {
   readonly repoPath: string;
   readonly base: DiffBase;
+  readonly baseSha?: string | undefined;
   readonly scopeGlobs: readonly string[];
   readonly justifications: readonly string[];
   readonly protectedGlobs?: readonly string[] | undefined;
@@ -159,6 +160,7 @@ export async function evaluateAntiGoodhart(
 ): Promise<AntiGoodhartReport> {
   const baseSha = await resolveDiffBaseSha(options.repoPath, {
     base: options.base,
+    ...(options.baseSha === undefined ? {} : { baseSha: options.baseSha }),
     ...(options.hostDataDir === undefined
       ? {}
       : { hostDataDir: options.hostDataDir }),

@@ -9,7 +9,6 @@ import {
   symlinkSync,
 } from "node:fs";
 import path from "node:path";
-import { writeRepoState } from "../support/repo-state.ts";
 import { isInsideRoot, resolveRealPathWithAncestor, safeRelativePath } from "../support/fs-safe.ts";
 import { commitIdentityArgs } from "../git/commit-checkpoint.ts";
 import { inspectWorkspace } from "../git/inspect.ts";
@@ -177,10 +176,6 @@ export async function createWorktree(
       },
       "git worktree add",
     );
-    writeRepoState(options.hostDataDir, input.repoPath, {
-      runBaseSha: baseSha,
-    });
-
     if (input.seedMode === "working_tree_snapshot") {
       const identity = await commitIdentityArgs(input.repoPath);
       const stash = await runGit({

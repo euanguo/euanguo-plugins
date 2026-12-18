@@ -10,7 +10,8 @@ import {
   type PolicyValidationOptions,
   type PolicyValidationResult,
 } from "../lib/policy.ts";
-import { buildSkeletonGraph } from "../lib/compile-spec.ts";
+import { readFileSync } from "node:fs";
+import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";
 import type { WorkflowGraph } from "../lib/graph-ir.ts";
 import {
   agent,
@@ -852,15 +853,14 @@ describe("mergePoliciesMonotonic", () => {
 
 describe("pre-proved skeleton graphs", () => {
   it("passes tdd-fix and arena-interrogate under the default policy", () => {
-    for (const skeletonId of ["tdd_fix", "arena_interrogate"] as const) {
-      const result = validateGraphAgainstPolicy(
-        buildSkeletonGraph(skeletonId),
-        DEFAULT_GLOBAL_POLICY,
-      );
+    for (const preset of ["tdd-bugfix", "arena-interrogate"] as const) {
+      const raw = readFileSync(new URL(`../presets/${preset}.json`, import.meta.url), "utf8");
+      const compiled = compileWorkflowSpec(WorkflowSpecSchema.parse(JSON.parse(raw)));
+      const result = validateGraphAgainstPolicy(compiled, DEFAULT_GLOBAL_POLICY);
       assert.equal(
         result.ok,
         true,
-        `${skeletonId}: ${result.violations.map((violation) => violation.code).join(", ")}`,
+        `${preset}: ${result.violations.map((violation) => violation.code).join(", ")}`,
       );
     }
   });

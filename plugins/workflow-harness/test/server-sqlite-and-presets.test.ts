@@ -175,6 +175,7 @@ describe("real SQLite store · migrations and constraints", () => {
     assert.equal(first.dispatched[0]?.nodeId, "repro_and_fix");
     const dispatched = (await store.listNodeExecutions(run.id))[0];
     assert.ok(dispatched?.threadId);
+    threads.status.set(dispatched.threadId, "running");
 
     const store2 = createWorkflowSqliteStore(db as unknown as SqlDatabaseLike);
     const engine2 = createWorkflowEngine({ store: store2, host, threads, skills, clock, hash, logger: NULL_LOGGER });

@@ -8,19 +8,16 @@ import type {
   WorkflowArtifactRecord, WorkflowEventRecord, WorkflowNodeExecutionRecord,
   WorkflowRunRecord, WorkflowStorePort, WorkflowWorktreeRecord,
 } from "../kernel/ports.ts";
-
 /** Narrow structural view shared by better-sqlite3 and node:sqlite. */
 export interface SqlStatementLike {
   run(...params: unknown[]): unknown;
   get(...params: unknown[]): unknown;
   all(...params: unknown[]): unknown[];
 }
-
 export interface SqlDatabaseLike {
   prepare(sql: string): SqlStatementLike;
   exec(sql: string): unknown;
 }
-
 export interface WorkflowSqliteStore extends WorkflowStorePort {
   getRunSync(runId: string): WorkflowRunRecord | null;
   listRunsSync(): readonly WorkflowRunRecord[];
@@ -28,25 +25,19 @@ export interface WorkflowSqliteStore extends WorkflowStorePort {
   getConfigSync(key: string): unknown;
   setConfigSync(key: string, value: unknown): void;
 }
-
 type Row = Record<string, unknown>;
-
 function row(value: unknown): Row | undefined {
   return typeof value === "object" && value !== null ? (value as Row) : undefined;
 }
-
 function nullableString(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
-
 function nullableNumber(value: unknown): number | null {
   return value === null || value === undefined ? null : Number(value);
 }
-
 function parseRequired<T>(value: unknown): T {
   return JSON.parse(String(value)) as T;
 }
-
 function parseNullable<T>(value: unknown): T | null {
   if (value === null || value === undefined) return null;
   try {
@@ -55,11 +46,9 @@ function parseNullable<T>(value: unknown): T | null {
     return null;
   }
 }
-
 function jsonText(value: unknown): string {
   return JSON.stringify(value ?? null);
 }
-
 function mapRun(source: Row): WorkflowRunRecord {
   return {
     id: String(source["id"]),
@@ -89,7 +78,6 @@ function mapRun(source: Row): WorkflowRunRecord {
     updatedAt: Number(source["updated_at"]),
   };
 }
-
 function mapExecution(source: Row): WorkflowNodeExecutionRecord {
   return {
     id: String(source["id"]),
@@ -122,7 +110,6 @@ function mapExecution(source: Row): WorkflowNodeExecutionRecord {
     finishedAt: nullableNumber(source["finished_at"]),
   };
 }
-
 function mapArtifact(source: Row): WorkflowArtifactRecord {
   return {
     id: String(source["id"]),
@@ -136,7 +123,6 @@ function mapArtifact(source: Row): WorkflowArtifactRecord {
     updatedAt: Number(source["updated_at"]),
   };
 }
-
 function mapEvent(source: Row): WorkflowEventRecord {
   return {
     runId: String(source["run_id"]),
@@ -148,7 +134,6 @@ function mapEvent(source: Row): WorkflowEventRecord {
     createdAt: Number(source["created_at"]),
   };
 }
-
 function mapWorktree(source: Row): WorkflowWorktreeRecord {
   return {
     id: String(source["id"]),
@@ -163,7 +148,6 @@ function mapWorktree(source: Row): WorkflowWorktreeRecord {
     updatedAt: Number(source["updated_at"]),
   };
 }
-
 const RUN_COLUMNS = [
   "id", "project_id", "project_key", "host_id", "environment_id",
   "environment_path", "base_branch", "origin_thread_id", "title", "preset_id",
@@ -172,12 +156,10 @@ const RUN_COLUMNS = [
   "active_checkpoint_sha", "active_duration_ms", "active_since", "spent_usd",
   "approved_graph_hash", "created_at", "updated_at",
 ] as const;
-
 const RUN_UPSERT = `INSERT INTO wh_runs (${RUN_COLUMNS.join(", ")})
 VALUES (${RUN_COLUMNS.map(() => "?").join(", ")})
 ON CONFLICT(id) DO UPDATE SET ${RUN_COLUMNS.filter((column) => column !== "id")
   .map((column) => `${column} = excluded.${column}`).join(", ")}`;
-
 const EXEC_COLUMNS = [
   "id", "run_id", "node_id", "parent_exec_id", "item_key", "visit_index",
   "attempt", "fence", "status", "route_to", "thread_id", "spawn_nonce",
@@ -186,14 +168,11 @@ const EXEC_COLUMNS = [
   "after_fingerprint_json", "post_submit_hashes_json", "snapshot_sha",
   "reuse_count", "output_json", "error_json", "started_at", "finished_at",
 ] as const;
-
 const EXEC_INSERT = `INSERT INTO wh_node_executions (${EXEC_COLUMNS.join(", ")})
 VALUES (${EXEC_COLUMNS.map(() => "?").join(", ")})`;
-
 const EXEC_UPSERT = `${EXEC_INSERT}
 ON CONFLICT(id) DO UPDATE SET ${EXEC_COLUMNS.filter((column) => column !== "id")
   .map((column) => `${column} = excluded.${column}`).join(", ")}`;
-
 function runParams(record: WorkflowRunRecord): unknown[] {
   return [
     record.id, record.projectId, record.projectKey, record.hostId,
@@ -206,7 +185,6 @@ function runParams(record: WorkflowRunRecord): unknown[] {
     record.createdAt, record.updatedAt,
   ];
 }
-
 function executionParams(record: WorkflowNodeExecutionRecord): unknown[] {
   return [
     record.id, record.runId, record.nodeId, record.parentExecId, record.itemKey,
@@ -220,7 +198,6 @@ function executionParams(record: WorkflowNodeExecutionRecord): unknown[] {
     record.finishedAt,
   ];
 }
-
 export function createWorkflowSqliteStore(db: SqlDatabaseLike): WorkflowSqliteStore {
   const getRunSync = (runId: string): WorkflowRunRecord | null => {
     const found = row(db.prepare("SELECT * FROM wh_runs WHERE id = ?").get(runId));
@@ -232,10 +209,44 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike): WorkflowSqliteSt
   const listNodeExecutionsSync = (runId: string): readonly WorkflowNodeExecutionRecord[] =>
     db.prepare("SELECT * FROM wh_node_executions WHERE run_id = ? ORDER BY rowid ASC").all(runId)
       .map((entry) => mapExecution(row(entry) ?? {}));
-
   const getConfigSync = (key: string): unknown => {
     const found = row(db.prepare("SELECT value_json FROM wh_config WHERE key = ?").get(key));
-    return found ? parseNullable<unknown>(found["value_json"]) : null;
+    return parseNullable<unknown>(found?.["value_json"]);
+  };
+  const listConfigKeysSync = (): readonly string[] =>
+    db.prepare("SELECT key FROM wh_config ORDER BY key ASC").all()
+      .map((entry) => String(row(entry)?.["key"] ?? ""))
+      .filter((key) => key.length > 0);
+  const nativeTransaction = (db as { transaction?: <T>(fn: () => T) => () => T }).transaction;
+  const transaction = <T>(fn: () => T): T => {
+    if (typeof nativeTransaction === "function" && fn.constructor?.name !== "AsyncFunction") {
+      return nativeTransaction.call(db, fn) as T;
+    }
+    db.exec("BEGIN");
+    let result: T;
+    try {
+      result = fn();
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    if (
+      typeof result === "object" && result !== null &&
+      typeof (result as { then?: unknown }).then === "function"
+    ) {
+      return (result as unknown as Promise<unknown>).then(
+        (value) => {
+          db.exec("COMMIT");
+          return value;
+        },
+        (error: unknown) => {
+          db.exec("ROLLBACK");
+          throw error;
+        },
+      ) as T;
+    }
+    db.exec("COMMIT");
+    return result;
   };
   const setConfigSync = (key: string, value: unknown): void => {
     if (value === null || value === undefined) {
@@ -247,13 +258,14 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike): WorkflowSqliteSt
        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
     ).run(key, jsonText(value), Date.now());
   };
-
   return {
     getRunSync,
     listRunsSync,
     listNodeExecutionsSync,
     getConfigSync,
     setConfigSync,
+    listConfigKeys: async () => listConfigKeysSync(),
+    transaction,
     async getRun(runId) {
       return getRunSync(runId);
     },

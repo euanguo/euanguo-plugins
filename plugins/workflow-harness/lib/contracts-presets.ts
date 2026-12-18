@@ -17,21 +17,16 @@ import {
   PresetIdSchema,
   RunIdSchema,
 } from "./ids.ts";
-import { ProjectPolicySchema } from "./policy.ts";
-
 /**
  * Preset and run actions. Merged into the single `WORKFLOW_ACTIONS` registry in
  * `contracts.ts`; every entry owns exactly one input and output schema.
  */
-
 export const PolicyViolationSummarySchema = z.strictObject({
   code: z.string().min(1).max(120),
   message: z.string().min(1).max(4000),
   nodeIds: z.array(NodeIdSchema).max(128).optional(),
 });
-
 export const GraphHashSchema = Sha256HexSchema;
-
 export const RunStatusSummarySchema = z.strictObject({
   runId: RunIdSchema,
   title: z.string().trim().min(1).max(160),
@@ -40,28 +35,40 @@ export const RunStatusSummarySchema = z.strictObject({
   presetScope: PresetScopeSchema.nullable(),
   graphHash: GraphHashSchema,
   graphVersion: z.number().int().positive(),
+  graph: WorkflowGraphSchema,
+  originThreadId: z.string().min(1).max(120).nullable(),
+  environmentPath: z.string().min(1).max(4096),
+  runInput: z.record(z.string(), z.unknown()),
   createdAt: EpochMsSchema,
   updatedAt: EpochMsSchema,
 });
-
 export const NodeExecutionSummarySchema = z.strictObject({
   nodeId: NodeIdSchema,
   status: NodeExecStatusSchema,
   visitIndex: z.number().int().nonnegative(),
   attempt: z.number().int().nonnegative(),
+  parentExecId: z.string().min(1).max(160).nullable(),
+  itemKey: z.string().min(1).max(120).nullable(),
   threadId: z.string().min(1).max(120).nullable(),
+  providerId: z.string().min(1).max(120).nullable(),
+  model: z.string().min(1).max(200).nullable(),
+  vendorFamily: z.string().min(1).max(120).nullable(),
+  quotaPoolKey: z.string().min(1).max(120).nullable(),
+  fence: z.number().int().nonnegative(),
+  error: z.string().max(4000).nullable(),
+  outputSummary: z.string().max(4000).nullable(),
   startedAt: EpochMsSchema.nullable(),
   finishedAt: EpochMsSchema.nullable(),
 });
-
 export const RunControlOutputSchema = z.strictObject({
   status: RunStatusSchema,
 });
-
 export const PRESET_AND_RUN_ACTIONS = {
   "preset.list": {
     input: z.strictObject({
       scope: PresetScopeSchema.optional(),
+      projectKey: z.string().trim().min(1).max(120).optional(),
+      repoPath: z.string().trim().min(1).max(4096).optional(),
     }),
     output: z.strictObject({
       presets: z.array(PresetSummarySchema).max(256),
@@ -74,6 +81,8 @@ export const PRESET_AND_RUN_ACTIONS = {
     input: z.strictObject({
       id: PresetIdSchema,
       scope: PresetScopeSchema.optional(),
+      projectKey: z.string().trim().min(1).max(120).optional(),
+      repoPath: z.string().trim().min(1).max(4096).optional(),
     }),
     output: z.strictObject({
       preset: z.strictObject({
@@ -97,6 +106,8 @@ export const PRESET_AND_RUN_ACTIONS = {
       scope: WritablePresetScopeSchema,
       spec: WorkflowSpecSchema,
       overwrite: z.boolean().optional(),
+      projectKey: z.string().trim().min(1).max(120).optional(),
+      repoPath: z.string().trim().min(1).max(4096).optional(),
     }),
     output: z.strictObject({
       id: PresetIdSchema,
@@ -111,6 +122,8 @@ export const PRESET_AND_RUN_ACTIONS = {
     input: z.strictObject({
       id: PresetIdSchema,
       scope: WritablePresetScopeSchema,
+      projectKey: z.string().trim().min(1).max(120).optional(),
+      repoPath: z.string().trim().min(1).max(4096).optional(),
     }),
     output: z.strictObject({ deleted: z.boolean() }),
     access: "operator",
@@ -128,7 +141,6 @@ export const PRESET_AND_RUN_ACTIONS = {
     cliPath: "workflow-harness preset validate",
     summary: "Run the full static policy proof on a graph.",
   },
-
   "run.synthesize": {
     input: z.strictObject({
       projectId: z.string().trim().min(1).max(120),
@@ -136,7 +148,6 @@ export const PRESET_AND_RUN_ACTIONS = {
       baseBranch: z.string().trim().min(1).max(200).optional(),
       request: z.string().trim().min(1).max(20_000),
       skeletonId: z.enum(SKELETON_IDS).optional(),
-      projectPolicy: ProjectPolicySchema.optional(),
     }),
     output: z.strictObject({
       runId: RunIdSchema,
@@ -148,10 +159,36 @@ export const PRESET_AND_RUN_ACTIONS = {
     cliPath: "workflow-harness run synthesize",
     summary: "Skeleton-first synthesis of a draft graph awaiting approval.",
   },
+  "run.create": {
+    input: z.strictObject({
+      presetId: PresetIdSchema,
+      presetScope: PresetScopeSchema.optional(),
+      projectId: z.string().trim().min(1).max(120).optional(),
+      projectKey: z.string().trim().min(1).max(120).optional(),
+      repoPath: z.string().trim().min(1).max(4096).optional(),
+      environmentPath: z.string().trim().min(1).max(4096).optional(),
+      environmentId: z.string().trim().min(1).max(120).nullable().optional(),
+      hostId: z.string().trim().min(1).max(120).optional(),
+      baseBranch: z.string().trim().min(1).max(200).optional(),
+      originThreadId: z.string().trim().min(1).max(120).nullable().optional(),
+      title: z.string().trim().min(1).max(160).optional(),
+      runInput: z.record(z.string(), z.unknown()).optional(),
+    }),
+    output: z.strictObject({
+      runId: RunIdSchema,
+      graphHash: GraphHashSchema,
+      status: RunStatusSchema,
+      graph: WorkflowGraphSchema,
+    }),
+    access: "operator",
+    cliPath: "workflow-harness run create",
+    summary: "Create a draft run from one resolved preset's exact graph.",
+  },
   "run.approve_graph": {
     input: z.strictObject({
       runId: RunIdSchema,
       graphHash: GraphHashSchema,
+      editedGraph: WorkflowGraphSchema.optional(),
     }),
     output: RunControlOutputSchema,
     access: "ui_only_human",
@@ -247,6 +284,5 @@ export const PRESET_AND_RUN_ACTIONS = {
     summary: "Roll the checkout back through the MutationGate.",
   },
 } as const satisfies Readonly<Record<string, WorkflowActionDefinition>>;
-
 export type PresetAndRunActionName = keyof typeof PRESET_AND_RUN_ACTIONS;
 export type PresetAndRunActions = typeof PRESET_AND_RUN_ACTIONS;

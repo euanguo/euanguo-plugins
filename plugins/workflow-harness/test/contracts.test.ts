@@ -11,7 +11,7 @@ import {
   workflowHarnessHostContract,
   workflowHarnessHostSignals,
 } from "../lib/host-contract.ts";
-import { buildSkeletonGraph } from "../lib/compile-spec.ts";
+import { graph, humanGate } from "./support/fixtures.ts";
 
 /**
  * The action registry is the single source for RPC, CLI, and UI. If a derived
@@ -20,8 +20,8 @@ import { buildSkeletonGraph } from "../lib/compile-spec.ts";
 
 describe("single-source action registry", () => {
   it("exposes every orthogonal action exactly once", () => {
-    assert.equal(WORKFLOW_ACTION_NAMES.length, 27);
-    assert.equal(new Set(WORKFLOW_ACTION_NAMES).size, 27);
+    assert.equal(WORKFLOW_ACTION_NAMES.length, 28);
+    assert.equal(new Set(WORKFLOW_ACTION_NAMES).size, 28);
     for (const name of WORKFLOW_ACTION_NAMES) {
       const action = WORKFLOW_ACTIONS[name];
       assert.ok(action.summary.length > 0, name);
@@ -63,7 +63,7 @@ describe("single-source action registry", () => {
 
   it("validates preset.validate with a real graph", () => {
     const input = WORKFLOW_ACTIONS["preset.validate"].input.parse({
-      graph: buildSkeletonGraph("tdd_fix"),
+      graph: graph([humanGate("gate")], [], "gate"),
     });
     assert.ok(input);
     const output = WORKFLOW_ACTIONS["preset.validate"].output.parse({

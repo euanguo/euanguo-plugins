@@ -1,6 +1,7 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../support/hash.ts";
+import { executeOpenSpecOp } from "../openspec/index.ts";
 import { appendBounded, runShellCommand } from "./shell-run.ts";
 
 /**
@@ -45,6 +46,7 @@ export interface HostJobStartInput {
 export interface HostJobStartOptions {
   readonly onProgress?: (event: HostJobProgressEvent) => void;
   readonly now?: () => number;
+  readonly hostDataDir?: string;
 }
 
 export interface HostJobSnapshot {
@@ -64,6 +66,11 @@ interface JobState {
   readonly repoPath: string;
   readonly commands: readonly string[];
   readonly timeoutSec: number;
+  readonly openspec?: {
+    readonly op: "validate" | "archive";
+    readonly changeId: string;
+    readonly hostDataDir: string;
+  };
   readonly controller: AbortController;
   readonly startedAt: number;
   status: HostJobStatusValue;
@@ -156,6 +163,38 @@ async function executeJob(
   let exitCode: number | null = 0;
   let aborted = false;
 
+  if (job.openspec !== undefined) {
+    try {
+      const result = await executeOpenSpecOp(
+        {
+          repoPath: job.repoPath,
+          op: job.openspec.op,
+          changeId: job.openspec.changeId,
+        } as never,
+        { hostDataDir: job.openspec.hostDataDir },
+      );
+      job.outputTail = JSON.stringify(result).slice(0, MAX_OUTPUT_TAIL);
+      job.status = result.ok ? "succeeded" : "failed";
+      job.exitCode = result.ok ? 0 : 1;
+    } catch (error) {
+      job.outputTail = `openspec job failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, MAX_OUTPUT_TAIL);
+      job.status = "failed";
+      job.exitCode = 1;
+    }
+    job.progressPct = 100;
+    job.finishedAt = clock();
+    emit({
+      jobId: job.jobId,
+      runId: job.runId,
+      nodeExecId: job.nodeExecId,
+      phase: "finished",
+      at: job.finishedAt,
+      outputTail: job.outputTail,
+      exitCode: job.exitCode,
+    });
+    return;
+  }
+
   for (const [index, command] of job.commands.entries()) {
     job.progressPct = Math.min(
       100,
@@ -229,19 +268,31 @@ export function hostJobStart(
   options: HostJobStartOptions = {},
 ): { jobId: string } {
   const clock = options.now ?? Date.now;
-  if (input.kind === "openspec") {
-    throw new Error(
-      "OPENSPEC_M2_NOT_IMPLEMENTED: OpenSpec host jobs land in milestone M2",
-    );
-  }
   if (!path.isAbsolute(input.repoPath)) {
     throw new Error(`INVALID_REPO_PATH: ${input.repoPath}`);
   }
 
+  let openspec: JobState["openspec"];
+  if (input.kind === "openspec") {
+    const op = Reflect.get(input.payload, "op");
+    const changeId = Reflect.get(input.payload, "changeId");
+    if (op !== "validate" && op !== "archive") {
+      throw new Error("INVALID_JOB_PAYLOAD: openspec job op must be validate or archive");
+    }
+    if (typeof changeId !== "string" || changeId.trim().length === 0) {
+      throw new Error("INVALID_JOB_PAYLOAD: openspec job needs a changeId");
+    }
+    if (options.hostDataDir === undefined) {
+      throw new Error("OPENSPEC_HOST_DATA_MISSING: openspec jobs need a host data directory");
+    }
+    openspec = { op, changeId: changeId.trim(), hostDataDir: options.hostDataDir };
+  }
   const commands =
     input.kind === "project_gates"
       ? parseCommands(input.payload)
-      : [parseCustomCommand(input.payload)];
+      : input.kind === "openspec"
+        ? []
+        : [parseCustomCommand(input.payload)];
   const now = clock();
   pruneJobs(now);
 
@@ -252,6 +303,7 @@ export function hostJobStart(
     repoPath: input.repoPath,
     commands,
     timeoutSec: parseTimeoutSec(input.payload),
+    ...(openspec === undefined ? {} : { openspec }),
     controller: new AbortController(),
     startedAt: now,
     status: "running",

@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { readFileSync } from "node:fs";
 import {
-  buildSkeletonGraph,
   compileWorkflowSpec,
-  exportGraphToMermaid,
-  SKELETON_IDS,
   WorkflowPresetSchema,
   WorkflowSpecSchema,
 } from "../lib/compile-spec.ts";
@@ -464,15 +462,6 @@ describe("Structured Flow -> Graph IR", () => {
     );
   });
 
-  it("exports a valid Mermaid flowchart with a dotted loop edge", () => {
-    const mermaid = exportGraphToMermaid(compileWorkflowSpec(structuredSpec));
-    assert.match(mermaid, /^flowchart TD\n/u);
-    assert.match(mermaid, /n0\["Plan"\]/u);
-    assert.match(mermaid, /-.->\|loop\|/u);
-    assert.match(mermaid, /-->.*\|until\|/u);
-    assert.equal(mermaid.trim().split("\n").length > 10, true);
-  });
-
   it("normalizes a raw graph and takes id/title from the spec", () => {
     const raw = graph([humanGate("gate")], [], "gate");
     const spec = WorkflowSpecSchema.parse({
@@ -545,23 +534,22 @@ describe("Structured Flow -> Graph IR", () => {
     assert.throws(() => compileWorkflowSpec(spec), /must be followed by a node/u);
   });
 
-  it("builds all four pre-proved skeletons", () => {
-    for (const skeletonId of SKELETON_IDS) {
-      const compiled = buildSkeletonGraph(skeletonId);
-      assert.ok(compiled.nodes.length >= 5, skeletonId);
-      assert.ok(exportGraphToMermaid(compiled).startsWith("flowchart TD"));
+  it("compiles all four shipped presets under the default policy", () => {
+    for (const file of ["tdd-bugfix", "arena-interrogate", "research-rfc", "openspec-delivery"]) {
+      const raw = readFileSync(new URL(`../presets/${file}.json`, import.meta.url), "utf8");
+      const compiled = compileWorkflowSpec(WorkflowSpecSchema.parse(JSON.parse(raw)));
+      assert.ok(compiled.nodes.length >= 3, file);
       const result = validateGraphAgainstPolicy(compiled, DEFAULT_GLOBAL_POLICY);
       assert.equal(
         result.ok,
         true,
-        `${skeletonId}: ${result.violations.map((violation) => violation.code).join(", ")}`,
+        `${file}: ${result.violations.map((violation) => violation.code).join(", ")}`,
       );
     }
-    const tdd = buildSkeletonGraph("tdd_fix");
-    assert.equal(
-      tdd.edges.some((edge) => edge.kind === "loop_back"),
-      true,
-    );
+    const tdd = compileWorkflowSpec(WorkflowSpecSchema.parse(
+      JSON.parse(readFileSync(new URL("../presets/tdd-bugfix.json", import.meta.url), "utf8")),
+    ));
+    assert.equal(tdd.edges.some((edge) => edge.kind === "loop_back"), true);
   });
 
   it("keeps sequence edges out of the branch router's unlabeled default", () => {

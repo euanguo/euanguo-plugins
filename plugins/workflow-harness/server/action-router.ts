@@ -13,7 +13,6 @@ import { canOpenDispute, parseFindingState } from "../kernel/reducers/finding-re
 import type { SpawnNonceRegistry } from "./bb-adapters.ts";
 import type { PresetStore } from "./preset-store.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
-
 /**
  * Single-source action dispatcher derived from WORKFLOW_ACTIONS.
  *
@@ -22,7 +21,6 @@ import type { WorkflowSqliteStore } from "./store-sqlite.ts";
  * ExperimentalPluginRpcHandlerContext names a client caller; CLI mutations from
  * inside a managed thread are refused before input parsing (K-05).
  */
-
 export class WorkflowActionError extends Error {
   readonly code: string;
   constructor(code: string, message?: string) {
@@ -31,7 +29,6 @@ export class WorkflowActionError extends Error {
     this.code = code;
   }
 }
-
 export interface ActionCallerContext {
   readonly kind: "rpc" | "cli" | "agent_tool" | "internal";
   readonly callerVerifiedUi: boolean;
@@ -39,15 +36,15 @@ export interface ActionCallerContext {
   readonly projectKey?: string | null; readonly cwd?: string | null;
   readonly repoPath?: string | null;
 }
-
 export interface CreateRunFromPresetInput {
-  readonly presetId: string; readonly projectId: string; readonly projectKey?: string;
-  readonly hostId?: string; readonly environmentId?: string; readonly environmentPath: string;
+  readonly presetId: string; readonly presetScope?: PresetScope;
+  readonly projectId?: string; readonly projectKey?: string;
+  readonly hostId?: string; readonly environmentId?: string | null;
+  readonly environmentPath?: string; readonly repoPath?: string;
   readonly baseBranch?: string; readonly originThreadId?: string | null;
   readonly title?: string; readonly runInput?: Readonly<Record<string, unknown>>;
-  readonly projectPolicy?: ProjectPolicy; readonly runId?: string;
+  readonly runId?: string;
 }
-
 export interface WorkflowActionRuntime {
   readonly store: WorkflowSqliteStore; readonly engine: WorkflowEngine;
   readonly presetStore: PresetStore; readonly ports: KernelPorts;
@@ -59,7 +56,7 @@ export interface WorkflowActionRuntime {
   createDynamicRun(input: {
     readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
     readonly request: string; readonly skeletonId?: SkeletonId;
-    readonly projectPolicy?: ProjectPolicy; readonly originThreadId?: string | null;
+    readonly originThreadId?: string | null;
   }): Promise<{ readonly runId: string; readonly graph: WorkflowGraph; readonly graphHash: string; readonly violations: readonly PolicyViolation[] }>;
   promoteRunToPreset(input: {
     readonly runId: string; readonly id: string; readonly scope: PresetScope;
@@ -73,26 +70,21 @@ export interface WorkflowActionRuntime {
   getDefaultProjectKey?(): string | null;
   getDefaultRepoPath?(): string | null;
 }
-
 /** Only a verified client RPC context may claim a human-UI decision. */
 export function isVerifiedClientRpc(context: ExperimentalPluginRpcHandlerContext | null | undefined): boolean {
   const caller = (context as { readonly experimental_caller?: unknown } | null | undefined)?.experimental_caller;
   if (caller === "client") return true;
   return typeof caller === "object" && caller !== null && (caller as { readonly kind?: unknown }).kind === "client";
 }
-
 export function rpcCallerContext(context?: ExperimentalPluginRpcHandlerContext | null): ActionCallerContext {
   return { kind: "rpc", callerVerifiedUi: isVerifiedClientRpc(context) };
 }
-
 export function cliCallerContext(context?: { readonly cwd?: string; readonly threadId?: string; readonly projectId?: string } | null): ActionCallerContext {
   return { kind: "cli", callerVerifiedUi: false, threadId: context?.threadId ?? null, projectId: context?.projectId ?? null, cwd: context?.cwd ?? null };
 }
-
 export function agentToolCallerContext(context: PluginAgentToolContext): ActionCallerContext {
   return { kind: "agent_tool", callerVerifiedUi: false, threadId: context.threadId, projectId: context.projectId };
 }
-
 export function toPolicySnapshot(effective: EffectivePolicy): GlobalPolicy {
   return {
     maxTotalNodes: effective.maxTotalNodes, maxFanoutWidth: effective.maxFanoutWidth,
@@ -106,15 +98,29 @@ export function toPolicySnapshot(effective: EffectivePolicy): GlobalPolicy {
     },
   };
 }
-
 function maybe<T>(value: T | undefined, key: string): Record<string, T> {
   return value === undefined ? {} : { [key]: value };
 }
 function toRunSummary(run: WorkflowRunRecord) {
-  return { runId: run.id, title: run.title, status: run.status, presetId: run.presetId, presetScope: run.presetScope, graphHash: run.graphHash, graphVersion: run.graphVersion, createdAt: run.createdAt, updatedAt: run.updatedAt };
+  return { runId: run.id, title: run.title, status: run.status, presetId: run.presetId,
+    presetScope: run.presetScope, graphHash: run.graphHash, graphVersion: run.graphVersion,
+    graph: run.graph, originThreadId: run.originThreadId, environmentPath: run.environmentPath,
+    runInput: run.runInput, createdAt: run.createdAt, updatedAt: run.updatedAt };
+}
+function outputSummaryOf(output: unknown): string | null {
+  if (output === null || output === undefined) return null;
+  if (typeof output === "string") return output.slice(0, 4000);
+  try { return JSON.stringify(output).slice(0, 4000); } catch { return String(output).slice(0, 4000); }
 }
 function toNodeSummary(record: WorkflowNodeExecutionRecord) {
-  return { nodeId: record.nodeId, status: record.status, visitIndex: record.visitIndex, attempt: record.attempt, threadId: record.threadId === null ? null : record.threadId.slice(0, 120), startedAt: record.startedAt, finishedAt: record.finishedAt };
+  return { nodeId: record.nodeId, status: record.status, visitIndex: record.visitIndex,
+    attempt: record.attempt, parentExecId: record.parentExecId, itemKey: record.itemKey,
+    threadId: record.threadId === null ? null : record.threadId.slice(0, 120),
+    providerId: record.providerId, model: record.model, vendorFamily: record.vendorFamily,
+    quotaPoolKey: record.quotaPoolKey, fence: record.fence,
+    error: record.error === null ? null : record.error.slice(0, 4000),
+    outputSummary: outputSummaryOf(record.output),
+    startedAt: record.startedAt, finishedAt: record.finishedAt };
 }
 function toArtifactSummary(record: WorkflowArtifactRecord) {
   return { artifactId: record.id, runId: record.runId, ...(record.nodeExecId === null ? {} : { nodeExecId: record.nodeExecId }), kind: record.kind, artifactKey: record.artifactKey, status: record.status, createdAt: record.createdAt, updatedAt: record.updatedAt };
@@ -130,7 +136,6 @@ function parseProfile(value: unknown): CapabilityProfile | null {
 function violationSummary(violation: PolicyViolation) {
   return { code: violation.code, message: violation.message, ...maybe(violation.nodeIds ? [...violation.nodeIds] : undefined, "nodeIds") };
 }
-
 export async function executeAction(runtime: WorkflowActionRuntime, actionName: string, rawInput: unknown, caller: ActionCallerContext): Promise<unknown> {
   const action = WORKFLOW_ACTIONS[actionName as WorkflowActionName];
   if (!action) throw new WorkflowActionError("UNKNOWN_ACTION", actionName);
@@ -149,11 +154,14 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
   const runId = typeof input["runId"] === "string" ? input["runId"] : "";
   const projectKey = caller.projectKey ?? runtime.getDefaultProjectKey?.() ?? caller.projectId ?? null;
   const repoPath = caller.repoPath ?? caller.cwd ?? runtime.getDefaultRepoPath?.() ?? null;
-  const presetLocation = { ...maybe(projectKey ?? undefined, "projectKey"), ...maybe(repoPath ?? undefined, "repoPath") };
-
+  const inputProjectKey = typeof input["projectKey"] === "string" ? input["projectKey"] : null;
+  const inputRepoPath = typeof input["repoPath"] === "string" ? input["repoPath"] : null;
+  const presetProjectKey = inputProjectKey ?? projectKey ?? undefined;
+  const presetRepoPath = inputRepoPath ?? repoPath ?? undefined;
+  const presetLocation = { ...maybe(presetProjectKey, "projectKey"), ...maybe(presetRepoPath, "repoPath") };
   switch (actionName as WorkflowActionName) {
     case "preset.list": {
-      const resolved = await presetStore.listResolvedPresets(projectKey ?? undefined, repoPath ?? undefined);
+      const resolved = await presetStore.listResolvedPresets(presetProjectKey, presetRepoPath);
       const scope = input["scope"] as PresetScope | undefined;
       return { presets: resolved.filter((preset) => scope === undefined || preset.scope === scope).slice(0, 256).map((preset) => ({ id: preset.id, title: preset.title, ...maybe(preset.description, "description"), scope: preset.scope })) };
     }
@@ -182,13 +190,34 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
         projectId: String(input["projectId"]), environmentPath: String(input["environmentPath"]),
         ...maybe(input["baseBranch"] as string | undefined, "baseBranch"), request: String(input["request"]),
         ...maybe(input["skeletonId"] as SkeletonId | undefined, "skeletonId"),
-        ...maybe(input["projectPolicy"] as ProjectPolicy | undefined, "projectPolicy"), originThreadId: caller.threadId ?? null,
+        originThreadId: caller.threadId ?? null,
       });
       runtime.notify(result.runId);
       return { runId: result.runId, graph: result.graph, graphHash: result.graphHash, violations: result.violations.map(violationSummary) };
     }
+    case "run.create": {
+      const projectId = (input["projectId"] as string | undefined) ?? caller.projectId ?? inputProjectKey ?? presetProjectKey;
+      if (!projectId) throw new WorkflowActionError("PROJECT_ID_REQUIRED");
+      const targetPath = (input["environmentPath"] as string | undefined) ?? inputRepoPath ?? repoPath;
+      if (!targetPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
+      const result = await runtime.createRunFromPreset({
+        presetId: String(input["presetId"]), ...maybe(input["presetScope"] as PresetScope | undefined, "presetScope"),
+        projectId, projectKey: inputProjectKey ?? projectId,
+        ...maybe(input["hostId"] as string | undefined, "hostId"),
+        ...maybe(input["environmentId"] as string | undefined, "environmentId"),
+        environmentPath: targetPath, ...maybe(input["baseBranch"] as string | undefined, "baseBranch"),
+        originThreadId: input["originThreadId"] !== undefined ? input["originThreadId"] as string | null : caller.threadId ?? null,
+        ...maybe(input["title"] as string | undefined, "title"),
+        runInput: (input["runInput"] as Readonly<Record<string, unknown>> | undefined) ?? {},
+      });
+      runtime.notify(result.runId);
+      return { runId: result.runId, graphHash: result.graphHash, status: result.run.status, graph: result.run.graph };
+    }
     case "run.approve_graph": {
-      const result = await engine.approveGraph({ runId, graphHash: String(input["graphHash"]), callerVerifiedUi: caller.callerVerifiedUi });
+      const result = await engine.approveGraph({
+        runId, graphHash: String(input["graphHash"]),
+        ...maybe(input["editedGraph"] as WorkflowGraph | undefined, "editedGraph"), callerVerifiedUi: caller.callerVerifiedUi,
+      });
       runtime.notify(runId);
       return { status: result.status };
     }
@@ -318,15 +347,22 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       const projectId = String(input["projectId"]);
       const project = input["project"] as ProjectPolicy;
       const global = runtime.getGlobalPolicy();
-      store.setConfigSync(`policy:project:${projectId}`, project);
       const effective = mergePoliciesMonotonic(global, project);
+      const loosens = project.allowRelaxation === true ||
+        effective.relaxationWarnings.length > 0;
+      const verifiedUi = caller.callerVerifiedUi &&
+        (caller.kind === "rpc" || caller.kind === "internal");
+      if (loosens && !verifiedUi) {
+        throw new WorkflowActionError("FORBIDDEN_POLICY_RELAXATION",
+          "loosening policy requires a verified client caller");
+      }
+      store.setConfigSync(`policy:project:${projectId}`, project);
       runtime.notify();
       return { effective };
     }
     default: throw new WorkflowActionError("UNHANDLED_ACTION", actionName);
   }
 }
-
 const TOOL_TEXT_LIMIT = 12_000;
 function boundToolText(value: unknown): string {
   let text: string;
@@ -341,7 +377,6 @@ function toolErrorFrom(error: unknown): PluginAgentToolResult {
   if (error instanceof WorkflowActionError) return toolError(error.code, error.message);
   return toolError("TOOL_ERROR", error instanceof Error ? error.message : String(error));
 }
-
 export function registerWorkflowRpc(bb: BbPluginApi, execute: (actionName: string, input: unknown, caller: ActionCallerContext) => Promise<unknown>): void {
   const handlers: Record<string, (input: unknown, context: ExperimentalPluginRpcHandlerContext) => Promise<unknown>> = {};
   for (const actionName of WORKFLOW_ACTION_NAMES) {
@@ -349,7 +384,6 @@ export function registerWorkflowRpc(bb: BbPluginApi, execute: (actionName: strin
   }
   bb.rpc.register(workflowHarnessRpcContract, handlers as never);
 }
-
 export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRuntime, execute: (actionName: string, input: unknown, caller: ActionCallerContext) => Promise<unknown>): void {
   bb.agents.registerTool({
     name: "wh_call",
@@ -364,7 +398,6 @@ export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRu
       } catch (error) { return toolErrorFrom(error); }
     },
   });
-
   bb.agents.registerTool({
     name: "wh_status",
     experimental_alwaysListed: true,
@@ -379,7 +412,6 @@ export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRu
       } catch (error) { return toolErrorFrom(error); }
     },
   });
-
   bb.agents.registerTool({
     name: "wh_submit_node",
     description: "Submit the output for your bound node execution. Requires the exact nodeExecId, visitIndex, attempt, and fence from your prompt.",
@@ -400,7 +432,6 @@ export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRu
       } catch (error) { return toolErrorFrom(error); }
     },
   });
-
   bb.agents.registerTool({
     name: "wh_request_gate",
     description: "Request a human gate decision (clarification, dispute, or approval) for a run. Disputes open at most once per finding artifact.",
@@ -409,6 +440,9 @@ export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRu
       try {
         const run = params.runId ? await runtime.getRunOrThrow(params.runId) : runtime.findRunByThread(ctx.threadId);
         if (!run) return toolError("RUN_NOT_FOUND", params.runId ?? ctx.threadId);
+        const ownsActiveExecution = runtime.store.listNodeExecutionsSync(run.id).some((record) =>
+          record.threadId === ctx.threadId && (record.status === "running" || record.status === "awaiting_human"));
+        if (!ownsActiveExecution) return toolError("THREAD_RUN_MISMATCH", "this thread does not own an active execution of the target run");
         const now = runtime.ports.clock.nowMs();
         const payload = params.payload ?? {};
         if (params.gateKind === "dispute") {
@@ -437,7 +471,6 @@ export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRu
     },
   });
 }
-
 export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
   const execute = (actionName: string, input: unknown, caller: ActionCallerContext): Promise<unknown> => executeAction(runtime, actionName, input, caller);
   return {

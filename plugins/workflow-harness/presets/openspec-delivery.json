@@ -9,16 +9,24 @@
       "id": "spec_review",
       "label": "Model the domain from the OpenSpec change",
       "profile": "reviewer_strong",
-      "skills": ["reframe", "principle-model-the-domain"],
+      "skills": [
+        "reframe",
+        "principle-model-the-domain"
+      ],
       "workspaceMode": "repo_tree_readonly",
       "inputs": [
         {
           "as": "task",
-          "source": { "kind": "run_input" }
+          "source": {
+            "kind": "run_input"
+          }
         },
         {
           "as": "change",
-          "source": { "kind": "openspec_read", "changeIdFrom": "run.changeId" }
+          "source": {
+            "kind": "openspec_read",
+            "changeIdFrom": "run.changeId"
+          }
         }
       ],
       "instructions": "Read the OpenSpec change before anything else. Restate the domain model the change assumes, name the invariants it must not break, and list the capabilities it touches. Report only what the repository and the change text actually support.",
@@ -29,20 +37,30 @@
       "id": "plan_waves",
       "label": "Expand the change into a verifiable wave plan",
       "profile": "planner",
-      "skills": ["principle-sequence-verifiable-units"],
+      "skills": [
+        "principle-sequence-verifiable-units"
+      ],
       "workspaceMode": "repo_tree_readonly",
       "inputs": [
         {
           "as": "task",
-          "source": { "kind": "run_input" }
+          "source": {
+            "kind": "run_input"
+          }
         },
         {
           "as": "change",
-          "source": { "kind": "openspec_read", "changeIdFrom": "run.changeId" }
+          "source": {
+            "kind": "openspec_read",
+            "changeIdFrom": "run.changeId"
+          }
         },
         {
           "as": "spec",
-          "source": { "kind": "node_output", "nodeId": "spec_review" }
+          "source": {
+            "kind": "node_output",
+            "nodeId": "spec_review"
+          }
         }
       ],
       "instructions": "Return one wave plan. Every slice must be a single verifiable unit with a static allowedScope and at least one verify command; declare dependsOn so sibling slices never write the same files. The host compiles this plan into real graph nodes and re-proves the whole graph against policy before a slice runs.",
@@ -58,7 +76,10 @@
       "payloadInputs": [
         {
           "as": "plan",
-          "source": { "kind": "node_output", "nodeId": "plan_waves" }
+          "source": {
+            "kind": "node_output",
+            "nodeId": "plan_waves"
+          }
         }
       ]
     },
@@ -81,8 +102,14 @@
       "items": {
         "kind": "static",
         "entries": [
-          { "seat": "correctness", "angle": "does the change do what the spec says" },
-          { "seat": "blast-radius", "angle": "what else can this change break" }
+          {
+            "seat": "correctness",
+            "angle": "does the change do what the spec says"
+          },
+          {
+            "seat": "blast-radius",
+            "angle": "what else can this change break"
+          }
         ]
       },
       "maxConcurrency": 2,
@@ -99,15 +126,23 @@
           "respectQuotaPool": true,
           "onExhausted": "fail_run"
         },
-        "skills": ["blast-radius"],
+        "skills": [
+          "blast-radius"
+        ],
         "inputs": [
           {
             "as": "task",
-            "source": { "kind": "run_input" }
+            "source": {
+              "kind": "run_input"
+            }
           },
           {
             "as": "diff",
-            "source": { "kind": "git_diff", "base": "run_base", "mode": "inline" }
+            "source": {
+              "kind": "git_diff",
+              "base": "run_base",
+              "mode": "inline"
+            }
           },
           {
             "as": "open_findings",
@@ -145,13 +180,22 @@
           "id": "remediate",
           "label": "Fix the root cause of each open finding",
           "profile": "coder_fast",
-          "skills": ["tdd", "principle-fix-root-causes"],
+          "skills": [
+            "tdd",
+            "principle-fix-root-causes"
+          ],
           "workspaceMode": "scoped_inplace",
-          "allowedScope": ["src/**"],
+          "allowedScope": [
+            "src/**",
+            "test/**",
+            "tests/**"
+          ],
           "inputs": [
             {
               "as": "task",
-              "source": { "kind": "run_input" }
+              "source": {
+                "kind": "run_input"
+              }
             },
             {
               "as": "open_findings",
@@ -185,8 +229,14 @@
           "items": {
             "kind": "static",
             "entries": [
-              { "seat": "correctness", "angle": "is the reported root cause actually fixed" },
-              { "seat": "blast-radius", "angle": "did the fix widen the blast radius" }
+              {
+                "seat": "correctness",
+                "angle": "is the reported root cause actually fixed"
+              },
+              {
+                "seat": "blast-radius",
+                "angle": "did the fix widen the blast radius"
+              }
             ]
           },
           "maxConcurrency": 2,
@@ -203,15 +253,23 @@
               "respectQuotaPool": true,
               "onExhausted": "fail_run"
             },
-            "skills": ["blast-radius"],
+            "skills": [
+              "blast-radius"
+            ],
             "inputs": [
               {
                 "as": "task",
-                "source": { "kind": "run_input" }
+                "source": {
+                  "kind": "run_input"
+                }
               },
               {
                 "as": "diff",
-                "source": { "kind": "git_diff", "base": "run_base", "mode": "inline" }
+                "source": {
+                  "kind": "git_diff",
+                  "base": "run_base",
+                  "mode": "inline"
+                }
               },
               {
                 "as": "open_findings",
@@ -230,23 +288,33 @@
             }
           }
         }
-      ]
+      ],
+      "preCheck": true
     },
     {
       "kind": "agent",
       "id": "simplify",
       "label": "Subtract before shipping",
       "profile": "coder_fast",
-      "skills": ["no-comments", "principle-subtract-before-you-add"],
+      "skills": [
+        "no-comments",
+        "principle-subtract-before-you-add"
+      ],
       "workspaceMode": "shared_checkout",
       "inputs": [
         {
           "as": "task",
-          "source": { "kind": "run_input" }
+          "source": {
+            "kind": "run_input"
+          }
         },
         {
           "as": "diff",
-          "source": { "kind": "git_diff", "base": "run_base", "mode": "inline" }
+          "source": {
+            "kind": "git_diff",
+            "base": "run_base",
+            "mode": "inline"
+          }
         }
       ],
       "instructions": "Remove everything the delivery does not need: dead helpers, speculative options, narrating comments, and unused state. Behavior must not change; if a deletion would change it, leave the code alone and say why.",
@@ -286,7 +354,10 @@
       "payloadInputs": [
         {
           "as": "spec",
-          "source": { "kind": "node_output", "nodeId": "spec_review" }
+          "source": {
+            "kind": "node_output",
+            "nodeId": "spec_review"
+          }
         }
       ]
     },

@@ -41,9 +41,14 @@ export async function commitIdentityArgs(cwd: string): Promise<string[]> {
 async function stageThenCommit(options: {
   readonly cwd: string;
   readonly message: string;
-  readonly allowPaths: readonly string[];
+  readonly allowPaths?: readonly string[] | undefined;
 }): Promise<string> {
-  const requestedPaths = options.allowPaths
+  if (options.allowPaths !== undefined && options.allowPaths.length === 0) {
+    throw new Error(
+      "EMPTY_ALLOW_PATHS: an explicit empty allowPaths is refused; omit it for an unscoped commit",
+    );
+  }
+  const requestedPaths = (options.allowPaths ?? [])
     .map((candidate) => candidate.trim())
     .filter((candidate) => candidate.length > 0);
   for (const candidate of requestedPaths) {
@@ -54,10 +59,27 @@ async function stageThenCommit(options: {
     }
   }
 
+  let addPaths = requestedPaths;
+  if (requestedPaths.length > 0) {
+    const [tracked, untracked] = await Promise.all([
+      runGit({ cwd: options.cwd, args: ["diff", "--name-only", "-z", "--no-renames", "HEAD"], timeoutMs: 60_000 }),
+      runGit({ cwd: options.cwd, args: ["ls-files", "-z", "--others", "--exclude-standard"], timeoutMs: 60_000 }),
+    ]);
+    const changedPaths = [tracked, untracked]
+      .flatMap((result) => (result.ok ? result.stdout.split("\u0000") : []))
+      .filter((entry) => entry.length > 0);
+    addPaths = requestedPaths.filter((pattern) =>
+      changedPaths.some((file) => globMatches(pattern, file)));
+    if (addPaths.length === 0) {
+      throw new Error(
+        "NOTHING_TO_COMMIT: no changed file matches the declared allowPaths",
+      );
+    }
+  }
   const addArgs =
-    requestedPaths.length === 0
+    addPaths.length === 0
       ? ["add", "-A"]
-      : ["add", "-A", "--", ...requestedPaths];
+      : ["add", "-A", "--", ...addPaths];
   await requireGit({ cwd: options.cwd, args: addArgs, timeoutMs: 120_000 }, "git add");
 
   const stagedResult = await requireGit(
@@ -188,7 +210,7 @@ export async function localCommitOnly(input: {
   readonly repoPath: string;
   readonly runId: RunId;
   readonly message: string;
-  readonly allowPaths: readonly string[];
+  readonly allowPaths?: readonly string[] | undefined;
   readonly expectedHeadSha?: string;
 }): Promise<{ sha: string }> {
   const inspected = await inspectWorkspace({ repoPath: input.repoPath });
@@ -207,7 +229,7 @@ export async function localCommitOnly(input: {
   const sha = await stageThenCommit({
     cwd: input.repoPath,
     message: `${input.message.trim()}\n\nWorkflow-Harness-Run: ${input.runId}`,
-    allowPaths: input.allowPaths,
+    ...(input.allowPaths === undefined ? {} : { allowPaths: input.allowPaths }),
   });
   return { sha };
 }

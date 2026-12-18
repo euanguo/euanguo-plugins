@@ -187,9 +187,10 @@ function compileLoop(
   addEdge(state, block.id, bodyEntry, "loop_back", "loop");
   addEdge(state, block.id, exit, "sequence", "until");
 
-  // The exit edge is already wired to the continuation; reconnecting the router
-  // outside would make the exit unconditional.
-  return { heads: [bodyEntry], tails: [] };
+  // A pre-check loop enters at the router so a satisfied `until` skips the body
+  // entirely; a post-check loop enters at the body and tests after each visit.
+  const preCheck = block.preCheck === true || block.checkBefore === true || block.precheck === true;
+  return { heads: [preCheck ? block.id : bodyEntry], tails: [] };
 }
 
 function compileStep(

@@ -18,7 +18,6 @@ import {
   setFanoutEntries,
 } from "../components/graph/graph-draft.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema } from "../lib/compile-spec.ts";
-import { SKELETON_SPEC_DATA } from "../lib/skeleton-data.ts";
 import { mergePoliciesMonotonic, validateGraphAgainstPolicy } from "../lib/policy.ts";
 import {
   agent,
@@ -298,9 +297,10 @@ describe("runtime summaries and policy snapshots", () => {
     assert.equal("relaxationWarnings" in frozen, false);
   });
 
-  it("compiles the same graph from the same skeleton payload twice", () => {
-    const first = compileWorkflowSpec(WorkflowSpecSchema.parse(SKELETON_SPEC_DATA.tdd_fix));
-    const second = compileWorkflowSpec(WorkflowSpecSchema.parse(SKELETON_SPEC_DATA.tdd_fix));
+  it("compiles the same graph from the same preset spec twice", () => {
+    const raw = JSON.parse(readFileSync(new URL("../presets/tdd-bugfix.json", import.meta.url), "utf8"));
+    const first = compileWorkflowSpec(WorkflowSpecSchema.parse(raw));
+    const second = compileWorkflowSpec(WorkflowSpecSchema.parse(raw));
     assert.equal(sameGraph(first, second), true);
   });
 });

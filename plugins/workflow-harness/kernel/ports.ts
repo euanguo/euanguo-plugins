@@ -6,7 +6,6 @@ import type {
 import type { WorkflowGraph } from "../lib/graph-ir.ts";
 import type * as HostSchemas from "../lib/host-schemas.ts";
 import type { GlobalPolicy } from "../lib/policy.ts";
-
 /**
  * Runtime-agnostic ports: the only way the kernel touches the outside world.
  *
@@ -16,11 +15,8 @@ import type { GlobalPolicy } from "../lib/policy.ts";
  * binds them to BB and the host RPC. Host methods are typed straight from the
  * Layer-0 RPC schemas so the port cannot drift from the contract.
  */
-
 type In<S extends z.ZodType> = z.infer<S>;
-
 /* ------------------------------------------------------------------ rows --- */
-
 /** `wh_runs` — one frozen graph + policy snapshot per run. */
 export interface WorkflowRunRecord {
   readonly id: string; readonly projectId: string; readonly projectKey: string;
@@ -37,7 +33,6 @@ export interface WorkflowRunRecord {
   readonly spentUsd: number; readonly approvedGraphHash: string | null;
   readonly createdAt: number; readonly updatedAt: number;
 }
-
 /** `wh_node_executions` — one row per node visit and attempt. */
 export interface WorkflowNodeExecutionRecord {
   readonly id: string; readonly runId: string; readonly nodeId: string;
@@ -62,21 +57,18 @@ export interface WorkflowNodeExecutionRecord {
   readonly output: unknown; readonly error: string | null;
   readonly startedAt: number | null; readonly finishedAt: number | null;
 }
-
 /** `wh_artifacts` — typed payloads; findings live here, reduced by the kernel. */
 export interface WorkflowArtifactRecord {
   readonly id: string; readonly runId: string; readonly nodeExecId: string | null;
   readonly kind: string; readonly artifactKey: string; readonly status: ArtifactStatus;
   readonly payload: unknown; readonly createdAt: number; readonly updatedAt: number;
 }
-
 /** `wh_events` — append-only audit stream, unique by `(runId, eventKey)`. */
 export interface WorkflowEventRecord {
   readonly runId: string; readonly nodeExecId: string | null; readonly eventKey: string;
   readonly eventType: string; readonly actor: string; readonly payload: unknown;
   readonly createdAt: number;
 }
-
 /** `wh_run_worktrees` — registered before creation so leftovers stay findable. */
 export interface WorkflowWorktreeRecord {
   readonly id: string; readonly runId: string; readonly nodeExecId: string | null;
@@ -84,9 +76,7 @@ export interface WorkflowWorktreeRecord {
   readonly state: WorktreeState; readonly headSha: string | null;
   readonly createdAt: number; readonly updatedAt: number;
 }
-
 /* ----------------------------------------------------------------- store --- */
-
 export interface WorkflowStorePort {
   getRun(runId: string): Promise<WorkflowRunRecord | null>;
   listRuns(): Promise<readonly WorkflowRunRecord[]>;
@@ -103,10 +93,12 @@ export interface WorkflowStorePort {
   putWorktree(record: WorkflowWorktreeRecord): Promise<void>;
   getConfig(key: string): Promise<unknown>;
   setConfig(key: string, value: unknown): Promise<void>;
+  /** Optional key scan for crash reconciliation (e.g. orphaned checkout locks). */
+  listConfigKeys?(): Promise<readonly string[]>;
+  /** Run a unit of store work atomically; sync or Promise-returning callback. */
+  transaction<T>(fn: () => T): T;
 }
-
 /* ------------------------------------------------------------------ host --- */
-
 /** Machine physics, one method per host RPC the kernel actually calls. */
 export interface WorkflowHostPort {
   inspectWorkspace(input: In<typeof HostSchemas.inspectWorkspaceInputSchema>):
@@ -154,13 +146,10 @@ export interface WorkflowHostPort {
   deleteRepoPreset(input: In<typeof HostSchemas.deleteRepoPresetInputSchema>):
     Promise<In<typeof HostSchemas.deleteRepoPresetOutputSchema>>;
 }
-
 /* ---------------------------------------------------------------- thread --- */
-
 export interface ResolvedSkill {
   readonly name: string; readonly path: string; readonly body: string;
 }
-
 export interface ThreadSpawnRequest {
   readonly runId: string; readonly nodeExecId: string; readonly title: string;
   readonly prompt: string; readonly providerId: string; readonly model: string;
@@ -171,28 +160,23 @@ export interface ThreadSpawnRequest {
   readonly workspaceMode: WorkspaceMode; readonly workspacePath: string;
   readonly visitIndex: number; readonly attempt: number;
 }
-
 export interface ThreadHandle {
   readonly threadId: string; readonly providerId: string; readonly model: string;
   /** In-memory drivers may close a seat inline; real threads settle later. */
   readonly output?: string;
 }
-
 export interface ThreadSnapshot {
   readonly threadId: string; readonly status: "running" | "idle" | "error" | "missing";
   readonly output: string | null;
 }
-
 export interface HumanInputRequest {
   readonly runId: string; readonly nodeExecId: string; readonly threadId: string | null;
   readonly gateKind: HumanGateKind; readonly title: string; readonly body: string;
   readonly formSchema?: Readonly<Record<string, unknown>>;
 }
-
 export interface HumanInputResult {
   readonly answered: boolean; readonly answers: Readonly<Record<string, unknown>>;
 }
-
 export interface WorkflowThreadPort {
   spawn(request: ThreadSpawnRequest): Promise<ThreadHandle>;
   send(threadId: string, prompt: string): Promise<void>;
@@ -202,37 +186,30 @@ export interface WorkflowThreadPort {
   /** Thread-bound UI gate; BB maps this to `bb.ui.requestInput()`. */
   requestHumanInput(request: HumanInputRequest): Promise<HumanInputResult>;
 }
-
 /* ------------------------------------------------------- skills + clocks --- */
-
 export interface SkillResolutionRequest {
   readonly projectId: string; readonly environmentId: string; readonly names: readonly string[];
 }
-
 export interface WorkflowSkillPort {
   resolveSkills(request: SkillResolutionRequest): Promise<readonly ResolvedSkill[]>;
 }
-
 export interface ClockPort {
   nowMs(): number;
   nowIso(): string;
   /** Injected so tests never wait on real time. */
   sleep(ms: number): Promise<void>;
 }
-
 export interface HashPort {
   sha256Hex(value: string): string;
   /** One-time spawn nonce; never derived from user-writable metadata. */
   randomNonce(): string;
 }
-
 export interface LoggerPort {
   debug(message: string, fields?: Readonly<Record<string, unknown>>): void;
   info(message: string, fields?: Readonly<Record<string, unknown>>): void;
   warn(message: string, fields?: Readonly<Record<string, unknown>>): void;
   error(message: string, fields?: Readonly<Record<string, unknown>>): void;
 }
-
 export interface KernelPorts {
   readonly store: WorkflowStorePort;
   readonly host: WorkflowHostPort;
@@ -242,7 +219,6 @@ export interface KernelPorts {
   readonly hash: HashPort;
   readonly logger: LoggerPort;
 }
-
 /** Default logger for tests and CLI paths that deliberately stay quiet. */
 export const NULL_LOGGER: LoggerPort = {
   debug: () => undefined,

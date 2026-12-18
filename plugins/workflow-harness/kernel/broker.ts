@@ -83,6 +83,28 @@ export async function recordCooldown(ports: KernelPorts, record: CooldownRecord)
   await ports.store.setConfig(COOLDOWN_CONFIG_KEY, merged);
 }
 
+const FAILURE_COOLDOWN_MS = 5 * 60_000;
+
+/** A provider failure or rate-limit cools the model (and its quota pool). */
+export async function recordProviderFailureCooldown(
+  ports: KernelPorts,
+  seat: {
+    readonly providerId: string | null; readonly model: string | null;
+    readonly quotaPoolKey?: string | null;
+  },
+  reason: string,
+): Promise<void> {
+  if (!seat.providerId || !seat.model) return;
+  const now = ports.clock.nowMs();
+  await recordCooldown(ports, {
+    providerId: seat.providerId,
+    model: seat.model,
+    ...(seat.quotaPoolKey ? { quotaPoolKey: seat.quotaPoolKey } : {}),
+    untilMs: now + FAILURE_COOLDOWN_MS,
+    reason: reason.slice(0, 500),
+  });
+}
+
 export interface ModelSelectionInput {
   readonly profile: CapabilityProfile;
   readonly heterogeneity?: HeterogeneityPolicy | undefined;

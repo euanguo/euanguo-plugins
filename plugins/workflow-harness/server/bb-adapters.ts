@@ -9,7 +9,6 @@ import type {
   ResolvedSkill, ThreadHandle, ThreadSnapshot, ThreadSpawnRequest,
   WorkflowHostPort, WorkflowSkillPort, WorkflowThreadPort,
 } from "../kernel/ports.ts";
-
 /**
  * BB SDK adapters for the kernel's narrow ports.
  *
@@ -17,26 +16,22 @@ import type {
  * owns the real BB wiring: host RPC calls, thread spawn/send/output, the
  * one-time spawn-nonce registry, skill pre-resolution, clocks, hashing, logging.
  */
-
 export interface SpawnNonceBinding {
   readonly runId: string;
   readonly nodeExecId: string;
   readonly visitIndex: number;
   readonly attempt: number;
 }
-
 export interface SpawnNonceRegistry {
   issue(binding: SpawnNonceBinding, nonce?: string): string;
   consume(nonce: string, binding: SpawnNonceBinding): boolean;
   revoke(nonce: string): void;
   size(): number;
 }
-
 function sameBinding(left: SpawnNonceBinding, right: SpawnNonceBinding): boolean {
   return left.runId === right.runId && left.nodeExecId === right.nodeExecId &&
     left.visitIndex === right.visitIndex && left.attempt === right.attempt;
 }
-
 /** Bounded LRU of one-time spawn nonces bound to one exact execution attempt. */
 export function createSpawnNonceRegistry(maxEntries = 2048): SpawnNonceRegistry {
   const entries = new Map<string, SpawnNonceBinding>();
@@ -66,9 +61,7 @@ export function createSpawnNonceRegistry(maxEntries = 2048): SpawnNonceRegistry 
     },
   };
 }
-
 type HostMethodName = keyof typeof workflowHarnessHostContract & string;
-
 function hostTimeoutMs(method: HostMethodName, input: unknown): number {
   const record = typeof input === "object" && input !== null
     ? (input as Record<string, unknown>) : {};
@@ -87,7 +80,6 @@ function hostTimeoutMs(method: HostMethodName, input: unknown): number {
   }
   return 30_000;
 }
-
 /** HostPort over the singular BB host entry, forwarded through bb.hosts. */
 export function createHostPort(
   bb: BbPluginApi,
@@ -110,7 +102,6 @@ export function createHostPort(
   ]);
   return Object.fromEntries(entries) as unknown as WorkflowHostPort;
 }
-
 function mapThreadStatus(
   status: string,
   deletedAt: number | null | undefined,
@@ -123,7 +114,6 @@ function mapThreadStatus(
   }
   return "running";
 }
-
 function isThreadMissing(error: unknown): boolean {
   const status = (error as { status?: number; statusCode?: number } | null)?.status ??
     (error as { statusCode?: number } | null)?.statusCode;
@@ -131,7 +121,6 @@ function isThreadMissing(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /thread_not_found|thread[^\n]*(?:not found|does not exist|deleted)/iu.test(message);
 }
-
 /** ThreadPort over bb.sdk.threads with spawn-nonce binding and UI gates. */
 export function createThreadPort(
   bb: BbPluginApi,
@@ -148,17 +137,18 @@ export function createThreadPort(
         },
         request.nonce,
       );
+      const hostId = request.hostId.length > 0 ? request.hostId : options.getHostId();
       const environment = request.workspaceMode === "worktree"
         ? {
             type: "host" as const,
-            hostId: options.getHostId(),
+            hostId,
             workspace: { type: "unmanaged" as const, path: request.workspacePath },
           }
-        : request.environmentId.length > 0
+        : request.environmentId !== null && request.environmentId.length > 0
           ? { type: "reuse" as const, environmentId: request.environmentId }
           : {
               type: "host" as const,
-              hostId: options.getHostId(),
+              hostId,
               workspace: { type: "unmanaged" as const, path: request.workspacePath },
             };
       try {
@@ -265,7 +255,6 @@ export function createThreadPort(
     },
   };
 }
-
 /** SkillPort resolving external skills before a thread spawn. */
 export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
   return {
@@ -300,7 +289,6 @@ export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
     },
   };
 }
-
 export function createClockPort(): ClockPort {
   return {
     nowMs: () => Date.now(),
@@ -308,14 +296,12 @@ export function createClockPort(): ClockPort {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 }
-
 export function createHashPort(): HashPort {
   return {
     sha256Hex: (value) => createHash("sha256").update(value).digest("hex"),
     randomNonce: () => randomBytes(16).toString("hex"),
   };
 }
-
 export function createLoggerPort(bb: BbPluginApi): LoggerPort {
   const write = (level: "debug" | "info" | "warn" | "error", message: string, fields?: Readonly<Record<string, unknown>>) => {
     const text = fields && Object.keys(fields).length > 0

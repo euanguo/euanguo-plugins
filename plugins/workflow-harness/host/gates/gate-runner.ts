@@ -352,6 +352,7 @@ export interface ProbeOutcome {
   readonly timedOut: boolean;
   readonly outputDigest: string;
   readonly outputTail: string;
+  readonly error?: string;
 }
 
 /**
@@ -372,10 +373,12 @@ export async function executeReadOnlyProbes(
     readonly signal?: AbortSignal | undefined;
   },
 ): Promise<{ probes: ProbeOutcome[] }> {
-  const cwd =
-    input.worktreePath === undefined
-      ? input.repoPath
-      : assertManagedWorktreePath(input.hostDataDir, input.worktreePath);
+  if (input.worktreePath === undefined) {
+    throw new Error(
+      "PROBE_WORKTREE_REQUIRED: read-only probes may only run inside an isolated managed worktree",
+    );
+  }
+  const cwd = assertManagedWorktreePath(input.hostDataDir, input.worktreePath);
   if (!existsSync(cwd)) {
     throw new Error(`PROBE_CWD_MISSING: ${cwd}`);
   }
@@ -386,19 +389,35 @@ export async function executeReadOnlyProbes(
       MAX_PROBE_TIMEOUT_SEC,
       Math.max(1, probe.timeoutSec ?? DEFAULT_PROBE_TIMEOUT_SEC),
     );
+    const before = await captureWorkspaceFingerprint({
+      repoPath: cwd,
+      workspaceMode: "worktree",
+    });
     const result = await runShellCommand({
       command: probe.command,
       cwd,
       timeoutMs: timeoutSec * 1000,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
+    const after = await captureWorkspaceFingerprint({
+      repoPath: cwd,
+      workspaceMode: "worktree",
+    });
+    const mutated =
+      before.statusDigest !== after.statusDigest ||
+      before.ignoredDigest !== after.ignoredDigest ||
+      before.untrackedDigest !== after.untrackedDigest ||
+      before.gitMetaDigest !== after.gitMetaDigest ||
+      before.externalSpecDigest !== after.externalSpecDigest ||
+      before.entryCount !== after.entryCount;
     results.push({
       probeKey: probe.probeKey,
-      exitCode: result.exitCode,
+      exitCode: mutated && result.exitCode === 0 ? 1 : result.exitCode,
       durationMs: result.durationMs,
       timedOut: result.timedOut,
       outputDigest: result.outputDigest,
       outputTail: result.outputTail,
+      ...(mutated ? { error: "probe_mutated_worktree" } : {}),
     });
     if (result.aborted) break;
   }

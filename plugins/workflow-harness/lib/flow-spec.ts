@@ -51,6 +51,10 @@ export interface LoopBlockSpec {
   readonly maxVisits: number;
   readonly onMaxVisits: "escalate_human_gate" | "fail_run";
   readonly until: Condition;
+  /** Evaluate `until` before the first body visit (while-loop). */
+  readonly preCheck?: boolean | undefined;
+  readonly checkBefore?: boolean | undefined;
+  readonly precheck?: boolean | undefined;
   readonly body: readonly FlowStepSpec[];
 }
 
@@ -103,6 +107,9 @@ const LoopBlockSchema = z.strictObject({
   maxVisits: z.number().int().min(1).max(1000),
   onMaxVisits: z.enum(["escalate_human_gate", "fail_run"]),
   until: ConditionSchema,
+  preCheck: z.boolean().optional(),
+  checkBefore: z.boolean().optional(),
+  precheck: z.boolean().optional(),
   body: z.array(nestedFlow).min(1).max(128),
 });
 

@@ -63,7 +63,9 @@ export function createMemoryStore(): MemoryStore {
       if (executions.has(record.id)) throw new Error(`duplicate execution id ${record.id}`);
       const clash = [...executions.values()].some((current) =>
         current.runId === record.runId && current.nodeId === record.nodeId &&
-        current.visitIndex === record.visitIndex && current.attempt === record.attempt);
+        current.visitIndex === record.visitIndex && current.attempt === record.attempt &&
+        current.parentExecId === record.parentExecId &&
+        (record.parentExecId === null || current.itemKey === record.itemKey));
       if (clash) throw new Error(`duplicate attempt ${record.nodeId}/${record.visitIndex}/${record.attempt}`);
       executions.set(record.id, record);
       writes.push(`insertNodeExecution:${record.id}`);
@@ -103,6 +105,34 @@ export function createMemoryStore(): MemoryStore {
     async getConfig(key) { return configs.get(key) ?? null; },
     async setConfig(key, value) {
       if (value === null) configs.delete(key); else configs.set(key, value);
+    },
+    async listConfigKeys() { return [...configs.keys()]; },
+    transaction<T>(fn: () => T): T {
+      const snapshot = {
+        runs: new Map(runs), executions: new Map(executions), artifacts: new Map(artifacts),
+        events: new Map(events), worktrees: new Map(worktrees), configs: new Map(configs),
+        writes: [...writes],
+      };
+      const restore = () => {
+        const reset = <K, V>(target: Map<K, V>, source: Map<K, V>) => {
+          target.clear();
+          for (const [key, value] of source) target.set(key, value);
+        };
+        reset(runs, snapshot.runs); reset(executions, snapshot.executions);
+        reset(artifacts, snapshot.artifacts); reset(events, snapshot.events);
+        reset(worktrees, snapshot.worktrees); reset(configs, snapshot.configs);
+        writes.length = 0; writes.push(...snapshot.writes);
+      };
+      let result: T;
+      try { result = fn(); } catch (error) { restore(); throw error; }
+      if (typeof result === "object" && result !== null &&
+        typeof (result as { then?: unknown }).then === "function") {
+        return (result as unknown as Promise<unknown>).then(
+          (value) => value,
+          (error: unknown) => { restore(); throw error; },
+        ) as T;
+      }
+      return result;
     },
   };
   return store;

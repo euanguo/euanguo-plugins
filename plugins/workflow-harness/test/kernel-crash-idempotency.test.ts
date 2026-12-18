@@ -169,6 +169,7 @@ describe("kernel crash idempotency", () => {
     const attempt = firstDispatch(retry, "work");
     assert.equal(attempt.attempt, 1);
     assert.equal(harness.test.threads.spawns.length, 2);
+    harness.test.threads.status.set(attempt.threadId ?? "thr_2", "running");
 
     // The same reconcile pass twice changes nothing.
     const secondReport = await revived.reconcileOnStartup();
@@ -180,6 +181,7 @@ describe("kernel crash idempotency", () => {
     const harness = await boot(readonlyAgentGraph());
     const step = await harness.engine.stepRun(harness.runId);
     const work = firstDispatch(step, "work");
+    harness.test.threads.status.set(work.threadId ?? "thr_1", "running");
 
     const revived = createWorkflowEngine(harness.test.ports);
     const report = await revived.reconcileOnStartup();

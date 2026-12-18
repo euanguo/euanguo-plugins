@@ -66,6 +66,7 @@ export default experimental_defineHostEntry({
         repoPath: input.repoPath,
         base: input.base,
         mode: input.mode,
+        ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
         ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
         hostDataDir: context.experimental_paths.dataDir,
       }),
@@ -91,8 +92,10 @@ export default experimental_defineHostEntry({
       evaluateAntiGoodhart({
         repoPath: input.repoPath,
         base: input.base,
+        ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
         scopeGlobs: input.scopeGlobs,
         justifications: input.justifications,
+        ...(input.protectedGlobs === undefined ? {} : { protectedGlobs: input.protectedGlobs }),
         hostDataDir: context.experimental_paths.dataDir,
       }),
     detectProjectGates: (input) => detectProjectGates(input),
@@ -133,15 +136,14 @@ export default experimental_defineHostEntry({
     executeReadOnlyProbes: (input, context) =>
       executeReadOnlyProbes({
         repoPath: input.repoPath,
+        worktreePath: input.worktreePath,
         probes: input.probes,
         hostDataDir: context.experimental_paths.dataDir,
         signal: context.signal,
-        ...(input.worktreePath === undefined
-          ? {}
-          : { worktreePath: input.worktreePath }),
       }),
     hostJobStart: (input, context) =>
       hostJobStart(input, {
+        hostDataDir: context.experimental_paths.dataDir,
         onProgress: (event) => {
           void context
             .experimental_emitSignal("jobProgress", {

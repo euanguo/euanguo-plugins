@@ -23,13 +23,22 @@
           "id": "repro_and_fix",
           "label": "Reproduce the failure and fix it",
           "profile": "coder_fast",
-          "skills": ["tdd", "principle-prove-it-works"],
+          "skills": [
+            "tdd",
+            "principle-prove-it-works"
+          ],
           "workspaceMode": "scoped_inplace",
-          "allowedScope": ["src/**"],
+          "allowedScope": [
+            "src/**",
+            "test/**",
+            "tests/**"
+          ],
           "inputs": [
             {
               "as": "task",
-              "source": { "kind": "run_input" }
+              "source": {
+                "kind": "run_input"
+              }
             }
           ],
           "instructions": "Reproduce the reported bug with the smallest failing test that proves it, then make the test pass with the smallest correct change. Stay inside the declared scope and report exactly what you changed.",
@@ -53,17 +62,23 @@
           "label": "Blind review of the change",
           "profile": "reviewer_strong",
           "heterogeneity": {
-            "excludeVendorOf": ["repro_and_fix"],
+            "excludeVendorOf": [
+              "repro_and_fix"
+            ],
             "mode": "require",
             "respectQuotaPool": true,
             "onExhausted": "fail_run"
           },
-          "skills": ["blast-radius"],
+          "skills": [
+            "blast-radius"
+          ],
           "workspaceMode": "repo_tree_readonly",
           "inputs": [
             {
               "as": "task",
-              "source": { "kind": "run_input" }
+              "source": {
+                "kind": "run_input"
+              }
             },
             {
               "as": "diff",

@@ -24,7 +24,7 @@ import { Textarea } from "@bb-ui/textarea";
 import { WorkflowDagCanvas } from "../graph/WorkflowDagCanvas.tsx";
 import { WORKFLOW_SPARKLES_ICON } from "../ui/workflow-glyphs.tsx";
 import { Icon } from "@bb-ui/icon";
-import type { SkeletonId } from "../../lib/skeleton-data.ts";
+import type { SkeletonId } from "../../lib/compile-spec.ts";
 import type {
   PolicyViolationView,
   PresetSummary,

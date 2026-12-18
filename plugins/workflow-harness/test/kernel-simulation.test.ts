@@ -402,7 +402,7 @@ describe("kernel simulation · arena-interrogate", () => {
 
     const probedTrees = harness.test.host.state.probes.map((probe) => probe.worktreePath);
     assert.equal(new Set(probedTrees).size, 2);
-    assert.ok(probedTrees.every((path) => path !== null && path.includes("/.bb/worktrees/")));
+    assert.ok(probedTrees.every((path) => path?.includes("/.bb/worktrees/")));
 
     await submit(harness, judge, {
       winner: "seat-b",

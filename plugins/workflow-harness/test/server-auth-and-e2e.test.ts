@@ -82,6 +82,7 @@ function createRealHostPort(hostDataDir: string): WorkflowHostPort {
     captureScopedFileHashes: async (input) => captureScopedFileHashes(input),
     readDiff: async (input) => readDiff({
       repoPath: input.repoPath, base: input.base, mode: input.mode,
+      ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
       ...(input.scopes === undefined ? {} : { scopes: input.scopes }), hostDataDir,
     }),
     createCheckpoint: async (input) => createCheckpoint(input, { hostDataDir }),
@@ -101,7 +102,10 @@ function createRealHostPort(hostDataDir: string): WorkflowHostPort {
     }, { hostDataDir }),
     evaluateAntiGoodhart: async (input) => evaluateAntiGoodhart({
       repoPath: input.repoPath, base: input.base, scopeGlobs: input.scopeGlobs,
-      justifications: input.justifications, hostDataDir,
+      justifications: input.justifications,
+      ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
+      ...(input.protectedGlobs === undefined ? {} : { protectedGlobs: input.protectedGlobs }),
+      hostDataDir,
     }),
     executeProjectGates: async (input) => {
       const ledgerInput = { repoPath: input.repoPath, tier: input.tier, commands: input.commands };
@@ -119,7 +123,7 @@ function createRealHostPort(hostDataDir: string): WorkflowHostPort {
       repoPath: input.repoPath, probes: input.probes, hostDataDir,
       ...(input.worktreePath === undefined ? {} : { worktreePath: input.worktreePath }),
     }),
-    hostJobStart: async (input) => hostJobStart(input),
+    hostJobStart: async (input) => hostJobStart(input, { hostDataDir }),
     hostJobPoll: async (input) => hostJobPoll(input),
     hostJobCancel: async (input) => hostJobCancel(input),
     openspecOp: async (input) => ({ ok: true, op: input.op, archivedPath: null }),
@@ -186,7 +190,7 @@ function createMockBb(dataDir: string): { bb: BbPluginApi; state: MockBbState } 
 }
 
 interface FakeThreadBehavior {
-  onSpawn?: (request: ThreadSpawnRequest) => { readonly output?: string; readonly threadId?: string } | void;
+  onSpawn?: (request: ThreadSpawnRequest) => { readonly output?: string; readonly threadId?: string } | undefined;
   onSend?: (threadId: string, prompt: string) => void;
 }
 

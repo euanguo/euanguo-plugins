@@ -2,14 +2,13 @@ import { z } from "zod";
 import type {
   ConditionContext, ConditionFinding, ConditionNodeResult, WorkflowGraph,
 } from "../lib/graph-ir.ts";
-import { indexGraph, stableNodeOrder, type GraphIndex } from "../lib/graph-query.ts";
+import { indexGraph, reachableFrom, stableNodeOrder, type GraphIndex } from "../lib/graph-query.ts";
 import type { NodeId } from "../lib/ids.ts";
 import type {
   KernelPorts, WorkflowArtifactRecord, WorkflowEventRecord, WorkflowNodeExecutionRecord,
   WorkflowRunRecord, WorkflowWorktreeRecord,
 } from "./ports.ts";
 import { parseFindingState, type FindingState } from "./reducers/finding-reducer.ts";
-
 /**
  * Derived run state plus the transition rules of the token model.
  *
@@ -18,10 +17,8 @@ import { parseFindingState, type FindingState } from "./reducers/finding-reducer
  * frontier. Flow tokens are derived the same way — a node re-enters only when a
  * completed router actually selected the edge back to it.
  */
-
 const PASSED_STATUSES: ReadonlySet<string> = new Set(["passed", "skipped"]);
 const OPEN_STATUSES: ReadonlySet<string> = new Set(["running", "awaiting_human"]);
-
 export interface RunState {
   readonly run: WorkflowRunRecord; readonly graph: WorkflowGraph; readonly index: GraphIndex;
   readonly executions: readonly WorkflowNodeExecutionRecord[];
@@ -31,18 +28,16 @@ export interface RunState {
   readonly values: Readonly<Record<string, unknown>>;
   readonly findings: readonly FindingState[];
 }
-
 export function isPassed(record: WorkflowNodeExecutionRecord): boolean {
   return PASSED_STATUSES.has(record.status);
 }
 export function isOpen(record: WorkflowNodeExecutionRecord): boolean {
   return OPEN_STATUSES.has(record.status);
 }
-
 export function passedExecutions(state: RunState, nodeId: NodeId): readonly WorkflowNodeExecutionRecord[] {
-  return state.executions.filter((record) => record.nodeId === nodeId && isPassed(record));
+  return state.executions.filter((record) =>
+    record.nodeId === nodeId && record.parentExecId === null && isPassed(record));
 }
-
 /** Output of a node at the requested visit; `undefined` when not reached yet. */
 export function nodeOutputAt(
   state: RunState, nodeId: NodeId, visit: "latest" | "first" | number = "latest",
@@ -53,12 +48,10 @@ export function nodeOutputAt(
   if (visit === "latest") return passed[passed.length - 1]?.output;
   return passed.find((record) => record.visitIndex === visit)?.output;
 }
-
 export function latestExecution(state: RunState, nodeId: NodeId): WorkflowNodeExecutionRecord | undefined {
-  const rows = state.executions.filter((record) => record.nodeId === nodeId);
+  const rows = state.executions.filter((record) => record.nodeId === nodeId && record.parentExecId === null);
   return rows[rows.length - 1];
 }
-
 export interface NodeProgress {
   readonly nodeId: NodeId;
   /** Next visit that has not completed yet (0-based). */
@@ -68,26 +61,36 @@ export interface NodeProgress {
   readonly failedAttempts: number;
   readonly executions: readonly WorkflowNodeExecutionRecord[];
 }
-
-function countActivations(state: RunState, nodeId: NodeId): number {
+export function countActivations(state: RunState, nodeId: NodeId): number {
   let count = state.graph.entryNodeId === nodeId ? 1 : 0;
   for (const record of state.executions) {
-    if (!isPassed(record) || record.nodeId === nodeId) continue;
+    if (!isPassed(record) || record.parentExecId !== null || record.nodeId === nodeId) continue;
     const source = state.index.nodeMap.get(record.nodeId);
-    if (!source) continue;
-    if (source.kind === "router") {
-      if (record.routeTo === nodeId) count += 1;
-      continue;
+    if (source?.kind === "router" && record.routeTo === nodeId) count += 1;
+  }
+  const reachable = reachableFrom(state.index, nodeId, true);
+  const predecessors = (state.index.forwardIncoming.get(nodeId) ?? [])
+    .filter((pred) => state.index.nodeMap.get(pred)?.kind !== "router");
+  const loopPreds = predecessors.filter((pred) => reachable.has(pred));
+  const forwardPreds = predecessors.filter((pred) => !reachable.has(pred));
+  for (const pred of loopPreds) count += passedExecutions(state, pred).length;
+  if (forwardPreds.length > 0) {
+    let maxVisit = -1;
+    for (const pred of forwardPreds) {
+      for (const record of passedExecutions(state, pred)) {
+        if (record.visitIndex > maxVisit) maxVisit = record.visitIndex;
+      }
     }
-    for (const edge of state.graph.edges) {
-      if (edge.from === record.nodeId && edge.to === nodeId) count += 1;
+    for (let visit = 0; visit <= maxVisit; visit += 1) {
+      if (forwardPreds.every((pred) =>
+        passedExecutions(state, pred).some((record) => record.visitIndex >= visit))) count += 1;
     }
   }
   return count;
 }
-
 export function nodeProgress(state: RunState, nodeId: NodeId): NodeProgress {
-  const executions = state.executions.filter((record) => record.nodeId === nodeId);
+  const executions = state.executions.filter((record) =>
+    record.nodeId === nodeId && record.parentExecId === null);
   const passedVisits = new Set(executions.filter(isPassed).map((record) => record.visitIndex));
   let visitIndex = 0;
   while (passedVisits.has(visitIndex)) visitIndex += 1;
@@ -99,7 +102,6 @@ export function nodeProgress(state: RunState, nodeId: NodeId): NodeProgress {
     executions,
   };
 }
-
 /**
  * A node may run when a token reached it, no execution is open, and every
  * forward predecessor has already passed at or beyond the same visit. The
@@ -107,20 +109,20 @@ export function nodeProgress(state: RunState, nodeId: NodeId): NodeProgress {
  */
 function barrierSatisfied(state: RunState, nodeId: NodeId, visitIndex: number): boolean {
   for (const predecessor of state.index.forwardIncoming.get(nodeId) ?? []) {
-    const passed = state.executions.some(
-      (record) => record.nodeId === predecessor && isPassed(record) && record.visitIndex >= visitIndex,
-    );
+    const activations = countActivations(state, predecessor);
+    if (activations === 0) continue;
+    const reactivated = activations > visitIndex;
+    const passed = passedExecutions(state, predecessor).some((record) =>
+      reactivated ? record.visitIndex >= visitIndex : true);
     if (!passed) return false;
   }
   return true;
 }
-
 export function maxRetriesOf(node: WorkflowGraph["nodes"][number]): number {
   if (node.kind === "agent") return node.maxRetries ?? 0;
   if (node.kind === "host_exec") return node.maxRetries ?? 0;
   return 0;
 }
-
 export function isNodeReady(state: RunState, nodeId: NodeId, manualRetries = 0): boolean {
   if (state.run.status !== "running") return false;
   const node = state.index.nodeMap.get(nodeId);
@@ -134,7 +136,6 @@ export function isNodeReady(state: RunState, nodeId: NodeId, manualRetries = 0):
   }
   return true;
 }
-
 export function readyNodeIds(
   state: RunState, manualRetries: ReadonlyMap<string, number> = new Map(),
 ): readonly NodeId[] {
@@ -142,22 +143,17 @@ export function readyNodeIds(
     isNodeReady(state, nodeId, manualRetries.get(retryKey(nodeId, nodeProgress(state, nodeId).visitIndex)) ?? 0),
   );
 }
-
 export function retryKey(nodeId: NodeId, visitIndex: number): string {
   return `${nodeId}:${visitIndex}`;
 }
-
 export const RetryAllowanceSchema = z.record(z.string().max(120), z.number().int().min(0).max(8));
-
 export function retryConfigKey(runId: string): string {
   return `manual_retries:${runId}`;
 }
-
 export async function loadRetryAllowances(ports: KernelPorts, runId: string): Promise<ReadonlyMap<string, number>> {
   const parsed = RetryAllowanceSchema.safeParse(await ports.store.getConfig(retryConfigKey(runId)));
   return new Map(parsed.success ? Object.entries(parsed.data) : []);
 }
-
 export async function bumpRetryAllowance(
   ports: KernelPorts, runId: string, nodeId: NodeId, visitIndex: number,
 ): Promise<void> {
@@ -167,7 +163,6 @@ export async function bumpRetryAllowance(
   next[key] = (current.get(key) ?? 0) + 1;
   await ports.store.setConfig(retryConfigKey(runId), next);
 }
-
 function fanoutItems(output: unknown): readonly { readonly status: string }[] | undefined {
   if (typeof output !== "object" || output === null) return undefined;
   const items = (output as { items?: unknown }).items;
@@ -177,7 +172,6 @@ function fanoutItems(output: unknown): readonly { readonly status: string }[] | 
       ? String((item as { status: unknown }).status) : "failed",
   }));
 }
-
 export function conditionContext(state: RunState): ConditionContext {
   const nodes: Record<string, ConditionNodeResult> = {};
   const values: Record<string, unknown> = {
@@ -202,7 +196,6 @@ export function conditionContext(state: RunState): ConditionContext {
     .map((finding) => ({ severity: finding.severity, status: finding.status }));
   return { values, nodes, openFindings };
 }
-
 export async function loadRunState(ports: KernelPorts, runId: string): Promise<RunState | null> {
   const run = await ports.store.getRun(runId);
   if (!run) return null;
@@ -219,12 +212,10 @@ export async function loadRunState(ports: KernelPorts, runId: string): Promise<R
   };
   return { ...state, values: conditionContext(state).values ?? {} };
 }
-
 export interface EmitEventInput {
   readonly runId: string; readonly eventKey: string; readonly eventType: string;
   readonly actor?: string; readonly nodeExecId?: string | null; readonly payload?: unknown;
 }
-
 /** Idempotent append: the store's unique key decides, not the caller. */
 export async function emitEvent(ports: KernelPorts, input: EmitEventInput): Promise<boolean> {
   return ports.store.appendEvent({
@@ -233,13 +224,11 @@ export async function emitEvent(ports: KernelPorts, input: EmitEventInput): Prom
     payload: input.payload ?? null, createdAt: ports.clock.nowMs(),
   });
 }
-
 /** Running time only; waiting for a human never spends the duration budget. */
 export function activeDurationMs(run: WorkflowRunRecord, nowMs: number): number {
   const live = run.activeSince === null ? 0 : Math.max(0, nowMs - run.activeSince);
   return run.activeDurationMs + live;
 }
-
 export function findExecution(state: RunState, execId: string): WorkflowNodeExecutionRecord | null {
   return state.executions.find((record) => record.id === execId) ?? null;
 }

@@ -1,10 +1,11 @@
 import type { z } from "zod";
-import {
+import type {
   openspecOpInputSchema,
   openspecOpOutputSchema,
 } from "../../lib/host-schemas.ts";
 import { sha256Hex } from "../support/hash.ts";
 import { resolveOpenSpecRoot, type OpenSpecRoot, type OpenSpecRootMode } from "./paths.ts";
+import { createChange, listChanges, readChange, updateFile } from "./crud.ts";
 import { archiveChange, validateChange } from "./validate-archive.ts";
 
 /**
@@ -54,27 +55,67 @@ export async function executeOpenSpecOp(
 ): Promise<OpenSpecOpOutput> {
   const root = openSpecRootFor(input.repoPath, context);
 
-  if (input.op === "validate") {
-    const result = await validateChange({
-      root,
-      changeId: input.changeId,
-      repoPath: input.repoPath,
-    });
-    return {
-      ok: result.ok,
-      op: "validate",
-      outputDigest: sha256Hex(result.report),
-      archivedPath: null,
-    };
+  switch (input.op) {
+    case "validate": {
+      const result = await validateChange({
+        root,
+        changeId: input.changeId,
+        repoPath: input.repoPath,
+      });
+      return {
+        ok: result.ok,
+        op: "validate",
+        outputDigest: sha256Hex(result.report),
+        archivedPath: null,
+      };
+    }
+    case "archive": {
+      const result = archiveChange({ root, changeId: input.changeId });
+      return {
+        ok: result.archived,
+        op: "archive",
+        outputDigest: sha256Hex(result.report),
+        archivedPath: result.archivedPath,
+      };
+    }
+    case "list":
+      return {
+        ok: true,
+        op: "list",
+        archivedPath: null,
+        changes: listChanges(root).map((entry) => ({
+          ...entry, specFiles: [...entry.specFiles],
+        })),
+      };
+    case "read": {
+      const change = readChange({ root, changeId: input.changeId });
+      return { ok: change.exists, op: "read", archivedPath: null, change };
+    }
+    case "create": {
+      const result = createChange({
+        root,
+        changeId: input.changeId,
+        ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.files === undefined ? {} : { files: input.files }),
+        ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
+      });
+      return {
+        ok: true, op: "create", archivedPath: null,
+        create: { ...result, written: [...result.written] },
+      };
+    }
+    case "update": {
+      const result = updateFile({
+        root,
+        changeId: input.changeId,
+        relativePath: input.relativePath,
+        content: input.content,
+      });
+      return { ok: true, op: "update", archivedPath: null, update: result };
+    }
+    default:
+      throw new Error(`OPENSPEC_UNSUPPORTED_OP: ${String((input as { op?: unknown }).op)}`);
   }
-
-  const result = archiveChange({ root, changeId: input.changeId });
-  return {
-    ok: result.archived,
-    op: "archive",
-    outputDigest: sha256Hex(result.report),
-    archivedPath: result.archivedPath,
-  };
 }
 
 export {

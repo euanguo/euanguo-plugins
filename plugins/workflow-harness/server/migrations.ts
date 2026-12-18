@@ -47,4 +47,40 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_wh_run_worktrees_run ON wh_run_worktrees(run_id)`,
   `CREATE TABLE IF NOT EXISTS wh_config (
      key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at INTEGER NOT NULL)`,
+  // Child fan-out seats share (node_id, visit_index, attempt) with their parent
+  // row, so the attempt uniqueness is split into parent-only and child-only
+  // partial indexes. Rebuild idempotently on databases that shipped the old
+  // inline UNIQUE(run_id, node_id, visit_index, attempt).
+  `DROP TABLE IF EXISTS wh_node_executions_next`,
+  `CREATE TABLE wh_node_executions_next (
+     id TEXT PRIMARY KEY, run_id TEXT NOT NULL, node_id TEXT NOT NULL,
+     parent_exec_id TEXT, item_key TEXT, visit_index INTEGER NOT NULL,
+     attempt INTEGER NOT NULL, fence INTEGER NOT NULL, status TEXT NOT NULL,
+     route_to TEXT, thread_id TEXT, spawn_nonce TEXT, provider_id TEXT, model TEXT,
+     vendor_family TEXT, quota_pool_key TEXT, workspace_mode TEXT, workspace_path TEXT,
+     allowed_scope_json TEXT NOT NULL DEFAULT '[]', before_fingerprint_json TEXT,
+     after_fingerprint_json TEXT, post_submit_hashes_json TEXT, snapshot_sha TEXT,
+     reuse_count INTEGER NOT NULL DEFAULT 0, output_json TEXT, error_json TEXT,
+     started_at INTEGER, finished_at INTEGER)`,
+  `INSERT OR REPLACE INTO wh_node_executions_next
+     (id, run_id, node_id, parent_exec_id, item_key, visit_index, attempt, fence,
+      status, route_to, thread_id, spawn_nonce, provider_id, model, vendor_family,
+      quota_pool_key, workspace_mode, workspace_path, allowed_scope_json,
+      before_fingerprint_json, after_fingerprint_json, post_submit_hashes_json,
+      snapshot_sha, reuse_count, output_json, error_json, started_at, finished_at)
+   SELECT id, run_id, node_id, parent_exec_id, item_key, visit_index, attempt, fence,
+      status, route_to, thread_id, spawn_nonce, provider_id, model, vendor_family,
+      quota_pool_key, workspace_mode, workspace_path, allowed_scope_json,
+      before_fingerprint_json, after_fingerprint_json, post_submit_hashes_json,
+      snapshot_sha, reuse_count, output_json, error_json, started_at, finished_at
+   FROM wh_node_executions`,
+  `DROP TABLE IF EXISTS wh_node_executions`,
+  `ALTER TABLE wh_node_executions_next RENAME TO wh_node_executions`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_node_executions_run ON wh_node_executions(run_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_wh_node_executions_parent
+     ON wh_node_executions(run_id, node_id, visit_index, attempt)
+     WHERE parent_exec_id IS NULL`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_wh_node_executions_child
+     ON wh_node_executions(run_id, parent_exec_id, item_key)
+     WHERE parent_exec_id IS NOT NULL`,
 ];

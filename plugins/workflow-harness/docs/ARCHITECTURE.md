@@ -35,7 +35,7 @@ layer.
 | Milestone | Scope | Production LOC |
 | --- | --- | ---: |
 | **M0 · foundation** | Scaffold, registry, `bb-ui`, biome, dual strict tsconfigs, structural + boundary gates | ~600 |
-| **M1-A · pure Layer 0** *(landed)* | Typed condition AST, graph IR, structured-flow compiler, Mermaid export, four pre-proved skeletons, static policy proofs, four-scope presets, monotonic policy merge, single-source action registry, full host RPC contract | ~5,200 |
+| **M1-A · pure Layer 0** *(landed)* | Typed condition AST, graph IR, structured-flow compiler, four pre-proved builtin presets, static policy proofs, four-scope presets, monotonic policy merge, single-source action registry, full host RPC contract | ~5,200 |
 | **M1-B · kernel + host + presets** *(landed)* | `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, four-tier preset store, RPC/CLI/tools, and both flagship presets | within the 16,000 core / 6,000 host budgets |
 | **M2 · canvas + dynamic synthesis** | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | ~9,500 (cumulative ≤ 19,600) |
 | **M3 · migration and retirement** | Asset migration from the previous harness, performance/LOC benchmarks, docs and skill, then freeze the old plugin | ~1,800 (final ≤ 22,000) |
@@ -136,9 +136,7 @@ not exist.
 | `lib/scope-glob.ts` | Conservative glob overlap and protected-path matching |
 | `lib/flow-spec.ts` | The structured `steps` / `parallel` / `loop` / `branch` authoring schema |
 | `lib/compile-flow.ts` | Deterministic compiler that derives every sequence and loop-back edge |
-| `lib/mermaid.ts` | `flowchart TD` export for CLI preview and documentation |
-| `lib/skeleton-data.ts` | Raw payloads for `tdd_fix`, `arena_interrogate`, `parallel_research`, `openspec_delivery` |
-| `lib/compile-spec.ts` | Public compiler facade, preset schema, skeleton builders |
+| `lib/compile-spec.ts` | Public compiler facade, preset schema, and the skeleton-id → builtin-preset map |
 | `lib/policy-schema.ts` | Global/project/effective policy schemas, defaults, monotonic merge |
 | `lib/policy-structure.ts` | Ids, entry, edge endpoints, references, reachability |
 | `lib/policy-concurrency.ts` | Exclusive checkouts, dynamic/empty/overlapping scopes, protected globs |
@@ -146,9 +144,9 @@ not exist.
 | `lib/policy.ts` | Policy facade, caps, Class-B skills, git/read-only/UI-only guards |
 | `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 25-method host RPC contract plus `jobProgress` / `gateProgress` signals |
 | `lib/default-profiles.ts` | Built-in capability profiles seeded into `wh_config` when absent |
-| `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts.ts` | Single-source 27-action registry and the RPC contract derived from it with zero schema duplication |
+| `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts.ts` | Single-source 28-action registry and the RPC contract derived from it with zero schema duplication |
 
-A structured `loop` compiles to a router after the body: the router routes `until` to the exit and its loop-back edge re-enters the body head, so removing loop-back edges leaves a DAG. The policy additionally re-runs the delivery proof with each loop-back target as the dominator root, so a gate that only ran before the loop cannot authorize a commit on iteration two.
+A structured `loop` compiles to a router after the body by default; a loop with `preCheck` enters at the router first so a satisfied `until` skips the body entirely (used by the OpenSpec remediation loop). The router routes `until` to the exit and its loop-back edge re-enters the body head, so removing loop-back edges leaves a DAG. The policy additionally re-runs the delivery proof with each loop-back target as the dominator root, so a gate that only ran before the loop cannot authorize a commit on iteration two.
 
 Concurrency is judged by reachability: two nodes with no path in either direction are potentially concurrent. This is deliberately conservative for mutually exclusive `branch` arms — serialize them with a router-to-router edge or use isolated worktrees when both arms write the same scope.
 
@@ -210,10 +208,12 @@ without an `await`.
 1. `wh_runs` — project/host/environment identity, preset id and scope, graph
    version/hash/json, frozen policy snapshot, status, base and checkpoint SHAs,
    active duration, spend.
-2. `wh_node_executions` — one row per node visit and attempt, with fence token,
+2. `wh_node_executions` — one row per node visit and attempt, plus one child
+   row per fan-out seat (`parent_exec_id`, `item_key`), with fence token,
    thread/model/vendor/quota pool, workspace mode and path, scope JSON,
-   before/after fingerprints, post-submit hashes, output and error.
-   `UNIQUE(run_id, node_id, visit_index, attempt)`.
+   before/after fingerprints, post-submit hashes, output and error. Parent
+   attempts are unique per `(run_id, node_id, visit_index, attempt)`; child
+   rows are unique per `(run_id, parent_exec_id, item_key)`.
 3. `wh_artifacts` — typed payloads by kind and key.
 4. `wh_events` — append-only audit stream, `UNIQUE(run_id, event_key)`.
 5. `wh_run_worktrees` — registry of created worktrees and branches so crash
@@ -221,9 +221,12 @@ without an `await`.
 6. `wh_config` — global settings, capability profiles, cooldown pools, per
    project policy, preset index, managed-thread tombstones.
 
-Concurrency: `withRunLock(runId)` serializes across `await`; SQLite transactions
-cover single writes only. Every dispatch increments a fence; a submit carrying a
-stale `(nodeExecId, visitIndex, attempt, fence)` tuple is refused. Long host work
+Concurrency: `withRunLock(runId)` serializes across `await`; `finalizeExecution`
+wraps execution + artifacts + run + graph patch in one SQLite transaction. Every
+dispatch increments a fence; a submit carrying a stale
+`(nodeExecId, visitIndex, attempt, fence)` tuple is refused. Fan-out seats are
+real child executions that settle through the normal submission path, so no
+executor polls a thread under the run lock. Long host work
 (jumbo builds, end-to-end holdouts) runs as `host_job.{start,poll,cancel}` plus
 progress signals instead of holding a 30-minute RPC open.
 
@@ -257,7 +260,7 @@ fan-out items expand in place and push downstream layers down, so cards never
 overlap at 360px or under 768px. `ResizeObserver` plus `getBoundingClientRect()`
 draws forward Bezier connectors in one SVG layer; `loop_back` edges collapse to
 a side dashed stub with a visit badge. The CLI preview is a fifteen-line
-topological walk that prints Mermaid `flowchart TD`.
+topological walk over the same graph IR.
 
 Pre-approval editing is three safe moves instead of a fragile edge-dragging
 editor: enable/skip toggles (greyed out when a downstream `node_output` or a

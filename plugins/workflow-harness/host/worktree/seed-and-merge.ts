@@ -71,7 +71,6 @@ async function commitSliceIfDirty(worktreePath: string): Promise<void> {
     cwd: worktreePath,
     message:
       "chore(workflow-harness): snapshot slice worktree before integration",
-    allowPaths: [],
   });
 }
 

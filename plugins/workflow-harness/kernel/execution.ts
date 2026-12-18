@@ -1,5 +1,5 @@
 import type { WorkspaceMode } from "../lib/domain-types.ts";
-import { canonicalJsonStringify, type WorkflowNodeSpec } from "../lib/graph-ir.ts";
+import type { WorkflowNodeSpec } from "../lib/graph-ir.ts";
 import { reachableTo } from "../lib/graph-query.ts";
 import { executeAgent } from "./executors/agent.ts";
 import { executeFanout } from "./executors/fanout.ts";
@@ -8,9 +8,9 @@ import { executeHumanGate } from "./executors/human-gate.ts";
 import { executeRouter } from "./executors/router.ts";
 import { failure, type ExecutorContext, type ExecutorOutcome } from "./executors/types.ts";
 import { acquireCheckoutLock, releaseCheckoutLock } from "./mutation-gate.ts";
-import type { KernelPorts, WorkflowNodeExecutionRecord, WorkflowRunRecord } from "./ports.ts";
-import type { GraphPatch } from "./reducers/wave-plan-compiler.ts";
-import { activeDurationMs, emitEvent, type RunState } from "./state.ts";
+import type { KernelPorts, WorkflowNodeExecutionRecord } from "./ports.ts";
+import { finalizeExecution } from "./finalize.ts";
+import { emitEvent, type RunState } from "./state.ts";
 
 /**
  * Dispatch, settlement, and graph-patch persistence.
@@ -137,69 +137,4 @@ export async function dispatchNode(
   return { exec: await finalizeExecution(ports, state, persisted, outcome), outcome };
 }
 
-/** Write the outcome once; artifacts, patches, spend, and status land together. */
-export async function finalizeExecution(
-  ports: KernelPorts, state: RunState, exec: WorkflowNodeExecutionRecord, outcome: ExecutorOutcome,
-): Promise<WorkflowNodeExecutionRecord> {
-  const now = ports.clock.nowMs();
-  const settled = outcome.status !== "deferred";
-  const row: WorkflowNodeExecutionRecord = {
-    ...exec,
-    status: outcome.status === "deferred" ? "running" : outcome.status,
-    output: outcome.output ?? exec.output, error: outcome.error ?? null,
-    routeTo: outcome.routeTo ?? null, finishedAt: settled ? now : null,
-  };
-  await ports.store.putNodeExecution(row);
-  for (const artifact of outcome.artifacts ?? []) await ports.store.putArtifact(artifact);
-
-  let run = (await ports.store.getRun(state.run.id)) ?? state.run;
-  const runPatch: {
-    activeCheckpointSha?: string; spentUsd?: number; status?: WorkflowRunRecord["status"];
-    activeDurationMs?: number; activeSince?: number | null;
-  } = {};
-  if (outcome.checkpointSha) runPatch.activeCheckpointSha = outcome.checkpointSha;
-  if (outcome.spendUsd) runPatch.spentUsd = run.spentUsd + outcome.spendUsd;
-  if (outcome.status === "awaiting_human") {
-    runPatch.status = "awaiting_human";
-    runPatch.activeDurationMs = activeDurationMs(run, now);
-    runPatch.activeSince = null;
-  }
-  if (Object.keys(runPatch).length > 0) {
-    run = { ...run, ...runPatch, updatedAt: now };
-    await ports.store.putRun(run);
-  }
-  if (outcome.patch) await applyGraphPatch(ports, { ...state, run }, outcome.patch);
-
-  await emitEvent(ports, {
-    runId: state.run.id, nodeExecId: exec.id,
-    eventKey: `node:${exec.id}:settled:${row.status}`, eventType: `node_${row.status}`,
-    payload: {
-      nodeId: exec.nodeId, visitIndex: exec.visitIndex, attempt: exec.attempt,
-      routeTo: row.routeTo, error: row.error,
-    },
-  });
-  return row;
-}
-
-/** Persist a validated patch with a new graph version and one audit event. */
-export async function applyGraphPatch(
-  ports: KernelPorts, state: RunState, patch: GraphPatch,
-): Promise<WorkflowRunRecord> {
-  const run = await ports.store.getRun(state.run.id);
-  if (!run) throw new EngineError("run_not_found", `run "${state.run.id}" disappeared`);
-  const graphHash = ports.hash.sha256Hex(canonicalJsonStringify(patch.graph));
-  const next: WorkflowRunRecord = {
-    ...run, graph: patch.graph, graphVersion: run.graphVersion + 1, graphHash,
-    updatedAt: ports.clock.nowMs(),
-  };
-  await ports.store.putRun(next);
-  await emitEvent(ports, {
-    runId: run.id, eventKey: `graph:${next.graphVersion}:${patch.patchKey}`,
-    eventType: "graph_patched",
-    payload: {
-      kind: patch.kind, patchKey: patch.patchKey, graphVersion: next.graphVersion, graphHash,
-      addedNodeIds: patch.addedNodeIds, removedNodeIds: patch.removedNodeIds,
-    },
-  });
-  return next;
-}
+export { applyGraphPatch, finalizeExecution, resolveExecNode } from "./finalize.ts";

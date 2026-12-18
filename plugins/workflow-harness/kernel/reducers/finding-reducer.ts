@@ -94,10 +94,6 @@ export function isBlockingFinding(finding: FindingState): boolean {
   return finding.status === "open" && finding.severity !== "P2";
 }
 
-export function hasBlockingFindings(findings: readonly FindingState[]): boolean {
-  return findings.some(isBlockingFinding);
-}
-
 /** One open dispute per finding; the engine refuses a second one. */
 export function canOpenDispute(finding: FindingState): boolean {
   return finding.disputeCount < 1 && finding.status !== "closed";
@@ -142,14 +138,16 @@ function mergeSeatVerdicts(
       }
       const escalated = RANK[incoming.severity] < RANK[match.severity];
       const revoked = match.status === "waived" && escalated;
+      const reopened = match.status === "closed" && (incoming.status === "open" || escalated);
       if (revoked) revokedWaivers.push(match.findingKey);
+      const cleared = revoked || reopened;
       ledger.set(match.findingKey, {
         ...match, severity: strongerSeverity(match.severity, incoming.severity),
-        status: revoked || match.status === "open" ? "open" : match.status,
+        status: cleared || match.status === "open" ? "open" : match.status,
         file: incoming.file ?? match.file, line: incoming.line ?? match.line,
         raisedBy: match.raisedBy.includes(seat.seatKey)
           ? match.raisedBy : [...match.raisedBy, seat.seatKey],
-        proof: revoked ? null : match.proof, closedBy: revoked ? null : match.closedBy, updatedAt: now,
+        proof: cleared ? null : match.proof, closedBy: cleared ? null : match.closedBy, updatedAt: now,
       });
       touched.add(match.findingKey);
     }

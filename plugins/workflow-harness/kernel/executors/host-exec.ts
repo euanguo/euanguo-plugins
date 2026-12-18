@@ -1,9 +1,8 @@
 import { readConditionPath, type HostExecNodeSpec } from "../../lib/graph-ir.ts";
 import type { z } from "zod";
 import type * as HostSchemas from "../../lib/host-schemas.ts";
-
 type ProbeRequest = z.infer<typeof HostSchemas.readOnlyProbeSchema>;
-import { verifyMutation } from "../mutation-gate.ts";
+import { verifyMutation, verifyPostMerge } from "../mutation-gate.ts";
 import type { WorkflowArtifactRecord } from "../ports.ts";
 import { nodeOutputAt } from "../state.ts";
 import {
@@ -12,17 +11,6 @@ import {
   type ExecutorContext,
   type ExecutorOutcome,
 } from "./types.ts";
-
-/**
- * Host-executed work: gates, probes, git, worktrees, anti-goodhart, OpenSpec.
- *
- * This executor is where "the model said it passed" becomes a host-owned
- * ledger. `project_gates` records the exact command set, the executed count, and
- * the tree fingerprint; the MutationGate re-reads all three before any HEAD
- * write. Long OpenSpec work goes through `hostJobStart/Poll/Cancel` so a slow
- * archive never pins a 30-minute RPC open.
- */
-
 function artifact(
   ctx: ExecutorContext,
   kind: string,
@@ -41,19 +29,17 @@ function artifact(
     updatedAt: ctx.ports.clock.nowMs(),
   };
 }
-
 function gateProofOutput(
   ledger: unknown,
   commands: readonly string[],
 ): Record<string, unknown> {
   return { ledger, commands: [...commands], executedCount: commands.length };
 }
-
 interface ProbeGroup {
+  readonly itemKey: string | null;
   readonly worktreePath: string | null;
   readonly probes: readonly ProbeRequest[];
 }
-
 function normalizeProbeGroups(picked: unknown): readonly ProbeGroup[] | null {
   if (!Array.isArray(picked)) return null;
   const groups: ProbeGroup[] = [];
@@ -61,29 +47,36 @@ function normalizeProbeGroups(picked: unknown): readonly ProbeGroup[] | null {
     if (typeof entry !== "object" || entry === null) {
       return null;
     }
-    if (Array.isArray((entry as { probes?: unknown }).probes)) {
-      const probes = (entry as { probes: unknown[] }).probes.map((probe) =>
+    const record = entry as Record<string, unknown>;
+    const rawKey = record["itemKey"] ?? record["seat"] ?? record["key"] ?? record["id"];
+    const itemKey = typeof rawKey === "string" && rawKey.trim().length > 0 ? rawKey.trim() : null;
+    if (Array.isArray(record["probes"])) {
+      const probes = (record["probes"] as unknown[]).map((probe) =>
         typeof probe === "string"
           ? { probeKey: probe.slice(0, 40), command: probe }
           : (probe as ProbeRequest),
       );
-      const worktreePath = (entry as { worktreePath?: unknown }).worktreePath;
+      const worktreePath = record["worktreePath"];
       groups.push({
+        itemKey,
         worktreePath: typeof worktreePath === "string" ? worktreePath : null,
         probes,
       });
       continue;
     }
-    groups.push({ worktreePath: null, probes: [entry as ProbeRequest] });
+    const worktreePath = record["worktreePath"];
+    groups.push({
+      itemKey,
+      worktreePath: typeof worktreePath === "string" ? worktreePath : null,
+      probes: [entry as ProbeRequest],
+    });
   }
   return groups;
 }
-
 function asStringArray(value: unknown): readonly string[] {
   if (!Array.isArray(value)) return [];
   return value.map((entry) => String(entry));
 }
-
 export async function executeHostExec(
   ctx: ExecutorContext,
 ): Promise<ExecutorOutcome> {
@@ -91,23 +84,40 @@ export async function executeHostExec(
   const run = ctx.state.run;
   const repoPath = run.environmentPath;
   const operation = node.operation;
-
   switch (operation.kind) {
     case "project_gates": {
       const commands = run.policy.gates[operation.tier] ?? [];
       if (commands.length === 0) {
         return failure(`blocked_unconfigured: gate tier "${operation.tier}" has no commands`);
       }
-      // The ledger is host-owned and returned synchronously on purpose: an
-      // async job cannot hand back a verifiable ledger, and a gate proof is
-      // exactly the thing that must not be reconstructed from a log tail.
+      const timeoutSec = node.timeoutSec ?? 900;
+      if (node.executionMode === "async_host_job") {
+        const job = await ctx.ports.host.hostJobStart({
+          repoPath, runId: run.id, nodeExecId: ctx.exec.id,
+          kind: "project_gates", payload: { commands: [...commands], timeoutSec },
+        });
+        let status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
+        for (let poll = 0; status.status === "running" && poll < 240; poll += 1) {
+          await ctx.ports.clock.sleep(500);
+          status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
+        }
+        if (status.status === "running" || status.status === "cancelled") {
+          await ctx.ports.host.hostJobCancel({ jobId: job.jobId });
+          return failure(`host_job_${status.status}`, { jobId: job.jobId, outputTail: status.outputTail });
+        }
+        if (status.status === "failed") {
+          return failure(`gate_failed: host_job_failed`, {
+            jobId: job.jobId, outputTail: status.outputTail,
+          });
+        }
+      }
       const executed = await ctx.ports.host.executeProjectGates({
         repoPath,
         runId: run.id,
         nodeExecId: ctx.exec.id,
         tier: operation.tier,
         commands,
-        timeoutSec: node.timeoutSec ?? 900,
+        timeoutSec,
       });
       const proof = gateProofOutput(executed.ledger, commands);
       return {
@@ -122,31 +132,35 @@ export async function executeHostExec(
         ],
       };
     }
-
     case "read_only_probes": {
       const source = nodeOutputAt(ctx.state, operation.probesFrom.nodeId, "latest");
       const picked = readConditionPath(source, operation.probesFrom.path);
       const groups = normalizeProbeGroups(picked);
-      if (!groups || groups.length === 0) {
-        return failure("probes_unresolved");
+      if (!groups || groups.length === 0) return failure("probes_unresolved");
+      if (groups.some((group) => group.worktreePath === null)) {
+        return failure("probe_worktree_required");
       }
-      const results = [];
+      const results: Record<string, unknown>[] = [];
       for (const group of groups) {
         const response = await ctx.ports.host.executeReadOnlyProbes({
           repoPath,
-          ...(group.worktreePath ? { worktreePath: group.worktreePath } : {}),
+          worktreePath: group.worktreePath as string,
           probes: [...group.probes],
         });
         for (const probe of response.probes) {
-          results.push({ ...probe, worktreePath: group.worktreePath });
-          if (probe.exitCode !== 0 || probe.timedOut) {
-            return failure(`probe_failed: ${probe.probeKey}`, { results });
-          }
+          results.push({
+            ...probe, itemKey: group.itemKey, worktreePath: group.worktreePath,
+          });
         }
       }
-      return pass({ probes: results, groups: groups.length });
+      const failedCount = results.filter((probe) =>
+        Number(probe["exitCode"]) !== 0 || probe["timedOut"] === true ||
+        typeof probe["error"] === "string").length;
+      const passedCount = results.length - failedCount;
+      return pass({
+        results, passedCount, failedCount, groups: groups.length, probes: results,
+      });
     }
-
     case "git_checkpoint": {
       const checkpoint = await ctx.ports.host.createCheckpoint({
         repoPath,
@@ -155,7 +169,6 @@ export async function executeHostExec(
       });
       return pass({ sha: checkpoint.sha }, { checkpointSha: checkpoint.sha });
     }
-
     case "git_local_commit": {
       const allowedScope = ctx.exec.allowedScope;
       const decision = await verifyMutation(ctx.ports, {
@@ -178,11 +191,10 @@ export async function executeHostExec(
         repoPath,
         runId: run.id,
         message: operation.messageTemplate,
-        allowPaths: [...allowedScope],
+        ...(allowedScope.length > 0 ? { allowPaths: [...allowedScope] } : {}),
       });
       return pass({ sha: committed.sha, gate: decision.code });
     }
-
     case "merge_selected_worktree": {
       const source = nodeOutputAt(ctx.state, operation.selectionFrom.nodeId, "latest");
       const picked = readConditionPath(source, operation.selectionFrom.path);
@@ -206,20 +218,21 @@ export async function executeHostExec(
           (record.state === "kept" || record.state === "active"),
       );
       if (!selected) return failure("selected_worktree_missing");
-
+      const justifications = [`selected merge ${selectionKey}`];
       const decision = await verifyMutation(ctx.ports, {
         run,
         graph: ctx.state.graph,
         kind: "merge_selected_worktree",
         nodeId: node.id,
         allowedScope: ctx.exec.allowedScope,
-        justifications: [`selected merge ${selectionKey}`],
+        justifications,
         base: "run_base",
         checkoutLockToken: ctx.checkoutLockToken,
+        worktreePath: selected.path,
       });
       if (!decision.allowed) {
         return failure(`mutation_blocked: ${decision.code}`, {
-          message: decision.message,
+          message: decision.message, files: decision.files,
         });
       }
       const merged = await ctx.ports.host.mergeWorktree({
@@ -238,9 +251,16 @@ export async function executeHostExec(
         headSha: merged.headSha ?? selected.headSha,
         updatedAt: ctx.ports.clock.nowMs(),
       });
+      const post = await verifyPostMerge(ctx.ports, {
+        run, allowedScope: ctx.exec.allowedScope, justifications,
+      });
+      if (post) {
+        return failure(`mutation_blocked: ${post.code}`, {
+          message: post.message, files: post.files,
+        });
+      }
       return pass({ merged: true, selectionKey, headSha: merged.headSha });
     }
-
     case "cleanup_worktrees": {
       const executions = ctx.state.executions.filter(
         (record) => record.nodeId === operation.fromNodeId,
@@ -269,35 +289,31 @@ export async function executeHostExec(
       }
       return pass({ cleaned });
     }
-
     case "anti_goodhart_guard": {
-      const scope = operation.scopeFrom
-        ? asStringArray(
-            readConditionPath(
-              nodeOutputAt(ctx.state, node.id, "latest"),
-              operation.scopeFrom,
-            ),
-          )
-        : ctx.exec.allowedScope;
+      let scope: readonly string[] = ctx.exec.allowedScope;
+      if (operation.scopeFrom) {
+        const resolved = readConditionPath(ctx.state.values, operation.scopeFrom);
+        if (!Array.isArray(resolved)) return failure("anti_goodhart_scope_missing");
+        scope = asStringArray(resolved).filter((value) => value.trim().length > 0);
+        if (scope.length === 0) return failure("anti_goodhart_scope_missing");
+      }
       const justifications = operation.justificationsFrom
-        ? asStringArray(
-            readConditionPath(
-              nodeOutputAt(ctx.state, node.id, "latest"),
-              operation.justificationsFrom,
-            ),
-          )
+        ? asStringArray(readConditionPath(ctx.state.values, operation.justificationsFrom))
         : [];
+      const baseSha = operation.base === "run_base" ? run.baseSha : run.activeCheckpointSha;
+      if (!baseSha) return failure("anti_goodhart_anchor_missing");
       const guard = await ctx.ports.host.evaluateAntiGoodhart({
         repoPath,
         base: operation.base,
+        baseSha,
         scopeGlobs: [...scope],
         justifications: [...justifications],
+        protectedGlobs: [...run.policy.protectedGlobs],
       });
       return guard.ok
         ? pass({ scannedFiles: guard.scannedFiles, violations: [] })
         : failure("anti_goodhart_violation", guard.violations);
     }
-
     case "openspec_op": {
       const changeId = readConditionPath(
         ctx.state.values,
@@ -339,9 +355,7 @@ export async function executeHostExec(
         ? pass({ archivedPath: response.archivedPath, op: operation.op })
         : failure(`openspec_${operation.op}_failed`);
     }
-
     default:
       return failure("unsupported_host_operation");
   }
 }
-

@@ -91,7 +91,6 @@ describe("K-02 · repository hooks and fsmonitor cannot execute", () => {
       repoPath: repo,
       runId: "run_host_hooks",
       message: "test: prove hooks are bypassed",
-      allowPaths: [],
     });
 
     assert.match(commit.sha, /^[0-9a-f]{7,64}$/u);

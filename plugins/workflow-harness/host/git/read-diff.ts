@@ -27,6 +27,8 @@ export type DiffMode = "stat" | "indexed" | "inline";
 export interface ReadDiffOptions {
   readonly repoPath: string;
   readonly base: DiffBase;
+  /** Explicit anchor from the server; never silently fall back to HEAD. */
+  readonly baseSha?: string | undefined;
   readonly mode: DiffMode;
   readonly scopes?: readonly string[] | undefined;
   readonly hostDataDir?: string | undefined;
@@ -55,8 +57,18 @@ async function commitExists(cwd: string, sha: string): Promise<boolean> {
 
 export async function resolveDiffBaseSha(
   cwd: string,
-  options: { readonly base: DiffBase; readonly hostDataDir?: string | undefined },
+  options: {
+    readonly base: DiffBase;
+    readonly baseSha?: string | undefined;
+    readonly hostDataDir?: string | undefined;
+  },
 ): Promise<string> {
+  if (options.baseSha !== undefined) {
+    if (!(await commitExists(cwd, options.baseSha))) {
+      throw new Error(`INVALID_BASE: ${options.baseSha} is not a commit`);
+    }
+    return options.baseSha;
+  }
   if (typeof options.base === "object") {
     if (!(await commitExists(cwd, options.base.sha))) {
       throw new Error(`INVALID_BASE: ${options.base.sha} is not a commit`);
@@ -66,7 +78,7 @@ export async function resolveDiffBaseSha(
 
   const headResult = await runGit({ cwd, args: ["rev-parse", "HEAD"] });
   const headSha = headResult.ok ? headResult.stdout.trim() : "";
-  if (options.base === "head" || headSha.length === 0) {
+  if (options.base === "head") {
     return headSha.length > 0 ? headSha : EMPTY_TREE_SHA;
   }
 
@@ -76,8 +88,13 @@ export async function resolveDiffBaseSha(
       : readRepoState(options.hostDataDir, cwd);
   const anchor =
     options.base === "run_base" ? state.runBaseSha : state.checkpointSha;
-  if (anchor !== undefined && (await commitExists(cwd, anchor))) return anchor;
-  return headSha;
+  if (anchor === undefined) {
+    throw new Error(`DIFF_ANCHOR_MISSING: ${options.base} has no recorded commit`);
+  }
+  if (!(await commitExists(cwd, anchor))) {
+    throw new Error(`INVALID_BASE: ${anchor} is not a commit`);
+  }
+  return anchor;
 }
 
 function pathspecArgs(scopes: readonly string[] | undefined): string[] {

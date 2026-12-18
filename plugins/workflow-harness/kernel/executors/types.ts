@@ -71,13 +71,22 @@ export function pass(output: unknown, extra: Partial<ExecutorOutcome> = {}): Exe
   return { status: "passed", output, ...extra };
 }
 
-/** Agents print JSON; anything unparsable stays a string for the reducer. */
+/** Strip one Markdown ```json fence so agent output parses deterministically. */
+export function stripJsonFence(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
+  if (fenced?.[1] !== undefined) return fenced[1].trim();
+  const embedded = /```(?:json)?\s*([\s\S]*?)\s*```/iu.exec(trimmed);
+  return embedded?.[1] !== undefined ? embedded[1].trim() : trimmed;
+}
+
+/** Agents print JSON (sometimes fenced); anything unparsable stays a string. */
 export function parseJsonOutput(raw: unknown): unknown {
   if (typeof raw !== "string") return raw;
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw;
+  const candidate = stripJsonFence(raw);
+  if (!candidate.startsWith("{") && !candidate.startsWith("[")) return raw;
   try {
-    return JSON.parse(trimmed);
+    return JSON.parse(candidate);
   } catch {
     return raw;
   }
