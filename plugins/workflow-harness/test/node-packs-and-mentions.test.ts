@@ -89,6 +89,8 @@ describe("single-node pack schema", () => {
       const raw: unknown = JSON.parse(readFileSync(new URL(`../node-packs/${id}.json`, import.meta.url), "utf8"));
       const parsed = WorkflowNodePackSchema.parse(raw);
       assert.equal(parsed.id, id);
+      assert.ok(parsed.description && parsed.description.trim().length > 0, `${id} pack description`);
+      assert.ok(parsed.node.description && parsed.node.description.trim().length > 0, `${id} node description`);
       const graph = compileNodePackToGraph(parsed);
       assert.equal(graph.schemaVersion, 1);
       assert.equal(graph.id, parsed.id);

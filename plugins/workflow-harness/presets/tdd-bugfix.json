@@ -2,12 +2,13 @@
   "schemaVersion": 1,
   "id": "tdd-bugfix",
   "title": "TDD Bugfix",
-  "description": "Reproduce a bug with a failing test, fix it inside the declared scope, prove it with host gates, blind-review it, and commit locally only after the final gate passes.",
+  "description": "经典修 Bug 闭环：先写失败单测复现并修复，跑快速门禁，由不同厂商模型盲审找漏洞（最多循环 3 轮），最终过里程碑门禁后再本地提交。",
   "steps": [
     {
       "kind": "loop",
       "id": "fix_loop",
       "label": "Fix until no P1 finding remains open",
+      "description": "持续修复并复审，直到不再有未关闭的 P0/P1 阻断问题（最多 3 轮，超限升级人工裁决）。",
       "maxVisits": 3,
       "onMaxVisits": "escalate_human_gate",
       "until": {
@@ -22,6 +23,7 @@
           "kind": "agent",
           "id": "repro_and_fix",
           "label": "Reproduce the failure and fix it",
+          "description": "用最小失败测试复现问题，并在限定路径范围内做最小正确修复。",
           "profile": "coder_fast",
           "skills": [
             "tdd",
@@ -49,6 +51,7 @@
           "kind": "host_exec",
           "id": "verify_gates",
           "label": "Run fast project gates",
+          "description": "宿主运行快速检查门禁（lint / 类型检查 / 单测），核验改动本身可过关。",
           "workspaceMode": "shared_checkout",
           "operation": {
             "kind": "project_gates",
@@ -60,6 +63,7 @@
           "kind": "agent",
           "id": "blind_review",
           "label": "Blind review of the change",
+          "description": "切换不同厂商强模型只读盲审 diff 与影响面，只认带证据的 P0/P1/P2 问题。",
           "profile": "reviewer_strong",
           "heterogeneity": {
             "excludeVendorOf": [
@@ -114,6 +118,7 @@
       "kind": "host_exec",
       "id": "final_gates",
       "label": "Run milestone project gates",
+      "description": "提交前运行完整里程碑门禁并锁定树指纹，零门禁禁止提交。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "project_gates",
@@ -125,6 +130,7 @@
       "kind": "host_exec",
       "id": "commit",
       "label": "Commit the verified fix",
+      "description": "在门禁与树指纹全部核验通过后，将改动做本地 git commit（不自动 push）。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "git_local_commit",

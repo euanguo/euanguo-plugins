@@ -81,7 +81,7 @@ function StepRow({ node, execution, jumps, labels, connected, onOpenGate, onRetr
         <div role="button" tabIndex={0} aria-expanded={expanded} aria-label={`${node.label}，${status ?? "未执行"}`}
           className="min-w-0 cursor-pointer" onClick={toggle} onKeyDown={activate}>
           <p className="min-w-0 truncate text-xs font-medium text-foreground">{node.label}</p>
-          <p className="min-w-0 truncate text-[11px] leading-4 text-muted-foreground">{nodeOperationLabel(node)}</p>
+          <p className="min-w-0 line-clamp-2 text-[11px] leading-4 text-muted-foreground">{node.description ?? nodeOperationLabel(node)}</p>
         </div>
 
         {jumps.map((jump) => (

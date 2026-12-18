@@ -39,11 +39,10 @@ export function clonePackNodeForGraph<N extends WorkflowNodeSpec>(
  * Every stored Single-Node Skill Pack as a `(+)` menu row.
  *
  */
-export function packInsertPresets(
-  packs: readonly NodePackSummary[],
-): readonly InsertPreset[] {
-  return packs.map((pack) => ({
-    id: `pack:${pack.scope}:${pack.id}`, label: pack.title,
-    description: pack.nodeKind === "fanout" ? "扇出" : `${pack.skillCount} 技能`,
-    node: pack.node }));
+export function packInsertPresets(packs: readonly NodePackSummary[]): readonly InsertPreset[] {
+  return packs.map((pack) => {
+    const node = pack.node.description || !pack.description ? pack.node : { ...pack.node, description: pack.description };
+    return { id: `pack:${pack.scope}:${pack.id}`, label: pack.title,
+      description: pack.nodeKind === "fanout" ? "扇出" : `${pack.skillCount} 技能`, node };
+  });
 }

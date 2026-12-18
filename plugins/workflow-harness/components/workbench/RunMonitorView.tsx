@@ -257,6 +257,9 @@ export function RunMonitorView({
             <Badge variant="secondary" className="shrink-0">{PRESET_SCOPE_LABELS[run.presetScope].label}</Badge>
           ) : null}
           {dirty ? <Badge variant="secondary" className="shrink-0">已热改</Badge> : null}
+          {draft?.description ? (
+            <p className="min-w-0 basis-full truncate text-[11px] text-muted-foreground" title={draft.description}>{draft.description}</p>
+          ) : null}
 
           <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-1.5 sm:ml-auto sm:w-auto sm:justify-end"> {approvals ? (
               <>

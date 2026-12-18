@@ -226,13 +226,10 @@ export type CapabilityProfile = z.infer<typeof CapabilityProfileSchema>;
 
 /** One node a composer cascade can lift out of a preset on its own. */
 export const PresetNodeSummarySchema = z.strictObject({
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160),
+  id: NodeIdSchema, label: z.string().trim().min(1).max(160), description: z.string().trim().max(500).optional(),
   kind: z.enum(["agent", "fanout", "host_exec", "human_gate", "router"]),
-  profile: CapabilityProfileIdSchema.nullable(),
-  workspaceMode: WorkspaceModeSchema.nullable(),
-  skillCount: z.number().int().nonnegative(),
-  skills: z.array(z.string().trim().min(1).max(200)).max(32),
+  profile: CapabilityProfileIdSchema.nullable(), workspaceMode: WorkspaceModeSchema.nullable(),
+  skillCount: z.number().int().nonnegative(), skills: z.array(z.string().trim().min(1).max(200)).max(32),
 });
 
 export type PresetNodeSummary = z.infer<typeof PresetNodeSummarySchema>;

@@ -87,13 +87,20 @@ export function QuickStartStage({
       <div className="min-w-0 space-y-2">
     <h3 className="text-xs font-semibold text-foreground">单节点技能包</h3>
         <p className="text-[11px] text-subtle-foreground">也可在任意聊天输入框点工作流图标随时调用。</p>
-        <div className="flex min-w-0 flex-wrap gap-1.5"> {packs.slice(0, 8).map((pack) => (
-              <Button key={`${pack.scope}:${pack.id}`} type="button" size="sm" variant="outline"
-                onClick={() => onPickPack(pack)}>
-              <Icon name={WORKFLOW_NODE_ICON} />{pack.title}
-                <span className="text-[10px] text-subtle-foreground">{pack.skillCount}</span>
-                </Button>
-            ))}
+        <div className="grid min-w-0 grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-3">
+          {packs.slice(0, 8).map((pack) => (
+            <div key={`${pack.scope}:${pack.id}`} role="button" tabIndex={0} aria-label={`运行单节点 ${pack.title}`}
+              onClick={() => onPickPack(pack)}
+              onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onPickPack(pack); } }}
+              className="min-w-0 cursor-pointer rounded-lg border border-border p-2.5 transition-colors hover:border-primary/50 hover:bg-muted/40">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Icon name={WORKFLOW_NODE_ICON} className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{pack.title}</span>
+                <span className="shrink-0 text-[10px] text-subtle-foreground">{pack.skillCount} 技能</span>
+              </div>
+              {pack.description ? <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground">{pack.description}</p> : null}
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -8,6 +8,7 @@
     "kind": "agent",
     "id": "poteto_simplify",
     "label": "去冗余与减法精简 (pstack)",
+    "description": "减法清理：删废注释、压薄包装层、降低认知负担，严格保持外部行为不变。",
     "profile": "coder_fast",
     "skills": [
       "no-comments",

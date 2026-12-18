@@ -95,7 +95,7 @@ export function presetRow(preset: PresetSummary): PickerRow {
     skills: [],
     nodeCount: preset.nodeCount,
     nodes: preset.nodes,
-    haystack: [preset.id, preset.title, preset.description ?? "", ...preset.nodes.map((node) => node.label)]
+    haystack: [preset.id, preset.title, preset.description ?? "", ...preset.nodes.flatMap((node) => [node.label, node.description ?? ""])]
       .join(" ")
       .toLowerCase(),
   };

@@ -103,6 +103,8 @@ export function ProfilesEditor({
         update({ ...(Number.isFinite(value) && value >= 1 ? { maxConcurrency: value } : { maxConcurrency: undefined }) });
         }} />
           </div>
+          <Input value={draft.description ?? ""} aria-label="画像备注" placeholder="备注：说明这个能力画像用于什么场景（可选）"
+            onChange={(event) => update({ ...(event.target.value.trim() ? { description: event.target.value } : { description: undefined }) })} />
 
           <div className="space-y-1">
             <p className="text-xs font-medium text-foreground">模型级联（按序回退）</p>

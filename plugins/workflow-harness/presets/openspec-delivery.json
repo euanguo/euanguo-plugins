@@ -2,12 +2,13 @@
   "schemaVersion": 1,
   "id": "openspec-delivery",
   "title": "OpenSpec Delivery",
-  "description": "Model the domain from the OpenSpec change, expand it into a host-validated wave DAG, approve the expanded graph, verify milestones, blind-review with a heterogeneous panel, remediate under a bounded loop, subtract before shipping, archive the change, and commit only behind a final host gate plus a UI delivery sign-off.",
+  "description": "OpenSpec 多波次受控交付：读取 Change 做域建模 → 动态展开波次任务 DAG → 人工审批图 → 里程碑门禁 → 异构盲审与修复循环 → 减法精简 → 归档 Change → 终检与 UI 签收后提交。",
   "steps": [
     {
       "kind": "agent",
       "id": "spec_review",
       "label": "Model the domain from the OpenSpec change",
+      "description": "只读解析 OpenSpec Change，用自己的话复述域模型、核心不变量与受影响能力边界。",
       "profile": "reviewer_strong",
       "skills": [
         "in-your-own-words",
@@ -36,6 +37,7 @@
       "kind": "agent",
       "id": "plan_waves",
       "label": "Expand the change into a verifiable wave plan",
+      "description": "把变更拆成互不写冲突的可验证切片（Wave DAG），交由宿主展开为真实执行节点。",
       "profile": "planner",
       "skills": [
         "principle-sequence-verifiable-units"
@@ -71,6 +73,7 @@
       "kind": "human_gate",
       "id": "approve_plan",
       "label": "Approve the expanded wave graph",
+      "description": "仅限界面确认：人工审阅并可热编辑展开后的波次 DAG，确认后再开始改代码。",
       "gateKind": "approve_graph",
       "policy": "ui_only",
       "payloadInputs": [
@@ -87,6 +90,7 @@
       "kind": "host_exec",
       "id": "milestone_gates",
       "label": "Run milestone project gates over the wave result",
+      "description": "所有波次落地后，宿主异步跑完整里程碑门禁（类型/构建/集成测试）。",
       "workspaceMode": "shared_checkout",
       "executionMode": "async_host_job",
       "operation": {
@@ -99,6 +103,7 @@
       "kind": "fanout",
       "id": "blind_review",
       "label": "Blind review panel",
+      "description": "双席异构只读盲审：一席验需求正确性，一席查外部爆炸半径，仅产出带证据的问题。",
       "items": {
         "kind": "static",
         "entries": [
@@ -165,6 +170,7 @@
       "kind": "loop",
       "id": "remediation_loop",
       "label": "Remediate until no blocking finding remains",
+      "description": "前置检查循环：若存在未关闭的 P0/P1 问题则进入根因修复与复审，无问题则直接跳过（最多 3 轮）。",
       "maxVisits": 3,
       "onMaxVisits": "escalate_human_gate",
       "until": {
@@ -179,6 +185,7 @@
           "kind": "agent",
           "id": "remediate",
           "label": "Fix the root cause of each open finding",
+          "description": "按 TDD 补失败测试并从根因修掉每条阻断问题，禁止越界修改无关文件。",
           "profile": "coder_fast",
           "skills": [
             "tdd",
@@ -215,6 +222,7 @@
           "kind": "host_exec",
           "id": "reverify_gates",
           "label": "Re-run fast project gates after remediation",
+          "description": "修复后重跑快速项目门禁，确认补丁本身不引入新报错。",
           "workspaceMode": "shared_checkout",
           "operation": {
             "kind": "project_gates",
@@ -226,6 +234,7 @@
           "kind": "fanout",
           "id": "blind_review_again",
           "label": "Blind re-review panel",
+          "description": "双席盲审复核每条关闭证据，确认根因已消除且未扩大影响面。",
           "items": {
             "kind": "static",
             "entries": [
@@ -295,6 +304,7 @@
       "kind": "agent",
       "id": "simplify",
       "label": "Subtract before shipping",
+      "description": "交付前减法清理：删死代码、废注释和多余抽象，严格保持外部行为不变。",
       "profile": "coder_fast",
       "skills": [
         "no-comments",
@@ -325,6 +335,7 @@
       "kind": "host_exec",
       "id": "archive_spec",
       "label": "Archive the delivered OpenSpec change",
+      "description": "宿主原子归档本次 OpenSpec Change，放在终检之前让最终树指纹覆盖归档结果。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "openspec_op",
@@ -337,6 +348,7 @@
       "kind": "host_exec",
       "id": "final_gates",
       "label": "Run milestone project gates on the exact tree to commit",
+      "description": "对即将提交的最终工作树跑完整里程碑门禁并签发检查账本。",
       "workspaceMode": "shared_checkout",
       "executionMode": "async_host_job",
       "operation": {
@@ -349,6 +361,7 @@
       "kind": "human_gate",
       "id": "delivery_signoff",
       "label": "Delivery sign-off",
+      "description": "仅限界面确认：由真人最终签收交付物，防止 AI 自行越权落盘提交。",
       "gateKind": "delivery_signoff",
       "policy": "ui_only",
       "payloadInputs": [
@@ -365,6 +378,7 @@
       "kind": "host_exec",
       "id": "commit_delivery",
       "label": "Commit the signed-off delivery",
+      "description": "门禁账本与真人签收齐全后，执行本地 git commit。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "git_local_commit",

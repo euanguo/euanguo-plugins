@@ -2,12 +2,13 @@
   "schemaVersion": 1,
   "id": "poteto-engineering",
   "title": "Poteto Engineering (pstack)",
-  "description": "End-to-end engineering workflow grounded in pstack atomic craft and principle skills: restate and model the domain, get human sign-off on the architecture, subtract before adding, build in verifiable TDD units, blind-review for blast radius and simplicity, fix root causes in a bounded loop, strip narrating comments, and ship only behind milestone host gates and UI sign-off.",
+  "description": "基于 pstack 原子原则与工艺技能的端到端工程流（不依赖 OpenSpec）：目标复述与第一性原理设计 → 人工审批 → 先减后加 TDD 实现 → 快速门禁 → 爆炸半径与简洁度双席盲审 → 根因修复循环 → 删废注释与结构编码 → 里程碑终检与 UI 签收后提交。",
   "steps": [
     {
       "kind": "agent",
       "id": "architect_design",
       "label": "Restate goals and model the domain",
+      "description": "只读阶段：先用自己的话复述真实目标，再从第一性原理设计数据结构、类型边界与可验证切分。",
       "profile": "planner",
       "skills": [
         "in-your-own-words",
@@ -32,6 +33,7 @@
       "kind": "human_gate",
       "id": "approve_design",
       "label": "Approve architecture and scope",
+      "description": "动手写代码前的人工确认门：核对架构方向、删减清单与改动范围。",
       "gateKind": "approval",
       "policy": "chat_or_ui",
       "payloadInputs": [
@@ -48,6 +50,7 @@
       "kind": "agent",
       "id": "implement",
       "label": "Subtract first and implement in verifiable TDD units",
+      "description": "先删死路径再按最小可验证单元实现，同步迁移所有调用方不留兼容层，并用真实单测自证。",
       "profile": "coder_strong",
       "skills": [
         "principle-subtract-before-you-add",
@@ -88,6 +91,7 @@
       "kind": "host_exec",
       "id": "fast_gates",
       "label": "Run fast project gates",
+      "description": "宿主执行快速项目门禁（lint / 类型检查 / 单测），先过客观检查再进评审。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "project_gates",
@@ -99,6 +103,7 @@
       "kind": "fanout",
       "id": "blind_review",
       "label": "Blind pstack review panel",
+      "description": "双席只读盲审：一席查爆炸半径与根因漏洞，一席砍多余抽象与读者认知负担。",
       "items": {
         "kind": "static",
         "entries": [
@@ -168,6 +173,7 @@
       "kind": "loop",
       "id": "remediation_loop",
       "label": "Fix root causes until no blocking finding remains",
+      "description": "前置检查循环：存在 P0/P1 阻断问题时进入根因修复与复审，无问题则直接跳过（最多 3 轮）。",
       "maxVisits": 3,
       "onMaxVisits": "escalate_human_gate",
       "until": {
@@ -182,6 +188,7 @@
           "kind": "agent",
           "id": "remediate",
           "label": "Fix root cause of each open finding",
+          "description": "追溯每条问题最初出错的地方从根因修复，补失败优先测试，不加掩盖非法状态的补丁。",
           "profile": "coder_strong",
           "skills": [
             "principle-fix-root-causes",
@@ -222,6 +229,7 @@
           "kind": "host_exec",
           "id": "reverify_gates",
           "label": "Re-run fast project gates",
+          "description": "修复后重跑快速项目门禁，确认所有检查重新变绿。",
           "workspaceMode": "shared_checkout",
           "operation": {
             "kind": "project_gates",
@@ -233,6 +241,7 @@
           "kind": "fanout",
           "id": "blind_review_again",
           "label": "Blind re-review panel",
+          "description": "双席复核修复证据，确认根因彻底消失且未引入新冗余或回归。",
           "items": {
             "kind": "static",
             "entries": [
@@ -303,6 +312,7 @@
       "kind": "agent",
       "id": "polish_and_encode",
       "label": "Strip narrating comments and encode structural invariants",
+      "description": "删复述代码的废注释、压薄单调包装，把真实约束编码进类型、断言或 lint（不改行为）。",
       "profile": "coder_fast",
       "skills": [
         "no-comments",
@@ -342,6 +352,7 @@
       "kind": "host_exec",
       "id": "final_gates",
       "label": "Run milestone project gates on exact commit tree",
+      "description": "对最终待提交代码树运行完整里程碑门禁并记录校验指纹。",
       "workspaceMode": "shared_checkout",
       "executionMode": "async_host_job",
       "operation": {
@@ -354,6 +365,7 @@
       "kind": "human_gate",
       "id": "delivery_signoff",
       "label": "Delivery sign-off",
+      "description": "仅限界面确认：最终交付签收，确认所有改动与验证结果符合预期。",
       "gateKind": "delivery_signoff",
       "policy": "ui_only",
       "payloadInputs": [
@@ -370,6 +382,7 @@
       "kind": "host_exec",
       "id": "commit_delivery",
       "label": "Commit verified delivery locally",
+      "description": "终检与签收全部通过后执行本地 git commit（不自动 push）。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "git_local_commit",

@@ -8,6 +8,7 @@
     "kind": "fanout",
     "id": "parallel_research",
     "label": "多路并行调研",
+    "description": "引擎拉起两个独立只读席位，分别从一手源码与边界风险切入并行调研后汇总。",
     "items": {
       "kind": "static",
       "entries": [

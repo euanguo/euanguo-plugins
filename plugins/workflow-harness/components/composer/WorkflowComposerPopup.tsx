@@ -63,6 +63,9 @@ function Row({ row, active, onFocus, onActivate }: {
         <span className="shrink-0 text-[10px] text-subtle-foreground">{row.scopeLabel}</span>
         <span className="min-w-0 truncate font-mono text-[10px] text-subtle-foreground/70">{row.id}</span>
       </span>
+      {row.description ? (
+        <span className="mt-0.5 block truncate pl-5 text-[11px] text-muted-foreground">{row.description}</span>
+      ) : null}
     </div>
   );
 }
@@ -124,25 +127,26 @@ function Detail({ row, projectKey, repoPath, onInsert }: {
           </p>
           <ul className="min-w-0 space-y-0.5">
             {row.nodes.map((node) => (
-              <li key={node.id} className="flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-state-hover">
-                <span aria-hidden="true"
-                  className={`size-1.5 shrink-0 rounded-full ${node.kind === "agent" ? "bg-primary" : node.kind === "fanout" ? "bg-amber-500" : "bg-muted-foreground"}`} />
-                <span className="min-w-0 flex-1 truncate text-[11px] text-foreground">{node.label}</span>
-                <span className="hidden shrink-0 text-[10px] text-subtle-foreground sm:inline">
-                  {node.profile ?? node.kind}{node.skillCount > 0 ? ` · ${node.skillCount} 技能` : ""}
-                </span>
-                {node.kind === "agent" || node.kind === "fanout" ? (
-                  <>
-                    <Button type="button" size="sm" variant="ghost" className="px-1.5"
-                      onClick={() => onInsert(nodeInsertion(row, node, "inline", projectKey))}>
-                      插入单步
-                    </Button>
-                    <Button type="button" size="sm" variant="ghost" className="px-1.5"
-                      aria-label={`以引擎托管运行节点 ${node.label}`}
-                      onClick={() => onInsert(nodeInsertion(row, node, "harness_run", projectKey))}>
-                      引擎
-                    </Button>
-                  </>
+              <li key={node.id} className="min-w-0 rounded-md px-1 py-1 hover:bg-state-hover">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span aria-hidden="true"
+                    className={`size-1.5 shrink-0 rounded-full ${node.kind === "agent" ? "bg-primary" : node.kind === "fanout" ? "bg-amber-500" : "bg-muted-foreground"}`} />
+                  <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-foreground">{node.label}</span>
+                  <span className="hidden shrink-0 text-[10px] text-subtle-foreground sm:inline">
+                    {node.profile ?? node.kind}{node.skillCount > 0 ? ` · ${node.skillCount} 技能` : ""}
+                  </span>
+                  {node.kind === "agent" || node.kind === "fanout" ? (
+                    <>
+                      <Button type="button" size="sm" variant="ghost" className="px-1.5"
+                        onClick={() => onInsert(nodeInsertion(row, node, "inline", projectKey))}>插入单步</Button>
+                      <Button type="button" size="sm" variant="ghost" className="px-1.5"
+                        aria-label={`以引擎托管运行节点 ${node.label}`}
+                        onClick={() => onInsert(nodeInsertion(row, node, "harness_run", projectKey))}>引擎</Button>
+                    </>
+                  ) : null}
+                </div>
+                {node.description ? (
+                  <p className="mt-0.5 line-clamp-2 pl-3 text-[11px] leading-4 text-muted-foreground">{node.description}</p>
                 ) : null}
               </li>
             ))}

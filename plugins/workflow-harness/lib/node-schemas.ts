@@ -82,23 +82,17 @@ export const ThreadReuseSchema = z.strictObject({
   maxDeltaBytes: z.number().int().min(0).max(16_000_000).optional(),
 });
 
+const NodeDescriptionSchema = z.string().trim().max(500).optional();
+
 export const AgentNodeSpecSchema = z.strictObject({
-  kind: z.literal("agent"),
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160),
-  profile: CapabilityProfileIdSchema,
+  kind: z.literal("agent"), id: NodeIdSchema, label: z.string().trim().min(1).max(160),
+  description: NodeDescriptionSchema, profile: CapabilityProfileIdSchema,
   heterogeneity: HeterogeneityPolicySchema.optional(),
-  /** Only leaf skills: orchestration-class skills are rejected by policy. */
-  skills: z.array(z.string().trim().min(1).max(200)).max(32),
-  workspaceMode: WorkspaceModeSchema,
-  /** Required non-empty for `scoped_inplace`; static globs only. */
+  skills: z.array(z.string().trim().min(1).max(200)).max(32), workspaceMode: WorkspaceModeSchema,
   allowedScope: z.array(RepoScopePatternSchema).max(64).optional(),
-  inputs: z.array(InputBindingSchema).max(32),
-  instructions: z.string().trim().min(1).max(20_000),
-  outputSchema: z.record(z.string(), z.unknown()).optional(),
-  commitReducer: AgentCommitReducerSchema.optional(),
-  threadReuse: ThreadReuseSchema.optional(),
-  timeoutSec: z.number().int().positive().max(86_400).optional(),
+  inputs: z.array(InputBindingSchema).max(32), instructions: z.string().trim().min(1).max(20_000),
+  outputSchema: z.record(z.string(), z.unknown()).optional(), commitReducer: AgentCommitReducerSchema.optional(),
+  threadReuse: ThreadReuseSchema.optional(), timeoutSec: z.number().int().positive().max(86_400).optional(),
   maxRetries: z.number().int().min(0).max(5).optional(),
 });
 
@@ -146,21 +140,15 @@ export const PreMergeGuardSchema = z.strictObject({
 });
 
 export const FanoutNodeSpecSchema = z.strictObject({
-  kind: z.literal("fanout"),
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160),
-  items: FanoutItemSourceSchema,
+  kind: z.literal("fanout"), id: NodeIdSchema, label: z.string().trim().min(1).max(160),
+  description: NodeDescriptionSchema, items: FanoutItemSourceSchema,
   maxConcurrency: z.number().int().min(1).max(32),
   workspaceMode: z.enum(["worktree", "repo_tree_readonly", "scoped_inplace"]),
-  /** Inject uncommitted work into opponents' worktrees without touching HEAD. */
   worktreeSeedMode: z.enum(["head", "working_tree_snapshot"]).optional(),
-  childScopeBinding: ChildScopeBindingSchema.optional(),
-  joinPolicy: FanoutJoinPolicySchema,
-  quorumCount: z.number().int().min(1).max(32).optional(),
-  preMergeGuard: PreMergeGuardSchema.optional(),
-  mergeConflictStrategy: z .enum(["reverse_merge_self_heal", "fail_fast"]) .optional(),
-  commitReducer: z.literal("review_verdict").optional(),
-  child: FanoutChildSchema,
+  childScopeBinding: ChildScopeBindingSchema.optional(), joinPolicy: FanoutJoinPolicySchema,
+  quorumCount: z.number().int().min(1).max(32).optional(), preMergeGuard: PreMergeGuardSchema.optional(),
+  mergeConflictStrategy: z.enum(["reverse_merge_self_heal", "fail_fast"]).optional(),
+  commitReducer: z.literal("review_verdict").optional(), child: FanoutChildSchema,
 });
 
 export type FanoutNodeSpec = z.infer<typeof FanoutNodeSpecSchema>;
@@ -201,14 +189,10 @@ export const HostExecOperationSchema = z.discriminatedUnion("kind", [
 export type HostExecOperation = z.infer<typeof HostExecOperationSchema>;
 
 export const HostExecNodeSpecSchema = z.strictObject({
-  kind: z.literal("host_exec"),
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160),
-  workspaceMode: z.enum(["repo_tree_readonly", "shared_checkout"]),
-  executionMode: z.enum(["sync_rpc", "async_host_job"]).optional(),
-  operation: HostExecOperationSchema,
-  timeoutSec: z.number().int().positive().max(86_400).optional(),
-  maxRetries: z.number().int().min(0).max(3).optional(),
+  kind: z.literal("host_exec"), id: NodeIdSchema, label: z.string().trim().min(1).max(160),
+  description: NodeDescriptionSchema, workspaceMode: z.enum(["repo_tree_readonly", "shared_checkout"]),
+  executionMode: z.enum(["sync_rpc", "async_host_job"]).optional(), operation: HostExecOperationSchema,
+  timeoutSec: z.number().int().positive().max(86_400).optional(), maxRetries: z.number().int().min(0).max(3).optional(),
 });
 
 export type HostExecNodeSpec = z.infer<typeof HostExecNodeSpecSchema>;
@@ -220,13 +204,9 @@ export const HumanGatePolicySchema = z.enum(["ui_only", "chat_or_ui", "auto_if"]
 export type HumanGatePolicy = z.infer<typeof HumanGatePolicySchema>;
 
 export const HumanGateNodeSpecSchema = z.strictObject({
-  kind: z.literal("human_gate"),
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160),
-  gateKind: HumanGateKindSchema,
-  policy: HumanGatePolicySchema,
-  autoIf: ConditionSchema.optional(),
-  payloadInputs: z.array(InputBindingSchema).max(16),
+  kind: z.literal("human_gate"), id: NodeIdSchema, label: z.string().trim().min(1).max(160),
+  description: NodeDescriptionSchema, gateKind: HumanGateKindSchema, policy: HumanGatePolicySchema,
+  autoIf: ConditionSchema.optional(), payloadInputs: z.array(InputBindingSchema).max(16),
   formSchema: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -244,13 +224,9 @@ export type RouterRoute = z.infer<typeof RouterRouteSchema>;
 export const RouterMaxVisitsPolicySchema = z.enum(["escalate_human_gate", "fail_run"]);
 
 export const RouterNodeSpecSchema = z.strictObject({
-  kind: z.literal("router"),
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160),
-  routes: z.array(RouterRouteSchema).min(1).max(32),
-  defaultTo: NodeIdSchema,
-  maxVisits: z.number().int().min(1).max(1000),
-  onMaxVisits: RouterMaxVisitsPolicySchema,
+  kind: z.literal("router"), id: NodeIdSchema, label: z.string().trim().min(1).max(160),
+  description: NodeDescriptionSchema, routes: z.array(RouterRouteSchema).min(1).max(32),
+  defaultTo: NodeIdSchema, maxVisits: z.number().int().min(1).max(1000), onMaxVisits: RouterMaxVisitsPolicySchema,
 });
 
 export type RouterNodeSpec = z.infer<typeof RouterNodeSpecSchema>;

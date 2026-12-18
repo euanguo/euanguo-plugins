@@ -261,6 +261,24 @@ describe("hot editing under live policy", () => {
     assert.equal(sameGraph(roundTrip, arena), true);
     assert.equal(graphToSpec(arena, "Arena draft").title, "Arena draft");
     assert.equal(graphToSpec(arena, "Arena draft").graph.id, arena.id);
+    const noted = graphToSpec(arena, "Arena draft", "双方案并行对比");
+    assert.equal(noted.description, "双方案并行对比");
+    assert.equal(noted.graph.description, "双方案并行对比");
+    assert.equal(graphToSpec(arena, "Arena draft", "   ").description, undefined);
+  });
+
+  it("edits and clears the universal description note on any node kind", () => {
+    const withAgentNote = patchNode(tdd, "repro_and_fix", { description: "先复现再最小修复" });
+    assert.equal(withAgentNote.ok, true);
+    if (!withAgentNote.ok) return;
+    assert.equal(withAgentNote.graph.nodes.find((n) => n.id === "repro_and_fix")?.description, "先复现再最小修复");
+    const withHostNote = patchNode(withAgentNote.graph, "final_gates", { description: "提交前终检" });
+    assert.equal(withHostNote.ok, true);
+    if (!withHostNote.ok) return;
+    assert.equal(withHostNote.graph.nodes.find((n) => n.id === "final_gates")?.description, "提交前终检");
+    const cleared = patchNode(withHostNote.graph, "final_gates", { description: "  " });
+    assert.equal(cleared.ok, true);
+    if (cleared.ok) assert.equal(cleared.graph.nodes.find((n) => n.id === "final_gates")?.description, undefined);
   });
 });
 

@@ -31,26 +31,17 @@ export interface BranchCaseSpec {
 }
 
 export interface BranchBlockSpec {
-  readonly kind: "branch";
-  readonly id: NodeId;
-  readonly label?: string | undefined;
-  readonly cases: readonly BranchCaseSpec[];
-  /** Exhaustive by construction: a router always has somewhere to go. */
+  readonly kind: "branch"; readonly id: NodeId; readonly label?: string | undefined;
+  readonly description?: string | undefined; readonly cases: readonly BranchCaseSpec[];
   readonly fallback: readonly FlowStepSpec[];
 }
 
 export interface LoopBlockSpec {
-  readonly kind: "loop";
-  readonly id: NodeId;
-  readonly label?: string | undefined;
-  readonly maxVisits: number;
-  readonly onMaxVisits: "escalate_human_gate" | "fail_run";
-  readonly until: Condition;
-  /** Evaluate `until` before the first body visit (while-loop). */
-  readonly preCheck?: boolean | undefined;
-  readonly checkBefore?: boolean | undefined;
-  readonly precheck?: boolean | undefined;
-  readonly body: readonly FlowStepSpec[];
+  readonly kind: "loop"; readonly id: NodeId; readonly label?: string | undefined;
+  readonly description?: string | undefined; readonly maxVisits: number;
+  readonly onMaxVisits: "escalate_human_gate" | "fail_run"; readonly until: Condition;
+  readonly preCheck?: boolean | undefined; readonly checkBefore?: boolean | undefined;
+  readonly precheck?: boolean | undefined; readonly body: readonly FlowStepSpec[];
 }
 
 export type FlowStepSpec =
@@ -87,23 +78,16 @@ const BranchCaseSchema = z.strictObject({
 });
 
 const BranchBlockSchema = z.strictObject({
-  kind: z.literal("branch"),
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160).optional(),
-  cases: z.array(BranchCaseSchema).min(1).max(16),
-  fallback: z.array(nestedFlow).min(1).max(128),
+  kind: z.literal("branch"), id: NodeIdSchema, label: z.string().trim().min(1).max(160).optional(),
+  description: z.string().trim().max(500).optional(),
+  cases: z.array(BranchCaseSchema).min(1).max(16), fallback: z.array(nestedFlow).min(1).max(128),
 });
 
 const LoopBlockSchema = z.strictObject({
-  kind: z.literal("loop"),
-  id: NodeIdSchema,
-  label: z.string().trim().min(1).max(160).optional(),
-  maxVisits: z.number().int().min(1).max(1000),
-  onMaxVisits: z.enum(["escalate_human_gate", "fail_run"]),
-  until: ConditionSchema,
-  preCheck: z.boolean().optional(),
-  checkBefore: z.boolean().optional(),
-  precheck: z.boolean().optional(),
+  kind: z.literal("loop"), id: NodeIdSchema, label: z.string().trim().min(1).max(160).optional(),
+  description: z.string().trim().max(500).optional(), maxVisits: z.number().int().min(1).max(1000),
+  onMaxVisits: z.enum(["escalate_human_gate", "fail_run"]), until: ConditionSchema,
+  preCheck: z.boolean().optional(), checkBefore: z.boolean().optional(), precheck: z.boolean().optional(),
   body: z.array(nestedFlow).min(1).max(128),
 });
 

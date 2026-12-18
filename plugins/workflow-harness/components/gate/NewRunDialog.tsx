@@ -213,7 +213,10 @@ export function NewRunDialog({
                     </SelectItem>
                   ))}
                 </SelectContent>
-              </Select> {openspec ? (
+              </Select>
+              {preset?.description ? (
+                <p className="text-[11px] leading-4 text-muted-foreground">{preset.description}</p>
+              ) : null} {openspec ? (
                 <div className="grid min-w-0 gap-2 sm:grid-cols-2">
                   <Select value={options.includes(changeId) ? changeId : CUSTOM_VALUE}
                     onValueChange={(next) => setChangeId(next === CUSTOM_VALUE ? "" : next)}>

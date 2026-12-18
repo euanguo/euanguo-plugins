@@ -55,6 +55,7 @@ export function PresetAuthoringView({
 }: PresetAuthoringViewProps) {
   const [graph, setGraph] = useState<WorkflowGraph | null>(null);
   const [title, setTitle] = useState(preset?.title ?? "");
+  const [description, setDescription] = useState(preset?.description ?? "");
   const [targetId, setTargetId] = useState(preset?.id ?? "");
   const [scope, setScope] = useState<WritablePresetScope>(() => initialScope(preset));
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
@@ -84,7 +85,7 @@ export function PresetAuthoringView({
     setDirty(false);
     void readPreset.current(presetId, presetScope, { ...(projectKey === null ? {} : { projectKey }),
       ...(repoPath === null ? {} : { repoPath }) }).then((loaded) => {
-      if (!cancelled && loaded) setGraph(loaded.graph);
+      if (!cancelled && loaded) { setGraph(loaded.graph); setDescription(loaded.description ?? loaded.graph.description ?? ""); }
     });
     return () => { cancelled = true;
     };
@@ -115,9 +116,10 @@ export function PresetAuthoringView({
     setNotice(null);
     const id = targetId.trim() || graph.id;
     const resolved = title.trim() || graph.title;
+    const note = description.trim();
     const saved = await actions.savePreset({
-      id, title: resolved, scope, spec: graphToSpec({ ...graph, id }, resolved),
-      overwrite: true, ...location });
+      id, title: resolved, ...(note ? { description: note } : {}), scope,
+      spec: graphToSpec({ ...graph, id }, resolved, note), overwrite: true, ...location });
     if (!saved) return;
     setDirty(false);
     setNotice(`已写入${PRESET_SCOPE_LABELS[saved.scope].label}：${saved.id}`);
@@ -128,7 +130,7 @@ export function PresetAuthoringView({
     if (selected.kind !== "agent" && selected.kind !== "fanout") return;
     const saved = await actions.call("node_pack.save", {
       id: extractedPackId(preset.id, selected.id), title: selected.label, scope,
-      description: `从 ${preset.title} 提取的 ${selected.label}`,
+      description: selected.description ?? `从 ${preset.title} 提取的 ${selected.label}`,
       executionMode: selected.kind === "fanout" ? "harness_run" : "inline",
       node: selected, overwrite: true, ...location });
     if (saved) setNotice(`已提取为单节点技能包：${saved.id}`);
@@ -165,6 +167,9 @@ export function PresetAuthoringView({
           <Button type="button" size="sm" variant="ghost" className="px-1.5 text-destructive"
             onClick={() => setDeleting(true)}>删除</Button>
         )}
+        <Input value={description} aria-label="模板备注" placeholder="备注：说明这套预设主要干嘛的（可选）"
+          className="min-w-0 basis-full" disabled={graph === null}
+          onChange={(event) => { setDescription(event.target.value); setDirty(true); }} />
       </div>
 
       {error || actions.error ? (

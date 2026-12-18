@@ -103,7 +103,7 @@ export function FlowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>) {
         event.preventDefault();
         select();
       }}
-      title={blockedReason ?? workspaceLabel(nodeWorkspaceMode(node)) ?? NODE_KIND_LABELS[node.kind]}
+      title={node.description ?? blockedReason ?? workspaceLabel(nodeWorkspaceMode(node)) ?? NODE_KIND_LABELS[node.kind]}
       className={`wh-flow-card flex h-full min-w-0 cursor-pointer flex-col justify-center gap-1 overflow-hidden rounded-xl border border-border/80 bg-card px-3.5 py-2 text-card-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04),0_6px_16px_-6px_rgba(0,0,0,0.07)] transition duration-150 dark:shadow-[0_1px_2px_rgba(0,0,0,0.45),0_8px_20px_-8px_rgba(0,0,0,0.55)] ${frame} ${dimmed ? "opacity-30" : ""}`}
     >
       <Handle type="target" position={horizontal ? Position.Left : Position.Top}
@@ -119,7 +119,7 @@ export function FlowNodeView({ data, selected }: NodeProps<WorkflowFlowNode>) {
         <StatusMicro status={status} mark={runtime === undefined ? null : status.mark} />
       </div>
 
-      <p className="min-w-0 truncate text-[11px] leading-4 text-muted-foreground">{nodeOperationLabel(node)}</p>
+      <p className="min-w-0 truncate text-[11px] leading-4 text-muted-foreground">{node.description ?? nodeOperationLabel(node)}</p>
 
       <p className="flex min-w-0 items-center gap-1.5 truncate text-[11px] leading-4 text-muted-foreground">
         {profile ? <span className="shrink-0 font-mono text-[10px] text-foreground/75">{profile}</span> : null}

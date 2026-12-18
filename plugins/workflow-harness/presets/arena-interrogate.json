@@ -2,12 +2,13 @@
   "schemaVersion": 1,
   "id": "arena-interrogate",
   "title": "Arena with Interrogation",
-  "description": "Run two heterogeneous candidate implementations in isolated worktrees seeded from the working tree, re-run their reproduction probes in each adversary worktree, cross-judge a winner, verify the winner gates, merge only that worktree, and clean up.",
+  "description": "多方案竞技场 + 对抗审讯：两个异构模型在独立 worktree 并行实现不同思路，互相交叉重跑复现探针，由独立裁判择优合入主分支并自动清理临时工作树。",
   "steps": [
     {
       "kind": "fanout",
       "id": "arena_seats",
       "label": "Arena candidate seats",
+      "description": "并行起 2 个异构模型（最小改动派 vs 结构优先派），各自在隔离 worktree 中独立实现并提交探针。",
       "items": {
         "kind": "static",
         "entries": [
@@ -58,6 +59,7 @@
       "kind": "host_exec",
       "id": "verify_repros",
       "label": "Re-run reproduction probes in adversary worktrees",
+      "description": "宿主在双方 worktree 内只读重跑对方提交的复现/验证探针，戳穿只靠嘴说的假通过。",
       "workspaceMode": "repo_tree_readonly",
       "operation": {
         "kind": "read_only_probes",
@@ -71,6 +73,7 @@
       "kind": "host_exec",
       "id": "pre_merge_gates",
       "label": "Run fast project gates before merge",
+      "description": "合入胜出方案前先对当前工作区跑快速项目门禁，确认基线健康。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "project_gates",
@@ -82,6 +85,7 @@
       "kind": "agent",
       "id": "cross_judge",
       "label": "Cross-judge the arena candidates",
+      "description": "只读强裁判结合双方代码与实测探针结果，择优裁定唯一胜出席位并记录理由。",
       "profile": "reviewer_strong",
       "skills": [
         "blast-radius"
@@ -116,6 +120,7 @@
       "kind": "host_exec",
       "id": "merge_winner",
       "label": "Merge the selected winner worktree",
+      "description": "只将裁判选中的胜出 worktree 合并回主分支，合并前后过 Anti-Goodhart 守卫。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "merge_selected_worktree",
@@ -129,6 +134,7 @@
       "kind": "host_exec",
       "id": "verify_winner_gates",
       "label": "Run fast project gates on the merged winner",
+      "description": "合并落地后在主工作区再跑一遍快速门禁，确认整合后无回归。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "project_gates",
@@ -140,6 +146,7 @@
       "kind": "host_exec",
       "id": "cleanup",
       "label": "Clean up arena worktrees",
+      "description": "自动回收清理本轮竞技场创建的临时 worktree 与临时分支。",
       "workspaceMode": "shared_checkout",
       "operation": {
         "kind": "cleanup_worktrees",

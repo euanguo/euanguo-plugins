@@ -15,6 +15,7 @@ export type DraftResult =
 
 export interface NodePatch {
   readonly label?: string;
+  readonly description?: string;
   readonly profile?: string;
   readonly heterogeneityMode?: "prefer" | "require";
   readonly skills?: readonly string[];
@@ -106,31 +107,40 @@ function heterogeneityPatch(
       : { mode, respectQuotaPool: true, onExhausted: "degrade_and_record" } };
 }
 
+function withDescription<T extends WorkflowNodeSpec>(node: T, raw: string | undefined): T {
+  if (raw === undefined) return node;
+  const trimmed = raw.trim();
+  if (trimmed.length > 0) return { ...node, description: trimmed };
+  const { description: _drop, ...rest } = node;
+  return rest as T;
+}
+
 function patchOf(node: WorkflowNodeSpec, patch: NodePatch): PatchOutcome {
+  const base = withDescription(node, patch.description);
   const label = patch.label === undefined ? {} : { label: patch.label };
   const profile = patch.profile === undefined ? {} : { profile: patch.profile };
   const skills = patch.skills === undefined ? {} : { skills: [...patch.skills] };
   const workspace = patch.workspaceMode === undefined ? {} : { workspaceMode: patch.workspaceMode };
-  if (node.kind === "agent") {
-    const heterogeneity = heterogeneityPatch(node, patch.heterogeneityMode);
-    return { ok: true, node: { ...node, ...label, ...profile, ...skills, ...workspace, ...heterogeneity } };
+  if (base.kind === "agent") {
+    const heterogeneity = heterogeneityPatch(base, patch.heterogeneityMode);
+    return { ok: true, node: { ...base, ...label, ...profile, ...skills, ...workspace, ...heterogeneity } };
   }
-  if (node.kind === "fanout") {
-    const child = { ...node.child, ...profile, ...skills, ...heterogeneityPatch(node.child, patch.heterogeneityMode) };
-    return { ok: true, node: { ...node, ...label, ...workspace, child } };
+  if (base.kind === "fanout") {
+    const child = { ...base.child, ...profile, ...skills, ...heterogeneityPatch(base.child, patch.heterogeneityMode) };
+    return { ok: true, node: { ...base, ...label, ...workspace, child } };
   }
-  if (node.kind === "router") {
+  if (base.kind === "router") {
     const maxVisits = patch.maxVisits === undefined ? {} : { maxVisits: patch.maxVisits };
-    return { ok: true, node: { ...node, ...label, ...maxVisits } };
+    return { ok: true, node: { ...base, ...label, ...maxVisits } };
   }
   if (patch.maxVisits !== undefined || patch.profile !== undefined) {
     return {
       ok: false,
-      error: node.kind === "human_gate"
+      error: base.kind === "human_gate"
         ? "人类门禁只有门禁种类和策略，没有 profile 或 maxVisits"
         : "宿主执行节点没有 profile、skills 或 maxVisits" };
   }
-  return { ok: true, node: { ...node, ...label } };
+  return { ok: true, node: { ...base, ...label } };
 }
 
 /** Add, remove, or rename static fan-out seats. */
@@ -212,13 +222,13 @@ export interface GraphSpec {
   readonly description?: string; readonly graph: WorkflowGraph;
 }
 
-export function graphToSpec(graph: WorkflowGraph, title?: string): GraphSpec {
-  return {
-    schemaVersion: 1,
-    id: graph.id,
-    title: title ?? graph.title,
-    ...(graph.description === undefined ? {} : { description: graph.description }),
-    graph };
+export function graphToSpec(graph: WorkflowGraph, title?: string, description?: string): GraphSpec {
+  const resolved = (description ?? graph.description)?.trim();
+  const nextGraph: WorkflowGraph = resolved ? { ...graph, description: resolved } : (() => {
+    const { description: _drop, ...rest } = graph;
+    return rest;
+  })();
+  return { schemaVersion: 1, id: graph.id, title: title ?? graph.title, ...(resolved ? { description: resolved } : {}), graph: nextGraph };
 }
 
 /** The frozen-policy view of an effective policy: warnings are UI-only. */

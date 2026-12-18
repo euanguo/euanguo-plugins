@@ -8,6 +8,7 @@
     "kind": "agent",
     "id": "poteto_architect",
     "label": "架构与域建模 (pstack)",
+    "description": "只读架构设计：先复述目标，再从第一性原理设计域模型、类型边界与可验证切分。",
     "profile": "planner",
     "skills": [
       "in-your-own-words",

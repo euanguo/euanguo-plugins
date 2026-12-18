@@ -8,6 +8,7 @@
     "kind": "agent",
     "id": "code_review",
     "label": "严格代码审查",
+    "description": "只读审查正确性、并发安全、契约漂移与测试缺口，按 P0/P1/P2 给实证发现。",
     "profile": "reviewer_strong",
     "skills": ["ce-code-review"],
     "workspaceMode": "repo_tree_readonly",

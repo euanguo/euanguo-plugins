@@ -130,7 +130,7 @@ export function NodePackEditorView({
             <div className="grid min-w-0 gap-2 sm:grid-cols-2">
               <Input value={draft.id} aria-label="技能包 ID" placeholder="id：research" className="font-mono"
                 onChange={(event) => update({ id: event.target.value })} />
-              <Input value={draft.description} aria-label="一句话描述" placeholder="一句话描述（可选）"
+              <Input value={draft.description} aria-label="技能包备注" placeholder="备注：说明这个单节点主要干嘛的（可选）"
                 onChange={(event) => update({ description: event.target.value })} />
                 </div>
           </section>

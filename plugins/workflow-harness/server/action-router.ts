@@ -174,7 +174,7 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
         nodeCount: preset.graph.nodes.length,
         // Capped and summary-only: the composer cascades on this with no hover read.
         nodes: preset.graph.nodes.slice(0, 64).map((node) => ({
-          id: node.id, label: node.label, kind: node.kind,
+          id: node.id, label: node.label, ...maybe(node.description, "description"), kind: node.kind,
           profile: node.kind === "agent" ? node.profile : node.kind === "fanout" ? node.child.profile : null,
           workspaceMode: nodeWorkspaceMode(node), skillCount: nodeSkills(node).length, skills: [...nodeSkills(node)] })) })) };
     }

@@ -8,6 +8,7 @@
     "kind": "agent",
     "id": "research",
     "label": "深度技术调研",
+    "description": "只读多源一手资料调研，输出带文件/链接引用的结构化结论与方案对比。",
     "profile": "researcher",
     "skills": ["research", "technical-writing", "unslop"],
     "workspaceMode": "repo_tree_readonly",

@@ -2,7 +2,7 @@
     {
       "id": "coder_fast",
       "label": "Fast coder",
-      "description": "Everyday implementation and bounded fixes.",
+      "description": "日常功能实现、局部修复与减法精简，优先速度与性价比。",
       "modelCascade": [
         { "providerId": "pi", "model": "deepseek-v4.1-flash-free" },
         { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
@@ -13,7 +13,7 @@
     {
       "id": "coder_strong",
       "label": "Strong coder",
-      "description": "Complex cross-module implementation.",
+      "description": "复杂跨模块实现与疑难根因修复，优先强推理代码能力。",
       "modelCascade": [
         { "providerId": "claude-code", "model": "claude-sonnet-4-5" },
         { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
@@ -24,7 +24,7 @@
     {
       "id": "reviewer_strong",
       "label": "Strong blind reviewer",
-      "description": "Blind review and cross-judging with vendor exclusion.",
+      "description": "对抗式只读盲审与跨模型复核，默认配合厂商隔离防同源盲区。",
       "modelCascade": [
         { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
         { "providerId": "pi", "model": "deepseek-v4.1-flash-free" },
@@ -35,7 +35,7 @@
     {
       "id": "planner",
       "label": "Wave planner",
-      "description": "Decomposes work into typed wave plans.",
+      "description": "架构建模、任务拆解与可验证波次 DAG 规划。",
       "modelCascade": [
         { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
         { "providerId": "pi", "model": "deepseek-v4.1-flash-free" }
@@ -45,7 +45,7 @@
     {
       "id": "researcher",
       "label": "Researcher",
-      "description": "Read-only investigation and synthesis.",
+      "description": "只读多源一手资料调研、源码核查与方案对比。",
       "modelCascade": [
         { "providerId": "pi", "model": "deepseek-v4.1-flash-free" },
         { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" }
@@ -55,7 +55,7 @@
     {
       "id": "judge",
       "label": "Cross-judge",
-      "description": "Selects a winner between candidate implementations.",
+      "description": "多候选方案对比与探针证据仲裁，选出唯一胜出者。",
       "modelCascade": [
         { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
         { "providerId": "pi", "model": "deepseek-v4.1-flash-free" }

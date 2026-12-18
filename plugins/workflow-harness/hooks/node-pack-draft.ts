@@ -112,11 +112,13 @@ export function draftToNode(draft: NodePackDraft, previous?: NodePackNode): Node
     previous?.kind === "agent" && previous.inputs.length > 0
       ? [...previous.inputs]
       : [...DEFAULT_INPUTS];
+  const desc = draft.description.trim();
   if (draft.kind === "agent") {
     return {
       kind: "agent",
       id: nodeId,
       label,
+      ...(desc ? { description: desc } : {}),
       profile: draft.profile,
       skills,
       workspaceMode: draft.workspaceMode,
@@ -128,6 +130,7 @@ export function draftToNode(draft: NodePackDraft, previous?: NodePackNode): Node
     kind: "fanout",
     id: nodeId,
     label,
+    ...(desc ? { description: desc } : {}),
     items:
       previous?.kind === "fanout"
         ? previous.items

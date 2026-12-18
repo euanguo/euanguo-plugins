@@ -137,13 +137,9 @@ function compileBranch(
   tails.push(...fallback.tails);
 
   registerNode(state, {
-    kind: "router",
-    id: block.id,
-    label: block.label ?? block.id,
-    routes,
-    defaultTo,
-    maxVisits: 1,
-    onMaxVisits: "escalate_human_gate",
+    kind: "router", id: block.id, label: block.label ?? block.id,
+    ...(block.description ? { description: block.description } : {}),
+    routes, defaultTo, maxVisits: 1, onMaxVisits: "escalate_human_gate",
   });
 
   return { heads: [block.id], tails };
@@ -167,13 +163,10 @@ function compileLoop(
   const exit = singleEntry(state, continuation, `loop "${block.id}" exit`);
 
   registerNode(state, {
-    kind: "router",
-    id: block.id,
-    label: block.label ?? block.id,
+    kind: "router", id: block.id, label: block.label ?? block.id,
+    ...(block.description ? { description: block.description } : {}),
     routes: [{ when: block.until, to: exit, label: "until" }],
-    defaultTo: bodyEntry,
-    maxVisits: block.maxVisits,
-    onMaxVisits: block.onMaxVisits,
+    defaultTo: bodyEntry, maxVisits: block.maxVisits, onMaxVisits: block.onMaxVisits,
   });
 
   addEdge(state, block.id, bodyEntry, "loop_back", "loop");

@@ -505,6 +505,10 @@ describe("builtin presets · openspec-delivery and research-rfc", () => {
       assert.equal(preset.scope, "builtin");
       assert.deepEqual(preset.overriddenScopes, []);
       assert.match(preset.graphHash, /^[0-9a-f]{64}$/u);
+      assert.ok(preset.description && preset.description.trim().length > 0, `${preset.id} needs a description`);
+      for (const node of preset.graph.nodes) {
+        assert.ok(node.description && node.description.trim().length > 0, `${preset.id}/${node.id} needs a description`);
+      }
       assert.equal(validateGraphAgainstPolicy(preset.graph, DEFAULT_GLOBAL_POLICY).ok, true, preset.id);
     }
     const delivery = await store.getPreset("openspec-delivery");

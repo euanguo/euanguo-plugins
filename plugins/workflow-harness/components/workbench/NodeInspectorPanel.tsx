@@ -123,7 +123,8 @@ export function NodeInspectorPanel({
         <Badge variant="outline" className={kindTone(node.kind).chip}>{NODE_KIND_LABELS[node.kind]}</Badge>
         <span className={`text-[11px] font-medium ${status.tone.text}`}>{status.label}</span>
         <span className="text-[11px] text-subtle-foreground">{nodeOperationLabel(node)}</span>
-        </div>
+      </div>
+      {node.description ? <p className="break-words text-xs leading-5 text-muted-foreground">{node.description}</p> : null}
       <div className="flex min-w-0 flex-wrap gap-1">
         {profile ? <Pill variant="outline" size="sm" className="font-mono">{profile}</Pill> : null}
         {workspace ? <Pill variant="secondary" size="sm">{workspace === "repo_tree_readonly" ? "仓库树只读" : workspace}</Pill> : null}

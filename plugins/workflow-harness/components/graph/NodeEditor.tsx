@@ -3,6 +3,7 @@ import { Button } from "@bb-ui/button";
 import { Input } from "@bb-ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
+import { Textarea } from "@bb-ui/textarea";
 import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 import type { CatalogSkillView, ProfileRecord } from "../../hooks/use-workflow-data.ts";
 import { SkillPicker } from "../ui/catalog-pickers.tsx";
@@ -37,6 +38,9 @@ export function NodeEditor({
         <span className="min-w-0 truncate font-mono text-[11px] text-muted-foreground">{node.id}</span>
       </div>
       <Input value={node.label} aria-label="节点标题" onChange={(event) => onPatch({ label: event.target.value })} />
+      <Textarea rows={2} value={node.description ?? ""} aria-label="节点备注"
+        placeholder="备注：说明这个节点主要干嘛的（可选）"
+        onChange={(event) => onPatch({ description: event.target.value })} />
 
       {child ? (
         <>
