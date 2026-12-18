@@ -1,4 +1,8 @@
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
+import { WorkflowComposerAction } from "./components/composer/WorkflowComposerAction.tsx";
+import {
+  WORKFLOW_PICKER_POPUP_ID, WORKFLOW_PICKER_POPUP_LABEL,
+} from "./components/composer/picker-ids.ts";
 import { WORKFLOW_ICONS, WORKFLOW_MARK_ICON } from "./components/ui/workflow-glyphs.tsx";
 import { useWorkflowRuns } from "./hooks/use-workflow-data.ts";
 
@@ -24,6 +28,11 @@ const WorkflowSettingsSection = experimental_lazy(() =>
     default: module.WorkflowSettingsSection })),
 );
 
+const WorkflowComposerPopup = experimental_lazy(() =>
+  import("./components/composer/WorkflowComposerPopup.tsx").then((module) => ({
+    default: module.WorkflowComposerPopup })),
+);
+
 const PendingGateCard = experimental_lazy(() =>
   import("./components/gate/PendingGateCard.tsx").then((module) => ({
     default: module.PendingGateCard })),
@@ -44,16 +53,31 @@ export default definePluginApp((app) => {
     app.experimental_icons.register({ name, component });
   }
 
+  // The button is tiny and eager (instant glyph); the cascading body is lazy.
+  app.composer.customize({
+    id: "workflow-harness-picker",
+    scopes: ["thread", "new-thread", "queued-message", "threads"],
+    actions: [{ id: "picker", component: WorkflowComposerAction }],
+    experimental_popups: [{
+      id: WORKFLOW_PICKER_POPUP_ID,
+      label: WORKFLOW_PICKER_POPUP_LABEL,
+      component: WorkflowComposerPopup }],
+    plusMenu: [{
+      id: "open-picker",
+      label: "插入工作流 / 单节点",
+      icon: WORKFLOW_MARK_ICON,
+      description: "选择全局或项目单节点技能包、整套工作流，或其中任意单步",
+      run: ({ composer }) => {
+        composer.experimental_openPopup(WORKFLOW_PICKER_POPUP_ID);
+      } }] });
+
   app.composer.experimental_registerCommand({
     id: "workflow-harness-insert-run",
-    title: "插入 Workflow Harness 工作流提及",
+    title: "插入工作流 / 单节点",
     defaultShortcut: { key: "w", mod: true, shift: true },
     scopes: ["thread", "new-thread", "queued-message", "threads"],
     run: ({ composer }) => {
-      composer.insert([
-        { provider: "workflow-harness", id: "run:graph", label: "Workflow Harness" },
-        " " ]);
-      composer.focus();
+      composer.experimental_openPopup(WORKFLOW_PICKER_POPUP_ID);
     } });
 
   app.slots.navPanel({

@@ -6,6 +6,7 @@ import {
 import {
   ArtifactKindSchema,
   CapabilityProfileIdSchema,
+  NodeIdSchema,
   PresetIdSchema,
 } from "./ids.ts";
 
@@ -227,7 +228,20 @@ export const CapabilityProfileSchema = z.strictObject({
 
 export type CapabilityProfile = z.infer<typeof CapabilityProfileSchema>;
 
-        export const PresetSummarySchema = z.strictObject({ id: PresetIdSchema, title: z.string().trim().min(1).max(160), description: z.string().trim().max(2000).optional(), scope: PresetScopeSchema });
+/** One node a composer cascade can lift out of a preset on its own. */
+export const PresetNodeSummarySchema = z.strictObject({
+  id: NodeIdSchema,
+  label: z.string().trim().min(1).max(160),
+  kind: z.enum(["agent", "fanout", "host_exec", "human_gate", "router"]),
+  profile: CapabilityProfileIdSchema.nullable(),
+  workspaceMode: WorkspaceModeSchema.nullable(),
+  skillCount: z.number().int().nonnegative(),
+  skills: z.array(z.string().trim().min(1).max(200)).max(32),
+});
+
+export type PresetNodeSummary = z.infer<typeof PresetNodeSummarySchema>;
+
+export const PresetSummarySchema = z.strictObject({ id: PresetIdSchema, title: z.string().trim().min(1).max(160), description: z.string().trim().max(2000).optional(), scope: PresetScopeSchema, nodeCount: z.number().int().nonnegative(), nodes: z.array(PresetNodeSummarySchema).max(64) });
 
 export type PresetSummary = z.infer<typeof PresetSummarySchema>;
 

@@ -40,12 +40,15 @@ layer.
 | **M2 · canvas + dynamic synthesis** *(landed)* | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | landed within the core budget |
 | **M3 · UI alignment** *(landed)* | Canvas reads `run.status.graph`, hot-edit approval submits `editedGraph`, inline `pendingInteraction` gate card, living docs and skill | landed |
 | **M4 · catalog + policy editing** *(landed)* | Live BB catalog pickers (`catalog.list`), project gate auto-detection (`policy.detect_gates`), editable global + project policy, preset DAG preview/node edit inside Settings, workbench project filter and in-page config dialog | landed within the core budget |
+| **M5 · single-node packs + composer cascading picker** *(landed)* | First-class `node_pack.*` actions and a four-tier pack store, three builtin packs, the composer icon + two-column cascading popup (packs, whole presets, and one node lifted out of any preset), a pack manager with one-click node extraction, and the Wave 1 canvas polish | raised the ceiling once to `core` 17,800 / `host` 6,000 / total 24,200 |
 
-Measured after the Wave 1 React Flow canvas over **97 production files**: `core`
-**15,844 / 16,000**, `host/` **4,993 / 6,000**, total **21,399 / 22,000**, largest
-file **459 lines**, **621** static imports across 4 layers with 0 cycles, and
-**213 tests in 62 suites**. Budgets are enforced by `scripts/check-structure.mjs` and never move
-up; the structural wall is the reason the kernel cannot grow a 12,000-line
+Measured after M5 over **114 production files**: `core` **17,767 / 17,800**,
+`host/` **5,025 / 6,000**, total **23,755 / 24,200**, largest file **467 lines**,
+**730** static imports across 4 layers with 0 cycles, and **235 tests in 67
+suites**. Budgets are enforced by `scripts/check-structure.mjs`: they ratchet
+down between milestones, and M5 raised that ceiling exactly once for the new
+surfaces (recorded above rather than hidden in a diff). The per-file wall never
+moved; the structural wall is the reason the kernel cannot grow a 12,000-line
 `runtime.ts`.
 
 ## 3. Layers and the dependency wall
@@ -144,9 +147,11 @@ not exist.
 | `lib/policy-concurrency.ts` | Exclusive checkouts, dynamic/empty/overlapping scopes, protected globs |
 | `lib/policy-delivery.ts` | Dominator and mutation-free-path proof for every delivery |
 | `lib/policy.ts` | Policy facade, caps, Class-B skills, git/read-only/UI-only guards |
-| `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 25-method host RPC contract plus `jobProgress` / `gateProgress` signals |
+| `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 25-method host RPC contract plus `jobProgress` / `gateProgress` signals; the three repository-document methods take an optional `subdir` (`workflows` \| `node-packs`) so packs add no new host method |
 | `lib/default-profiles.ts` | Built-in capability profiles seeded into `wh_config` when absent |
-| `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts.ts` | Single-source 30-action registry and the RPC contract derived from it with zero schema duplication |
+| `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts-node-packs.ts`, `lib/contracts.ts` | Single-source 35-action registry and the RPC contract derived from it with zero schema duplication |
+| `lib/node-pack.ts` | `WorkflowNodePack` schema, the one-node graph compiler, the atomic-skill refusal, and the `node` / `node-run` / `preset` / `preset-node[-run]` mention wire format shared by the composer and the server |
+| `lib/icon-names.ts` | One icon vocabulary for the SVG glyphs and for server-side mention rows |
 
 A structured `loop` compiles to a router after the body by default; a loop with `preCheck` enters at the router first so a satisfied `until` skips the body entirely (used by the OpenSpec remediation loop). The router routes `until` to the exit and its loop-back edge re-enters the body head, so removing loop-back edges leaves a DAG. The policy additionally re-runs the delivery proof with each loop-back target as the dominator root, so a gate that only ran before the loop cannot authorize a commit on iteration two.
 
@@ -173,6 +178,11 @@ atomically:
 | `server/migrations.ts` | Append-only `5 + 1` schema migrations |
 | `server/store-sqlite.ts` | `StorePort` over BB's synchronous SQLite handle, including synchronous helpers used by the agent-configuration hot path |
 | `server/preset-store.ts` | Four-tier preset resolution, atomic writes, builtin fork refusal, dynamic-run promotion |
+| `server/node-pack-store.ts` | The same four-tier resolution for single-node skill packs, including the repository tier through `subdir: "node-packs"` |
+| `server/node-pack-actions.ts` | The five `node_pack.*` actions: list/get/save/delete and the one-node run compilation |
+| `server/mention-provider.ts` | One `@` provider for packs, presets, and single preset nodes: bounded inline instruction blocks and exact `wh_call` instructions |
+| `server/run-target.ts` | Best-effort host/environment/path/base-branch resolution shared by every run entry point |
+| `server/store-paths.ts`, `server/atomic-json.ts`, `server/action-errors.ts` | Shared store identities, atomic JSON writes, and action error codes |
 | `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry |
 | `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks, fenced submissions, and the global-vs-project policy split |
 | `server/bb-catalog.ts` | One defensive read of live BB projects, environments, providers, models, and skills for the UI pickers; every SDK area is optional |
@@ -276,6 +286,87 @@ an explicit, visibly flagged unlock. Starting a run freezes the resolved preset,
 graph hash, and policy snapshot, so later preset edits never touch live or
 archived runs.
 
+### 7.1 Single-node skill packs (M5)
+
+A single-node skill pack is one runnable node bundled with its own skills,
+instructions, profile, and workspace policy. It is a first-class document, not a
+one-step preset:
+
+| Priority | Scope | Location |
+| ---: | --- | --- |
+| 1 | `builtin` | `node-packs/*.json` (read-only) |
+| 2 | `global` | `<storeDataDir>/node-packs/<id>.json` |
+| 3 | `project_external` | `<storeDataDir>/projects/<projectKey>/node-packs/<id>.json` |
+| 4 | `project_repo` | `<repo>/.bb/node-packs/<id>.json` |
+
+Resolution, atomic writes, overwrite refusal, and the builtin read-only fork
+message all mirror the preset store, and the repository tier reuses the same
+host RPC trio with an added `subdir: "node-packs"`, so no new host method and no
+second containment implementation exist. That one field keeps the strict
+`^[a-z][a-z0-9_-]{0,47}$` filename grammar and the realpath/symlink fence for
+both directories and nowhere else.
+
+Three packs ship builtin: `research` (read-only multi-source investigation),
+`code-review` (read-only review with P0/P1/P2 evidence), and
+`parallel-research` (two read-only seats collected by the engine, hence
+`executionMode: "harness_run"`). A pack carries `executionMode`:
+
+- `inline` — the mention resolves to a bounded instruction block carrying the
+  node's instructions and every bundled `SKILL.md` (16,000 characters total,
+  3,500 per skill), so a single chat turn really follows the whole pack.
+- `harness_run` — the mention resolves to one exact
+  `wh_call("node_pack.run", ...)` invocation; the engine opens a normal
+  `awaiting_graph_approval` run.
+
+`node_pack.run` compiles the pack into a one-node `WorkflowGraph`, validates it
+against the project's **effective** policy, and freezes it exactly like
+`run.create`, so a single-node run can never bypass a project wall or a
+`ui_only` lock. `fromPreset: { presetId, presetScope, nodeId }` runs one node
+lifted out of any preset through the same path. A lifted node drops input
+bindings that pointed at sibling nodes (`node_output`, per-visit git diffs) and
+refuses shapes that need a whole graph (fan-out items from another node's
+output, worktree merges that need their own gate proof), so a mid-workflow step
+is either honestly runnable alone or refused with a named reason.
+
+`node_pack.save` and `node_pack.run` both re-run `assertNodePackAtomicSkills`:
+`interrogate`, `arena`, `swarm`, `poteto-mode`, and `figure-it-out` (including
+`plugin:arena` / `poteto_mode` spellings) are refused on a leaf, so a pack can
+never recurse into orchestration.
+
+`preset.list` now carries `nodeCount` plus a capped `nodes` summary (id, label,
+kind, profile, skillCount, skills, workspaceMode). The composer cascades over
+that summary with zero network reads on hover, and its search box matches
+internal node labels across every preset.
+
+### 7.2 Composer icon and cascading picker (M5)
+
+`app.composer.customize` registers one tiny eager action button (the workflow
+mark) and one lazy popup body, so the icon mounts with no flicker and the
+cascading surface never enters the entry bundle. `⌘⇧W` and the composer `+` menu
+open the same popup.
+
+The popup is a two-column native surface: left, every pack and preset grouped by
+tier (`当前项目` → `全局` → `内置`) with a search box and a 全部/单节点/工作流
+filter; right, the focused item in detail. Clicking a pack inserts its pill and
+closes; clicking a preset **selects** it, so its steps appear on the right with
+`插入单步` and an engine trigger per runnable node — inspecting a workflow can
+never close the popup by accident. Every insertion is one mention pill whose
+wire id is produced by `encodeWorkflowMentionId`, and the host namespaces it as
+`workflow-harness:<id>`.
+
+The server side is one `@` provider: search lists packs first, then presets, and
+`resolve` turns the exact same wire id into either the bounded inline skill
+bundle or the precise `node_pack.run` / `run.create` invocation. Missing skills
+are listed by name as unresolved instead of being hallucinated, and a missing
+project or skill port degrades to that same honest list rather than throwing.
+
+Settings gets a second library under the 预设 tab: `单节点技能包` lists the four
+tiers, authors a pack with the live profile selector, workspace selector, and
+`SkillPicker`, forks it into any writable tier, and deletes the shadowing copy.
+`PresetManager` gains `提取为单节点`, which saves the selected agent/fan-out node
+as a standalone pack (`<presetId>-<nodeId>`, bounded to 48 characters so the
+repository tier's stricter grammar also accepts it) into the chosen tier.
+
 ## 8. Canvas, inspector, and human gates
 
 The canvas is `@xyflow/react` (MIT) with geometry from `@dagrejs/dagre` (MIT),
@@ -290,6 +381,12 @@ Each canvas owns its own `ReactFlowProvider`, and wheel zoom is enabled only for
 the full Workbench surface — dialogs, settings, and the 360px thread tab never
 trap scroll. The CLI preview remains a fifteen-line topological walk over the
 same graph IR.
+
+`fitViewport` reserves room for the loop lanes it will draw
+(`maxY + 42 + lanes * 26` in LR, `maxX + 44 + lanes * 28` in TB), so the outer
+arc and its `↺ 最多 N 轮` pill are always framed on the first paint.
+`minZoom={0.1}` matches the compact fit floor instead of clipping tall graphs,
+and `proOptions={{ hideAttribution: true }}` keeps the surface clean.
 
 **The canvas is rendered from `run.status.graph`.** There is no in-memory graph
 cache and no preset-graph fallback: a page reload, a `run.create` from a custom
@@ -376,7 +473,7 @@ npm run typecheck        # tsc --noEmit
 npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
 npm run lint             # biome
 npm run lint:boundaries  # dependency wall + structural wall
-npm run test             # 213 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog, flow layout
+npm run test             # 235 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog, node packs, mention wire format, flow layout
 npm run build            # bb plugin build .
 npm run check            # all of the above
 ```

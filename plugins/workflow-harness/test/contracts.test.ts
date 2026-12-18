@@ -18,8 +18,8 @@ import { graph, humanGate } from "./support/fixtures.ts";
 
 describe("single-source action registry", () => {
   it("exposes every orthogonal action exactly once", () => {
-    assert.equal(WORKFLOW_ACTION_NAMES.length, 30);
-    assert.equal(new Set(WORKFLOW_ACTION_NAMES).size, 30);
+    assert.equal(WORKFLOW_ACTION_NAMES.length, 35);
+    assert.equal(new Set(WORKFLOW_ACTION_NAMES).size, 35);
     for (const name of WORKFLOW_ACTION_NAMES) {
       const action = WORKFLOW_ACTIONS[name];
       assert.ok(action.summary.length > 0, name);

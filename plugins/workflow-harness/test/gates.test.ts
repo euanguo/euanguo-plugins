@@ -66,12 +66,12 @@ describe("check-structure.mjs", () => {
 
   it("rejects a core partition over its budget even when every file is legal", () => {
     const files: Record<string, string> = {};
-    for (let index = 0; index < 33; index += 1) {
+    for (let index = 0; index < 36; index += 1) {
       files[`lib/slice-${index}.ts`] = `${lines(500)}\n`;
     }
     const result = runGate("check-structure.mjs", makeFixture(files));
     assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, /partition "core": 16500 lines exceeds/u);
+    assert.match(result.stderr, /partition "core": 18000 lines exceeds/u);
     assert.doesNotMatch(result.stderr, /per-file wall/u);
   });
 

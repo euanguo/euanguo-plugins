@@ -54,6 +54,7 @@
     "kernel/",
     "lib/",
     "presets/",
+    "node-packs/",
     "scripts/",
     "server/",
     "skills/",

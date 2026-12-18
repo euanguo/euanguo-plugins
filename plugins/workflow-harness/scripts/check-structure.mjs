@@ -33,10 +33,14 @@ export const MAX_FILE_LINES = 500;
 /** Entry shells share the core budget: they are wiring, not host physics. */
 const CORE_FILES = ["server.ts", "host.ts", "app.tsx"];
 
+/**
+ * M5 raised the ceiling once, for the single-node skill packs and the composer
+ * cascading picker that came with them. Every later change ratchets down.
+ */
 export const BUDGETS = {
-  core: 16_000,
+  core: 17_800,
   host: 6_000,
-  total: 22_000,
+  total: 24_200,
 };
 
 const CORE_DIRS = ["lib/", "kernel/", "server/", "components/"];

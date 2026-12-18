@@ -5,11 +5,13 @@ authoring spec compiles into one normalized graph IR, five orthogonal node
 primitives execute it, and a hard policy layer — not prompt text — decides what
 may write to a checkout.
 
-> **Status: M3.** The typed condition AST, graph IR, structured-flow compiler,
+> **Status: M5.** The typed condition AST, graph IR, structured-flow compiler,
 > static policy proofs, pure graph kernel, hardened host physics, real SQLite
-> `5 + 1` store, four-tier preset library, streaming DAG canvas with Safe
-> 3-Control hot editing, human-gate drawer and inline gate card, settings surface,
-> RPC/CLI/agent tools are landed. Covered by real SQLite, auth-matrix, and real-git end-to-end tests.
+> `5 + 1` store, four-tier preset **and single-node skill pack** libraries, the
+> composer cascading picker, streaming DAG canvas with Safe 3-Control hot
+> editing, human-gate drawer and inline gate card, settings surface, and
+> RPC/CLI/agent tools are landed. Covered by real SQLite, auth-matrix, and
+> real-git end-to-end tests.
 
 ## Install
 
@@ -23,9 +25,16 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin wo
   and `openspec-delivery`, plus capability profiles in `presets/default-profiles.json`.
 - **Four writable tiers**: `builtin` < `global` < `project_external` <
   `project_repo`, with dynamic run graphs promotable into any writable tier.
+- **Three built-in single-node skill packs**: `research` and `code-review`
+  inline their bundled skills into one turn, `parallel-research` runs as a
+  one-node engine fan-out. Packs live across the same four tiers as presets.
+- **Composer picker**: one icon (or `⌘⇧W`) opens a two-column popup with every
+  pack and preset by tier; a preset cascades open so any single step can be
+  inserted inline or run on the engine alone.
 - **Two entry points**: `run.create` freezes one resolved preset's exact graph;
   `run.synthesize` drafts a skeleton-first dynamic graph. Both land in the same
-  pre-approval drawer.
+  pre-approval drawer. `node_pack.run` freezes a one-node graph through the same
+  approval and policy gates.
 - **Safe 3-Control hot edit**: skip/rewire optional nodes, edit parameters and
   fan-out seats, or save the draft as a preset. Approval submits the edited graph
   itself, so what the person approved is what executes.
@@ -50,8 +59,8 @@ exception list.
 
 | Gate | Script | What it enforces |
 | --- | --- | --- |
-| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 16,000, `host/` ≤ 6,000, total ≤ 22,000. Currently **15,844 / 4,993 / 21,399** over 97 production files, max file **459**. |
-| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **621 static imports, 4 layers, 0 cycles**. |
+| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 17,800, `host/` ≤ 6,000, total ≤ 24,200. Currently **17,767 / 5,025 / 23,755** over 114 production files, max file **467**. |
+| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **730 static imports, 4 layers, 0 cycles**. |
 
 `bb-ui/`, `dist/`, `node_modules/`, `test/`, and `scripts/` are mirrors, output,
 fixtures, or the gate itself, so they are excluded from both walls.
@@ -75,12 +84,13 @@ server/       # Layer 3a — thin BB server adapters (store, RPC, CLI)
 components/   # Layer 3b — React UI on @bb-ui/* primitives
 hooks/        # Layer 3b — one RPC query/mutation surface for the UI
 presets/      # built-in preset JSON and default capability profiles
+node-packs/   # built-in single-node skill packs
 server.ts / host.ts / app.tsx   # thin entry shells
 skills/       # chat operator skill
 scripts/      # the structural and boundary gates
 ```
 
-The test suite is **213 tests across 62 suites** (`npm run test`), all on real
+The test suite is **235 tests across 67 suites** (`npm run test`), all on real
 SQLite, real git fixtures, and a pure Dagre layout module.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the domain model, policy

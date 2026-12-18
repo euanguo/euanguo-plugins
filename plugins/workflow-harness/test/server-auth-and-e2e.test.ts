@@ -422,6 +422,7 @@ describe("K-05 / K-06 auth hardening", () => {
       }
       const registered = new Set(commands.map((command) => command.name));
       assert.ok(registered.has("catalog"), "the catalog read group must register");
+      assert.ok(registered.has("node-pack"), "the node-pack group must register");
       assert.ok(registered.has("policy"), "the policy read/write group must register");
       for (const actionName of WORKFLOW_ACTION_NAMES) {
         const [group] = WORKFLOW_ACTIONS[actionName].cliPath.split(/\s+/u).slice(1);

@@ -55,14 +55,26 @@ const FIT_MAX_ZOOM = 1.05;
  * React Flow's own fit math, computed here so a fit never depends on the
  * library's asynchronous `fitView` queue: same padding, same clamp, same centre.
  */
-function fitViewport(bounds: FlowBounds, width: number, height: number, compact: boolean) {
-  const spanX = Math.max(bounds.maxX - bounds.minX, 1);
-  const spanY = Math.max(bounds.maxY - bounds.minY, 1);
+function fitViewport(
+  bounds: FlowBounds,
+  width: number,
+  height: number,
+  compact: boolean,
+  lanes = 0,
+) {
+  // Loop-back arcs and their `↺ 最多 N 轮` pill sit outside the node box, so the
+  // initial frame is padded by the lanes actually drawn.
+  const padded: FlowBounds = lanes === 0 ? bounds : {
+    ...bounds,
+    maxY: bounds.maxY + 42 + lanes * 26,
+    maxX: bounds.maxX + 44 + lanes * 28 };
+  const spanX = Math.max(padded.maxX - padded.minX, 1);
+  const spanY = Math.max(padded.maxY - padded.minY, 1);
   const zoom = Math.min(width / (spanX * (1 + FIT_PADDING)), height / (spanY * (1 + FIT_PADDING)));
   const clamped = Math.min(Math.max(zoom, compact ? 0.12 : 0.5), FIT_MAX_ZOOM);
   return {
-    x: width / 2 - ((bounds.minX + bounds.maxX) / 2) * clamped,
-    y: height / 2 - ((bounds.minY + bounds.maxY) / 2) * clamped,
+    x: width / 2 - ((padded.minX + padded.maxX) / 2) * clamped,
+    y: height / 2 - ((padded.minY + padded.maxY) / 2) * clamped,
     zoom: clamped,
   };
 }
@@ -205,7 +217,10 @@ function FlowSurface({
 
   const fit = () => {
     if (pane.width === 0 || pane.height === 0) return;
-    void setViewport(fitViewport(layout.bounds, pane.width, pane.height, compact), { duration: 160 });
+    void setViewport(
+      fitViewport(layout.bounds, pane.width, pane.height, compact, layout.loopEdges.length),
+      { duration: 160 },
+    );
   };
 
   // Selection is owned by the page: ignore React Flow's own node diff.
@@ -221,11 +236,12 @@ function FlowSurface({
       {pane.width === 0 || pane.height === 0 ? null : (
         <ReactFlow
         key={`${direction}|${shape}|${compact}`}
-        defaultViewport={fitViewport(layout.bounds, pane.width, pane.height, compact)}
+        defaultViewport={fitViewport(layout.bounds, pane.width, pane.height, compact, layout.loopEdges.length)}
         nodes={flowNodes} edges={flowEdges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
         onNodesChange={onNodesChange}
         nodesDraggable={false} nodesConnectable={false} nodesFocusable={false} elementsSelectable
-        panOnDrag zoomOnDoubleClick={false} minZoom={0.2} maxZoom={1.6}
+        panOnDrag zoomOnDoubleClick={false} minZoom={0.1} maxZoom={1.6}
+        proOptions={{ hideAttribution: true }}
         zoomOnScroll={wheel} preventScrolling={wheel}
         aria-label="工作流图画布"
       >

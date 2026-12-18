@@ -1,4 +1,6 @@
-import type { GateTier, HumanGateKind, ModelCandidate, PresetScope } from "../lib/domain-types.ts";
+import type {
+  GateTier, HumanGateKind, ModelCandidate, PresetScope, WritablePresetScope,
+} from "../lib/domain-types.ts";
 import type {
   CatalogModelView, CatalogProjectView, CatalogProviderView, CatalogSkillView,
 } from "./use-workflow-data.ts";
@@ -29,6 +31,11 @@ export const PRESET_SCOPE_LABELS: Record<PresetScope, { label: string; variant: 
   project_external: { label: "项目外置", variant: "default" },
   project_repo: { label: "项目仓内", variant: "destructive" },
   dynamic: { label: "动态", variant: "outline" } };
+
+/** Scopes a person may write; `builtin` and `dynamic` are read-only here. */
+export const WRITABLE_SCOPES: readonly { scope: WritablePresetScope }[] = [
+  { scope: "global" }, { scope: "project_external" }, { scope: "project_repo" },
+];
 
 export const ALL_PROJECTS = "__all__";
 export const CUSTOM_VALUE = "__custom__";

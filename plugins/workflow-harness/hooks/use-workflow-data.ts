@@ -32,6 +32,8 @@ export type RunNodeSummary = ActionOutput<"run.status">["nodes"][number];
 export type RunDetail = ActionOutput<"run.status">;
 export type PresetSummary = ActionOutput<"preset.list">["presets"][number];
 export type PresetDetail = ActionOutput<"preset.get">["preset"];
+export type NodePackSummary = ActionOutput<"node_pack.list">["packs"][number];
+export type NodePackDetail = ActionOutput<"node_pack.get">["pack"];
 export type ArtifactSummary = ActionOutput<"artifact.list">["artifacts"][number];
 export type ArtifactDetail = ActionOutput<"artifact.read">["artifact"];
 export type ProfileRecord = ActionOutput<"profile.list">["profiles"][number];
@@ -259,6 +261,22 @@ export function useWorkflowPresets(location?: PresetLocationScope): WorkflowQuer
   // Always enabled: `{}` still resolves the builtin + global tiers, which is
   // what global Settings and the standalone panel need before a project exists.
   return useWorkflowQuery("preset.list", presetLocation(location) as ActionInput<"preset.list">);
+}
+
+export function useWorkflowNodePacks(
+  location?: PresetLocationScope,
+): WorkflowQuery<ActionOutput<"node_pack.list">> {
+  return useWorkflowQuery("node_pack.list", presetLocation(location) as ActionInput<"node_pack.list">);
+}
+
+export function useWorkflowNodePack(
+  packId: string | null,
+  location?: PresetLocationScope,
+): WorkflowQuery<ActionOutput<"node_pack.get">> {
+  const input = (packId === null
+    ? { id: "" }
+    : { id: packId, ...presetLocation(location) }) as ActionInput<"node_pack.get">;
+  return useWorkflowQuery("node_pack.get", input, { enabled: packId !== null });
 }
 
 /** Live BB projects/environments/providers/skills for the pickers. */

@@ -1,0 +1,91 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+
+/**
+ * Resolve the host, environment, path, and base branch a run executes in.
+ *
+ * Every SDK area is optional and every failure is soft, so a harness without a
+ * live BB discovery still resolves from whatever the caller named explicitly.
+ */
+
+export interface RunTargetInput {
+  readonly projectId: string; readonly hostId?: string; readonly environmentId?: string | null;
+  readonly environmentPath?: string; readonly repoPath?: string; readonly baseBranch?: string;
+}
+
+export interface ResolvedRunTarget {
+  readonly hostId: string; readonly environmentId: string;
+  readonly environmentPath: string | null; readonly baseBranch: string;
+}
+
+type EnvLike = {
+  readonly id: string; readonly hostId: string; readonly path?: string | null;
+  readonly baseBranch?: string | null; readonly status?: string | null;
+};
+
+export async function resolveRunTarget(
+  bb: BbPluginApi,
+  input: RunTargetInput,
+  resolveHostId: () => Promise<string>,
+): Promise<ResolvedRunTarget> {
+  let resolvedHostId: string | null = input.hostId ?? null;
+  let resolvedEnvironmentId: string | null = input.environmentId ?? null;
+  let resolvedPath: string | null = input.environmentPath ?? input.repoPath ?? null;
+  let resolvedBaseBranch: string | null = input.baseBranch ?? null;
+  const sdk = (bb as unknown as {
+    sdk?: {
+      environments?: {
+        get?: (args: { environmentId: string }) => Promise<EnvLike>;
+        list?: (args: { projectId: string; limit: number }) => Promise<readonly EnvLike[]>;
+      };
+      projects?: {
+        get?: (args: { projectId: string }) => Promise<{
+          sources?: readonly { readonly hostId: string; readonly path: string; readonly isDefault?: boolean }[];
+        }>;
+      };
+    };
+  }).sdk;
+  if (resolvedEnvironmentId) {
+    try {
+      const env = await sdk?.environments?.get?.({ environmentId: resolvedEnvironmentId });
+      if (env) {
+        resolvedHostId ??= env.hostId;
+        resolvedPath ??= env.path ?? null;
+        resolvedBaseBranch ??= env.baseBranch ?? null;
+      }
+    } catch { /* fall through to list/project resolution */ }
+  }
+  if ((!resolvedHostId || !resolvedPath || !resolvedEnvironmentId) && sdk?.environments?.list) {
+    try {
+      const listed = await sdk.environments.list({ projectId: input.projectId, limit: 50 });
+      const ready = listed.filter(
+        (env) => (env.status === undefined || env.status === null || env.status === "ready") && env.path,
+      );
+      const match =
+        (resolvedPath ? ready.find((env) => env.path === resolvedPath) : undefined) ??
+        ready.find((env) => !resolvedHostId || env.hostId === resolvedHostId) ??
+        ready[0];
+      if (match) {
+        resolvedHostId ??= match.hostId;
+        resolvedEnvironmentId ??= match.id;
+        resolvedPath ??= match.path ?? null;
+        resolvedBaseBranch ??= match.baseBranch ?? null;
+      }
+    } catch { /* sdk may be unavailable in harness tests */ }
+  }
+  if ((!resolvedHostId || !resolvedPath) && sdk?.projects?.get) {
+    try {
+      const project = await sdk.projects.get({ projectId: input.projectId });
+      const source = project.sources?.find((entry) => entry.isDefault) ?? project.sources?.[0];
+      if (source) {
+        resolvedHostId ??= source.hostId;
+        resolvedPath ??= source.path;
+      }
+    } catch { /* sdk may be unavailable in harness tests */ }
+  }
+  return {
+    hostId: resolvedHostId ?? (await resolveHostId()),
+    environmentId: resolvedEnvironmentId ?? "",
+    environmentPath: resolvedPath,
+    baseBranch: resolvedBaseBranch ?? "main",
+  };
+}
