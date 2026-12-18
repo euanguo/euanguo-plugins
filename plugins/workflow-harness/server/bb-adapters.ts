@@ -138,7 +138,8 @@ function createCandidateResolver(
   bb: BbPluginApi,
 ): (candidate: ModelCandidate, hostId?: string) => Promise<ModelCandidate | null> {
   const cache = new Map<string, { at: number; providers: ProviderModels }>();
-  async function providersFor(hostId: string | undefined): Promise<ProviderModels> {
+  async function providersFor(rawHostId: string | undefined): Promise<ProviderModels> {
+    const hostId = rawHostId && rawHostId !== "host_unresolved" ? rawHostId : undefined;
     const key = hostId ?? "";
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < CANDIDATE_CACHE_MS) return hit.providers;

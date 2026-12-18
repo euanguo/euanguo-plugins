@@ -419,8 +419,14 @@ describe("P0-3 · live model resolution and cascade fallback", () => {
       }],
     }));
     const harness = await boot(graph, [
-      profile("coder_fast", [{ providerId: "first", model: "m1" }, { providerId: "second", model: "m2" }]),
+      profile("coder_fast", [
+        { providerId: "first", model: "m1" },
+        { providerId: "missing", model: "ghost" },
+        { providerId: "second", model: "m2" },
+      ]),
     ]);
+    harness.test.threads.resolveCandidate = async (candidate) =>
+      candidate.providerId === "missing" ? null : candidate;
     harness.test.host.state.scopedFiles.set("src/a.ts", "sha-a");
     const first = await harness.engine.stepRun(harness.runId);
     const parent = first.dispatched[0];
@@ -438,6 +444,9 @@ describe("P0-3 · live model resolution and cascade fallback", () => {
     assert.equal(replacement.status, "running");
     assert.equal(replacement.model, "m2");
     assert.equal(replacement.beforeFingerprint, child.beforeFingerprint);
+    const respawned = harness.test.threads.spawns.at(-1);
+    assert.ok(respawned?.prompt.includes(`"nodeExecId":"${replacement.id}"`),
+      "replacement seat prompt must carry the replacement nodeExecId, not the stale child id");
     const cascade = (await harness.test.store.listEvents(harness.runId))
       .filter((event) => event.eventType === "fanout_seat_cascade_fallback");
     assert.equal(cascade.length, 1);
