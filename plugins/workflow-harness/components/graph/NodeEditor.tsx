@@ -142,20 +142,13 @@ export function NodeEditor({
           <div className="space-y-1">
             <div className="flex min-w-0 flex-wrap gap-1">
               {skills.map((skill) => (
-                <Button
-                  key={skill}
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-auto px-1 py-0"
-                  onClick={() =>
-                    onPatch({ skills: skills.filter((entry) => entry !== skill) })
-                  }
-                >
-                  <Pill variant="outline" size="sm">
-                    {skill} ×
-                  </Pill>
-                </Button>
+                <span key={skill} className="inline-flex min-w-0 items-center gap-0.5">
+                  <Pill variant="outline" size="sm">{skill}</Pill>
+                  <Button type="button" size="sm" variant="ghost" aria-label={`移除技能 ${skill}`}
+                    onClick={() => onPatch({ skills: skills.filter((entry) => entry !== skill) })}>
+                    移除
+                  </Button>
+                </span>
               ))}
             </div>
             <Input

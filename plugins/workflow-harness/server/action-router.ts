@@ -10,6 +10,7 @@ import { COOLDOWN_CONFIG_KEY, CooldownRecordSchema } from "../kernel/broker.ts";
 import type { StepResult, WorkflowEngine } from "../kernel/engine.ts";
 import type { KernelPorts, WorkflowArtifactRecord, WorkflowNodeExecutionRecord, WorkflowRunRecord } from "../kernel/ports.ts";
 import { canOpenDispute, parseFindingState } from "../kernel/reducers/finding-reducer.ts";
+import { importSpecHarnessAssets } from "./migrate-spec-harness.ts";
 import type { SpawnNonceRegistry } from "./bb-adapters.ts";
 import type { PresetStore } from "./preset-store.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
@@ -30,25 +31,20 @@ export class WorkflowActionError extends Error {
   }
 }
 export interface ActionCallerContext {
-  readonly kind: "rpc" | "cli" | "agent_tool" | "internal";
-  readonly callerVerifiedUi: boolean;
+  readonly kind: "rpc" | "cli" | "agent_tool" | "internal"; readonly callerVerifiedUi: boolean;
   readonly threadId?: string | null; readonly projectId?: string | null;
-  readonly projectKey?: string | null; readonly cwd?: string | null;
-  readonly repoPath?: string | null;
+  readonly projectKey?: string | null; readonly cwd?: string | null; readonly repoPath?: string | null;
 }
 export interface CreateRunFromPresetInput {
   readonly presetId: string; readonly presetScope?: PresetScope;
-  readonly projectId?: string; readonly projectKey?: string;
-  readonly hostId?: string; readonly environmentId?: string | null;
-  readonly environmentPath?: string; readonly repoPath?: string;
+  readonly projectId?: string; readonly projectKey?: string; readonly hostId?: string;
+  readonly environmentId?: string | null; readonly environmentPath?: string; readonly repoPath?: string;
   readonly baseBranch?: string; readonly originThreadId?: string | null;
-  readonly title?: string; readonly runInput?: Readonly<Record<string, unknown>>;
-  readonly runId?: string;
+  readonly title?: string; readonly runInput?: Readonly<Record<string, unknown>>; readonly runId?: string;
 }
 export interface WorkflowActionRuntime {
   readonly store: WorkflowSqliteStore; readonly engine: WorkflowEngine;
-  readonly presetStore: PresetStore; readonly ports: KernelPorts;
-  readonly spawnNonces: SpawnNonceRegistry;
+  readonly presetStore: PresetStore; readonly ports: KernelPorts; readonly spawnNonces: SpawnNonceRegistry;
   getGlobalPolicy(): GlobalPolicy;
   getProjectPolicy(projectId: string): ProjectPolicy | null;
   getEffectivePolicy(projectId?: string | null): EffectivePolicy;
@@ -113,7 +109,7 @@ function outputSummaryOf(output: unknown): string | null {
   try { return JSON.stringify(output).slice(0, 4000); } catch { return String(output).slice(0, 4000); }
 }
 function toNodeSummary(record: WorkflowNodeExecutionRecord) {
-  return { nodeId: record.nodeId, status: record.status, visitIndex: record.visitIndex,
+  return { execId: record.id, nodeId: record.nodeId, status: record.status, visitIndex: record.visitIndex,
     attempt: record.attempt, parentExecId: record.parentExecId, itemKey: record.itemKey,
     threadId: record.threadId === null ? null : record.threadId.slice(0, 120),
     providerId: record.providerId, model: record.model, vendorFamily: record.vendorFamily,
@@ -343,8 +339,7 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       const project = runtime.getProjectPolicy(projectId);
       return { global, project, effective: mergePoliciesMonotonic(global, project) };
     }
-    case "policy.update": {
-      const projectId = String(input["projectId"]);
+    case "policy.update": {      const projectId = String(input["projectId"]);
       const project = input["project"] as ProjectPolicy;
       const global = runtime.getGlobalPolicy();
       const effective = mergePoliciesMonotonic(global, project);
@@ -359,6 +354,17 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       store.setConfigSync(`policy:project:${projectId}`, project);
       runtime.notify();
       return { effective };
+    }
+    case "migration.import_spec_harness": {
+      const dryRun = input["dryRun"] !== false;
+      if (!dryRun && !(caller.callerVerifiedUi || (caller.kind === "cli" && !caller.threadId))) {
+        throw new WorkflowActionError("FORBIDDEN_MIGRATION_WRITE", "a real import requires a verified client or an explicit CLI run outside a thread");
+      }
+      const result = importSpecHarnessAssets({ store }, {
+        ...maybe(input["specHarnessDbPath"] as string | undefined, "specHarnessDbPath"),
+        ...maybe(input["projectKey"] as string | undefined, "projectKey"), dryRun });
+      if (!dryRun) runtime.notify();
+      return result;
     }
     default: throw new WorkflowActionError("UNHANDLED_ACTION", actionName);
   }

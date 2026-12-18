@@ -43,6 +43,7 @@ export const RunStatusSummarySchema = z.strictObject({
   updatedAt: EpochMsSchema,
 });
 export const NodeExecutionSummarySchema = z.strictObject({
+  execId: z.string().min(1).max(160),
   nodeId: NodeIdSchema,
   status: NodeExecStatusSchema,
   visitIndex: z.number().int().nonnegative(),

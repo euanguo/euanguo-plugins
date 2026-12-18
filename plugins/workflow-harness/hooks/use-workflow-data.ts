@@ -41,17 +41,6 @@ export type WorkflowNodeView = WorkflowGraphView["nodes"][number];
 export type RunStatusValue = RunSummary["status"];
 export type PresetScopeValue = PresetSummary["scope"];
 
-/** Graphs of dynamic runs only exist in the synthesize response, so keep them. */
-const dynamicGraphs = new Map<string, WorkflowGraphView>();
-
-export function rememberDynamicGraph(runId: string, graph: WorkflowGraphView): void {
-  dynamicGraphs.set(runId, graph);
-}
-
-export function graphForDynamicRun(runId: string | null): WorkflowGraphView | null {
-  return runId === null ? null : (dynamicGraphs.get(runId) ?? null);
-}
-
 const invalidationListeners = new Set<() => void>();
 
 /** Mutation side of the cache: every mounted query re-reads from the server. */
@@ -84,6 +73,8 @@ export interface WorkflowQuery<T> {
 type LoadMode = "initial" | "refresh";
 
 interface QueryState<T> {
+  /** The input key this state belongs to; a mismatch is "no data", never stale. */
+  readonly key: string;
   readonly data: T | undefined;
   readonly error: string | null;
   readonly loading: boolean;
@@ -107,6 +98,7 @@ function useWorkflowQuery<A extends ActionName>(
   const runIdFilter = options?.runIdFilter ?? null;
 
   const [state, setState] = useState<QueryState<ActionOutput<A>>>({
+    key: inputKey,
     data: undefined,
     error: null,
     loading: enabled,
@@ -119,15 +111,15 @@ function useWorkflowQuery<A extends ActionName>(
       const requestKey = inputKey;
       const requestId = requestRef.current + 1;
       requestRef.current = requestId;
-      setState((previous) => ({
-        ...previous,
-        loading: mode === "initial" && previous.data === undefined,
-        refreshing: mode === "refresh",
-      }));
+      setState((previous) =>
+        previous.key === requestKey
+          ? { ...previous, loading: mode === "initial" && previous.data === undefined, refreshing: mode === "refresh" }
+          : { key: requestKey, data: undefined, error: null, loading: true, refreshing: mode === "refresh" },
+      );
       try {
         const data = await callAction(rpcRef.current, action, inputRef.current);
         if (requestId !== requestRef.current || requestKey !== latestKey.current) return;
-        setState({ data, error: null, loading: false, refreshing: false });
+        setState({ key: requestKey, data, error: null, loading: false, refreshing: false });
       } catch (error) {
         if (requestId !== requestRef.current || requestKey !== latestKey.current) return;
         setState((previous) => ({
@@ -200,11 +192,12 @@ function useWorkflowQuery<A extends ActionName>(
     };
   }, [enabled, load]);
 
+  const current = state.key === inputKey ? state : null;
   return {
-    data: state.data,
-    error: state.error,
-    loading: state.loading && state.data === undefined,
-    refreshing: state.refreshing,
+    data: current?.data,
+    error: current?.error ?? null,
+    loading: current === null ? false : current.loading && current.data === undefined,
+    refreshing: current?.refreshing ?? false,
     refresh,
   };
 }
@@ -237,16 +230,34 @@ export function useWorkflowArtifacts(
   return useWorkflowQuery("artifact.list", input, { enabled: runId !== null, runIdFilter: runId });
 }
 
-export function useWorkflowPresets(
-  projectKey?: string | null,
-): WorkflowQuery<ActionOutput<"preset.list">> {
-  // The server resolves which project's preset tier the caller may see; a null
-  // project key means "no project context yet", so there is nothing to list.
-  return useWorkflowQuery("preset.list", {}, { enabled: projectKey !== null });
+/** Project identity a preset read or write is scoped by. */
+export interface PresetLocationScope {
+  readonly projectKey?: string | null | undefined;
+  readonly repoPath?: string | null | undefined;
 }
 
-export function useWorkflowPreset(presetId: string | null): WorkflowQuery<ActionOutput<"preset.get">> {
-  const input = (presetId === null ? { id: "" } : { id: presetId }) as ActionInput<"preset.get">;
+function presetLocation(location?: PresetLocationScope): Record<string, string> {
+  return {
+    ...(location?.projectKey ? { projectKey: location.projectKey } : {}),
+    ...(location?.repoPath ? { repoPath: location.repoPath } : {}),
+  };
+}
+
+export function useWorkflowPresets(location?: PresetLocationScope): WorkflowQuery<ActionOutput<"preset.list">> {
+  // The server resolves which project's preset tier the caller may see; a null
+  // project key means "no project context yet", so there is nothing to list.
+  return useWorkflowQuery("preset.list", presetLocation(location) as ActionInput<"preset.list">, {
+    enabled: location?.projectKey !== null,
+  });
+}
+
+export function useWorkflowPreset(
+  presetId: string | null,
+  location?: PresetLocationScope,
+): WorkflowQuery<ActionOutput<"preset.get">> {
+  const input = (presetId === null
+    ? { id: "" }
+    : { id: presetId, ...presetLocation(location) }) as ActionInput<"preset.get">;
   return useWorkflowQuery("preset.get", input, { enabled: presetId !== null });
 }
 
@@ -264,8 +275,16 @@ export interface WorkflowActionState {
   readonly reset: () => void;
   readonly call: <A extends ActionName>(action: A, input: ActionInput<A>) => Promise<ActionOutput<A> | null>;
   readonly start: (runId: string) => Promise<ActionOutput<"run.start"> | null>;
-  readonly approveGraph: (runId: string, graphHash: string) => Promise<ActionOutput<"run.approve_graph"> | null>;
+  readonly createRun: (input: ActionInput<"run.create">) => Promise<ActionOutput<"run.create"> | null>;
+  readonly approveGraph: (
+    runId: string,
+    graphHash: string,
+    editedGraph?: WorkflowGraphView,
+  ) => Promise<ActionOutput<"run.approve_graph"> | null>;
   readonly synthesize: (input: ActionInput<"run.synthesize">) => Promise<ActionOutput<"run.synthesize"> | null>;
+  readonly importSpecHarness: (
+    input: ActionInput<"migration.import_spec_harness">,
+  ) => Promise<ActionOutput<"migration.import_spec_harness"> | null>;
   readonly pause: (runId: string, reason?: string) => Promise<ActionOutput<"run.pause"> | null>;
   readonly resume: (runId: string) => Promise<ActionOutput<"run.resume"> | null>;
   readonly cancel: (runId: string, reason?: string) => Promise<ActionOutput<"run.cancel"> | null>;
@@ -282,7 +301,11 @@ export interface WorkflowActionState {
   readonly waiveArtifact: (runId: string, artifactId: string, reason: string) => Promise<ActionOutput<"artifact.waive"> | null>;
   readonly readArtifact: (runId: string, artifactId: string) => Promise<ArtifactDetail | null>;
   readonly savePreset: (input: ActionInput<"preset.save">) => Promise<ActionOutput<"preset.save"> | null>;
-  readonly deletePreset: (id: string, scope: ActionInput<"preset.delete">["scope"]) => Promise<boolean>;
+  readonly deletePreset: (
+    id: string,
+    scope: ActionInput<"preset.delete">["scope"],
+    location?: PresetLocationScope,
+  ) => Promise<boolean>;
   readonly upsertProfile: (profile: ProfileRecord) => Promise<ActionOutput<"profile.upsert"> | null>;
   readonly resetCooldown: (profileId: string, poolKey?: string) => Promise<boolean>;
   readonly updatePolicy: (projectId: string, project: ActionInput<"policy.update">["project"]) => Promise<ActionOutput<"policy.update"> | null>;
@@ -325,8 +348,11 @@ export function useWorkflowActions(): WorkflowActionState {
     reset,
     call,
     start: (runId) => call("run.start", { runId }),
-    approveGraph: (runId, graphHash) => call("run.approve_graph", { runId, graphHash }),
+    createRun: (input) => call("run.create", input),
+    approveGraph: (runId, graphHash, editedGraph) =>
+      call("run.approve_graph", { runId, graphHash, ...(editedGraph === undefined ? {} : { editedGraph }) }),
     synthesize: (input) => call("run.synthesize", input),
+    importSpecHarness: (input) => call("migration.import_spec_harness", input),
     pause: (runId, reason) => call("run.pause", { runId, ...(reason ? { reason } : {}) }),
     resume: (runId) => call("run.resume", { runId }),
     cancel: (runId, reason) => call("run.cancel", { runId, ...(reason ? { reason } : {}) }),
@@ -361,8 +387,8 @@ export function useWorkflowActions(): WorkflowActionState {
       return data?.artifact ?? null;
     },
     savePreset: (input) => call("preset.save", input),
-    deletePreset: async (id, scope) => {
-      const result = await call("preset.delete", { id, scope });
+    deletePreset: async (id, scope, location) => {
+      const result = await call("preset.delete", { id, scope, ...presetLocation(location) } as ActionInput<"preset.delete">);
       return result?.deleted ?? false;
     },
     upsertProfile: (profile) => call("profile.upsert", { profile }),

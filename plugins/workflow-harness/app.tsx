@@ -28,6 +28,12 @@ const WorkflowSettingsSection = experimental_lazy(() =>
   })),
 );
 
+const PendingGateCard = experimental_lazy(() =>
+  import("./components/gate/PendingGateCard.tsx").then((module) => ({
+    default: module.PendingGateCard,
+  })),
+);
+
 const ATTENTION = new Set(["awaiting_graph_approval", "awaiting_human", "failed"]);
 
 /** Pending approvals, open human gates, and failures, for the nav badge. */
@@ -74,6 +80,11 @@ export default definePluginApp((app) => {
     icon: WORKFLOW_MARK_ICON,
     layout: "flush",
     component: WorkflowThreadTab,
+  });
+
+  app.slots.pendingInteraction({
+    id: "workflow-harness-gate",
+    component: PendingGateCard,
   });
 
   app.slots.settingsSection({

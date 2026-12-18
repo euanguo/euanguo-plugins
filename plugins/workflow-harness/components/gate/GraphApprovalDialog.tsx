@@ -38,8 +38,10 @@ import type {
  * edit re-passes the full static policy proof, so the drawer shows the exact
  * violation a broken edit would hit before anyone approves anything.
  *
- * Approval itself always targets the frozen graph hash the server holds; edits
- * are saved as presets. The drawer says so instead of implying a live patch.
+ * Approval submits the hot-edited graph itself (`editedGraph`) so the person's
+ * edits actually execute: the run advances to a new graph version whose hash
+ * the server recomputes and re-proves against the frozen policy. A copy of the
+ * draft can also be saved under a new preset id in any writable scope.
  */
 
 export interface GraphApprovalTarget {
@@ -57,6 +59,9 @@ export interface GraphApprovalDialogProps {
   readonly policy: GlobalPolicy | null;
   readonly profiles: readonly ProfileRecord[];
   readonly actions: WorkflowActionState;
+  /** Project identity the saved preset is scoped by. */
+  readonly projectKey?: string | null;
+  readonly repoPath?: string | null;
   readonly onApproved?: (runId: string) => void;
 }
 
@@ -73,6 +78,8 @@ export function GraphApprovalDialog({
   policy,
   profiles,
   actions,
+  projectKey = null,
+  repoPath = null,
   onApproved,
 }: GraphApprovalDialogProps) {
   return (
@@ -85,6 +92,8 @@ export function GraphApprovalDialog({
             policy={policy}
             profiles={profiles}
             actions={actions}
+            projectKey={projectKey}
+            repoPath={repoPath}
             onOpenChange={onOpenChange}
             {...(onApproved ? { onApproved } : {})}
           />
@@ -100,17 +109,14 @@ export function GraphApprovalDialog({
 }
 
 function ApprovalBody({
-  target,
-  policy,
-  profiles,
-  actions,
-  onOpenChange,
-  onApproved,
+  target, policy, profiles, actions, projectKey, repoPath, onOpenChange, onApproved,
 }: {
   readonly target: GraphApprovalTarget;
   readonly policy: GlobalPolicy | null;
   readonly profiles: readonly ProfileRecord[];
   readonly actions: WorkflowActionState;
+  readonly projectKey: string | null;
+  readonly repoPath: string | null;
   readonly onOpenChange: (open: boolean) => void;
   readonly onApproved?: (runId: string) => void;
 }) {
@@ -121,6 +127,7 @@ function ApprovalBody({
   const [notice, setNotice] = useState<string | null>(null);
   const [skillDraft, setSkillDraft] = useState("");
   const [saveTitle, setSaveTitle] = useState(target.graph.title);
+  const [saveId, setSaveId] = useState(target.graph.id);
   const [overwrite, setOverwrite] = useState(false);
   const [serverCheck, setServerCheck] = useState<readonly { code: string; message: string }[] | null>(null);
 
@@ -134,11 +141,6 @@ function ApprovalBody({
   const violations = useMemo(
     () => (policy ? validateGraphAgainstPolicy(draft, policy).violations : []),
     [draft, policy],
-  );
-  /** What the server would accept: the frozen graph, not the local draft. */
-  const frozenViolations = useMemo(
-    () => (policy ? validateGraphAgainstPolicy(target.graph, policy).violations : []),
-    [policy, target.graph],
   );
   const selected = base.nodes.find((node) => node.id === selectedId) ?? null;
   const busy = actions.pending !== null;
@@ -194,7 +196,7 @@ function ApprovalBody({
   };
 
   const approveAndRun = async () => {
-    const approved = await actions.approveGraph(target.runId, target.graphHash);
+    const approved = await actions.approveGraph(target.runId, target.graphHash, dirty ? draft : undefined);
     if (!approved) return;
     const started = await actions.start(target.runId);
     if (!started) return;
@@ -204,12 +206,15 @@ function ApprovalBody({
 
   const saveAs = async (scope: WritablePresetScope) => {
     const title = saveTitle.trim() || draft.title;
+    const id = saveId.trim() || draft.id;
     const saved = await actions.savePreset({
-      id: draft.id,
+      id,
       title,
       scope,
-      spec: graphToSpec(draft, title),
+      spec: graphToSpec({ ...draft, id }, title),
       overwrite,
+      ...(projectKey === null ? {} : { projectKey }),
+      ...(repoPath === null ? {} : { repoPath }),
     });
     if (saved) setNotice(`已保存到 ${saved.scope}：${saved.id}`);
   };
@@ -224,12 +229,12 @@ function ApprovalBody({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+      <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {dirty ? (
           <Alert>
             <AlertTitle>草稿与冻结图不同</AlertTitle>
             <AlertDescription>
-              批准锁定的是服务器冻结的图 hash；这里的编辑只用于另存为预设。取消勾选的节点会在草稿里被旁路。
+              批准时会把这张热改后的图作为 editedGraph 提交：服务器重新校验、写入新 graphVersion，然后按它执行。
             </AlertDescription>
           </Alert>
         ) : null}
@@ -243,13 +248,8 @@ function ApprovalBody({
             <p className="text-xs font-semibold text-foreground">安全热编辑</p>
             <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
               {base.nodes.map((node) => (
-                <SkipRow
-                  key={node.id}
-                  node={node}
-                  skipped={skipped.includes(node.id)}
-                  blocker={blockers.get(node.id) ?? null}
-                  onToggle={() => toggleSkip(node.id)}
-                />
+                <SkipRow key={node.id} node={node} skipped={skipped.includes(node.id)}
+                  blocker={blockers.get(node.id) ?? null} onToggle={() => toggleSkip(node.id)} />
               ))}
             </div>
 
@@ -267,11 +267,7 @@ function ApprovalBody({
               <p className="text-xs text-muted-foreground">选中画布上的节点以热改参数。</p>
             )}
 
-            {editError ? (
-              <Alert variant="destructive">
-                <AlertDescription className="text-xs">{editError}</AlertDescription>
-              </Alert>
-            ) : null}
+            {editError ? <Alert variant="destructive"><AlertDescription className="text-xs">{editError}</AlertDescription></Alert> : null}
           </div>
         </div>
 
@@ -280,17 +276,10 @@ function ApprovalBody({
             <p className="text-xs font-semibold text-foreground">
               策略校验（{violations.length === 0 ? "通过" : `${violations.length} 条违规`}）
             </p>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy}
+            <Button type="button" size="sm" variant="outline" disabled={busy}
               onClick={() => {
-                void actions.validateGraph(draft).then((result) => {
-                  setServerCheck(result ? result.violations : null);
-                });
-              }}
-            >
+                void actions.validateGraph(draft).then((result) => setServerCheck(result ? result.violations : null));
+              }}>
               用服务器策略再校验
             </Button>
           </div>
@@ -314,12 +303,10 @@ function ApprovalBody({
         <div className="space-y-2 rounded-lg border border-border p-3">
           <p className="text-xs font-semibold text-foreground">另存为预设</p>
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <Input
-              value={saveTitle}
-              onChange={(event) => setSaveTitle(event.target.value)}
-              aria-label="预设名称"
-              className="min-w-0 flex-1"
-            />
+            <Input value={saveId} onChange={(event) => setSaveId(event.target.value)}
+              aria-label="预设 ID" placeholder="预设 ID" className="min-w-0 flex-1 font-mono" />
+            <Input value={saveTitle} onChange={(event) => setSaveTitle(event.target.value)}
+              aria-label="预设名称" className="min-w-0 flex-1" />
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <Switch checked={overwrite} onCheckedChange={setOverwrite} aria-label="允许覆盖同名预设" />
               允许覆盖
@@ -327,39 +314,21 @@ function ApprovalBody({
           </div>
           <div className="flex min-w-0 flex-wrap gap-1.5">
             {SCOPES.map((entry) => (
-              <Button
-                key={entry.scope}
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => {
-                  void saveAs(entry.scope);
-                }}
-              >
+              <Button key={entry.scope} type="button" size="sm" variant="outline" disabled={busy}
+                onClick={() => void saveAs(entry.scope)}>
                 <Icon name={WORKFLOW_SAVE_ICON} />
                 {entry.label}
               </Button>
             ))}
           </div>
           {notice ? <p className="text-xs text-emerald-700 dark:text-emerald-300">{notice}</p> : null}
-          {actions.error ? (
-            <p className="text-xs text-destructive">{actions.error}</p>
-          ) : null}
+          {actions.error ? <p className="text-xs text-destructive">{actions.error}</p> : null}
         </div>
       </div>
 
       <DialogFooter className="shrink-0 pb-[env(safe-area-inset-bottom)]">
-        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-          关闭
-        </Button>
-        <Button
-          type="button"
-          disabled={busy || frozenViolations.length > 0}
-          onClick={() => {
-            void approveAndRun();
-          }}
-        >
+        <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>
+        <Button type="button" disabled={busy || violations.length > 0} onClick={() => void approveAndRun()}>
           <Icon name={WORKFLOW_PLAY_ICON} />
           {busy ? "提交中…" : dirty ? "批准冻结图并运行" : "批准并运行"}
         </Button>

@@ -201,6 +201,36 @@ const GATE_AND_ARTIFACT_ACTIONS = {
     cliPath: "workflow-harness policy update",
     summary: "Replace a project policy overlay and return merge warnings.",
   },
+
+  "migration.import_spec_harness": {
+    input: z.strictObject({
+      specHarnessDbPath: z.string().trim().min(1).max(4096).optional(),
+      projectKey: z.string().trim().min(1).max(120).optional(),
+      dryRun: z.boolean().optional(),
+    }),
+    output: z.strictObject({
+      dryRun: z.boolean(),
+      sourceFound: z.boolean(),
+      importedProfiles: z.array(z.strictObject({
+        id: z.string().min(1).max(48),
+        label: z.string().min(1).max(120),
+        candidates: z.array(z.string().min(1).max(340)).max(12),
+      })).max(16),
+      importedPolicies: z.array(z.strictObject({
+        projectId: z.string().min(1).max(120),
+        fast: z.array(z.string().min(1).max(1000)).max(32),
+        milestone: z.array(z.string().min(1).max(1000)).max(32),
+        holdout: z.array(z.string().min(1).max(1000)).max(32),
+        protectedGlobs: z.array(z.string().min(1).max(512)).max(256),
+      })).max(64),
+      importedHoldoutsCount: z.number().int().nonnegative(),
+      warnings: z.array(z.string().min(1).max(2000)).max(64),
+    }),
+    access: "operator",
+    cliPath: "workflow-harness migrate-spec-harness",
+    summary:
+      "Read the legacy spec-harness SQLite DB read-only and import cascades, gates, holdouts, and protected globs (dry run by default).",
+  },
 } as const satisfies Readonly<Record<string, WorkflowActionDefinition>>;
 
 /** Every orthogonal action the plugin exposes, in one table. */

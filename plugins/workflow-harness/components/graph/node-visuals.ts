@@ -1,5 +1,4 @@
-import { nodeSkills, type WorkflowGraph, type WorkflowNodeSpec } from "../../lib/graph-ir.ts";
-import type { NodeId } from "../../lib/ids.ts";
+import { nodeSkills, type WorkflowNodeSpec } from "../../lib/graph-ir.ts";
 
 /**
  * One vocabulary of chips, tones, and honest labels for every surface.
@@ -152,17 +151,4 @@ export function fanoutSeats(node: WorkflowNodeSpec): readonly string[] {
     const seat = entry["seat"] ?? entry["label"] ?? entry["id"];
     return typeof seat === "string" && seat.trim() ? seat : `席位 ${index + 1}`;
   });
-}
-
-/** Nodes with a live or blocking status, for the attention badge and banner. */
-export function attentionNodeIds(
-  graph: WorkflowGraph,
-  statuses: ReadonlyMap<NodeId, string>,
-): readonly NodeId[] {
-  return graph.nodes
-    .filter((node) => {
-      const status = statuses.get(node.id);
-      return status === "awaiting_human" || status === "failed";
-    })
-    .map((node) => node.id);
 }

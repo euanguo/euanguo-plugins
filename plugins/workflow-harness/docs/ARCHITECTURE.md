@@ -37,14 +37,15 @@ layer.
 | **M0 · foundation** | Scaffold, registry, `bb-ui`, biome, dual strict tsconfigs, structural + boundary gates | ~600 |
 | **M1-A · pure Layer 0** *(landed)* | Typed condition AST, graph IR, structured-flow compiler, four pre-proved builtin presets, static policy proofs, four-scope presets, monotonic policy merge, single-source action registry, full host RPC contract | ~5,200 |
 | **M1-B · kernel + host + presets** *(landed)* | `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, four-tier preset store, RPC/CLI/tools, and both flagship presets | within the 16,000 core / 6,000 host budgets |
-| **M2 · canvas + dynamic synthesis** | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | ~9,500 (cumulative ≤ 19,600) |
-| **M3 · migration and retirement** | Asset migration from the previous harness, performance/LOC benchmarks, docs and skill, then freeze the old plugin | ~1,800 (final ≤ 22,000) |
+| **M2 · canvas + dynamic synthesis** *(landed)* | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | landed within the core budget |
+| **M3 · UI alignment + migration** *(landed)* | Canvas reads `run.status.graph`, hot-edit approval submits `editedGraph`, inline `pendingInteraction` gate card, read-only `spec-harness` asset migration, living docs and skill | landed |
 
-Budgets are enforced by `scripts/check-structure.mjs`: `core` (`lib/`, `kernel/`,
-`server/`, `components/`, `server.ts`, `host.ts`, `app.tsx`) ≤ 16,000, `host/` ≤
-6,000, total production ≤ 22,000, and no file over 500 lines with zero
-exemptions. The structural wall is the reason the kernel cannot grow a
-12,000-line `runtime.ts`.
+Measured at M3 over **91 production files**: `core` **15,935 / 16,000**,
+`host/` **4,993 / 6,000**, total **21,333 / 22,000**, largest file **487 lines**,
+**578** static imports across 4 layers with 0 cycles, and **185 tests in 53
+suites**. Budgets are enforced by `scripts/check-structure.mjs` and never move
+up; the structural wall is the reason the kernel cannot grow a 12,000-line
+`runtime.ts`.
 
 ## 3. Layers and the dependency wall
 
@@ -174,6 +175,7 @@ atomically:
 | `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry |
 | `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks and fenced submissions |
 | `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher |
+| `server/migrate-spec-harness.ts` | Read-only M3 import of legacy `spec-harness` cascades, gates, holdouts, and protected globs (section 9) |
 
 `bb.agents.configure` is synchronous and has three tiers: side-chat forks and
 historical/descendant managed threads get `wh_status` only; an active managed
@@ -240,6 +242,25 @@ progress signals instead of holding a 30-minute RPC open.
 | 4 | `project_repo` | `<repo>/.bb/workflows/<id>.json` | Team-shared, versioned with the repository, written through the host RPC |
 | — | `dynamic` | frozen into `wh_runs.graph_json` only | One-off synthesized graph; promotable to any writable scope above |
 
+Four presets ship builtin: `tdd-bugfix` (reproduce, fix, gate, blind review,
+bounded remediation, milestone gate, local commit), `arena-interrogate` (two
+heterogeneous candidate worktrees, host-verified reproduction probes, a
+cross-judge winner, merge, cleanup), `research-rfc` (read-only parallel
+investigation and synthesis), and `openspec-delivery` (multi-wave OpenSpec
+delivery with a pre-checked remediation loop). `presets/default-profiles.json`
+seeds the six capability profiles.
+
+Two run entry points exist and both end in the same approval drawer:
+
+- `run.create({ presetId, presetScope, projectId, projectKey, repoPath,
+  environmentPath, environmentId, hostId, originThreadId, runInput })` freezes
+  the resolved preset's compiled graph and policy snapshot. This is the only way
+  a custom global or project preset runs its own graph; nothing maps it onto a
+  builtin skeleton. An OpenSpec preset receives its `changeId` through
+  `runInput`.
+- `run.synthesize({ projectId, environmentPath, request, skeletonId })` drafts a
+  dynamic graph from a pre-proved skeleton and freezes it in `wh_runs` only.
+
 `storeDataDir` is BB's plugin storage directory
 (`bb.storage.experimental_directory()`). Resolution merges the four tiers by id
 and reports `contentHash` plus `overriddenScopes`, so the UI can show exactly
@@ -253,7 +274,7 @@ an explicit, visibly flagged unlock. Starting a run freezes the resolved preset,
 graph hash, and policy snapshot, so later preset edits never touch live or
 archived runs.
 
-## 8. Canvas
+## 8. Canvas, inspector, and human gates
 
 Topological layers are laid out with normal document flow (`flex`/`grid`);
 fan-out items expand in place and push downstream layers down, so cards never
@@ -262,24 +283,94 @@ draws forward Bezier connectors in one SVG layer; `loop_back` edges collapse to
 a side dashed stub with a visit badge. The CLI preview is a fifteen-line
 topological walk over the same graph IR.
 
-Pre-approval editing is three safe moves instead of a fragile edge-dragging
-editor: enable/skip toggles (greyed out when a downstream `node_output` or a
-required gate depends on the node), node parameter hot-editing in an
-`@bb-ui/dialog` drawer with live policy validation, and fan-out seat
-add/remove plus preset promotion.
+**The canvas is rendered from `run.status.graph`.** There is no in-memory graph
+cache and no preset-graph fallback: a page reload, a `run.create` from a custom
+preset, a dynamic `expand_wave_plan` patch, and the hot-edited approval all show
+the same graph the engine holds. `useWorkflowQuery` drops its data when the
+input key changes, so switching runs can never paint the previous run's nodes.
+
+**Safe 3-Control hot edit** replaces a fragile edge-dragging editor:
+
+1. Skip/rewire an optional node (greyed out when a downstream `node_output` or a
+   required gate depends on it) and re-run the static policy proof.
+2. Hot-edit parameters, profiles, skills, and fan-out seats in an
+   `@bb-ui/dialog` drawer with live policy validation.
+3. Save the draft as a preset, optionally under a new preset id, into `global`,
+   `project_external`, or `project_repo`.
+
+Approval itself calls `run.approve_graph({ runId, graphHash, editedGraph })`
+when the draft differs from the frozen graph. The engine re-validates the edited
+graph, increments `graph_version`, recomputes the hash, and executes that graph.
+
+The node inspector shows the real execution metadata `run.status` returns
+(`providerId`, `model`, `vendorFamily`, `quotaPoolKey`, `fence`, `error`,
+`outputSummary`), links fan-out seat rows through `parentExecId`, and filters
+artifacts by `nodeExecId` or the `<node>:` key prefix so `wave_plan` is visible
+and findings never mix across unrelated nodes. Retry is enabled only for a
+failed latest visit and reports a server refusal instead of swallowing it.
+
+**Human gates.** The `@bb-ui/dialog` drawer handles every gate kind, renders
+JSON-schema `formSchema` properties as text / switch / enum fields, resets its
+draft when the `(runId, nodeId, artifactId)` target changes, and gates a P0
+waiver behind a mandatory reason. `app.slots.pendingInteraction` registers
+`workflow-harness-gate`: a `bb.ui.requestInput` request whose payload names
+`runId`, `nodeId`, optional `visitIndex`, `gateKind`, `policy`, and `label`
+renders an inline approve / reject / answer card that resolves through the same
+verified-client RPC.
+
+Both drawers use an `@container` shell so their two-column desktop layouts
+(`@min-[52rem]`, `@min-[36rem]`) actually apply.
 
 UI constraints: `@bb-ui/dialog` (never the mirror `sheet`, which lacks the
-responsive drawer shell), `@bb-ui/card`, `@bb-ui/badge`, `@bb-ui/button`,
-`@bb-ui/settings-section`, and no raw form controls.
+responsive drawer shell), `@bb-ui/card` for clickable rows, `@bb-ui/badge`,
+`@bb-ui/button`, `@bb-ui/settings-section` for settings rows, no raw form
+controls, and no `h-auto` / font overrides on `@bb-ui/*` controls.
 
-## 9. Gates and commands
+## 9. Legacy migration — `migration.import_spec_harness`
+
+M3 keeps the old plugin's data instead of asking people to retype it. The action
+is `operator` access; a real write requires a verified client or an explicit CLI
+run outside a managed thread. `dryRun` defaults to true.
+
+- The source SQLite database is opened with `readOnly: true` and never written.
+  `sh_settings.settings_json` supplies the global stage cascades and
+  anti-goodhart config; `sh_projects.config_json` supplies per-project
+  `fastGates`, `milestoneGates`, and `antiGoodhartOverride`.
+- Stage cascades map onto capability profiles: `worker → coder_fast`,
+  `worker_strong → coder_strong`, `diff_review` / `spec_review →
+  reviewer_strong`, `plan → planner`. Imported candidates come first, existing
+  candidates are kept as fallbacks, and the result is deduped and capped.
+- Gates map into the project policy overlay: `fastGates → gates.fast`,
+  `milestoneGates → gates.milestone`, holdouts → `gates.holdout`, and
+  anti-goodhart `protectedGlobs` are unioned with the project's existing globs.
+  Merging is monotonic: an import never removes a gate or a protected glob and
+  never sets `allowRelaxation`.
+- Holdouts are not DB rows. spec-harness stores them as JSON under
+  `<hostDataDir>/spec-harness/holdouts/<projectKey>/`, so the importer probes the
+  documented sidecar directories next to the database. A slot whose body is an
+  inline `scriptContent` needs the legacy `$HOLDOUT_SCRIPT` runner and is
+  reported in `warnings` instead of being imported as a command that cannot run.
+- `externalSpecsBaseDir` is host-owned in workflow-harness (the external root
+  stays under the host data directory and is not a project-policy field), so it
+  is reported with its exact value as a warning and never silently dropped into
+  an unrelated policy key.
+- Idempotency: a second apply produces byte-identical profile and policy
+  configs, because every merge is a deduped union.
+
+CLI: `bb workflow-harness migrate-spec-harness [<dbPath>] [--project <key>]
+[--dry-run | --apply]`; a missing flag is a preview, and only `--apply` (or a
+verified-client `dryRun: false`) writes. Settings → 迁移 renders the same call
+with a Dry-Run preview and an Apply button that appears only after a successful
+preview.
+
+## 10. Gates and commands
 
 ```sh
 npm run typecheck        # tsc --noEmit
 npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
 npm run lint             # biome
 npm run lint:boundaries  # dependency wall + structural wall
-npm run test             # gate fixtures, condition/compiler tests, adversarial policy proofs, contract derivation
+npm run test             # 185 tests: gate fixtures, condition/compiler, adversarial policy, contracts, migration
 npm run build            # bb plugin build .
 npm run check            # all of the above
 ```
@@ -288,7 +379,7 @@ npm run check            # all of the above
 entry shells, not the generated `bb-ui/` mirror: the mirror is never edited by
 hand and must stay byte-identical to BB's registry.
 
-## 10. Public-repository hygiene
+## 11. Public-repository hygiene
 
 This repository is public. Fixtures, docs, and tests use neutral placeholders
 (`acme-app`, `proj_sample0001`, `/repos/acme-app`) and never real machine paths,

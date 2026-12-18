@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "@bb-ui/button";
+import { Card } from "@bb-ui/card";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Input } from "@bb-ui/input";
 import { Pill } from "@bb-ui/pill";
@@ -81,20 +82,27 @@ export function ProfilesEditor({
       <ul className="min-w-0 space-y-1">
         {profiles.map((profile) => (
           <li key={profile.id} className="min-w-0">
-            <Button
-              type="button"
-              variant={activeId === profile.id ? "secondary" : "ghost"}
-              className="h-auto w-full min-w-0 flex-col items-start gap-0.5 px-2 py-1.5"
+            <Card
+              role="button"
+              tabIndex={0}
+              aria-pressed={activeId === profile.id}
               onClick={() => {
                 setSelectedId(profile.id);
                 setNotice(null);
               }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" && event.key !== " ") return;
+                event.preventDefault();
+                setSelectedId(profile.id);
+                setNotice(null);
+              }}
+              className={`min-w-0 cursor-pointer px-2 py-1.5 ${activeId === profile.id ? "border-primary ring-1 ring-primary/30" : "hover:border-primary/50"}`}
             >
-              <span className="w-full truncate text-left text-xs">{profile.label}</span>
-              <span className="w-full truncate text-left font-mono text-[11px] text-subtle-foreground">
+              <span className="block w-full truncate text-left text-xs">{profile.label}</span>
+              <span className="block w-full truncate text-left font-mono text-[11px] text-subtle-foreground">
                 {profile.id} · {profile.modelCascade.length} 级
               </span>
-            </Button>
+            </Card>
           </li>
         ))}
       </ul>
@@ -202,18 +210,20 @@ export function ProfilesEditor({
             <p className="text-xs font-medium text-foreground">默认原子技能</p>
             <div className="flex min-w-0 flex-wrap gap-1">
               {draft.skills.map((entry) => (
-                <Button
-                  key={entry}
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="h-auto px-1 py-0"
-                  onClick={() => update({ skills: draft.skills.filter((item) => item !== entry) })}
-                >
+                <span key={entry} className="inline-flex min-w-0 items-center gap-0.5">
                   <Pill variant="outline" size="sm">
-                    {entry} ×
+                    {entry}
                   </Pill>
-                </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label={`移除技能 ${entry}`}
+                    onClick={() => update({ skills: draft.skills.filter((item) => item !== entry) })}
+                  >
+                    移除
+                  </Button>
+                </span>
               ))}
             </div>
             <Input

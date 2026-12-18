@@ -193,23 +193,25 @@ export function PolicyEditor({
           <p className="text-[11px] text-muted-foreground">追加受保护 glob</p>
           <div className="flex min-w-0 flex-wrap gap-1">
             {draft.protectedGlobs.map((entry) => (
-              <Button
-                key={entry}
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-auto px-1 py-0"
-                onClick={() =>
-                  setDraft({
-                    ...draft,
-                    protectedGlobs: draft.protectedGlobs.filter((item) => item !== entry),
-                  })
-                }
-              >
+              <span key={entry} className="inline-flex min-w-0 items-center gap-0.5">
                 <Pill variant="outline" size="sm">
-                  {entry} ×
+                  {entry}
                 </Pill>
-              </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`移除 glob ${entry}`}
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      protectedGlobs: draft.protectedGlobs.filter((item) => item !== entry),
+                    })
+                  }
+                >
+                  移除
+                </Button>
+              </span>
             ))}
           </div>
           <Input

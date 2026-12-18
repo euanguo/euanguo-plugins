@@ -85,6 +85,12 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
           else if (["run.status", "run.start", "run.approve_graph", "run.pause", "run.resume", "run.cancel", "run.rollback"].includes(actionName)) merged["runId"] = positionals[0];
           else if (actionName === "run.retry_node") { merged["runId"] = positionals[0]; merged["nodeId"] = positionals[1]; }
         }
+        if (actionName === "migration.import_spec_harness") {
+          if (positionals[0] !== undefined) merged["specHarnessDbPath"] = positionals[0];
+          if (merged["dbPath"] !== undefined) { merged["specHarnessDbPath"] ??= merged["dbPath"]; delete merged["dbPath"]; }
+          if (merged["project"] !== undefined) { merged["projectKey"] ??= merged["project"]; delete merged["project"]; }
+          if (merged["apply"] === true) { merged["dryRun"] = false; delete merged["apply"]; }
+        }
         const result = await executeAction(runtime, actionName, parseParams(merged), cliCallerContext(ctx));
         return { exitCode: 0, stdout: `${JSON.stringify(result, null, 2)}\n` };
       } catch (error) {

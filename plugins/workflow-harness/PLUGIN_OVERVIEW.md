@@ -14,14 +14,28 @@ declarative workflow graph:
 - **Hard walls where prompts used to be.** Delivery gates, protected paths,
   read-only tree locks, and real-human approvals are enforced by host code and
   fail closed, not by asking a model to behave.
-- **Streaming DAG canvas.** Nodes lay out by topology, fan-out expands in place,
-  and connections are drawn from live element geometry — no overlapping cards,
-  no pixel-coordinate layout file.
+- **Two honest entry points.** `run.create` freezes one resolved preset's exact
+  graph — including custom global and project presets — while `run.synthesize`
+  drafts a skeleton-first dynamic graph. Both open the same pre-approval drawer.
+- **Streaming DAG canvas.** Nodes lay out by topology in normal document flow,
+  fan-out expands in place, and connectors are drawn from live element geometry.
+  The canvas renders `run.status.graph`, so a reload or a dynamic
+  `expand_wave_plan` patch shows exactly what the engine will execute.
+- **Safe 3-Control hot edit.** Skip and rewire optional nodes, edit parameters,
+  profiles, and fan-out seats, or save the draft into any writable preset tier.
+  Approval sends the edited graph itself, so the person's changes execute.
+- **Real human gates.** A `ui_only` gate drawer renders input forms from
+  `formSchema`, and a `pendingInteraction` card answers `bb.ui.requestInput`
+  requests inline in the thread.
+- **Read-only legacy migration.** `migration.import_spec_harness` (settings tab
+  and `bb workflow-harness migrate-spec-harness`) opens the old plugin's SQLite
+  database read-only, previews a diff, and imports capability cascades, gates,
+  holdouts, and protected globs without ever writing the source.
 
-This entry currently ships **M1**: Layer 0 plus the graph kernel, hardened host
-physics, the `5 + 1` SQLite store, four-tier presets, RPC/CLI/tools, and both
-flagship presets (`tdd-bugfix`, `arena-interrogate`). The canvas and dynamic
-synthesis UI arrive in M2.
+Four built-in presets ship: `tdd-bugfix`, `arena-interrogate`, `research-rfc`,
+and `openspec-delivery`. Presets resolve across `builtin` < `global` <
+`project_external` < `project_repo`, and a dynamic run graph is promotable into
+any writable tier.
 
 ## Requirements
 
