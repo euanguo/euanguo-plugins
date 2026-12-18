@@ -183,7 +183,7 @@ export function HumanGateDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88dvh] min-w-0 flex-col overflow-hidden sm:max-w-2xl">
+      <DialogContent className="wh-root flex max-h-[88dvh] min-w-0 flex-col overflow-hidden sm:max-w-2xl">
         <DialogHeader className="shrink-0">
           <DialogTitle className="min-w-0 truncate">{title}</DialogTitle>
           <DialogDescription>
@@ -191,7 +191,7 @@ export function HumanGateDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+        <div className="wh-scroll min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {lockPolicy === "ui_only" ? (
             <Alert>
               <AlertTitle>仅限界面确认 · 真实人类门禁</AlertTitle>

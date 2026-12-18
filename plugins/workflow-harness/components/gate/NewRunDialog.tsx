@@ -177,13 +177,13 @@ export function NewRunDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[86dvh] min-w-0 flex-col overflow-hidden sm:max-w-xl">
+      <DialogContent className="wh-root flex max-h-[86dvh] min-w-0 flex-col overflow-hidden sm:max-w-xl">
         <DialogHeader className="shrink-0">
       <DialogTitle>新建运行</DialogTitle>
           <DialogDescription>选一个模板或让宿主起草一张图；两者都会先停在画布上等你审批。</DialogDescription>
           </DialogHeader>
 
-        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
+        <div className="wh-scroll min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
           <div className="grid min-w-0 gap-2 sm:grid-cols-2">
             <ProjectSelect projects={projects} value={project} onChange={
               setProject} label="项目" loading={loadingProjects} />

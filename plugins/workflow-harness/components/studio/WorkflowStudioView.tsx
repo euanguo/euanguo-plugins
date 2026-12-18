@@ -180,19 +180,21 @@ function StudioGallery({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-4 py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-2 sm:px-4">
         <Input value={query} aria-label="搜索模板与单节点" placeholder="搜索模板、单节点或技能…"
-          className="min-w-0 flex-1" onChange={(event) => setQuery(event.target.value)} />
+          className="w-full min-w-0 sm:w-auto sm:min-w-[10rem] sm:flex-1" onChange={(event) => setQuery(event.target.value)} />
+        <div className="flex min-w-0 items-center gap-1">
           {FILTERS.map((entry) => (
-          <Button key={entry.value} type="button" size="sm" variant="ghost"
-            aria-pressed={filter === entry.value} onClick={() => setFilter(entry.value)}>{entry.label}</Button>
-        ))}
-      <Button type="button" size="sm" onClick={onNewPack}>
+            <Button key={entry.value} type="button" size="sm" variant={filter === entry.value ? "secondary" : "ghost"}
+              aria-pressed={filter === entry.value} onClick={() => setFilter(entry.value)}>{entry.label}</Button>
+          ))}
+        </div>
+        <Button type="button" size="sm" className="ml-auto sm:ml-0" onClick={onNewPack}>
           <Icon name={WORKFLOW_NODE_ICON} />新建单节点
         </Button>
       </div>
 
-      <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-4"> {error ? <EmptyState message={error} /> : null}
+      <div className="wh-scroll min-h-0 flex-1 space-y-5 overflow-y-auto p-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:p-4"> {error ? <EmptyState message={error} /> : null}
         {loading ? <Skeleton className="h-32 w-full" /> : null}
         {shownPresets.length > 0 ? (
           <section className="min-w-0 space-y-2">

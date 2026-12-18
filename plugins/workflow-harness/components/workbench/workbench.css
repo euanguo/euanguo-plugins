@@ -1,12 +1,43 @@
 /*
- * Workbench chrome that Tailwind cannot express on its own.
+ * Workbench chrome and scoped mobile-native rules that Tailwind utilities
+ * cannot express cleanly on their own.
  *
- * Scoped to `.wh-workbench-drawer`, so the right-hand node drawer slides without
- * adding a global animation utility to BB's stylesheet.
+ * Every rule stays strictly scoped under `.wh-root` / `.wh-workbench-drawer`,
+ * so nothing leaks into BB's global shell or third-party skins.
  */
+
+.wh-root {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wh-root [role="button"] {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.wh-root .wh-scroll {
+  overscroll-behavior: contain;
+}
+
+/* Prevent iOS Safari focus-zoom on coarse-pointer inputs without disabling pinch zoom. */
+@media (pointer: coarse) {
+  .wh-root input,
+  .wh-root textarea,
+  .wh-root select {
+    font-size: 16px;
+  }
+}
 
 .wh-workbench-drawer {
   animation: wh-drawer-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (max-width: 767px) {
+  .wh-workbench-drawer {
+    animation: wh-sheet-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
 }
 
 @keyframes wh-drawer-in {
@@ -17,6 +48,17 @@
   to {
     opacity: 1;
     transform: translateX(0);
+  }
+}
+
+@keyframes wh-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 

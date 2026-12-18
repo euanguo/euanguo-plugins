@@ -2,6 +2,8 @@ import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import codeReviewPack from "../node-packs/code-review.json" with { type: "json" };
 import parallelResearchPack from "../node-packs/parallel-research.json" with { type: "json" };
+import potetoArchitectPack from "../node-packs/poteto-architect.json" with { type: "json" };
+import potetoSimplifyPack from "../node-packs/poteto-simplify.json" with { type: "json" };
 import researchPack from "../node-packs/research.json" with { type: "json" };
 import type { WritablePresetScope } from "../lib/domain-types.ts";
 import type { WorkflowHostPort } from "../kernel/ports.ts";
@@ -12,31 +14,19 @@ import {
 import { writeJsonAtomic } from "./atomic-json.ts";
 import { assertProjectKey, assertStoreId, STORE_ID_PATTERN } from "./store-paths.ts";
 
-/**
- * Four-tier single-node skill packs, mirroring the preset store.
- *
- * Precedence: builtin < global < project_external < project_repo. Bundled packs
- * are read-only, and every repository-tier call goes through the same host RPC
- * fence as presets with `subdir: "node-packs"`.
- */
+/** Four-tier single-node skill packs: builtin < global < project_external < project_repo. */
 
 const MAX_PACK_BYTES = 2_000_000;
 
 export interface NodePackRecord {
-  readonly id: string;
-  readonly title: string;
-  readonly description?: string;
-  readonly scope: NodePackScope;
-  readonly executionMode: NodePackExecutionMode;
-  readonly node: NodePackNode;
-  readonly overriddenScopes: readonly NodePackScope[];
+  readonly id: string; readonly title: string; readonly description?: string;
+  readonly scope: NodePackScope; readonly executionMode: NodePackExecutionMode;
+  readonly node: NodePackNode; readonly overriddenScopes: readonly NodePackScope[];
   readonly sourcePath?: string;
 }
 
 export interface NodePackLookup {
-  readonly scope?: NodePackScope;
-  readonly projectKey?: string;
-  readonly repoPath?: string;
+  readonly scope?: NodePackScope; readonly projectKey?: string; readonly repoPath?: string;
 }
 
 export interface NodePackStore {
@@ -91,6 +81,8 @@ function builtinTier(): readonly NodePackRecord[] {
     toRecord(parsePack(researchPack, "research"), "builtin", "builtin:research"),
     toRecord(parsePack(codeReviewPack, "code-review"), "builtin", "builtin:code-review"),
     toRecord(parsePack(parallelResearchPack, "parallel-research"), "builtin", "builtin:parallel-research"),
+    toRecord(parsePack(potetoArchitectPack, "poteto-architect"), "builtin", "builtin:poteto-architect"),
+    toRecord(parsePack(potetoSimplifyPack, "poteto-simplify"), "builtin", "builtin:poteto-simplify"),
   ];
 }
 

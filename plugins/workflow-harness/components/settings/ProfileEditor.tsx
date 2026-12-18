@@ -65,7 +65,7 @@ export function ProfilesEditor({
 
   return (
     <div className="grid min-w-0 gap-3 @min-[44rem]:grid-cols-[13rem_minmax(0,1fr)]">
-      <ul className="min-w-0 space-y-1">
+      <ul className="grid min-w-0 grid-cols-2 gap-1.5 @min-[44rem]:block @min-[44rem]:space-y-1">
         {profiles.map((profile) => (
           <li key={profile.id} className="min-w-0">
             <Card

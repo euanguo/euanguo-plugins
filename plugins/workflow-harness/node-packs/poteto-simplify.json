@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "poteto-simplify",
+  "title": "去冗余与减法精简 (pstack)",
+  "description": "删废注释、压薄单调包装层、先减后加并降低读者认知负担（严格保持外部行为不变）",
+  "executionMode": "inline",
+  "node": {
+    "kind": "agent",
+    "id": "poteto_simplify",
+    "label": "去冗余与减法精简 (pstack)",
+    "profile": "coder_fast",
+    "skills": [
+      "no-comments",
+      "principle-laziness-protocol",
+      "principle-minimize-reader-load",
+      "principle-subtract-before-you-add"
+    ],
+    "workspaceMode": "scoped_inplace",
+    "allowedScope": ["src/**", "packages/**", "apps/**", "lib/**", "test/**", "tests/**"],
+    "inputs": [{ "as": "task", "source": { "kind": "run_input" } }],
+    "instructions": "你在减法精简模式下工作：目标是降低复杂度与读者认知负担，同时严格保持所有可观测外部行为不变。\n\n纪律：\n1. 优先删除：移除死分支、未被使用的导出/选项、仅有一处调用的透传包装层、以及只是复述代码本身的注释。\n2. 若某条注释宣称了一个真实约束，优先改用类型、断言或 lint 编码它，而不是留散文。\n3. 缩小可变状态作用域，减少从问题到答案的跳转层数；不为假设的未来场景引入新抽象。\n4. 每次精简后跑相关类型检查与单测，确认零行为回归；凡删除可能改变行为之处保持原样并说明原因。\n\n输出：删除与化简摘要（含净行变化）、已跑验证命令与实测结果。"
+  }
+}

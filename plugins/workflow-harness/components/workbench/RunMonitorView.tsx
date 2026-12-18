@@ -4,6 +4,7 @@ import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Skeleton } from "@bb-ui/skeleton";
 import {
   applySkips, graphToSpec, insertNodeOnEdge, patchNode, policySnapshot, sameGraph, setFanoutEntries,
@@ -193,13 +194,14 @@ export function RunMonitorView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      <aside className="flex w-60 min-w-0 shrink-0 flex-col border-r border-border">
-        <div className="flex min-w-0 flex-wrap gap-1 border-b border-border/70 px-2 py-1.5"> {FILTERS.map((entry) => (
-            <Button key={entry.value} type="button" size="sm" variant="ghost" className="px-1.5"
-              aria-pressed={filter === entry.value} onClick={() => onFilter(entry.value)}>{entry.label}</Button>
+      <aside className="hidden min-w-0 shrink-0 flex-col border-r border-border md:flex md:w-60">
+        <div className="flex min-w-0 flex-wrap gap-1 border-b border-border/70 px-2 py-1.5">
+          {FILTERS.map((entry) => (
+            <Button key={entry.value} type="button" size="sm" variant={filter === entry.value ? "secondary" : "ghost"}
+              className="px-1.5" aria-pressed={filter === entry.value} onClick={() => onFilter(entry.value)}>{entry.label}</Button>
           ))}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div className="wh-scroll min-h-0 flex-1 overflow-y-auto p-1.5">
           {runsLoading && visible.length === 0 ? <Skeleton className="h-16 w-full" /> : visible.length === 0 ? (
             <EmptyState message={filter === "all" ? "还没有运行。" : "这个筛选下没有运行。"} />
           ) : (
@@ -212,14 +214,13 @@ export function RunMonitorView({
                     <div role="button" tabIndex={0} aria-pressed={active} onClick={() => onSelectRun(entry.runId)}
                       onKeyDown={(event) => {
                         if (event.key !== "Enter" && event.key !== " ") return;
-                        event.preventDefault();
-                        onSelectRun(entry.runId);
+                        event.preventDefault(); onSelectRun(entry.runId);
                       }}
                       className={`min-w-0 cursor-pointer rounded-md px-2 py-1.5 transition-colors ${active ? "bg-muted" : "hover:bg-muted/60"}`}>
                       <span className="flex min-w-0 items-center gap-1.5">
                         <span className={`size-1.5 shrink-0 rounded-full ${tone.tone.dot}`} aria-hidden />
                         <span className="min-w-0 flex-1 truncate text-xs text-foreground">{entry.title}</span>
-                        </span>
+                      </span>
                       <span className="mt-0.5 block truncate pl-3 text-[11px] text-subtle-foreground">
                         {tone.label} · {entry.presetScope ? PRESET_SCOPE_LABELS[entry.presetScope].label : "动态"} · v{entry.graphVersion}
                       </span>
@@ -232,8 +233,24 @@ export function RunMonitorView({
         </div>
       </aside>
 
-      <section className="flex min-w-0 flex-1 flex-col">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/70 bg-card/80 px-4 py-2 backdrop-blur">
+      <section className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex min-w-0 items-center gap-1.5 border-b border-border/70 px-3 py-1.5 md:hidden">
+          <Select value={runId ?? ""} onValueChange={onSelectRun}>
+            <SelectTrigger aria-label="切换运行" className="min-w-0 flex-1"><SelectValue placeholder="选择运行" /></SelectTrigger>
+            <SelectContent>
+              {visible.map((entry) => (
+                <SelectItem key={entry.runId} value={entry.runId}>
+                  {entry.title} · {statusMeta(entry.status).label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button type="button" size="sm" variant={filter === "attention" ? "secondary" : "outline"}
+            onClick={() => onFilter(filter === "attention" ? "all" : "attention")}>
+            {filter === "attention" ? "全部" : "待处理"}
+          </Button>
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border/70 bg-card/80 px-3 py-2 backdrop-blur sm:px-4">
           <span className="min-w-0 truncate text-xs font-semibold text-foreground">{run?.title ?? "选择一个运行"}</span>
           {run ? <Badge variant="outline" className="shrink-0">{status.label}</Badge> : null}
           {run?.presetScope ? (
@@ -241,7 +258,7 @@ export function RunMonitorView({
           ) : null}
           {dirty ? <Badge variant="secondary" className="shrink-0">已热改</Badge> : null}
 
-          <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5"> {approvals ? (
+          <div className="flex w-full min-w-0 flex-wrap items-center justify-between gap-1.5 sm:ml-auto sm:w-auto sm:justify-end"> {approvals ? (
               <>
                 <Button type="button" size="sm" variant="ghost" aria-expanded={proofOpen}
                   onClick={() => setProofOpen(!proofOpen)}>
@@ -296,15 +313,15 @@ export function RunMonitorView({
             </Alert>
         ) : null}
 
-        <div className="flex min-h-0 min-w-0 flex-1">
-      <div className="min-w-0 flex-1 p-3">
+        <div className="relative flex min-h-[22rem] min-w-0 flex-1">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col p-2 sm:p-3">
             {draft === null ? ( detail.loading || runsLoading ? <Skeleton className="h-full w-full" />
                 : <EmptyState message={runId === null ? "左侧选一个运行，或回到「运行」新建一个。" : "正在读取运行图…"} />
             ) : (
               <WorkflowDagCanvas graph={draft} runtimeByNode={runtime}
                 blockedReasons={approvals ? blockers : undefined}
                 selectedNodeId={selectedNodeId} onSelectNode={onSelectNode} surface="workbench"
-                heightClassName="h-full" editable={approvals} insertPresets={insertPresets}
+                heightClassName="min-h-0 flex-1" editable={approvals} insertPresets={insertPresets}
                 defaultProfile={profilesQuery.data?.profiles[0]?.id ?? "coder_standard"}
                 onInsertOnEdge={(edge, node) => {
                   if (base === null) return;

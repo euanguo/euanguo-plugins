@@ -116,11 +116,11 @@ interface InsertMenuProps {
 function InsertMenu({ transition, groups, onPick, onCancel }: InsertMenuProps) {
   return (
     <Panel position="top-center">
-      <div className="w-64 rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur-sm">
+      <div className="w-[min(16rem,calc(100vw-2rem))] rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur-sm">
         <p className="min-w-0 truncate px-1 pb-1.5 text-[11px] text-muted-foreground">
           在「{transition.from}」与「{transition.to}」之间插入
         </p>
-        <div className="max-h-64 overflow-y-auto">
+        <div className="wh-scroll max-h-[min(16rem,52dvh)] overflow-y-auto">
           {groups.map((group) => (
             <div key={group.title} className="pb-1">
               <p className="px-1 pt-1 pb-0.5 text-[10px] font-medium tracking-wide text-subtle-foreground">{group.title}</p>
@@ -178,13 +178,16 @@ function FlowSurface({
   compact = false, surface, className, heightClassName, editable = false, insertPresets,
   defaultProfile = "coder_standard", onInsertOnEdge,
 }: WorkflowDagCanvasProps & { readonly surface: WorkflowCanvasSurface }) {
-  const [direction, setDirection] = useState<FlowDirection>(surface === "compact" ? "TB" : "LR");
-  const [minimap, setMinimap] = useState(surface === "workbench" && graph.nodes.length >= 6);
+  const [dirOverride, setDirOverride] = useState<FlowDirection | null>(null);
+  const [minimapOverride, setMinimapOverride] = useState<boolean | null>(null);
   const [insert, setInsert] = useState<EdgeInsertPoint | null>(null);
   const [hoverId, setHoverId] = useState<NodeId | null>(null);
   const host = useRef<HTMLDivElement | null>(null);
   const [pane, setPane] = useState({ width: 0, height: 0 });
   const { setViewport } = useReactFlow();
+  const narrow = pane.width > 0 && pane.width < 560;
+  const direction: FlowDirection = dirOverride ?? (surface === "compact" || narrow ? "TB" : "LR");
+  const minimap = minimapOverride ?? (surface === "workbench" && graph.nodes.length >= 6 && pane.width >= 640);
   const layout = useMemo(() => computeFlowLayout(graph, { direction, compact }), [graph, direction, compact]);
   const nodesById = useMemo(() => graphNodeMap(graph), [graph]);
   const boxesById = useMemo(() => new Map(layout.nodes.map((box) => [box.id, box])), [layout]);
@@ -296,9 +299,10 @@ function FlowSurface({
   // when the graph actually moved — never on a status repaint.
   const shape = layout.nodes.map((box) => `${box.id}:${Math.round(box.x)},${Math.round(box.y)}`).join(";");
   const theme = useDocumentTheme();
-  const minimapAvailable = !compact && graph.nodes.length >= 5;
+  const minimapAvailable = !compact && graph.nodes.length >= 5 && pane.width >= 480;
   const wheel = surface === "workbench";
   const anchorId = anchorOf(graph, runtimeByNode);
+  const canHover = () => typeof window === "undefined" || window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
   return (
     <div ref={host} className={`wh-flow-canvas min-w-0 ${heightClassName ?? SURFACE_HEIGHT[surface]} ${className ?? ""}`}>
@@ -311,7 +315,7 @@ function FlowSurface({
           anchor: anchorId === null ? null : (boxesById.get(anchorId) ?? null) })}
         nodes={flowNodes} edges={flowEdges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
         onNodesChange={onNodesChange}
-        onNodeMouseEnter={(_event, node) => setHoverId(node.id)}
+        onNodeMouseEnter={(_event, node) => { if (canHover()) setHoverId(node.id); }}
         onNodeMouseLeave={() => setHoverId(null)}
         nodesDraggable={false} nodesConnectable={false} nodesFocusable={false} elementsSelectable
         panOnDrag zoomOnDoubleClick={false} minZoom={0.1} maxZoom={1.6}
@@ -335,9 +339,9 @@ function FlowSurface({
             }}
             onCancel={() => setInsert(null)} />
         ) : null}
-        <CanvasToolbar direction={direction} onDirection={setDirection} onFit={fit}
+        <CanvasToolbar direction={direction} onDirection={setDirOverride} onFit={fit}
           compact={compact} minimap={minimap} minimapAvailable={minimapAvailable}
-          onMinimap={() => setMinimap(!minimap)} />
+          onMinimap={() => setMinimapOverride(!minimap)} />
         </ReactFlow>
       )}
     </div>

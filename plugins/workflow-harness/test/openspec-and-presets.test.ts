@@ -334,7 +334,7 @@ const presetHost = {
   deleteRepoPreset: async (input: { repoPath: string; id: string }) => deleteRepoPreset(input),
 };
 
-const PRESET_FILES = ["openspec-delivery.json", "research-rfc.json"] as const;
+const PRESET_FILES = ["openspec-delivery.json", "poteto-engineering.json", "research-rfc.json"] as const;
 
 describe("builtin presets · openspec-delivery and research-rfc", () => {
   it("compiles and passes the default policy", () => {
@@ -356,7 +356,7 @@ describe("builtin presets · openspec-delivery and research-rfc", () => {
     if (specReview?.kind === "agent") {
       assert.equal(specReview.profile, "reviewer_strong");
       assert.equal(specReview.workspaceMode, "repo_tree_readonly");
-      assert.deepEqual(specReview.skills, ["reframe", "principle-model-the-domain"]);
+      assert.deepEqual(specReview.skills, ["in-your-own-words", "principle-model-the-domain"]);
       assert.ok(specReview.inputs.some((input) => input.source.kind === "openspec_read"));
     }
 
@@ -495,11 +495,11 @@ describe("builtin presets · openspec-delivery and research-rfc", () => {
     assert.deepEqual(graph.nodes.filter((node) => node.kind === "host_exec"), []);
   });
 
-  it("lists all four builtin presets through the store", async () => {
+  it("lists all five builtin presets through the store", async () => {
     const store = createPresetStore({ dataDir: tempDir("wh-preset-data-"), host: presetHost });
     const resolved = await store.listResolvedPresets();
     assert.deepEqual(resolved.map((preset) => preset.id), [
-      "arena-interrogate", "openspec-delivery", "research-rfc", "tdd-bugfix",
+      "arena-interrogate", "openspec-delivery", "poteto-engineering", "research-rfc", "tdd-bugfix",
     ]);
     for (const preset of resolved) {
       assert.equal(preset.scope, "builtin");
@@ -510,6 +510,10 @@ describe("builtin presets · openspec-delivery and research-rfc", () => {
     const delivery = await store.getPreset("openspec-delivery");
     assert.equal(delivery?.sourcePath, "builtin:openspec-delivery");
     assert.equal((await store.getPreset("research-rfc"))?.title, "Research RFC");
+    const poteto = await store.getPreset("poteto-engineering");
+    assert.equal(poteto?.sourcePath, "builtin:poteto-engineering");
+    assert.ok(poteto?.graph.nodes.some((n) => n.id === "architect_design"));
+    assert.ok(poteto?.graph.nodes.some((n) => n.id === "polish_and_encode"));
   });
 });
 

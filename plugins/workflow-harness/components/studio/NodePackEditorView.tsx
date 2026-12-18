@@ -92,9 +92,9 @@ export function NodePackEditorView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-2">
         <Button type="button" size="sm" variant="ghost" className="px-1.5" onClick={onBack}>← 画廊</Button>
-        <Input value={draft.title} aria-label="技能包名称" className="min-w-0 flex-1"
+        <Input value={draft.title} aria-label="技能包名称" className="min-w-[8rem] flex-1"
           onChange={(event) => update({ title: event.target.value })} />
         <Select value={scope} onValueChange={(next) => setScope(next as WritablePresetScope)}>
           <SelectTrigger aria-label="写入层级" className="w-28"><SelectValue placeholder="层级" /></SelectTrigger>
@@ -117,8 +117,8 @@ export function NodePackEditorView({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
-    <div className="mx-auto min-w-0 max-w-3xl space-y-5 p-6">
+      <div className="wh-scroll min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto min-w-0 max-w-3xl space-y-5 p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:p-6">
           {loading ? <p className="text-xs text-subtle-foreground">正在读取技能包…</p> : null}
           {error || actions.error ? (
             <Alert variant="destructive"><AlertDescription>{error ?? actions.error}</AlertDescription></Alert>
@@ -137,15 +137,22 @@ export function NodePackEditorView({
 
           <section className="min-w-0 space-y-2">
         <h3 className="text-xs font-semibold text-foreground">怎么跑</h3>
-            <div className="grid min-w-0 gap-2 sm:grid-cols-2"> {MODES.map((entry) => (
-                <Button key={entry.mode} type="button" size="sm" className="h-auto min-w-0 flex-col items-start gap-0.5 py-2 whitespace-normal"
-                  variant={draft.executionMode === entry.mode ? "secondary" : "outline"}
-                  aria-pressed={draft.executionMode === entry.mode}
-                  onClick={() => update({ executionMode: entry.mode })}>
-                  <span className="text-xs font-medium">{entry.title}</span>
-                  <span className="text-[11px] leading-4 opacity-70">{entry.hint}</span>
-                  </Button>
-              ))}
+            <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+              {MODES.map((entry) => {
+                const active = draft.executionMode === entry.mode;
+                return (
+                  <div key={entry.mode} role="button" tabIndex={0} aria-pressed={active}
+                    onClick={() => update({ executionMode: entry.mode })}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" && event.key !== " ") return;
+                      event.preventDefault(); update({ executionMode: entry.mode });
+                    }}
+                    className={`min-w-0 cursor-pointer rounded-lg border px-3 py-2 text-left transition-colors ${active ? "border-primary/60 bg-secondary/70" : "border-border hover:border-primary/40"}`}>
+                    <p className="text-xs font-medium text-foreground">{entry.title}</p>
+                    <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{entry.hint}</p>
+                  </div>
+                );
+              })}
             </div>
           </section>
 

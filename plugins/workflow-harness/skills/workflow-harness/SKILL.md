@@ -5,11 +5,11 @@ description: "Operate BB Workflow Harness declarative workflow graphs from user 
 
 # Workflow Harness Operator Protocol
 
-> **Status: M5.** The pure graph kernel, hardened host layer, SQLite `5 + 1`
-> store, four builtin presets, three builtin single-node skill packs, four-tier
-> libraries for both, the composer cascading picker, streaming DAG canvas, Safe
-> 3-Control hot edit, human-gate surfaces, and RPC/CLI/agent-tool APIs are
-> shipped.
+> **Status: M6.** The pure graph kernel, hardened host layer, SQLite `5 + 1`
+> store, five builtin presets, five builtin single-node skill packs, four-tier
+> libraries for both, the composer cascading picker, full-bleed three-space
+> workbench (responsive on mobile), streaming DAG canvas, Safe 3-Control hot
+> edit, human-gate surfaces, and RPC/CLI/agent-tool APIs are shipped.
 
 ## 1. What ships today
 
@@ -24,9 +24,17 @@ description: "Operate BB Workflow Harness declarative workflow graphs from user 
   a reviewable research artifact.
 - **`openspec-delivery`** (builtin): multi-wave OpenSpec delivery with a
   pre-checked remediation loop and a delivery sign-off gate.
-- Three builtin single-node skill packs: `research` (read-only multi-source
-  investigation), `code-review` (read-only review with P0/P1/P2 evidence), and
-  `parallel-research` (two read-only seats, engine-managed).
+- **`poteto-engineering`** (builtin): end-to-end engineering workflow built from
+  pstack atomic craft and principle skills (first-principles domain design,
+  approval gate, subtract-first TDD, blind blast-radius/simplicity review,
+  bounded remediation, comment-stripping polish, milestone gates, and UI
+  sign-off).
+- Five builtin single-node skill packs: `research` (read-only multi-source
+  investigation), `code-review` (read-only review with P0/P1/P2 evidence),
+  `parallel-research` (two read-only seats, engine-managed),
+  `poteto-architect` (read-only first-principles domain design), and
+  `poteto-simplify` (behavior-preserving comment stripping and redundancy
+  removal).
 - Four tiers for presets **and** packs, one physical source per tier: `builtin` <
   `global` < `project_external` < `project_repo`; dynamic run graphs are
   promotable into any writable tier.

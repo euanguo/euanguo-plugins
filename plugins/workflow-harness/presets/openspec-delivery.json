@@ -10,7 +10,7 @@
       "label": "Model the domain from the OpenSpec change",
       "profile": "reviewer_strong",
       "skills": [
-        "reframe",
+        "in-your-own-words",
         "principle-model-the-domain"
       ],
       "workspaceMode": "repo_tree_readonly",

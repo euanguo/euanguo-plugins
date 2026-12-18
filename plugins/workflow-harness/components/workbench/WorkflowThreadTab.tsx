@@ -70,7 +70,7 @@ export function WorkflowThreadTab({ threadId }: ExperimentalThreadTabProps) {
   };
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 p-3">
+    <div className="wh-root wh-scroll flex min-w-0 flex-col gap-2 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
       <div className="flex min-w-0 items-center gap-1.5">
         <Icon name={WORKFLOW_MARK_ICON} className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">{run?.title ?? "Workflow Harness"}</span>

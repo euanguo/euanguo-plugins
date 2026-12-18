@@ -85,7 +85,7 @@ function pack(overrides: Record<string, unknown> = {}): WorkflowNodePack {
 
 describe("single-node pack schema", () => {
   it("parses every builtin pack and compiles it to one legal graph", () => {
-    for (const id of ["research", "code-review", "parallel-research"]) {
+    for (const id of ["research", "code-review", "parallel-research", "poteto-architect", "poteto-simplify"]) {
       const raw: unknown = JSON.parse(readFileSync(new URL(`../node-packs/${id}.json`, import.meta.url), "utf8"));
       const parsed = WorkflowNodePackSchema.parse(raw);
       assert.equal(parsed.id, id);
@@ -216,10 +216,13 @@ describe("mention wire ids", () => {
 /* ------------------------------------------------------------------- store --- */
 
 describe("four-tier node pack store", () => {
-  it("ships three builtin packs and refuses to write them", async () => {
+  it("ships five builtin packs and refuses to write them", async () => {
     const store = createNodePackStore({ dataDir: tempDir("wh-pack-"), host: repoHost });
     const packs = await store.listResolvedNodePacks();
-    assert.deepEqual(packs.map((entry) => entry.id).sort(), ["code-review", "parallel-research", "research"]);
+    assert.deepEqual(
+      packs.map((entry) => entry.id).sort(),
+      ["code-review", "parallel-research", "poteto-architect", "poteto-simplify", "research"],
+    );
     assert.equal(packs.every((entry) => entry.scope === "builtin"), true);
     assert.equal(packs.find((entry) => entry.id === "research")?.executionMode, "inline");
     assert.equal(packs.find((entry) => entry.id === "parallel-research")?.node.kind, "fanout");
@@ -392,7 +395,7 @@ describe("node_pack actions", () => {
       const listed = await executeAction(runtime, "node_pack.list", {}, { kind: "rpc", callerVerifiedUi: false }) as {
         packs: { id: string; nodeKind: string; profile: string; skillCount: number; skills: string[]; executionMode: string }[];
       };
-      assert.equal(listed.packs.length, 3);
+      assert.equal(listed.packs.length, 5);
       const research = listed.packs.find((entry) => entry.id === "research");
       assert.equal(research?.nodeKind, "agent");
       assert.equal(research?.profile, "researcher");
@@ -513,7 +516,7 @@ describe("node_pack actions", () => {
         /FORBIDDEN_AGENT_CLI_MUTATION/u,
       );
       const read = await executeAction(runtime, "node_pack.list", {}, cliCallerContext(ctx)) as { packs: unknown[] };
-      assert.equal(read.packs.length, 3);
+      assert.equal(read.packs.length, 5);
     } finally {
       runtime.dispose();
     }

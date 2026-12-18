@@ -43,9 +43,9 @@ layer.
 | **M5 · single-node packs + composer cascading picker** *(landed)* | First-class `node_pack.*` actions and a four-tier pack store, three builtin packs, the composer icon + two-column cascading popup (packs, whole presets, and one node lifted out of any preset), a pack manager with one-click node extraction, and the Wave 1 canvas polish | raised the ceiling once to `core` 17,800 / `host` 6,000 / total 24,200 |
 | **M6 · three-space workbench** *(landed)* | `/workflow-harness` rebuilt as 运行 · 工作室 · 配置 with one header, a full-bleed canvas, an on-demand right drawer, inline graph approval, and a full-bleed studio. The two modal surfaces (`GraphApprovalDialog`, `PresetManager`, `NodePackManager`) were deleted, not relocated | landed inside the unchanged M5 ceiling |
 
-Measured after M6 over **119 production files**: `core` **17,783 / 17,800**,
-`host/` **4,941 / 6,000**, total **23,670 / 24,200**, largest file **452 lines**,
-**768** static imports across 4 layers with 0 cycles, and **248 tests in 70
+Measured after M6 over **119 production files**: `core` **17,754 / 17,800**,
+`host/` **4,941 / 6,000**, total **23,641 / 24,200**, largest file **452 lines**,
+**775** static imports across 4 layers with 0 cycles, and **248 tests in 70
 suites**. M6 removed roughly 1,000 lines of modal chrome (`GraphApprovalDialog`
 345, `PresetManager` 278, `NodePackManager` 293, and a slimmer `NewRunDialog`)
 and spent that room on the workbench, so the ceiling did not move. Budgets are
@@ -257,13 +257,17 @@ progress signals instead of holding a 30-minute RPC open.
 | 4 | `project_repo` | `<repo>/.bb/workflows/<id>.json` | Team-shared, versioned with the repository, written through the host RPC |
 | — | `dynamic` | frozen into `wh_runs.graph_json` only | One-off synthesized graph; promotable to any writable scope above |
 
-Four presets ship builtin: `tdd-bugfix` (reproduce, fix, gate, blind review,
+Five presets ship builtin: `tdd-bugfix` (reproduce, fix, gate, blind review,
 bounded remediation, milestone gate, local commit), `arena-interrogate` (two
 heterogeneous candidate worktrees, host-verified reproduction probes, a
 cross-judge winner, merge, cleanup), `research-rfc` (read-only parallel
-investigation and synthesis), and `openspec-delivery` (multi-wave OpenSpec
-delivery with a pre-checked remediation loop). `presets/default-profiles.json`
-seeds the six capability profiles.
+investigation and synthesis), `openspec-delivery` (multi-wave OpenSpec
+delivery with a pre-checked remediation loop), and `poteto-engineering`
+(end-to-end engineering workflow composing pstack atomic craft and principle
+skills across domain modeling, design approval, subtract-first TDD, blind
+blast-radius/simplicity review, bounded remediation, comment-stripping polish,
+milestone gates, and UI sign-off). `presets/default-profiles.json` seeds the
+six capability profiles.
 
 Two run entry points exist and both end in the same approval drawer:
 
@@ -309,10 +313,12 @@ second containment implementation exist. That one field keeps the strict
 `^[a-z][a-z0-9_-]{0,47}$` filename grammar and the realpath/symlink fence for
 both directories and nowhere else.
 
-Three packs ship builtin: `research` (read-only multi-source investigation),
-`code-review` (read-only review with P0/P1/P2 evidence), and
-`parallel-research` (two read-only seats collected by the engine, hence
-`executionMode: "harness_run"`). A pack carries `executionMode`:
+Five packs ship builtin: `research` (read-only multi-source investigation),
+`code-review` (read-only review with P0/P1/P2 evidence), `parallel-research`
+(two read-only seats collected by the engine, hence `executionMode: "harness_run"`),
+`poteto-architect` (read-only first-principles domain modeling and verifiable
+unit planning), and `poteto-simplify` (behavior-preserving comment stripping
+and redundancy removal). A pack carries `executionMode`:
 
 - `inline` — the mention resolves to a bounded instruction block carrying the
   node's instructions and every bundled `SKILL.md` (16,000 characters total,
@@ -395,20 +401,29 @@ empty rail: one goal box that drafts a graph (`run.synthesize`), the template
 grid, and the single-node packs, with the one fact worth knowing — every pack is
 also reachable from any chat composer.
 
-**Run space.** A `w-60` rail (four filter pills, borderless hover rows, no
-lifecycle buttons to mis-click while scrolling) and a full-bleed canvas. The bar
-above the canvas is the whole signature surface during approval: run title,
-status, tier, a live policy-proof shield (`通过策略校验` / `N 条策略违规` with the
-violation list one click away), `另存为预设`, and `▶ 批准并启动` (or
-`应用修改并启动` when the draft is dirty), which calls
-`run.approve_graph({ runId, graphHash, editedGraph? })` and `run.start` in one
-click. After approval the same bar carries the four operator moves and, when a
-gate is open, a prominent `处理门禁`.
+**Run space & mobile responsiveness.** On desktop (`>= 768px`), a `w-60` rail
+(four filter pills, borderless hover rows, no lifecycle buttons to mis-click
+while scrolling) sits beside a full-bleed canvas. On mobile (`< 768px`), the
+rail collapses into a top run-switcher bar so the canvas keeps 100% width,
+`WorkflowDagCanvas` automatically defaults to vertical (`TB`) layout with the
+minimap hidden and 40px coarse-pointer hit targets on midpoint `(+)` triggers,
+and `WorkflowComposerPopup` switches from two-column side-by-side into a
+two-step list ↔ detail drill-down. Scoped `.wh-root` CSS guards coarse-pointer
+16px input font sizing, `overscroll-behavior: contain`, `touch-action: none` on
+the canvas pane, and `env(safe-area-inset-bottom)` clearance. The bar above the
+canvas is the whole signature surface during approval: run title, status, tier,
+a live policy-proof shield (`通过策略校验` / `N 条策略违规` with the violation
+list one click away), `另存为预设`, and `▶ 批准并启动` (or `应用修改并启动` when
+the draft is dirty), which calls `run.approve_graph({ runId, graphHash,
+editedGraph? })` and `run.start` in one click. After approval the same bar
+carries the four operator moves and, when a gate is open, a prominent
+`处理门禁`.
 
-**The drawer.** Selecting a node renders `WorkbenchDrawer` — a `22rem` sibling of
-the canvas with a `×` and an `Esc` handler, only while something is selected. In
-approval it holds `NodeEditDrawer`; in monitor mode it holds
-`NodeInspectorPanel`. Nothing in the run space opens a second window.
+**The drawer.** Selecting a node renders `WorkbenchDrawer` — a `22rem` right
+sibling on desktop (`md:`) and an overlaid bottom sheet with a tap-to-close
+backdrop on mobile (`< md`), with a `×` button and an `Esc` handler, only while
+something is selected. In approval it holds `NodeEditDrawer`; in monitor mode
+it holds `NodeInspectorPanel`. Nothing in the run space opens a second window.
 
 **Progressive disclosure in the inspector.** Execution history, fan-out seats,
 the gate ledger, open findings, and artifacts each render only when they carry

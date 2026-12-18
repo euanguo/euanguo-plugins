@@ -21,13 +21,15 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin wo
 
 ## What ships
 
-- **Four built-in presets**: `tdd-bugfix`, `arena-interrogate`, `research-rfc`,
-  and `openspec-delivery`, plus capability profiles in `presets/default-profiles.json`.
+- **Five built-in presets**: `tdd-bugfix`, `arena-interrogate`, `research-rfc`,
+  `openspec-delivery`, and `poteto-engineering`, plus capability profiles in
+  `presets/default-profiles.json`.
 - **Four writable tiers**: `builtin` < `global` < `project_external` <
   `project_repo`, with dynamic run graphs promotable into any writable tier.
-- **Three built-in single-node skill packs**: `research` and `code-review`
-  inline their bundled skills into one turn, `parallel-research` runs as a
-  one-node engine fan-out. Packs live across the same four tiers as presets.
+- **Five built-in single-node skill packs**: `research`, `code-review`,
+  `poteto-architect`, and `poteto-simplify` inline their bundled skills into one
+  turn; `parallel-research` runs as a one-node engine fan-out. Packs live across
+  the same four tiers as presets.
 - **Composer picker**: one icon (or `⌘⇧W`) opens a two-column popup with every
   pack and preset by tier; a preset cascades open so any single step can be
   inserted inline or run on the engine alone.
@@ -59,8 +61,8 @@ exception list.
 
 | Gate | Script | What it enforces |
 | --- | --- | --- |
-| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 17,800, `host/` ≤ 6,000, total ≤ 24,200. Currently **17,767 / 5,025 / 23,755** over 114 production files, max file **467**. |
-| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **730 static imports, 4 layers, 0 cycles**. |
+| Structure | `scripts/check-structure.mjs` | No production `.ts`/`.tsx` file over **500 lines**, zero exemptions. Partitioned budgets: `core` (`lib/`, `kernel/`, `server/`, `components/`, entry shells) ≤ 17,800, `host/` ≤ 6,000, total ≤ 24,200. Currently **17,754 / 4,941 / 23,641** over 119 production files, max file **452**. |
+| Boundaries | `scripts/check-boundaries.mjs` | Four layers, strictly one direction. `lib/` → `kernel/` → `host/` (and `server/`) → `components/`, no reverse imports, no cycles, no raw form controls in `components/`. Currently **775 static imports, 4 layers, 0 cycles**. |
 
 `bb-ui/`, `dist/`, `node_modules/`, `test/`, and `scripts/` are mirrors, output,
 fixtures, or the gate itself, so they are excluded from both walls.
@@ -90,7 +92,7 @@ skills/       # chat operator skill
 scripts/      # the structural and boundary gates
 ```
 
-The test suite is **235 tests across 67 suites** (`npm run test`), all on real
+The test suite is **248 tests across 70 suites** (`npm run test`), all on real
 SQLite, real git fixtures, and a pure Dagre layout module.
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the domain model, policy

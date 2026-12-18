@@ -37,29 +37,24 @@ const FILTERS: readonly { readonly id: PickerFilter; readonly label: string }[] 
  * the active tone instead of a card border.
  */
 function Row({ row, active, onFocus, onActivate }: {
-  readonly row: PickerRow;
-  readonly active: boolean;
-  readonly onFocus: () => void;
-  readonly onActivate: () => void;
+  readonly row: PickerRow; readonly active: boolean;
+  readonly onFocus: () => void; readonly onActivate: () => void;
 }) {
   return (
-    <div
-      role="button" tabIndex={0} aria-pressed={active}
-      onClick={onActivate} onFocus={onFocus} onMouseEnter={onFocus}
+    <div role="button" tabIndex={0} aria-pressed={active} onClick={onActivate} onFocus={onFocus}
+      onMouseEnter={() => { if (typeof window === "undefined" || window.matchMedia("(hover: hover) and (pointer: fine)").matches) onFocus(); }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        onActivate();
+        event.preventDefault(); onActivate();
       }}
-      className={`min-w-0 cursor-pointer rounded-md px-2 py-1.5 transition-colors ${
+      className={`min-w-0 cursor-pointer rounded-md px-2 py-2 transition-colors sm:py-1.5 ${
         active ? "bg-muted text-foreground" : "hover:bg-muted/60"
-      }`}
-    >
+      }`}>
       <span className="flex min-w-0 items-center gap-1.5">
         <Icon name={row.kind === "node" ? WORKFLOW_NODE_ICON : WORKFLOW_MARK_ICON}
           className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-xs text-foreground">{row.title}</span>
-        <span className="shrink-0 text-[11px] text-subtle-foreground">{row.meta}</span>
+        <span className="shrink-0 text-[11px] text-subtle-foreground">{row.meta}{row.kind === "preset" ? " ›" : ""}</span>
       </span>
       <span className="mt-0.5 flex min-w-0 items-center gap-1 pl-5">
         <span className="shrink-0 text-[10px] text-subtle-foreground">{row.scopeLabel}</span>
@@ -130,7 +125,7 @@ function Detail({ row, projectKey, repoPath, onInsert }: {
                 <span aria-hidden="true"
                   className={`size-1.5 shrink-0 rounded-full ${node.kind === "agent" ? "bg-primary" : node.kind === "fanout" ? "bg-amber-500" : "bg-muted-foreground"}`} />
                 <span className="min-w-0 flex-1 truncate text-[11px] text-foreground">{node.label}</span>
-                <span className="shrink-0 text-[10px] text-subtle-foreground">
+                <span className="hidden shrink-0 text-[10px] text-subtle-foreground sm:inline">
                   {node.profile ?? node.kind}{node.skillCount > 0 ? ` · ${node.skillCount} 技能` : ""}
                 </span>
                 {node.kind === "agent" || node.kind === "fanout" ? (
@@ -175,6 +170,7 @@ export function WorkflowComposerPopup() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<PickerFilter>("all");
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [mobileDetail, setMobileDetail] = useState(false);
 
   const rows = useMemo(
     () => buildPickerRows({
@@ -183,48 +179,44 @@ export function WorkflowComposerPopup() {
   );
   const groups = groupPickerRows(rows);
   const active = rows.find((row) => row.key === activeKey) ?? rows[0] ?? null;
-  // Close first, focus second: the caret must land in the composer, not in a
-  // popup that is still mounted and about to steal the next keystroke.
   const insert = (insertion: MentionInsertion) => {
     composer.insert([{ provider: "workflow-harness", id: insertion.mentionId, label: insertion.label }, " "]);
     composer.experimental_closePopup();
     composer.focus();
   };
-  // A pack is one click away; a preset opens its cascade instead, so inspecting
-  // its steps never closes the popup by accident.
   const activate = (row: PickerRow) => {
     if (row.kind === "node") insert(packInsertion(row, row.executionMode ?? "inline", projectKey));
-    else setActiveKey(row.key);
+    else { setActiveKey(row.key); setMobileDetail(true); }
   };
   const loading = packs.loading || presets.loading;
 
   return (
-    <div className="flex max-h-[26rem] w-[min(92vw,36rem)] min-w-0 flex-col">
+    <div className="wh-root flex max-h-[min(28rem,76dvh)] w-full min-w-0 flex-col sm:w-[min(92vw,36rem)]">
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5">
         <Input autoFocus value={query} aria-label="搜索工作流与单节点"
-          placeholder="搜索单节点技能包、工作流或节点名…" className="min-w-0 flex-1"
-          onChange={(event) => setQuery(event.target.value)} />
-        {FILTERS.map((entry) => (
-          <Button key={entry.id} type="button" size="sm"
-            variant={filter === entry.id ? "secondary" : "ghost"}
-            aria-pressed={filter === entry.id} onClick={() => setFilter(entry.id)}>
-            {entry.label}
-          </Button>
-        ))}
-        <Badge variant="outline" className="shrink-0">
+          placeholder="搜索单节点技能包、工作流或节点名…" className="w-full min-w-0 sm:w-auto sm:min-w-[9rem] sm:flex-1"
+          onChange={(event) => { setQuery(event.target.value); setMobileDetail(false); }} />
+        <div className="flex min-w-0 items-center gap-1">
+          {FILTERS.map((entry) => (
+            <Button key={entry.id} type="button" size="sm"
+              variant={filter === entry.id ? "secondary" : "ghost"}
+              aria-pressed={filter === entry.id} onClick={() => { setFilter(entry.id); setMobileDetail(false); }}>
+              {entry.label}
+            </Button>
+          ))}
+        </div>
+        <Badge variant="outline" className="max-w-36 shrink-0 truncate">
           {project ? `项目: ${project.name}` : "全局"}
         </Badge>
       </div>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] sm:divide-x sm:divide-y-0">
-        <div className="min-h-0 overflow-y-auto p-1">
+      <div className="grid min-h-0 flex-1 grid-cols-1 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] sm:divide-x sm:divide-border">
+        <div className={`wh-scroll min-h-0 overflow-y-auto p-1 ${mobileDetail ? "hidden sm:block" : "block"}`}>
           {rows.length === 0 ? (
             <EmptyState message={loading ? "正在读取单节点与工作流…" : "没有匹配的单节点技能包或工作流。"} />
           ) : groups.map((group) => (
             <div key={group.tier} className="space-y-0.5 pb-1">
-              <p className="px-1.5 pt-1 text-[10px] font-medium tracking-wide text-subtle-foreground">
-                {group.label}
-              </p>
+              <p className="px-1.5 pt-1 text-[10px] font-medium tracking-wide text-subtle-foreground">{group.label}</p>
               {group.rows.map((row) => (
                 <Row key={row.key} row={row} active={active?.key === row.key}
                   onFocus={() => setActiveKey(row.key)} onActivate={() => activate(row)} />
@@ -232,7 +224,11 @@ export function WorkflowComposerPopup() {
             </div>
           ))}
         </div>
-        <div className="min-h-0 overflow-y-auto p-2">
+        <div className={`wh-scroll min-h-0 overflow-y-auto p-2 ${mobileDetail ? "block" : "hidden sm:block"}`}>
+          {mobileDetail ? (
+            <Button type="button" size="sm" variant="ghost" className="mb-1.5 px-1.5 sm:hidden"
+              onClick={() => setMobileDetail(false)}>← 返回列表</Button>
+          ) : null}
           {active === null ? (
             <EmptyState message="左侧选一项，这里显示它的技能、节点与插入方式。" />
           ) : (
@@ -241,8 +237,8 @@ export function WorkflowComposerPopup() {
         </div>
       </div>
 
-      <p className="border-t border-border px-2 py-1 text-[11px] text-subtle-foreground">
-        点选插入后直接输入需求发送 · Esc 关闭
+      <p className="border-t border-border px-2 py-1 pb-[calc(0.25rem+env(safe-area-inset-bottom,0px))] text-[11px] text-subtle-foreground">
+        点单节点即插入，点工作流展开内部步骤 · Esc 关闭
       </p>
     </div>
   );

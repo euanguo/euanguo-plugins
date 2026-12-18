@@ -29,18 +29,20 @@ export function WorkbenchDrawer({ title, subtitle, onClose, children }: {
   }, [onClose]);
 
   return (
-    <aside className="wh-workbench-drawer flex w-[22rem] min-w-0 shrink-0 flex-col border-l border-border bg-card"
-      aria-label="节点详情">
-    <div className="flex min-w-0 items-start gap-1.5 border-b border-border/70 px-3 py-2">
-        <div className="min-w-0 flex-1">
-          <p className="min-w-0 truncate text-xs font-semibold text-foreground">{title}</p>
-          <p className="min-w-0 truncate text-[11px] text-subtle-foreground">{subtitle}</p>
+    <>
+      <div className="absolute inset-0 z-20 bg-background/50 backdrop-blur-[1px] md:hidden" aria-hidden onClick={onClose} />
+      <aside aria-label="节点详情"
+        className="wh-workbench-drawer absolute inset-x-0 top-6 bottom-0 z-30 flex min-w-0 flex-col rounded-t-xl border-t border-border bg-card shadow-2xl md:static md:inset-auto md:z-auto md:w-[22rem] md:shrink-0 md:rounded-none md:border-t-0 md:border-l md:shadow-none">
+        <div className="flex min-w-0 items-start gap-1.5 border-b border-border/70 px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <p className="min-w-0 truncate text-xs font-semibold text-foreground">{title}</p>
+            <p className="min-w-0 truncate text-[11px] text-subtle-foreground">{subtitle}</p>
           </div>
-        <Button type="button" size="sm" variant="ghost" className="px-1.5" aria-label="关闭节点详情" onClick={onClose}> ×
-        </Button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5">{children}</div>
+          <Button type="button" size="sm" variant="ghost" className="px-2" aria-label="关闭节点详情" onClick={onClose}>×</Button>
+        </div>
+        <div className="wh-scroll min-h-0 flex-1 overflow-y-auto px-3 py-2.5 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">{children}</div>
       </aside>
+    </>
   );
 }
 

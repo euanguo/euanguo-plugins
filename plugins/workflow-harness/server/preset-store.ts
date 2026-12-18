@@ -4,6 +4,7 @@ import path from "node:path";
 import tddBugfixPreset from "../presets/tdd-bugfix.json" with { type: "json" };
 import arenaInterrogatePreset from "../presets/arena-interrogate.json" with { type: "json" };
 import openspecDeliveryPreset from "../presets/openspec-delivery.json" with { type: "json" };
+import potetoEngineeringPreset from "../presets/poteto-engineering.json" with { type: "json" };
 import researchRfcPreset from "../presets/research-rfc.json" with { type: "json" };
 import { canonicalJsonStringify } from "../lib/canonical-json.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema, type WorkflowSpec } from "../lib/compile-spec.ts";
@@ -13,11 +14,7 @@ import type { WorkflowHostPort, WorkflowRunRecord } from "../kernel/ports.ts";
 import { writeJsonAtomic } from "./atomic-json.ts";
 import { assertProjectKey, assertStoreId, STORE_ID_PATTERN } from "./store-paths.ts";
 
-/**
- * Four-tier preset store with one physical source of truth per scope.
- * Precedence: builtin < global < project_external < project_repo. Bundled
- * presets are read-only; dynamic runs are promoted explicitly.
- */
+/** Four-tier preset store: builtin < global < project_external < project_repo. */
 
 export const PRESET_ID_PATTERN = STORE_ID_PATTERN;
 const MAX_PRESET_BYTES = 2_000_000;
@@ -53,15 +50,10 @@ interface LoadedPreset {
   readonly sourcePath?: string;
 }
 
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-function assertPresetId(id: string): string {
-  return assertStoreId(id, PRESET_ID_PATTERN, "INVALID_PRESET_ID");
-}
-function builtinReadOnlyError(id: string): Error {
-  return new Error(`BUILTIN_PRESET_READ_ONLY: preset ${JSON.stringify(id)} is bundled read-only; fork it to global, project_external, or project_repo`);
-}
+const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+const assertPresetId = (id: string): string => assertStoreId(id, PRESET_ID_PATTERN, "INVALID_PRESET_ID");
+const builtinReadOnlyError = (id: string): Error =>
+  new Error(`BUILTIN_PRESET_READ_ONLY: preset ${JSON.stringify(id)} is bundled read-only; fork it to global, project_external, or project_repo`);
 function parsePresetDocument(raw: unknown, fileId?: string): { spec: WorkflowSpec; id: string } {
   let candidate: unknown = raw;
   if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
@@ -96,6 +88,7 @@ function builtinTier(): readonly LoadedPreset[] {
     loadPreset("tdd-bugfix", "builtin", tddBugfixPreset, "builtin:tdd-bugfix"),
     loadPreset("arena-interrogate", "builtin", arenaInterrogatePreset, "builtin:arena-interrogate"),
     loadPreset("openspec-delivery", "builtin", openspecDeliveryPreset, "builtin:openspec-delivery"),
+    loadPreset("poteto-engineering", "builtin", potetoEngineeringPreset, "builtin:poteto-engineering"),
     loadPreset("research-rfc", "builtin", researchRfcPreset, "builtin:research-rfc"),
   ];
 }

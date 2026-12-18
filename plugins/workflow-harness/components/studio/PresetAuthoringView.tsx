@@ -136,11 +136,11 @@ export function PresetAuthoringView({
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-2">
         <Button type="button" size="sm" variant="ghost" className="px-1.5" onClick={onBack}>← 画廊</Button>
-        <Input value={title} aria-label="模板名称" className="min-w-0 flex-1" disabled={graph === null}
+        <Input value={title} aria-label="模板名称" className="min-w-[9rem] flex-1" disabled={graph === null}
           onChange={(event) => setTitle(event.target.value)} />
-        <Input value={targetId} aria-label="模板 ID" className="w-32 font-mono" disabled={graph === null}
+        <Input value={targetId} aria-label="模板 ID" className="w-28 font-mono sm:w-32" disabled={graph === null}
           onChange={(event) => setTargetId(event.target.value)} />
         <Select value={scope} onValueChange={(next) => setScope(next as WritablePresetScope)}>
           <SelectTrigger aria-label="写入层级" className="w-28"><SelectValue placeholder="层级" /></SelectTrigger>
@@ -184,13 +184,13 @@ export function PresetAuthoringView({
         </ul>
       ) : null}
 
-      <div className="flex min-h-0 min-w-0 flex-1">
-    <div className="min-w-0 flex-1 p-3">
+      <div className="relative flex min-h-[22rem] min-w-0 flex-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col p-2 sm:p-3">
           {graph === null ? (
             loading ? <Skeleton className="h-full w-full" /> : <EmptyState message={error ?? "已删除或不可读。"} />
           ) : ( <WorkflowDagCanvas graph={graph} selectedNodeId={selectedNodeId} onSelectNode={
             setSelectedNodeId}
-              surface="workbench" heightClassName="h-full" editable insertPresets={context}
+              surface="workbench" heightClassName="min-h-0 flex-1" editable insertPresets={context}
               defaultProfile={profiles[0]?.id ?? "coder_standard"} onInsertOnEdge={(edge, node) => {
                 applyResult(insertNodeOnEdge(graph, edge, node));
                 setSelectedNodeId(node.id);

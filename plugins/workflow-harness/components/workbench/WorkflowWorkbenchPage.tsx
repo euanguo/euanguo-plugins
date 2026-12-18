@@ -140,24 +140,25 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
     onRunStarted: goRun } as const;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="@container flex min-w-0 flex-wrap items-center gap-3 border-b border-border px-4 py-2">
+    <div className="wh-root flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="@container flex min-w-0 flex-wrap items-center gap-2 border-b border-border px-3 py-2 sm:gap-3 sm:px-4">
         <h1 className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-foreground">
           <Icon name={WORKFLOW_MARK_ICON} className="size-4 shrink-0 text-muted-foreground" /> Workflow Harness
         </h1>
-      <div className="max-w-64 min-w-0">
-          <ProjectSelect projects={projects} value={projectFilter} onChange={
-            setProjectFilter}
+        <div className="order-2 w-full min-w-0 sm:order-none sm:w-auto sm:max-w-56">
+          <ProjectSelect projects={projects} value={projectFilter} onChange={setProjectFilter}
             allLabel="全部项目" label="项目" loading={catalog.loading} />
-            </div>
+        </div>
 
-        <div className="mx-auto flex min-w-0 items-center gap-0.5 rounded-md border border-border p-0.5">
+        <div className="order-3 grid w-full min-w-0 grid-cols-3 items-center gap-0.5 rounded-md border border-border p-0.5 sm:order-none sm:mx-auto sm:flex sm:w-auto">
           {SPACES.map((entry) => (
-            <Button key={entry.id} type="button" size="sm" variant="ghost" aria-pressed={space === entry.id}
+            <Button key={entry.id} type="button" size="sm" variant={space === entry.id ? "secondary" : "ghost"}
+              aria-pressed={space === entry.id}
               onClick={() => {
                 if (entry.id === "run") go(runId === null ? "" : `run/${runId}`);
                 else go(entry.id);
-              }}> {entry.label}
+              }}>
+              {entry.label}
               {entry.id === "run" && attention > 0 ? (
                 <Badge variant="secondary" className="px-1 py-0 text-[10px]">{attention}</Badge>
               ) : null}
@@ -166,17 +167,13 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
         </div>
 
         <div className="ml-auto flex min-w-0 items-center gap-1.5">
-          <Button type="button" size="sm" onClick={() => {
-            setInitialPresetId(null); setNewRunOpen(true); }}>
+          <Button type="button" size="sm" onClick={() => { setInitialPresetId(null); setNewRunOpen(true); }}>
             <Icon name={WORKFLOW_PLAY_ICON} />新建运行
           </Button>
           <Button type="button" size="sm" variant="ghost" className="px-2" aria-label="刷新" onClick={() => {
-              runsQuery.refresh();
-              presetList.refresh();
-              packList.refresh();
-              catalog.refresh();
-            }}>
-          <Icon name={WORKFLOW_RETRY_ICON} />
+            runsQuery.refresh(); presetList.refresh(); packList.refresh(); catalog.refresh();
+          }}>
+            <Icon name={WORKFLOW_RETRY_ICON} />
           </Button>
         </div>
       </header>
@@ -184,37 +181,34 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
       {catalog.error || problem ? (
         <Alert className="mx-3 mt-2" variant={problem ? "destructive" : "default"}>
           <AlertDescription>{problem ?? catalog.error}</AlertDescription>
-          </Alert>
+        </Alert>
       ) : null}
 
       {space === "config" ? (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <div className="wh-scroll min-h-0 flex-1 overflow-y-auto p-3 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:p-4">
           <WorkflowSettingsSection embedded initialProjectId={projectKey} />
-          </div>
+        </div>
       ) : space === "studio" ? (
         <WorkflowStudioView {...studioProps} />
       ) : runsQuery.loading && runs.length === 0 ? (
         <div className="p-4"><Skeleton className="h-48 w-full" /></div>
       ) : runs.length === 0 ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="wh-scroll min-h-0 flex-1 overflow-y-auto">
           <QuickStartStage projectName={activeProject?.name ?? null} presets={presets} packs={packs}
             loading={presetList.loading || packList.loading} drafting={drafting}
             onDraft={(goal) => void draftFromGoal(goal)} onPickPreset={launch} onPickPack={startPack}
             onOpenStudio={() => go("studio")} />
-            </div>
+        </div>
       ) : (
         <RunMonitorView key={runId ?? "none"} runs={runs} runsLoading={runsQuery.loading}
-          runId={runId} onSelectRun={goRun} filter={filter} onFilter={
-            setFilter}
-          selectedNodeId={selectedNodeId} onSelectNode={
-            setSelectedNodeId}
+          runId={runId} onSelectRun={goRun} filter={filter} onFilter={setFilter}
+          selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId}
           insertPresets={insertPresets} skills={skills} projectKey={projectKey} repoPath={repoPath} />
       )}
 
-      <NewRunDialog open={newRunOpen} onOpenChange={
-        setNewRunOpen} projectId={projectKey}
+      <NewRunDialog open={newRunOpen} onOpenChange={setNewRunOpen} projectId={projectKey}
         originThreadId={context.threadId ?? null} projects={projects} loadingProjects={catalog.loading}
         actions={actions} onDraft={(draft) => goRun(draft.runId)} initialPresetId={initialPresetId} />
-        </div>
+    </div>
   );
 }

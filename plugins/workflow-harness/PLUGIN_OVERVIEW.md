@@ -31,10 +31,11 @@ declarative workflow graph:
   requests inline in the thread.
 - **Single-node skill packs.** One runnable node bundled with its own skills,
   instructions, profile, and workspace policy is a first-class document across
-  `builtin` < `global` < `project_external` < `project_repo`. Three ship builtin
-  (`research`, `code-review`, `parallel-research`), a leaf pack can never mount
-  an orchestrator skill, and `node_pack.run` compiles it into a one-node graph
-  that still passes the project's static policy proof.
+  `builtin` < `global` < `project_external` < `project_repo`. Five ship builtin
+  (`research`, `code-review`, `parallel-research`, `poteto-architect`,
+  `poteto-simplify`), a leaf pack can never mount an orchestrator skill, and
+  `node_pack.run` compiles it into a one-node graph that still passes the
+  project's static policy proof.
 - **Composer picker with preset cascade.** A composer icon and `⌘⇧W` open a
   two-column native popup listing every pack and preset by tier. One click
   inserts a pack's pill; a preset expands in place so any single step can be
@@ -48,12 +49,12 @@ declarative workflow graph:
   monotonic project overlay with an explicit, flagged relaxation unlock. Preset
   DAGs preview and hot-edit inside Settings.
 
-Four built-in presets ship: `tdd-bugfix`, `arena-interrogate`, `research-rfc`,
-and `openspec-delivery`. Presets and single-node packs resolve across `builtin` <
-`global` < `project_external` < `project_repo`, and a dynamic run graph is
-promotable into any writable tier. Both libraries are managed in Settings, where
-any agent or fan-out node of a preset can be extracted into a standalone pack
-with one click.
+Five built-in presets ship: `tdd-bugfix`, `arena-interrogate`, `research-rfc`,
+`openspec-delivery`, and `poteto-engineering`. Presets and single-node packs
+resolve across `builtin` < `global` < `project_external` < `project_repo`, and
+a dynamic run graph is promotable into any writable tier. Both libraries are
+managed in the Studio space, where any agent or fan-out node of a preset can be
+extracted into a standalone pack with one click.
 
 ## Requirements
 

@@ -534,8 +534,8 @@ describe("Structured Flow -> Graph IR", () => {
     assert.throws(() => compileWorkflowSpec(spec), /must be followed by a node/u);
   });
 
-  it("compiles all four shipped presets under the default policy", () => {
-    for (const file of ["tdd-bugfix", "arena-interrogate", "research-rfc", "openspec-delivery"]) {
+  it("compiles all five shipped presets under the default policy", () => {
+    for (const file of ["tdd-bugfix", "arena-interrogate", "research-rfc", "openspec-delivery", "poteto-engineering"]) {
       const raw = readFileSync(new URL(`../presets/${file}.json`, import.meta.url), "utf8");
       const compiled = compileWorkflowSpec(WorkflowSpecSchema.parse(JSON.parse(raw)));
       assert.ok(compiled.nodes.length >= 3, file);

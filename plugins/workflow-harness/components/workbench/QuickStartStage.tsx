@@ -29,13 +29,13 @@ export function QuickStartStage({
   const [goal, setGoal] = useState("");
 
   return (
-    <div className="mx-auto min-w-0 max-w-4xl space-y-6 p-6">
+    <div className="mx-auto min-w-0 max-w-4xl space-y-5 p-4 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))] sm:space-y-6 sm:p-6">
       <div className="min-w-0 space-y-2">
-    <h2 className="text-base font-semibold text-foreground">开始一次工作流</h2>
+        <h2 className="text-base font-semibold text-foreground">开始一次工作流</h2>
         <p className="text-xs text-subtle-foreground">
           {projectName === null ? "选一个项目，或直接描述目标让宿主起草一张图。" : `${projectName} · 描述目标，宿主会起草一张待审批的图。`}
         </p>
-      <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center">
           <Input value={goal} aria-label="这一轮要达成的目标" className="min-w-0 flex-1" placeholder="这一轮要达成什么？"
             onChange={(event) => setGoal(event.target.value)} onKeyDown={(event) => {
               if (event.key !== "Enter" || goal.trim().length === 0) return;

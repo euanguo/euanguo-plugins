@@ -65,7 +65,7 @@ function InsertTrigger({ point, onInsert }: {
   return (
     <EdgeLabelRenderer>
       <div role="button" tabIndex={0} aria-label="在此连线上插入步骤" onClick={open}
-        className="nodrag nopan pointer-events-auto absolute grid size-5 cursor-pointer place-items-center rounded-full border border-border bg-card text-[12px] leading-none text-muted-foreground shadow-xs transition-all duration-150 hover:scale-110 hover:border-primary hover:text-primary"
+        className="wh-insert-trigger nodrag nopan pointer-events-auto absolute grid size-5 cursor-pointer place-items-center rounded-full border border-border bg-card text-[12px] leading-none text-muted-foreground shadow-xs transition-all duration-150 hover:scale-110 hover:border-primary hover:text-primary"
         style={{ transform: `translate(-50%, -50%) translate(${point.x}px, ${point.y}px)` }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" && event.key !== " ") return;

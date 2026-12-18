@@ -19,6 +19,8 @@
  * then rebind them inside React Flow's root, which outranks its class.
  */
 .wh-flow-canvas {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: contain;
   --wh-canvas: var(--canvas);
   --wh-ink: var(--ink);
   --wh-background: var(--background);
@@ -86,10 +88,31 @@
 
 .wh-flow-canvas .react-flow__pane {
   cursor: grab;
+  touch-action: none;
 }
 
 .wh-flow-canvas .react-flow__pane:active {
   cursor: grabbing;
+}
+
+.wh-flow-canvas [role="button"] {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.wh-flow-canvas .wh-flow-card:active {
+  transform: scale(0.99);
+}
+
+/* Keep the visual (+) dot crisp at 20px, while giving fingers a 40px touch target. */
+@media (pointer: coarse) {
+  .wh-flow-canvas .wh-insert-trigger::after {
+    content: "";
+    position: absolute;
+    inset: -10px;
+  }
 }
 
 /* Nodes are inert boxes: React Flow must never draw its own chrome over them. */
@@ -119,7 +142,12 @@
   transition: opacity 120ms ease;
 }
 
-.wh-flow-canvas .react-flow__node:hover .wh-flow-handle,
+@media (hover: hover) and (pointer: fine) {
+  .wh-flow-canvas .react-flow__node:hover .wh-flow-handle {
+    opacity: 1;
+  }
+}
+
 .wh-flow-canvas .react-flow__node.selected .wh-flow-handle {
   opacity: 1;
 }
@@ -146,7 +174,7 @@
   display: flex;
   align-items: center;
   gap: 1px;
-  margin: 10px;
+  margin: 10px 10px calc(10px + env(safe-area-inset-bottom, 0px));
   padding: 2px;
   border: 1px solid color-mix(in oklab, var(--border) 80%, transparent);
   border-radius: 9999px;
