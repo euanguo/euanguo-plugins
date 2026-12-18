@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { EmptyState } from "@bb-ui/empty-state";
@@ -36,13 +36,16 @@ const FILTERS: readonly { readonly id: PickerFilter; readonly label: string }[] 
  * now the hit target, the tone is the only state, and the focus ring comes from
  * the active tone instead of a card border.
  */
+const isFinePointer = (): boolean =>
+  typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+
 function Row({ row, active, onFocus, onActivate }: {
   readonly row: PickerRow; readonly active: boolean;
   readonly onFocus: () => void; readonly onActivate: () => void;
 }) {
   return (
     <div role="button" tabIndex={0} aria-pressed={active} onClick={onActivate} onFocus={onFocus}
-      onMouseEnter={() => { if (typeof window === "undefined" || window.matchMedia("(hover: hover) and (pointer: fine)").matches) onFocus(); }}
+      onMouseEnter={() => { if (isFinePointer()) onFocus(); }}
       onKeyDown={(event) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault(); onActivate();
@@ -171,6 +174,21 @@ export function WorkflowComposerPopup() {
   const [filter, setFilter] = useState<PickerFilter>("all");
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [mobileDetail, setMobileDetail] = useState(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  const closeRef = useRef(composer.experimental_closePopup);
+  closeRef.current = composer.experimental_closePopup;
+  useEffect(() => {
+    if (isFinePointer()) searchRef.current?.focus({ preventScroll: true });
+    else if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const rows = useMemo(
     () => buildPickerRows({
@@ -182,7 +200,7 @@ export function WorkflowComposerPopup() {
   const insert = (insertion: MentionInsertion) => {
     composer.insert([{ provider: "workflow-harness", id: insertion.mentionId, label: insertion.label }, " "]);
     composer.experimental_closePopup();
-    composer.focus();
+    if (isFinePointer()) composer.focus();
   };
   const activate = (row: PickerRow) => {
     if (row.kind === "node") insert(packInsertion(row, row.executionMode ?? "inline", projectKey));
@@ -191,9 +209,18 @@ export function WorkflowComposerPopup() {
   const loading = packs.loading || presets.loading;
 
   return (
-    <div className="wh-root flex max-h-[min(28rem,76dvh)] w-full min-w-0 flex-col sm:w-[min(92vw,36rem)]">
+    <div className="wh-root flex max-h-[calc(88dvh-var(--bb-drawer-keyboard-inset,0px)-2rem)] w-full min-w-0 flex-col sm:max-h-[28rem] sm:w-[min(92vw,36rem)]">
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-2.5 py-1.5">
+        <Icon name={WORKFLOW_MARK_ICON} className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span className="min-w-0 truncate text-xs font-semibold text-foreground">工作流与单节点</span>
+        <Badge variant="outline" className="max-w-36 shrink-0 truncate">
+          {project ? `项目: ${project.name}` : "全局"}
+        </Badge>
+        <Button type="button" size="sm" variant="ghost" className="ml-auto px-1.5" aria-label="关闭选择器"
+          onClick={() => composer.experimental_closePopup()}>×</Button>
+      </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border px-2 py-1.5">
-        <Input autoFocus value={query} aria-label="搜索工作流与单节点"
+        <Input ref={searchRef} value={query} aria-label="搜索工作流与单节点"
           placeholder="搜索单节点技能包、工作流或节点名…" className="w-full min-w-0 sm:w-auto sm:min-w-[9rem] sm:flex-1"
           onChange={(event) => { setQuery(event.target.value); setMobileDetail(false); }} />
         <div className="flex min-w-0 items-center gap-1">
@@ -205,9 +232,6 @@ export function WorkflowComposerPopup() {
             </Button>
           ))}
         </div>
-        <Badge variant="outline" className="max-w-36 shrink-0 truncate">
-          {project ? `项目: ${project.name}` : "全局"}
-        </Badge>
       </div>
 
       <div className="grid min-h-0 flex-1 grid-cols-1 sm:grid-cols-[minmax(0,15rem)_minmax(0,1fr)] sm:divide-x sm:divide-border">
@@ -237,7 +261,7 @@ export function WorkflowComposerPopup() {
         </div>
       </div>
 
-      <p className="border-t border-border px-2 py-1 pb-[calc(0.25rem+env(safe-area-inset-bottom,0px))] text-[11px] text-subtle-foreground">
+      <p className="border-t border-border px-2.5 py-1.5 text-[11px] text-subtle-foreground">
         点单节点即插入，点工作流展开内部步骤 · Esc 关闭
       </p>
     </div>
