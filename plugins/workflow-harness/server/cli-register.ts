@@ -106,8 +106,8 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
         const { positionals, options } = parseTokens(tokens);
         const merged: Record<string, unknown> = { ...options };
         if (positionals.length > 0) {
-          if (actionName === "preset.get" || actionName === "preset.delete") merged["id"] = positionals[0];
-          else if (["run.status", "run.start", "run.approve_graph", "run.pause", "run.resume", "run.cancel", "run.rollback"].includes(actionName)) merged["runId"] = positionals[0];
+        if (actionName === "preset.get" || actionName === "preset.delete") merged["id"] = positionals[0];
+        else if (["run.status", "run.start", "run.approve_graph", "run.pause", "run.resume", "run.cancel", "run.rollback"].includes(actionName)) merged["runId"] = positionals[0];
           else if (actionName === "run.retry_node") { merged["runId"] = positionals[0]; merged["nodeId"] = positionals[1]; }
         }
         const result = await executeAction(runtime, actionName, parseParams(merged), cliCallerContext(ctx));
@@ -116,6 +116,5 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
         if (error instanceof WorkflowActionError) return { exitCode: 1, stderr: `${error.code}: ${error.message}\n` };
         return { exitCode: 1, stderr: `${error instanceof Error ? error.message : String(error)}\n` };
       }
-    },
-  });
+    } });
 }

@@ -18,96 +18,40 @@ import {
  */
 
 /** Honest workspace naming: read-only is about the repository tree, not an OS sandbox. */
-export const WorkspaceModeSchema = z.enum([
-  "repo_tree_readonly",
-  "worktree",
-  "scoped_inplace",
-  "shared_checkout",
-]);
+export const WorkspaceModeSchema = z.enum(["repo_tree_readonly", "worktree", "scoped_inplace", "shared_checkout"]);
 
 export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
 
 export const GateTierSchema = z.enum(["fast", "milestone", "holdout"]);
 export type GateTier = z.infer<typeof GateTierSchema>;
 
-export const RunStatusSchema = z.enum([
-  "draft",
-  "awaiting_graph_approval",
-  "queued",
-  "running",
-  "paused",
-  "awaiting_human",
-  "blocked",
-  "failed",
-  "succeeded",
-  "cancelled",
-  "rolled_back",
-]);
+export const RunStatusSchema = z.enum(["draft", "awaiting_graph_approval", "queued", "running", "paused", "awaiting_human", "blocked", "failed", "succeeded", "cancelled", "rolled_back"]);
 
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
-export const NodeExecStatusSchema = z.enum([
-  "pending",
-  "ready",
-  "running",
-  "passed",
-  "failed",
-  "skipped",
-  "awaiting_human",
-  "stale",
-  "cancelled",
-]);
+export const NodeExecStatusSchema = z.enum(["pending", "ready", "running", "passed", "failed", "skipped", "awaiting_human", "stale", "cancelled"]);
 
 export type NodeExecStatus = z.infer<typeof NodeExecStatusSchema>;
 
-export const WorktreeStateSchema = z.enum([
-  "creating",
-  "active",
-  "kept",
-  "merged",
-  "cleaned",
-]);
+export const WorktreeStateSchema = z.enum(["creating", "active", "kept", "merged", "cleaned"]);
 
 export type WorktreeState = z.infer<typeof WorktreeStateSchema>;
 
-export const ArtifactStatusSchema = z.enum([
-  "open",
-  "waived",
-  "closed",
-  "pinned",
-]);
+export const ArtifactStatusSchema = z.enum(["open", "waived", "closed", "pinned"]);
 
 export type ArtifactStatus = z.infer<typeof ArtifactStatusSchema>;
 
 /** The four physical preset scopes plus one-off dynamic drafts. */
-export const HumanGateKindSchema = z.enum([
-  "approve_graph",
-  "approval",
-  "clarification",
-  "p0_waiver",
-  "dispute",
-  "delivery_signoff",
-  "input_form",
-]);
+export const HumanGateKindSchema = z.enum(["approve_graph", "approval", "clarification", "p0_waiver", "dispute", "delivery_signoff", "input_form"]);
 
 export type HumanGateKind = z.infer<typeof HumanGateKindSchema>;
 
-export const PresetScopeSchema = z.enum([
-  "builtin",
-  "global",
-  "project_external",
-  "project_repo",
-  "dynamic",
-]);
+export const PresetScopeSchema = z.enum(["builtin", "global", "project_external", "project_repo", "dynamic"]);
 
 export type PresetScope = z.infer<typeof PresetScopeSchema>;
 
 /** Scopes that can be written: builtin is read-only and dynamic lives in a run. */
-export const WritablePresetScopeSchema = z.enum([
-  "global",
-  "project_external",
-  "project_repo",
-]);
+export const WritablePresetScopeSchema = z.enum(["global", "project_external", "project_repo"]);
 
 export type WritablePresetScope = z.infer<typeof WritablePresetScopeSchema>;
 
@@ -139,20 +83,12 @@ export const TreeFingerprintSchema = z.strictObject({
 
 export type TreeFingerprint = z.infer<typeof TreeFingerprintSchema>;
 
-export const GitMetaSnapshotSchema = z.strictObject({
-  configDigest: Sha256HexSchema,
-  hooksDigest: Sha256HexSchema,
-  infoDigest: Sha256HexSchema,
-  attributesDigest: Sha256HexSchema,
-  capturedAt: EpochMsSchema,
-});
+        export const GitMetaSnapshotSchema = z.strictObject({ configDigest: Sha256HexSchema, hooksDigest: Sha256HexSchema, infoDigest: Sha256HexSchema, attributesDigest: Sha256HexSchema, capturedAt: EpochMsSchema });
 
 export type GitMetaSnapshot = z.infer<typeof GitMetaSnapshotSchema>;
 
 export const CheckLedgerEntrySchema = z.strictObject({
-  checkKey: z
-    .string()
-    .regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u, "check key"),
+  checkKey: z .string() .regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u, "check key"),
   kind: z.enum(["fast", "milestone", "holdout", "probe"]),
   command: z.string().min(1).max(1000),
   commandSetHash: Sha256HexSchema,
@@ -167,13 +103,8 @@ export const CheckLedgerEntrySchema = z.strictObject({
 export type CheckLedgerEntry = z.infer<typeof CheckLedgerEntrySchema>;
 
 export const FindingPayloadSchema = z.strictObject({
-  findingKey: z
-    .string()
-    .regex(/^[a-z0-9][a-z0-9._:-]{0,127}$/u, "finding key"),
-  chainKey: z
-    .string()
-    .regex(/^[a-z0-9][a-z0-9._:-]{0,127}$/u, "finding chain key")
-    .optional(),
+  findingKey: z .string() .regex(/^[a-z0-9][a-z0-9._:-]{0,127}$/u, "finding key"),
+  chainKey: z .string() .regex(/^[a-z0-9][a-z0-9._:-]{0,127}$/u, "finding chain key") .optional(),
   severity: FindingSeveritySchema,
   status: z.enum(["open", "waived", "closed"]),
   title: z.string().trim().min(1).max(240),
@@ -186,9 +117,7 @@ export const FindingPayloadSchema = z.strictObject({
 export type FindingPayload = z.infer<typeof FindingPayloadSchema>;
 
 export const ReviewClosureSchema = z.strictObject({
-  findingKey: z
-    .string()
-    .regex(/^[a-z0-9][a-z0-9._:-]{0,127}$/u, "finding key"),
+  findingKey: z .string() .regex(/^[a-z0-9][a-z0-9._:-]{0,127}$/u, "finding key"),
   /** A closure needs evidence, not an assertion. */
   proof: z.string().trim().min(8).max(8000),
 });
@@ -204,17 +133,14 @@ export type ReviewVerdictOutput = z.infer<typeof ReviewVerdictOutputSchema>;
 
 export const WavePlanSliceSchema = z
   .strictObject({
-    sliceKey: z
-      .string()
-      .regex(/^[a-z][a-z0-9_-]{0,47}$/u, "slice key"),
+    sliceKey: z .string() .regex(/^[a-z][a-z0-9_-]{0,47}$/u, "slice key"),
     title: z.string().trim().min(1).max(160),
     dependsOn: z.array(z.string().min(1).max(64)).max(24),
     workspaceMode: z.enum(["scoped_inplace", "worktree"]),
     profile: CapabilityProfileIdSchema,
     allowedScope: z.array(RepoScopePatternSchema).max(64),
     verifyCommands: z.array(z.string().trim().min(1).max(1000)).max(16),
-    instructions: z.string().trim().max(8000).optional(),
-  })
+    instructions: z.string().trim().max(8000).optional() })
   .superRefine((slice, context) => {
     if (slice.workspaceMode === "scoped_inplace" && slice.allowedScope.length === 0) {
       context.addIssue({
@@ -231,8 +157,7 @@ export const WavePlanSchema = z
   .strictObject({
     planKey: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/u, "plan key"),
     summary: z.string().trim().min(1).max(4000),
-    slices: z.array(WavePlanSliceSchema).min(1).max(24),
-  })
+    slices: z.array(WavePlanSliceSchema).min(1).max(24) })
   .superRefine((plan, context) => {
     const keys = new Set<string>();
     for (const [index, slice] of plan.slices.entries()) {
@@ -240,8 +165,8 @@ export const WavePlanSchema = z
         context.addIssue({
           code: "custom",
           path: ["slices", index, "sliceKey"],
-          message: `duplicate sliceKey ${JSON.stringify(slice.sliceKey)}`,
-        });
+        message: `duplicate sliceKey ${JSON.stringify(slice.sliceKey)}`,
+      });
       }
       keys.add(slice.sliceKey);
     }
@@ -251,14 +176,14 @@ export const WavePlanSchema = z
           context.addIssue({
             code: "custom",
             path: ["slices", index, "dependsOn"],
-            message: "a slice may not depend on itself",
-          });
+        message: "a slice may not depend on itself",
+      });
         } else if (!keys.has(dependency)) {
           context.addIssue({
             code: "custom",
             path: ["slices", index, "dependsOn"],
-            message: `unknown dependency ${JSON.stringify(dependency)}`,
-          });
+        message: `unknown dependency ${JSON.stringify(dependency)}`,
+      });
         }
       }
     }
@@ -283,20 +208,9 @@ export const SliceReplanSchema = z.strictObject({
 
 export type SliceReplan = z.infer<typeof SliceReplanSchema>;
 
-export const ReasoningLevelSchema = z.enum([
-  "none",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-]);
+export const ReasoningLevelSchema = z.enum(["none", "low", "medium", "high", "xhigh", "max"]);
 
-export const ModelCandidateSchema = z.strictObject({
-  providerId: z.string().trim().min(1).max(120),
-  model: z.string().trim().min(1).max(200),
-  reasoningLevel: ReasoningLevelSchema.optional(),
-});
+        export const ModelCandidateSchema = z.strictObject({ providerId: z.string().trim().min(1).max(120), model: z.string().trim().min(1).max(200), reasoningLevel: ReasoningLevelSchema.optional() });
 
 export type ModelCandidate = z.infer<typeof ModelCandidateSchema>;
 
@@ -313,12 +227,7 @@ export const CapabilityProfileSchema = z.strictObject({
 
 export type CapabilityProfile = z.infer<typeof CapabilityProfileSchema>;
 
-export const PresetSummarySchema = z.strictObject({
-  id: PresetIdSchema,
-  title: z.string().trim().min(1).max(160),
-  description: z.string().trim().max(2000).optional(),
-  scope: PresetScopeSchema,
-});
+        export const PresetSummarySchema = z.strictObject({ id: PresetIdSchema, title: z.string().trim().min(1).max(160), description: z.string().trim().max(2000).optional(), scope: PresetScopeSchema });
 
 export type PresetSummary = z.infer<typeof PresetSummarySchema>;
 
@@ -335,16 +244,7 @@ export const ArtifactSummarySchema = z.strictObject({
 
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
-export const RELAXATION_WARNING_FIELDS = [
-  "maxTotalNodes",
-  "maxFanoutWidth",
-  "maxLoopVisits",
-  "maxCostUsd",
-  "maxActiveDurationMin",
-  "protectedGlobs",
-  "uiOnlyGateKinds",
-  "gates",
-] as const;
+export const RELAXATION_WARNING_FIELDS = ["maxTotalNodes", "maxFanoutWidth", "maxLoopVisits", "maxCostUsd", "maxActiveDurationMin", "protectedGlobs", "uiOnlyGateKinds", "gates"] as const;
 
 export const RelaxationWarningSchema = z.strictObject({
   field: z.enum(RELAXATION_WARNING_FIELDS),

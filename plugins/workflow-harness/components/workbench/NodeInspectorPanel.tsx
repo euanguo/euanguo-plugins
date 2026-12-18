@@ -49,8 +49,7 @@ function readFinding(payload: unknown): FindingView | null {
     severity: record["severity"],
     title: typeof record["title"] === "string" ? record["title"] : "(没有标题)",
     ...(typeof record["file"] === "string" ? { file: record["file"] } : {}),
-    ...(typeof record["line"] === "number" ? { line: record["line"] } : {}),
-  };
+    ...(typeof record["line"] === "number" ? { line: record["line"] } : {}) };
 }
 
 function shortDigest(value: unknown): string {
@@ -62,8 +61,7 @@ function newer(left: RunNodeSummary, right: RunNodeSummary): number {
 }
 
 export function NodeInspectorPanel({
-  runId, nodeId, graphNodes, executions, artifacts, actions, onOpenGate, onWaive,
-}: NodeInspectorPanelProps) {
+  runId, nodeId, graphNodes, executions, artifacts, actions, onOpenGate, onWaive }: NodeInspectorPanelProps) {
   const navigate = useBbNavigate();
   const [payloads, setPayloads] = useState<ReadonlyMap<string, unknown>>(new Map());
   const [retryNote, setRetryNote] = useState<string | null>(null);
@@ -111,26 +109,22 @@ export function NodeInspectorPanel({
       const loaded = new Map<string, unknown>();
       try {
         for (const artifactId of missing.slice(0, 12)) {
-          const artifact = await readArtifact.current(runId, artifactId);
-          if (cancelled) return;
-          if (artifact) loaded.set(artifactId, artifact.payload);
+        const artifact = await readArtifact.current(runId, artifactId);
+        if (cancelled) return;
+        if (artifact) loaded.set(artifactId, artifact.payload);
         }
         if (!cancelled && loaded.size > 0) setPayloads((previous) => new Map([...previous, ...loaded]));
       } finally {
         for (const artifactId of missing) inFlight.current.delete(artifactId);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
   }, [payloads, runId, wantedKey]);
 
   if (node === null) {
-    return (
-      <div className="min-w-0 rounded-lg border border-border p-3">
-        <EmptyState message="选中画布上的节点，查看它的执行历史、产物与 finding。" />
-      </div>
-    );
+    return <div className="min-w-0 rounded-lg border border-border p-3">
+      <EmptyState message="选中画布上的节点，查看它的执行历史、产物与评审问题。" />
+    </div>;
   }
 
   const tone = kindTone(node.kind);
@@ -164,11 +158,9 @@ export function NodeInspectorPanel({
       </div>
       <div className="flex min-w-0 flex-wrap gap-1">
         {profile ? <Pill variant="outline" size="sm" className="font-mono">{profile}</Pill> : null}
-        {workspace ? (
-          <Pill variant="secondary" size="sm">
-            {workspace === "repo_tree_readonly" ? "仓库树只读 · 非 OS 沙箱" : workspace}
-          </Pill>
-        ) : null}
+        {workspace ? <Pill variant="secondary" size="sm">
+          {workspace === "repo_tree_readonly" ? "仓库树只读 · 非 OS 沙箱" : workspace}
+        </Pill> : null}
         {nodeSkillsOf(node).map((skill) => <Pill key={skill} variant="outline" size="sm">{skill}</Pill>)}
       </div>
 
@@ -180,7 +172,7 @@ export function NodeInspectorPanel({
         ) : (
           <ul className="space-y-1.5">
             {history.map((entry) => {
-              const entryStatus = statusMeta(entry.status);
+        const entryStatus = statusMeta(entry.status);
               return (
                 <li key={entry.execId} className="min-w-0 space-y-0.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
@@ -189,8 +181,7 @@ export function NodeInspectorPanel({
                     <span className={entryStatus.tone.text}>{entryStatus.label}</span>
                     {entry.vendorFamily ? <Badge variant="outline">{entry.vendorFamily}</Badge> : null}
                     {entry.threadId ? (
-                      <Button type="button" size="sm" variant="link"
-                        onClick={() => navigate.toThread(entry.threadId ?? "")}>
+                      <Button type="button" size="sm" variant="link" onClick={() => navigate.toThread(entry.threadId ?? "")}>
                         打开子线程
                       </Button>
                     ) : null}
@@ -199,22 +190,20 @@ export function NodeInspectorPanel({
                     </span>
                   </div>
                   <p className="break-all pl-3 font-mono text-[11px] text-muted-foreground">
-                    {entry.providerId ?? "—"}{entry.model ? `:${entry.model}` : ""} · fence {entry.fence}
-                    {entry.quotaPoolKey ? ` · pool ${entry.quotaPoolKey}` : ""}
+                    {entry.providerId ?? "—"}{entry.model ? `:${entry.model}` : ""}
+                    {entry.quotaPoolKey ? ` · 配额池 ${entry.quotaPoolKey}` : ""}
                   </p>
                   {entry.outputSummary ? (
                     <p className="line-clamp-2 pl-3 text-[11px] text-subtle-foreground">{entry.outputSummary}</p>
                   ) : null}
                   {entry.error ? <p className="break-all pl-3 text-[11px] text-destructive">{entry.error}</p> : null}
                 </li>
-              );
-            })}
+            );
+        })}
           </ul>
         )}
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Button type="button" size="sm" variant="outline"
-            disabled={actions.pending !== null || runId === null || !canRetry}
-            onClick={() => void retry()}>
+          <Button type="button" size="sm" variant="outline" disabled={actions.pending !== null || runId === null || !canRetry} onClick={() => void retry()}>
             <Icon name={WORKFLOW_RETRY_ICON} />
             重试节点
           </Button>
@@ -222,7 +211,7 @@ export function NodeInspectorPanel({
             <Button type="button" size="sm" variant="secondary" onClick={() => onOpenGate(node.id, latest.visitIndex)}>
               处理门禁
             </Button>
-          ) : null}
+        ) : null}
         </div>
         {canRetry ? null : <p className="text-[11px] text-subtle-foreground">只有最近一次访问失败时才能重试。</p>}
         {retryNote ? <p className="text-[11px] text-destructive">{retryNote}</p> : null}
@@ -235,7 +224,7 @@ export function NodeInspectorPanel({
             <p className="text-xs font-semibold text-foreground">扇出席位（{seatRows.length}）</p>
             <ul className="space-y-1">
               {seatRows.slice(-24).map((seat) => {
-                const seatStatus = statusMeta(seat.status);
+        const seatStatus = statusMeta(seat.status);
                 return (
                   <li key={seat.execId} className="min-w-0 space-y-0.5">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
@@ -246,8 +235,7 @@ export function NodeInspectorPanel({
                       <span className={seatStatus.tone.text}>{seatStatus.label}</span>
                       <Badge variant="outline">{seat.vendorFamily ?? "vendor 未记录"}</Badge>
                       {seat.threadId ? (
-                        <Button type="button" size="sm" variant="link"
-                          onClick={() => navigate.toThread(seat.threadId ?? "")}>
+                        <Button type="button" size="sm" variant="link" onClick={() => navigate.toThread(seat.threadId ?? "")}>
                           打开子线程
                         </Button>
                       ) : null}
@@ -258,8 +246,8 @@ export function NodeInspectorPanel({
                     </p>
                     {seat.error ? <p className="break-all pl-3 text-[11px] text-destructive">{seat.error}</p> : null}
                   </li>
-                );
-              })}
+              );
+        })}
             </ul>
           </div>
         </>
@@ -290,7 +278,7 @@ export function NodeInspectorPanel({
             </p>
             {fingerprint ? (
               <p className="break-all text-muted-foreground">
-                树指纹 status {shortDigest(fingerprint["statusDigest"])} · .git {shortDigest(fingerprint["gitMetaDigest"])}
+                工作树指纹 {shortDigest(fingerprint["statusDigest"])} · git 元数据 {shortDigest(fingerprint["gitMetaDigest"])}
               </p>
             ) : (
               <p className="text-muted-foreground">该账本没有携带树指纹。</p>
@@ -303,13 +291,13 @@ export function NodeInspectorPanel({
 
       <Separator />
       <div className="space-y-1.5">
-        <p className="text-xs font-semibold text-foreground">未关闭 finding（{findings.length}）</p>
+        <p className="text-xs font-semibold text-foreground">未关闭的评审问题（{findings.length}）</p>
         {findings.length === 0 ? (
-          <p className="text-[11px] text-muted-foreground">本节点没有留下未关闭的 finding。</p>
+          <p className="text-[11px] text-muted-foreground">本节点没有留下未关闭的评审问题。</p>
         ) : (
           <ul className="space-y-1.5">
             {findings.map((artifact) => {
-              const finding = readFinding(payloads.get(artifact.artifactId));
+        const finding = readFinding(payloads.get(artifact.artifactId));
               return (
                 <li key={artifact.artifactId} className="min-w-0 rounded border border-border px-2 py-1.5">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -331,8 +319,8 @@ export function NodeInspectorPanel({
                     </p>
                   ) : null}
                 </li>
-              );
-            })}
+            );
+        })}
           </ul>
         )}
       </div>

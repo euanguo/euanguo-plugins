@@ -251,8 +251,7 @@ function normalizeGraphShape(graph: WorkflowGraph): WorkflowGraph {
     title: graph.title,
     entryNodeId: graph.entryNodeId,
     nodes,
-    edges,
-  };
+    edges };
   if (graph.description) normalized.description = graph.description;
   return normalized;
 }
@@ -271,8 +270,7 @@ export function compileWorkflowSpec(spec: WorkflowSpec): WorkflowGraph {
       title: spec.title,
       entryNodeId: spec.graph.entryNodeId,
       nodes: [...spec.graph.nodes],
-      edges: [...spec.graph.edges],
-    };
+      edges: [...spec.graph.edges] };
     const description = spec.description ?? spec.graph.description;
     if (description) raw.description = description;
     return normalizeGraphShape(raw);
@@ -282,12 +280,7 @@ export function compileWorkflowSpec(spec: WorkflowSpec): WorkflowGraph {
     throw new WorkflowSpecCompileError(["spec has no steps and no graph"]);
   }
 
-  const state: CompileState = {
-    nodes: new Map(),
-    edges: [],
-    edgeKeys: new Set(),
-    errors: [],
-  };
+  const state: CompileState = { nodes: new Map(), edges: [], edgeKeys: new Set(), errors: [] };
   const flow = compileList(state, spec.steps, []);
   const entryNodeId = singleEntry(state, flow.heads, "workflow");
   const graph: WorkflowGraph = {
@@ -296,8 +289,7 @@ export function compileWorkflowSpec(spec: WorkflowSpec): WorkflowGraph {
     title: spec.title,
     entryNodeId,
     nodes: [...state.nodes.values()],
-    edges: state.edges,
-  };
+    edges: state.edges };
   if (spec.description) graph.description = spec.description;
   return normalizeGraphShape(graph);
 }

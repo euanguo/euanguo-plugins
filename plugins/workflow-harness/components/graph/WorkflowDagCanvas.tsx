@@ -79,8 +79,7 @@ export function WorkflowDagCanvas({
   selectedNodeId = null,
   onSelectNode,
   compact = false,
-  className,
-}: WorkflowDagCanvasProps) {
+  className }: WorkflowDagCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<number | null>(null);
   const [connectors, setConnectors] = useState<readonly Connector[]>([]);
@@ -204,7 +203,7 @@ export function WorkflowDagCanvas({
               markerEnd={`url(#${markerId})`}
               className={connector.active ? "text-primary" : undefined}
             />
-          ))}
+        ))}
         </svg>
 
         <div ref={containerRef} className="relative z-10 flex min-w-0 flex-col gap-5">
@@ -215,8 +214,8 @@ export function WorkflowDagCanvas({
               </p>
               <div className="grid min-w-0 gap-2 @min-[30rem]:grid-cols-2 @min-[52rem]:grid-cols-3">
                 {layer.nodeIds.map((nodeId) => {
-                  const node = nodesById.get(nodeId);
-                  if (!node) return null;
+        const node = nodesById.get(nodeId);
+        if (!node) return null;
                   return (
                     <NodeCard
                       key={node.id}
@@ -227,15 +226,15 @@ export function WorkflowDagCanvas({
                       blockedReason={blockedReasons?.get(node.id) ?? null}
                       compact={compact}
                       onSelect={(id) => {
-                        setFocusNodeId(id);
-                        onSelectNode?.(id);
-                      }}
+        setFocusNodeId(id);
+        onSelectNode?.(id);
+        }}
                     />
-                  );
-                })}
+                );
+        })}
               </div>
             </div>
-          ))}
+        ))}
         </div>
       </div>
 
@@ -245,21 +244,21 @@ export function WorkflowDagCanvas({
           {layout.loopJumps.map((jump) => (
             <Button
               key={`${jump.from}-${jump.to}`}
-              type="button"
+        type="button"
               size="sm"
               variant={focusNodeId === jump.to ? "secondary" : "outline"}
               className="gap-1 font-mono"
               onClick={() => {
-                setFocusNodeId(jump.to);
-                onSelectNode?.(jump.to);
-              }}
+        setFocusNodeId(jump.to);
+        onSelectNode?.(jump.to);
+        }}
             >
               ↺ max {jump.maxVisits}
               <span className="truncate text-[11px] font-sans text-subtle-foreground">
                 {jump.from} → {jump.to}
               </span>
             </Button>
-          ))}
+        ))}
         </div>
       ) : null}
 

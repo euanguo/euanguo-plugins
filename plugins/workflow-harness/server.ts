@@ -16,15 +16,17 @@ import {
   createClockPort, createHashPort, createHostPort, createLoggerPort, createSkillPort,
   createSpawnNonceRegistry, createThreadPort, type SpawnNonceBinding, type SpawnNonceRegistry,
 } from "./server/bb-adapters.ts";
+import { createWorkflowActionExecutor } from "./server/agent-tools.ts";
+import { readBbCatalog, type BbCatalogInput } from "./server/bb-catalog.ts";
 import {
-  createWorkflowActionExecutor, toPolicySnapshot, WorkflowActionError, type ActionCallerContext,
+  toPolicySnapshot, WorkflowActionError, type ActionCallerContext,
   type CreateRunFromPresetInput, type WorkflowActionRuntime,
 } from "./server/action-router.ts";
 import { registerWorkflowCli } from "./server/cli-register.ts";
 import { WORKFLOW_HARNESS_MIGRATIONS } from "./server/migrations.ts";
 import { createPresetStore, type PresetStore } from "./server/preset-store.ts";
 import { createWorkflowSqliteStore, type SqlDatabaseLike, type WorkflowSqliteStore } from "./server/store-sqlite.ts";
-/** Workflow Harness server entry: store, presets, adapters, engine, actions, events. */
+/** Server entry: store, presets, adapters, engine, actions, events. */
 export interface CreateWorkflowServerRuntimeOptions {
   readonly bb: BbPluginApi; readonly db?: SqlDatabaseLike; readonly dataDir?: string;
   readonly host?: WorkflowHostPort; readonly threads?: WorkflowThreadPort;
@@ -65,6 +67,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   const store = createWorkflowSqliteStore(db);
   const dataDir = options.dataDir ?? bb.storage.experimental_directory();
   let hostId = options.defaultHostId ?? "host_unresolved";
+  let hostResolved = options.defaultHostId !== undefined;
   const spawnNonces = createSpawnNonceRegistry();
   const host = options.host ?? createHostPort(bb, { getHostId: () => hostId });
   const threads = options.threads ?? createThreadPort(bb, { spawnNonces, getHostId: () => hostId });
@@ -109,6 +112,26 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     if (!descendants.has(threadId)) descendants.add(threadId);
     prune(descendants);
   }
+  /** Resolve the workspace host; `host_unresolved` is a sentinel, not a host id. */
+  async function resolveHostId(preferred?: string | null): Promise<string> {
+    if (preferred) {
+      hostId = preferred;
+      hostResolved = true;
+      return hostId;
+    }
+    if (hostResolved) return hostId;
+    try {
+      type HostRow = { readonly id: string; readonly lifecycle?: { readonly phase?: string } };
+      const sdk = (bb as unknown as { sdk?: { hosts?: { list?: () => Promise<readonly HostRow[]> } } }).sdk;
+      const hosts = (await sdk?.hosts?.list?.()) ?? [];
+      const active = hosts.find((host) => host.lifecycle?.phase === "active") ?? hosts[0];
+      if (active) {
+        hostId = active.id;
+        hostResolved = true;
+      }
+    } catch { /* discovery is best effort; the sentinel stays until a run names a host */ }
+    return hostId;
+  }
   function findActiveExecutionByThread(threadId: string): { readonly run: WorkflowRunRecord; readonly record: WorkflowNodeExecutionRecord } | null {
     for (const run of store.listRunsSync()) {
       if (!ACTIVE_RUN_STATUSES.has(run.status)) continue;
@@ -136,13 +159,13 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     const sdk = (bb as unknown as {
       sdk?: {
         environments?: {
-          get?: (args: { environmentId: string }) => Promise<EnvLike>;
-          list?: (args: { projectId: string; limit: number }) => Promise<readonly EnvLike[]>;
+        get?: (args: { environmentId: string }) => Promise<EnvLike>;
+        list?: (args: { projectId: string; limit: number }) => Promise<readonly EnvLike[]>;
         };
         projects?: {
           get?: (args: { projectId: string }) => Promise<{
-            sources?: readonly { readonly hostId: string; readonly path: string; readonly isDefault?: boolean }[];
-          }>;
+        sources?: readonly { readonly hostId: string; readonly path: string; readonly isDefault?: boolean }[];
+        }>;
         };
       };
     }).sdk;
@@ -150,9 +173,9 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
       try {
         const env = await sdk?.environments?.get?.({ environmentId: resolvedEnvironmentId });
         if (env) {
-          resolvedHostId ??= env.hostId;
-          resolvedPath ??= env.path ?? null;
-          resolvedBaseBranch ??= env.baseBranch ?? null;
+        resolvedHostId ??= env.hostId;
+        resolvedPath ??= env.path ?? null;
+        resolvedBaseBranch ??= env.baseBranch ?? null;
         }
       } catch { /* fall through to list/project resolution */ }
     }
@@ -161,12 +184,12 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
         const listed = await sdk.environments.list({ projectId: input.projectId, limit: 50 });
         const ready = listed.filter((env) => (env.status === undefined || env.status === "ready") && env.path);
         const match = (resolvedPath ? ready.find((env) => env.path === resolvedPath) : undefined) ??
-          ready.find((env) => !resolvedHostId || env.hostId === resolvedHostId) ?? ready[0];
+        ready.find((env) => !resolvedHostId || env.hostId === resolvedHostId) ?? ready[0];
         if (match) {
-          resolvedHostId ??= match.hostId;
-          resolvedEnvironmentId ??= match.id;
-          resolvedPath ??= match.path ?? null;
-          resolvedBaseBranch ??= match.baseBranch ?? null;
+        resolvedHostId ??= match.hostId;
+        resolvedEnvironmentId ??= match.id;
+        resolvedPath ??= match.path ?? null;
+        resolvedBaseBranch ??= match.baseBranch ?? null;
         }
       } catch { /* sdk may be unavailable in harness tests */ }
     }
@@ -175,17 +198,16 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
         const project = await sdk.projects.get({ projectId: input.projectId });
         const source = project.sources?.find((entry) => entry.isDefault) ?? project.sources?.[0];
         if (source) {
-          resolvedHostId ??= source.hostId;
-          resolvedPath ??= source.path;
+        resolvedHostId ??= source.hostId;
+        resolvedPath ??= source.path;
         }
       } catch { /* sdk may be unavailable in harness tests */ }
     }
     return {
-      hostId: resolvedHostId ?? hostId,
+      hostId: resolvedHostId ?? (await resolveHostId()),
       environmentId: resolvedEnvironmentId ?? "",
       environmentPath: resolvedPath,
-      baseBranch: resolvedBaseBranch ?? "main",
-    };
+      baseBranch: resolvedBaseBranch ?? "main" };
   }
   function findAnyExecutionByThread(threadId: string): { readonly run: WorkflowRunRecord; readonly record: WorkflowNodeExecutionRecord } | null {
     for (const run of store.listRunsSync()) for (const record of store.listNodeExecutionsSync(run.id)) if (record.threadId === threadId) return { run, record };
@@ -220,9 +242,9 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
       if (spawnNonces.consume(metaNonce, binding) && store.getRunSync(metaRunId)) {
         spawnAuthorizedThreads.set(ctx.thread.id, binding);
         while (spawnAuthorizedThreads.size > MAX_TRACKED) {
-          const oldest = spawnAuthorizedThreads.keys().next().value;
-          if (oldest === undefined) break;
-          spawnAuthorizedThreads.delete(oldest);
+        const oldest = spawnAuthorizedThreads.keys().next().value;
+        if (oldest === undefined) break;
+        spawnAuthorizedThreads.delete(oldest);
         }
         return { tools: [...MANAGED_TOOLS], skills: [] };
       }
@@ -264,8 +286,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     if (!target.environmentPath) throw new WorkflowActionError("ENVIRONMENT_PATH_REQUIRED");
     const preset = await presetStore.getPreset(input.presetId, {
       ...(input.presetScope === undefined ? {} : { scope: input.presetScope }),
-      projectKey, repoPath: target.environmentPath,
-    });
+      projectKey, repoPath: target.environmentPath });
     if (!preset) throw new WorkflowActionError("PRESET_NOT_FOUND", input.presetId);
     const policy = toPolicySnapshot(getEffectivePolicy(projectId));
     const validation = validateGraphAgainstPolicy(preset.graph, policy);
@@ -280,8 +301,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
       graphVersion: 1, graphHash: preset.graphHash, graph: preset.graph, policy,
       runInput: input.runInput ?? {}, status: "awaiting_graph_approval",
       baseSha: null, activeCheckpointSha: null, activeDurationMs: 0, activeSince: null,
-      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now,
-    };
+      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now };
     await store.putRun(run);
     hostId = run.hostId;
     lastProjectKey = projectKey;
@@ -316,8 +336,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
       graphHash: hash.sha256Hex(canonicalJsonStringify(graph)), graph, policy,
       runInput: { request: input.request }, status: "awaiting_graph_approval",
       baseSha: null, activeCheckpointSha: null, activeDurationMs: 0, activeSince: null,
-      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now,
-    };
+      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now };
     await store.putRun(run);
     hostId = run.hostId;
     lastProjectKey = input.projectId;
@@ -359,11 +378,12 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   const baseRuntime: WorkflowActionRuntime = {
     store, engine, presetStore, ports, spawnNonces,
     getGlobalPolicy, getProjectPolicy, getEffectivePolicy,
+    readCatalog: (input: BbCatalogInput) => readBbCatalog(bb, ports, input),
+    activateHost: (preferred: string | null | undefined) => resolveHostId(preferred),
     createRunFromPreset, createDynamicRun, promoteRunToPreset, driveRun, notify,
     findRunByThread, getRunOrThrow,
     getDefaultProjectKey: () => lastProjectKey,
-    getDefaultRepoPath: () => lastRepoPath,
-  };
+    getDefaultRepoPath: () => lastRepoPath };
   const executor = createWorkflowActionExecutor(baseRuntime);
   let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
   const runtime: WorkflowServerRuntime = {
@@ -373,9 +393,9 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     issueSpawnNonce: (binding, nonce) => spawnNonces.issue(binding, nonce),
     dispose() {
       if (reconcileTimer !== null) { clearTimeout(reconcileTimer); reconcileTimer = null; }
-    },
-  };
+    } };
   if (options.registerSurfaces !== false) {
+    void resolveHostId();
     bb.agents.configure(configureAgent);
     executor.registerRpc(bb);
     executor.registerTools(bb);
@@ -389,8 +409,8 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
         id: "workflow-harness",
         label: "Workflow Harness",
         search: async (ctx) => {
-          const query = ctx.query.trim().toLowerCase();
-          const presets = await presetStore.listResolvedPresets();
+        const query = ctx.query.trim().toLowerCase();
+        const presets = await presetStore.listResolvedPresets();
           return presets
             .filter((preset) =>
               query.length === 0 || preset.id.includes(query) || preset.title.toLowerCase().includes(query))
@@ -398,20 +418,17 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
             .map((preset) => ({
               id: `preset:${preset.scope}:${preset.id}`,
               title: preset.title,
-              subtitle: `${preset.scope} · ${preset.id}`,
-            }));
+        subtitle: `${preset.scope} · ${preset.id}` }));
         },
         resolve: async (itemId) => {
-          const [kind, scope, ...rest] = itemId.split(":");
+        const [kind, scope, ...rest] = itemId.split(":");
           if (kind === "preset" && scope && rest.length > 0) {
-            const id = rest.join(":");
+        const id = rest.join(":");
             return {
-              context: `Workflow Harness preset "${id}" (${scope}). Start a run with run.create({ presetId: "${id}", presetScope: "${scope}" }).`,
-            };
-          }
-          return { context: `Workflow Harness item ${itemId}` };
-        },
-      });
+        context: `Workflow Harness preset "${id}" (${scope}). Start a run with run.create({ presetId: "${id}", presetScope: "${scope}" }).` };
+        }
+        return { context: `Workflow Harness item ${itemId}` };
+        } });
     }
     bb.onDispose(() => runtime.dispose());
   }
@@ -421,13 +438,13 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
       void engine.reconcileOnStartup().then(async (report) => {
         logger.info("workflow-harness startup reconcile", { ...report });
         for (const run of store.listRunsSync()) {
-          if (run.status !== "running") continue;
+        if (run.status !== "running") continue;
           try {
-            await engine.stepRun(run.id);
-          } catch (error) {
-            logger.error("workflow-harness startup drive failed", { runId: run.id, error: String(error) });
-          }
-          notify(run.id);
+        await engine.stepRun(run.id);
+        } catch (error) {
+        logger.error("workflow-harness startup drive failed", { runId: run.id, error: String(error) });
+        }
+        notify(run.id);
         }
         notify();
       }).catch((error: unknown) => logger.error("workflow-harness startup reconcile failed", { error: String(error) }));

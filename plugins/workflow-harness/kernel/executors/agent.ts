@@ -74,8 +74,7 @@ export async function createRegisteredWorktree(input: {
   const record: WorkflowWorktreeRecord = {
     id: `wt_${input.execId}`, runId: run.id, nodeExecId: input.execId, itemKey: input.itemKey,
     path: `${run.environmentPath}/.bb/worktrees/${input.branch}`, branch: input.branch,
-    state: "creating", headSha: null, createdAt: now, updatedAt: now,
-  };
+    state: "creating", headSha: null, createdAt: now, updatedAt: now };
   await input.ports.store.putWorktree(record);
   const created = await input.ports.host.createWorktree({
     repoPath: run.environmentPath, runId: run.id, nodeExecId: input.execId,
@@ -84,8 +83,7 @@ export async function createRegisteredWorktree(input: {
   });
   const active: WorkflowWorktreeRecord = {
     ...record, path: created.worktreePath, branch: created.branch, state: "active",
-    headSha: created.headSha, updatedAt: input.ports.clock.nowMs(),
-  };
+    headSha: created.headSha, updatedAt: input.ports.clock.nowMs() };
   await input.ports.store.putWorktree(active);
   return { record: active, path: created.worktreePath, headSha: created.headSha, branch: created.branch };
 }
@@ -200,8 +198,7 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
   await ctx.ports.store.putNodeExecution({
     ...ctx.exec, threadId, spawnNonce: nonce, providerId: candidate.providerId,
     model: candidate.model, vendorFamily: vendorFamily || inferVendorFamily(candidate.providerId, candidate.model),
-    quotaPoolKey, workspacePath, beforeFingerprint, reuseCount,
-  });
+    quotaPoolKey, workspacePath, beforeFingerprint, reuseCount });
   return { status: "deferred", output: { threadId, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt } };
 }
 function fingerprintDrifted(before: TreeFingerprint, after: TreeFingerprint): boolean {
@@ -245,26 +242,19 @@ function reviewVerdictSubmission(input: {
   const artifacts: WorkflowArtifactRecord[] = reduced.upserts.map((finding) =>
     artifactFor({
       runId: state.run.id, nodeExecId: exec.id, kind: "finding", artifactKey: finding.findingKey,
-      status: finding.status, payload: finding, nowMs,
-    }));
+      status: finding.status, payload: finding, nowMs }));
   artifacts.push(artifactFor({
     runId: state.run.id, nodeExecId: exec.id, kind: "review_verdict",
     artifactKey: `${node.id}:${exec.visitIndex}:${exec.attempt}`, status: "closed",
     payload: {
       verdict: parsed.data.verdict, summary: parsed.data.summary,
       effectivePassed: reduced.effectivePassed, openBlocking: reduced.openBlocking,
-      rejectedClosures: reduced.rejectedClosures, revokedWaivers: reduced.revokedWaivers,
-    },
-    nowMs,
-  }));
+      rejectedClosures: reduced.rejectedClosures, revokedWaivers: reduced.revokedWaivers },
+    nowMs }));
   return {
-    outcome: pass({
-      verdict: parsed.data.verdict, effectivePassed: reduced.effectivePassed,
-      openBlocking: reduced.openBlocking, findings: reduced.upserts,
-    }, { artifacts }),
+    outcome: pass({ verdict: parsed.data.verdict, effectivePassed: reduced.effectivePassed, openBlocking: reduced.openBlocking, findings: reduced.upserts }, { artifacts }),
     artifacts,
-    recordPatch: input.recordPatch,
-  };
+    recordPatch: input.recordPatch };
 }
 /**
  * Apply a worker's submission in host code.
@@ -315,8 +305,7 @@ export async function applyAgentSubmission(input: {
   if (reducer === "record_decisions") {
     const artifacts = [artifactFor({
       runId: state.run.id, nodeExecId: exec.id, kind: "decisions",
-      artifactKey: `${node.id}:${exec.visitIndex}`, status: "closed", payload: output, nowMs,
-    })];
+      artifactKey: `${node.id}:${exec.visitIndex}`, status: "closed", payload: output, nowMs })];
     return { outcome: pass(output, { artifacts }), artifacts, recordPatch };
   }
   if (reducer === "expand_wave_plan") {
@@ -329,12 +318,10 @@ export async function applyAgentSubmission(input: {
       });
       const artifacts = [artifactFor({
         runId: state.run.id, nodeExecId: exec.id, kind: "wave_plan",
-        artifactKey: parsed.data.planKey, status: "closed", payload: parsed.data, nowMs,
-      })];
+        artifactKey: parsed.data.planKey, status: "closed", payload: parsed.data, nowMs })];
       return {
         outcome: pass({ patchKey: patch.patchKey, addedNodeIds: patch.addedNodeIds }, { artifacts, patch }),
-        artifacts, patch, recordPatch,
-      };
+        artifacts, patch, recordPatch };
     } catch (error) {
       if (error instanceof GraphPatchError) {
         return { outcome: failure(`graph_patch_rejected: ${error.code}`, { violations: error.violations }), artifacts: [], recordPatch };
@@ -353,12 +340,10 @@ export async function applyAgentSubmission(input: {
       const artifacts = [artifactFor({
         runId: state.run.id, nodeExecId: exec.id, kind: "slice_replan",
         artifactKey: `${parsed.data.sliceKey}:${parsed.data.replacements.length}`,
-        status: "closed", payload: parsed.data, nowMs,
-      })];
+        status: "closed", payload: parsed.data, nowMs })];
       return {
         outcome: pass({ patchKey: patch.patchKey, addedNodeIds: patch.addedNodeIds }, { artifacts, patch }),
-        artifacts, patch, recordPatch,
-      };
+        artifacts, patch, recordPatch };
     } catch (error) {
       if (error instanceof GraphPatchError) {
         return { outcome: failure(`graph_patch_rejected: ${error.code}`, { violations: error.violations }), artifacts: [], recordPatch };

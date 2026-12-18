@@ -1,8 +1,7 @@
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import {
   workflowHarnessHostContract,
-  workflowHarnessHostSignals,
-} from "./lib/host-contract.ts";
+  workflowHarnessHostSignals } from "./lib/host-contract.ts";
 import { captureScopedFileHashes, captureWorkspaceFingerprint, restoreScopedFiles } from "./host/git/fingerprint.ts";
 import { createCheckpoint, localCommitOnly, rollbackCheckpoint } from "./host/git/commit-checkpoint.ts";
 import { inspectWorkspace } from "./host/git/inspect.ts";
@@ -15,8 +14,7 @@ import {
   executeProjectGates,
   executeReadOnlyProbes,
   fingerprintForGate,
-  toCheckLedgerEntry,
-} from "./host/gates/gate-runner.ts";
+  toCheckLedgerEntry } from "./host/gates/gate-runner.ts";
 import { disposeAllJobs, hostJobCancel, hostJobPoll, hostJobStart } from "./host/gates/host-job-manager.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "./host/presets/repo-presets.ts";
 import { executeOpenSpecOp } from "./host/openspec/index.ts";
@@ -35,21 +33,18 @@ export default experimental_defineHostEntry({
   experimental_signals: workflowHarnessHostSignals,
   handlers: {
     readDataDirectory: (_input, context) => ({
-      dataDir: context.experimental_paths.dataDir,
-    }),
+      dataDir: context.experimental_paths.dataDir }),
     inspectWorkspace: (input) => inspectWorkspace(input),
     captureWorkspaceFingerprint: (input) =>
       captureWorkspaceFingerprint({
         repoPath: input.repoPath,
         workspaceMode: input.workspaceMode,
-        ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
-      }),
+        ...(input.scopes === undefined ? {} : { scopes: input.scopes }) }),
     captureScopedFileHashes: (input) => captureScopedFileHashes(input),
     restoreScopedFiles: (input) => restoreScopedFiles(input),
     createCheckpoint: (input, context) =>
       createCheckpoint(input, {
-        hostDataDir: context.experimental_paths.dataDir,
-      }),
+        hostDataDir: context.experimental_paths.dataDir }),
     rollbackCheckpoint: (input) => rollbackCheckpoint(input),
     localCommitOnly: (input) =>
       localCommitOnly({
@@ -59,8 +54,7 @@ export default experimental_defineHostEntry({
         allowPaths: input.allowPaths,
         ...(input.expectedHeadSha === undefined
           ? {}
-          : { expectedHeadSha: input.expectedHeadSha }),
-      }),
+          : { expectedHeadSha: input.expectedHeadSha }) }),
     readDiff: (input, context) =>
       readDiff({
         repoPath: input.repoPath,
@@ -68,24 +62,20 @@ export default experimental_defineHostEntry({
         mode: input.mode,
         ...(input.baseSha === undefined ? {} : { baseSha: input.baseSha }),
         ...(input.scopes === undefined ? {} : { scopes: input.scopes }),
-        hostDataDir: context.experimental_paths.dataDir,
-      }),
+        hostDataDir: context.experimental_paths.dataDir }),
     createWorktree: (input, context) =>
       createWorktree(input, {
-        hostDataDir: context.experimental_paths.dataDir,
-      }),
+        hostDataDir: context.experimental_paths.dataDir }),
     prepareAndReverseMerge: (input) => prepareAndReverseMerge(input),
     mergeWorktree: (input) => mergeWorktree(input),
     cleanupWorktree: (input, context) =>
       cleanupWorktree(input, {
-        hostDataDir: context.experimental_paths.dataDir,
-      }),
+        hostDataDir: context.experimental_paths.dataDir }),
     listPluginWorktrees: (input, context) =>
       listPluginWorktrees(
         {
           repoPath: input.repoPath,
-          ...(input.runId === undefined ? {} : { runId: input.runId }),
-        },
+          ...(input.runId === undefined ? {} : { runId: input.runId }) },
         { hostDataDir: context.experimental_paths.dataDir },
       ),
     evaluateAntiGoodhart: (input, context) =>
@@ -96,15 +86,13 @@ export default experimental_defineHostEntry({
         scopeGlobs: input.scopeGlobs,
         justifications: input.justifications,
         ...(input.protectedGlobs === undefined ? {} : { protectedGlobs: input.protectedGlobs }),
-        hostDataDir: context.experimental_paths.dataDir,
-      }),
+        hostDataDir: context.experimental_paths.dataDir }),
     detectProjectGates: (input) => detectProjectGates(input),
     executeProjectGates: async (input, context) => {
       const ledgerInput = {
         repoPath: input.repoPath,
         tier: input.tier,
-        commands: input.commands,
-      };
+        commands: input.commands };
       const treeFingerprint = await fingerprintForGate(ledgerInput);
       const outcome = await executeProjectGates({
         ...ledgerInput,
@@ -123,15 +111,12 @@ export default experimental_defineHostEntry({
               commandCount: event.count,
               command: event.command,
               exitCode: event.exitCode,
-              at: Date.now(),
-            })
+              at: Date.now() })
             .catch(() => undefined);
-        },
-      });
+        } });
       return {
         ledger: toCheckLedgerEntry(outcome, ledgerInput, treeFingerprint),
-        outputTail: outcome.outputTail,
-      };
+        outputTail: outcome.outputTail };
     },
     executeReadOnlyProbes: (input, context) =>
       executeReadOnlyProbes({
@@ -139,8 +124,7 @@ export default experimental_defineHostEntry({
         worktreePath: input.worktreePath,
         probes: input.probes,
         hostDataDir: context.experimental_paths.dataDir,
-        signal: context.signal,
-      }),
+        signal: context.signal }),
     hostJobStart: (input, context) =>
       hostJobStart(input, {
         hostDataDir: context.experimental_paths.dataDir,
@@ -157,11 +141,9 @@ export default experimental_defineHostEntry({
                 : { outputTail: event.outputTail }),
               ...(event.exitCode === undefined
                 ? {}
-                : { exitCode: event.exitCode }),
-            })
+                : { exitCode: event.exitCode }) })
             .catch(() => undefined);
-        },
-      }),
+        } }),
     hostJobPoll: (input) => hostJobPoll(input),
     hostJobCancel: (input) => hostJobCancel(input),
     readRepoPresets: (input) => readRepoPresets(input),
@@ -169,8 +151,5 @@ export default experimental_defineHostEntry({
     deleteRepoPreset: (input) => deleteRepoPreset(input),
     openspecOp: (input, context) =>
       executeOpenSpecOp(input, {
-        hostDataDir: context.experimental_paths.dataDir,
-      }),
-  },
-  dispose: () => disposeAllJobs(),
-});
+        hostDataDir: context.experimental_paths.dataDir }) },
+  dispose: () => disposeAllJobs() });

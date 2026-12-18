@@ -99,24 +99,11 @@ export const GraphIdSchema = z
 export const WorkflowEdgeKindSchema = z.enum(["sequence", "loop_back"]);
 export type WorkflowEdgeKind = z.infer<typeof WorkflowEdgeKindSchema>;
 
-export const WorkflowEdgeSchema = z.strictObject({
-  from: NodeIdSchema,
-  to: NodeIdSchema,
-  kind: WorkflowEdgeKindSchema,
-  label: z.string().trim().min(1).max(120).optional(),
-});
+export const WorkflowEdgeSchema = z.strictObject({ from: NodeIdSchema, to: NodeIdSchema, kind: WorkflowEdgeKindSchema, label: z.string().trim().min(1).max(120).optional() });
 
 export type WorkflowEdge = z.infer<typeof WorkflowEdgeSchema>;
 
-export const WorkflowGraphSchema = z.strictObject({
-  schemaVersion: z.literal(GRAPH_SCHEMA_VERSION),
-  id: GraphIdSchema,
-  title: z.string().trim().min(1).max(160),
-  description: z.string().trim().max(2000).optional(),
-  entryNodeId: NodeIdSchema,
-  nodes: z.array(WorkflowNodeSpecSchema).min(1).max(MAX_GRAPH_NODES),
-  edges: z.array(WorkflowEdgeSchema).max(2048),
-});
+export const WorkflowGraphSchema = z.strictObject({ schemaVersion: z.literal(GRAPH_SCHEMA_VERSION), id: GraphIdSchema, title: z.string().trim().min(1).max(160), description: z.string().trim().max(2000).optional(), entryNodeId: NodeIdSchema, nodes: z.array(WorkflowNodeSpecSchema).min(1).max(MAX_GRAPH_NODES), edges: z.array(WorkflowEdgeSchema).max(2048) });
 
 export type WorkflowGraph = z.infer<typeof WorkflowGraphSchema>;
 

@@ -14,8 +14,7 @@ interface GlyphProps {
 
 function Glyph({
   className,
-  children,
-}: GlyphProps & { readonly children: ReactNode }) {
+  children }: GlyphProps & { readonly children: ReactNode }) {
   return (
     <svg
       viewBox="0 0 24 24"
@@ -113,8 +112,7 @@ const GLYPHS = {
   "workflow-harness-sparkles": SparklesGlyph,
   "workflow-harness-gate": GateGlyph,
   "workflow-harness-retry": RetryGlyph,
-  "workflow-harness-save": SaveGlyph,
-} as const;
+  "workflow-harness-save": SaveGlyph } as const;
 
 export type WorkflowIconName = keyof typeof GLYPHS;
 

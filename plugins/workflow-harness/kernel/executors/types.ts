@@ -111,6 +111,5 @@ export function artifactFor(input: {
     status: input.status,
     payload: input.payload,
     createdAt: input.nowMs,
-    updatedAt: input.nowMs,
-  };
+    updatedAt: input.nowMs };
 }

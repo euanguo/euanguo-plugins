@@ -83,7 +83,5 @@ export async function executeHumanGate(
       gateKind: node.gateKind,
       title,
       body,
-      threadId: ctx.exec.threadId,
-    },
-  };
+      threadId: ctx.exec.threadId } };
 }

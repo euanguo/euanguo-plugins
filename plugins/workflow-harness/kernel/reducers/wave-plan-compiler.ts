@@ -73,14 +73,7 @@ function rebuild(
   nodes: readonly WorkflowNodeSpec[],
   edges: readonly WorkflowEdge[],
 ): WorkflowGraph {
-  const next: WorkflowGraph = {
-    schemaVersion: GRAPH_SCHEMA_VERSION,
-    id: graph.id,
-    title: graph.title,
-    entryNodeId: graph.entryNodeId,
-    nodes: [...nodes],
-    edges: [...dedupeEdges(edges)],
-  };
+  const next: WorkflowGraph = { schemaVersion: GRAPH_SCHEMA_VERSION, id: graph.id, title: graph.title, entryNodeId: graph.entryNodeId, nodes: [...nodes], edges: [...dedupeEdges(edges)] };
   if (graph.description) next.description = graph.description;
   return next;
 }
@@ -113,8 +106,7 @@ function sliceAgent(
     workspaceMode: slice.workspaceMode,
     ...(slice.allowedScope.length > 0 ? { allowedScope: [...slice.allowedScope] } : {}),
     inputs: [{ as: "task", source: { kind: "run_input" } }],
-    instructions,
-  };
+    instructions };
 }
 
 /**
@@ -171,8 +163,7 @@ export function compileWavePlanPatch(input: WavePlanPatchInput): GraphPatch {
     graph,
     addedNodeIds: newNodes.map((node) => node.id),
     removedNodeIds: [],
-    patchKey: `expand:${input.plan.planKey}:${input.plan.slices.length}`,
-  };
+    patchKey: `expand:${input.plan.planKey}:${input.plan.slices.length}` };
 }
 
 export interface SliceReplanPatchInput {
@@ -239,8 +230,7 @@ export function compileSliceReplanPatch(input: SliceReplanPatchInput): GraphPatc
       instructions:
         `${replacement.title}. Slice "${input.replan.sliceKey}" failed twice: ${input.replan.reason}. ` +
         `Verify with: ${replacement.verifyCommands.join(", ")}.`,
-      maxRetries: 1,
-    };
+      maxRetries: 1 };
   });
 
   const keptNodes = input.graph.nodes.filter((node) => !removed.has(node.id));
@@ -265,6 +255,5 @@ export function compileSliceReplanPatch(input: SliceReplanPatchInput): GraphPatc
     graph,
     addedNodeIds: replacements.map((node) => node.id),
     removedNodeIds: [...removed],
-    patchKey: `replan:${input.replan.sliceKey}:${input.replan.replacements.length}`,
-  };
+    patchKey: `replan:${input.replan.sliceKey}:${input.replan.replacements.length}` };
 }

@@ -62,8 +62,7 @@ function childRow(input: {
     beforeFingerprint: null, afterFingerprint: null, postSubmitHashes: null,
     snapshotSha: null, reuseCount: 0, output: null,
     error: input.error ?? null, startedAt: now,
-    finishedAt: input.finishedAt === undefined ? (input.status === "running" ? null : now) : input.finishedAt,
-  };
+    finishedAt: input.finishedAt === undefined ? (input.status === "running" ? null : now) : input.finishedAt };
 }
 async function failChild(
   ctx: ExecutorContext, row: WorkflowNodeExecutionRecord, error: string,
@@ -102,22 +101,17 @@ export async function executeFanout(ctx: ExecutorContext): Promise<ExecutorOutco
       }
     }
   }
-  const payload: FanoutPlanPayload = {
-    nodeId: node.id, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
-    parentExecId: ctx.exec.id, plans,
-  };
+  const payload: FanoutPlanPayload = { nodeId: node.id, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt, parentExecId: ctx.exec.id, plans };
   const planArtifact = artifactFor({
     runId: run.id, nodeExecId: ctx.exec.id, kind: "fanout_plan",
     artifactKey: `${node.id}:${ctx.visitIndex}:${ctx.exec.attempt}`, status: "closed",
-    payload, nowMs: ctx.ports.clock.nowMs(),
-  });
+    payload, nowMs: ctx.ports.clock.nowMs() });
   for (const plan of plans) {
     const seatExecId = `${ctx.exec.id}:${plan.itemKey}`;
     const selection = selections[plan.index] ?? { ok: false as const, error: "seat_unselected" };
     if (!selection.ok) {
       await ctx.ports.store.insertNodeExecution(childRow({
-        ctx, plan, seatExecId, status: "failed", error: selection.error,
-      }));
+        ctx, plan, seatExecId, status: "failed", error: selection.error }));
       await ctx.emit(`fanout:${ctx.exec.id}:${plan.index}:failed`, "fanout_seat_failed", {
         nodeId: node.id, itemKey: plan.itemKey, error: selection.error,
       });
@@ -144,15 +138,15 @@ export async function executeFanout(ctx: ExecutorContext): Promise<ExecutorOutco
           ports: ctx.ports, state: ctx.state, execId: seatExecId, nodeId: node.id,
           itemKey: plan.itemKey, branchItemKey,
           branch: worktreeBranchName(run.id, plan.itemKey, ctx.ports.hash, ctx.visitIndex),
-          seedMode: node.worktreeSeedMode ?? "head",
-        });
+        seedMode: node.worktreeSeedMode ?? "head",
+      });
         workspacePath = created.path;
         branch = created.branch;
       } catch (error) {
         await failChild(ctx, row, `worktree_create_failed: ${error instanceof Error ? error.message : String(error)}`);
         await ctx.emit(`fanout:${ctx.exec.id}:${plan.index}:worktree_failed`, "fanout_seat_failed", {
-          nodeId: node.id, itemKey: plan.itemKey, error: String(error),
-        });
+        nodeId: node.id, itemKey: plan.itemKey, error: String(error),
+      });
         continue;
       }
     }
@@ -191,15 +185,15 @@ export async function executeFanout(ctx: ExecutorContext): Promise<ExecutorOutco
       const withinDelta = reuse.maxDeltaBytes === undefined || prompt.byteLength <= reuse.maxDeltaBytes;
       if (sameModel && withinCount && alive.status !== "missing" && withinDelta) {
         try {
-          await ctx.ports.threads.send(previous.threadId, prompt.prompt);
-          threadId = previous.threadId;
-          reuseCount = previous.reuseCount + 1;
+        await ctx.ports.threads.send(previous.threadId, prompt.prompt);
+        threadId = previous.threadId;
+        reuseCount = previous.reuseCount + 1;
         } catch (error) {
           await recordProviderFailureCooldown(ctx.ports,
             { providerId: candidate.providerId, model: candidate.model, quotaPoolKey },
-            `thread_send_failed: ${String(error)}`);
-          await failChild(ctx, row, `thread_send_failed: ${error instanceof Error ? error.message : String(error)}`);
-          continue;
+        `thread_send_failed: ${String(error)}`);
+        await failChild(ctx, row, `thread_send_failed: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
         }
       }
     }
@@ -214,29 +208,24 @@ export async function executeFanout(ctx: ExecutorContext): Promise<ExecutorOutco
           parentThreadId: run.originThreadId,
           projectId: run.projectId, environmentId: run.environmentId, hostId: run.hostId,
           workspaceMode: node.workspaceMode, workspacePath, visitIndex: ctx.visitIndex,
-          attempt: ctx.exec.attempt,
-        });
+        attempt: ctx.exec.attempt,
+      });
         threadId = handle.threadId;
         inlineOutput = handle.output;
       } catch (error) {
         await recordProviderFailureCooldown(ctx.ports,
           { providerId: candidate.providerId, model: candidate.model, quotaPoolKey },
-          `thread_spawn_failed: ${String(error)}`);
+        `thread_spawn_failed: ${String(error)}`);
         await failChild(ctx, row, `thread_spawn_failed: ${error instanceof Error ? error.message : String(error)}`);
         continue;
       }
     }
     row = {
-      ...row, threadId, spawnNonce: nonce, workspacePath, beforeFingerprint, reuseCount,
-    };
+      ...row, threadId, spawnNonce: nonce, workspacePath, beforeFingerprint, reuseCount };
     await ctx.ports.store.putNodeExecution(row);
     if (inlineOutput !== undefined) {
       await finalizeFanoutChild(ctx.ports, ctx.state, node, row, inlineOutput);
     }
   }
-  return {
-    status: "deferred",
-    output: { fanout: true, pendingSeats: plans.map((plan) => plan.itemKey) },
-    artifacts: [planArtifact],
-  };
+  return { status: "deferred", output: { fanout: true, pendingSeats: plans.map((plan) => plan.itemKey) }, artifacts: [planArtifact] };
 }

@@ -91,8 +91,7 @@ function seatItem(result: SeatResult): Record<string, unknown> {
   const base: Record<string, unknown> = {
     itemKey: result.itemKey, status: result.status,
     worktreePath: result.worktreePath, output: parsed,
-    ...(result.error === undefined ? {} : { error: result.error }),
-  };
+    ...(result.error === undefined ? {} : { error: result.error }) };
   return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
     ? { ...base, ...(parsed as Record<string, unknown>) }
     : base;
@@ -115,16 +114,10 @@ function reduceSeatVerdicts(
   const artifacts = reduced.upserts.map((finding) =>
     artifactFor({
       runId: state.run.id, nodeExecId: null, kind: "finding",
-      artifactKey: finding.findingKey, status: finding.status, payload: finding, nowMs,
-    }));
+      artifactKey: finding.findingKey, status: finding.status, payload: finding, nowMs }));
   return {
-    output: {
-      seatCount: seats.length, effectivePassed: reduced.effectivePassed,
-      openBlocking: reduced.openBlocking, findings: reduced.upserts,
-      rejectedClosures: reduced.rejectedClosures,
-    },
-    artifacts,
-  };
+    output: { seatCount: seats.length, effectivePassed: reduced.effectivePassed, openBlocking: reduced.openBlocking, findings: reduced.upserts, rejectedClosures: reduced.rejectedClosures },
+    artifacts };
 }
 async function verifyFrontier(
   ports: KernelPorts, state: RunState, node: FanoutNodeSpec,
@@ -190,23 +183,20 @@ async function mergeSeats(
       });
       if (!decision.allowed) {
         return failure(`mutation_blocked: ${decision.code}`, {
-          message: decision.message, files: decision.files,
-        });
+        message: decision.message, files: decision.files,
+      });
       }
       const strategy = node.mergeConflictStrategy ?? "fail_fast";
-      const request = {
-        repoPath: run.environmentPath, worktreePath: result.worktreePath,
-        selectionKey: result.itemKey, strategy, message: `${node.label}: ${result.itemKey}`,
-      };
+      const request = { repoPath: run.environmentPath, worktreePath: result.worktreePath, selectionKey: result.itemKey, strategy, message: `${node.label}: ${result.itemKey}` };
       let merged = await ports.host.mergeWorktree(request);
       if (!merged.merged && strategy === "reverse_merge_self_heal") {
         await ports.host.prepareAndReverseMerge({
           repoPath: run.environmentPath, worktreePath: result.worktreePath,
-          targetBranch: run.baseBranch,
-        });
+        targetBranch: run.baseBranch,
+      });
         merged = await ports.host.mergeWorktree({
-          ...request, message: `${request.message} (self-healed)`,
-        });
+        ...request, message: `${request.message} (self-healed)`,
+      });
       }
       if (!merged.merged) return failure("merge_conflict", { conflicts: merged.conflicts });
       const child = state.executions.find((record) =>
@@ -216,8 +206,8 @@ async function mergeSeats(
       const post = await verifyPostMerge(ports, { run, allowedScope, justifications });
       if (post) {
         return failure(`mutation_blocked: ${post.code}`, {
-          message: post.message, files: post.files,
-        });
+        message: post.message, files: post.files,
+      });
       }
     }
     return null;
@@ -248,8 +238,8 @@ export async function convergeReadyFanouts(
         if (!isOpen(child)) continue;
         if (child.threadId) await ports.threads.stop(child.threadId).catch(() => undefined);
         await ports.store.putNodeExecution({
-          ...child, status: "cancelled", error: "quorum_reached", finishedAt: now,
-        });
+        ...child, status: "cancelled", error: "quorum_reached", finishedAt: now,
+      });
       }
     }
     const artifact = state.artifacts.find((entry) =>
@@ -263,10 +253,7 @@ export async function convergeReadyFanouts(
     const results: SeatResult[] = payload.plans.map((plan) => {
       const child = children.find((record) => record.itemKey === plan.itemKey);
       if (!child) {
-        return {
-          itemKey: plan.itemKey, status: "failed", output: null, error: "seat_missing",
-          vendorFamily: null, quotaPoolKey: null, worktreePath: null, hashes: null,
-        };
+        return { itemKey: plan.itemKey, status: "failed", output: null, error: "seat_missing", vendorFamily: null, quotaPoolKey: null, worktreePath: null, hashes: null };
       }
       return {
         itemKey: plan.itemKey,
@@ -276,8 +263,7 @@ export async function convergeReadyFanouts(
         vendorFamily: child.vendorFamily,
         quotaPoolKey: child.quotaPoolKey,
         worktreePath: node.workspaceMode === "worktree" ? child.workspacePath : null,
-        hashes: child.postSubmitHashes,
-      };
+        hashes: child.postSubmitHashes };
     });
     const passedCount = results.filter((result) => result.status === "passed").length;
     if (passedCount < required) {
@@ -303,8 +289,8 @@ export async function convergeReadyFanouts(
       ? pass(reduced.output, { artifacts: reduced.artifacts })
       : pass({
           items: results.map(seatItem),
-          itemCount: results.length, passedCount,
-        });
+        itemCount: results.length, passedCount,
+      });
     finalized.push(await finalizeExecution(ports, state, parent, outcome));
   }
   return finalized;

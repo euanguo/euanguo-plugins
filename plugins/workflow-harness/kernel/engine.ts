@@ -85,8 +85,7 @@ function blockedNodes(state: RunState, retries: ReadonlyMap<string, number>): re
     if (progress.failedAttempts === 0 || isNodeReady(state, node.id, allowance)) return [];
     return [{
       nodeId: node.id, code: "node_failed",
-      message: `${progress.failedAttempts} attempt(s) failed at visit ${progress.visitIndex}`,
-    }];
+      message: `${progress.failedAttempts} attempt(s) failed at visit ${progress.visitIndex}` }];
   });
 }
 function isComplete(state: RunState, retries: ReadonlyMap<string, number>): boolean {
@@ -108,8 +107,7 @@ function pendingGates(state: RunState): readonly PendingGateView[] {
     if (node.kind !== "human_gate" && node.kind !== "router") return [];
     return [{
       nodeId: node.id, nodeExecId: record.id, visitIndex: record.visitIndex,
-      gateKind: node.kind === "human_gate" ? node.gateKind : "approval", title: node.label,
-    }];
+      gateKind: node.kind === "human_gate" ? node.gateKind : "approval", title: node.label }];
   });
 }
 export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
@@ -132,8 +130,7 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
     const now = ports.clock.nowMs();
     const next: WorkflowRunRecord = {
       ...state.run, status, activeSince: null,
-      activeDurationMs: activeDurationMs(state.run, now), updatedAt: now,
-    };
+      activeDurationMs: activeDurationMs(state.run, now), updatedAt: now };
     await ports.store.putRun(next);
     await emit(state.run.id, `run:${state.run.id}:${status}`, `run_${status}`, { status });
     return next;
@@ -156,16 +153,12 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
       const submission = await applyAgentSubmission({ ports, state, node, exec, rawOutput: output });
       const outcome: ExecutorOutcome = {
         ...submission.outcome, artifacts: submission.artifacts,
-        ...(submission.patch ? { patch: submission.patch } : {}),
-      };
+        ...(submission.patch ? { patch: submission.patch } : {}) };
       row = await finalizeExecution(ports, state, { ...exec, ...submission.recordPatch }, outcome);
     }
     await emit(runId, `node:${row.id}:submitted`, "node_submitted",
       { status: row.status, error: row.error }, row.id);
-    return {
-      accepted: row.status === "passed", code: "accepted", nodeExecId: row.id,
-      status: row.status, ...(row.error ? { error: row.error } : {}),
-    };
+    return { accepted: row.status === "passed", code: "accepted", nodeExecId: row.id, status: row.status, ...(row.error ? { error: row.error } : {}) };
   }
   async function stepRunLocked(runId: string): Promise<StepResult> {
     const dispatched: DispatchedNodeInfo[] = [];
@@ -177,7 +170,7 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
       const budget = checkBudget({ policy: state.run.policy, run: state.run, nowMs: ports.clock.nowMs() });
       if (!budget.ok) {
         await emit(runId, `run:${runId}:budget:${budget.code}`, "budget_exceeded",
-          { code: budget.code, message: budget.message });
+        { code: budget.code, message: budget.message });
         await finishRun(state, "failed");
         break;
       }
@@ -194,12 +187,12 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
         const progress = nodeProgress(current, nodeId);
         if (!isNodeReady(current, nodeId, retries.get(retryKey(nodeId, progress.visitIndex)) ?? 0)) continue;
         const result = await dispatchNode(ports, current, nodeId, progress.visitIndex,
-          progress.failedAttempts, nextFence(current), lockToken);
+        progress.failedAttempts, nextFence(current), lockToken);
         dispatched.push({
           nodeExecId: result.exec.id, nodeId, visitIndex: result.exec.visitIndex,
           attempt: result.exec.attempt, fence: result.exec.fence,
-          threadId: result.exec.threadId, status: result.exec.status,
-        });
+        threadId: result.exec.threadId, status: result.exec.status,
+      });
         progressed = true;
         if (result.outcome.status === "awaiting_human") { paused = true; break; }
       }
@@ -216,8 +209,7 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
     finalState = await loadState(runId);
     return {
       runId, status: finalState.run.status, dispatched,
-      pendingGates: pendingGates(finalState), blocked,
-    };
+      pendingGates: pendingGates(finalState), blocked };
   }
   const deps: RunControlDeps = { ports, withRunLock, loadState, finishRun, emit, submitExecution, stepRunLocked };
   return {
@@ -226,10 +218,10 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
         const state = await loadState(runId);
         const run = state.run;
         if (run.approvedGraphHash === null || run.approvedGraphHash !== run.graphHash) {
-          throw new EngineError("graph_not_approved");
+        throw new EngineError("graph_not_approved");
         }
         if (!["draft", "awaiting_graph_approval", "queued"].includes(run.status)) {
-          throw new EngineError("run_not_startable", `run status is ${run.status}`);
+        throw new EngineError("run_not_startable", `run status is ${run.status}`);
         }
         const validation = validateGraphAgainstPolicy(run.graph, run.policy);
         if (!validation.ok) throw new EngineError("graph_policy_violation", undefined, validation.violations);
@@ -237,11 +229,10 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
         const now = ports.clock.nowMs();
         const next: WorkflowRunRecord = {
           ...run, status: "running", baseSha: run.baseSha ?? inspection.headSha,
-          activeSince: now, updatedAt: now,
-        };
+        activeSince: now, updatedAt: now };
         await ports.store.putRun(next);
         await emit(runId, `run:${runId}:started`, "run_started",
-          { graphVersion: run.graphVersion, graphHash: run.graphHash });
+        { graphVersion: run.graphVersion, graphHash: run.graphHash });
         return { status: next.status };
       });
     },
@@ -255,9 +246,8 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
         if (exec.visitIndex !== input.visitIndex || exec.attempt !== input.attempt || exec.fence !== input.fence) {
           await emit(input.runId, `submit:${exec.id}:${input.fence}:rejected`, "stale_submission", {
             expected: { visitIndex: exec.visitIndex, attempt: exec.attempt, fence: exec.fence },
-            received: { visitIndex: input.visitIndex, attempt: input.attempt, fence: input.fence },
-          }, exec.id);
-          return rejectSubmit("stale_fence", exec.id, exec.status);
+        received: { visitIndex: input.visitIndex, attempt: input.attempt, fence: input.fence } }, exec.id);
+        return rejectSubmit("stale_fence", exec.id, exec.status);
         }
         return submitExecution(input.runId, exec.id, input.output);
       });
@@ -275,25 +265,25 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
       return withRunLock(input.runId, async () => {
         const state = await loadState(input.runId);
         const strikes = state.executions.filter((record) =>
-          record.nodeId === input.failedNodeId && record.parentExecId === null && record.status === "failed").length;
+        record.nodeId === input.failedNodeId && record.parentExecId === null && record.status === "failed").length;
         if (strikes < 2) {
-          throw new EngineError("two_strikes_required", `slice "${input.failedNodeId}" has ${strikes} strike(s)`);
+        throw new EngineError("two_strikes_required", `slice "${input.failedNodeId}" has ${strikes} strike(s)`);
         }
         const patch = compileSliceReplanPatch({
           graph: state.graph, failedNodeId: input.failedNodeId,
-          replan: input.replan, policy: state.run.policy,
-        });
+        replan: input.replan, policy: state.run.policy,
+      });
         let run = await applyGraphPatch(ports, state, patch);
         const now = ports.clock.nowMs();
         if (run.status === "blocked" || run.status === "failed") {
-          run = { ...run, status: "running", activeSince: now, updatedAt: now };
-          await ports.store.putRun(run);
+        run = { ...run, status: "running", activeSince: now, updatedAt: now };
+        await ports.store.putRun(run);
         }
         for (const record of state.executions) {
-          if (record.nodeId !== input.failedNodeId && record.nodeId !== sliceGateNodeId(input.failedNodeId)) continue;
-          if (record.parentExecId !== null) continue;
-          if (record.status !== "failed" && record.status !== "running") continue;
-          await ports.store.putNodeExecution({ ...record, status: "stale", finishedAt: now });
+        if (record.nodeId !== input.failedNodeId && record.nodeId !== sliceGateNodeId(input.failedNodeId)) continue;
+        if (record.parentExecId !== null) continue;
+        if (record.status !== "failed" && record.status !== "running") continue;
+        await ports.store.putNodeExecution({ ...record, status: "stale", finishedAt: now });
         }
         return { graphVersion: run.graphVersion, addedNodeIds: patch.addedNodeIds };
       });
@@ -301,11 +291,9 @@ export function createWorkflowEngine(ports: KernelPorts): WorkflowEngine {
     async reconcileOnStartup() {
       return reconcileRuns(ports, withRunLock, loadState, {
         settleIdle: async (state, record, output) => {
-          const result = await submitExecution(state.run.id, record.id, output);
-          return result.status !== null && result.status !== "running";
-        },
-      });
-    },
-  };
+        const result = await submitExecution(state.run.id, record.id, output);
+        return result.status !== null && result.status !== "running";
+        } });
+    } };
 }
 export { EngineError };

@@ -7,31 +7,26 @@ const PANEL_PATH = "workflow-harness";
 const THREAD_TAB_REF = {
   id: "workflow-harness-run",
   context: { kind: "thread" },
-  availability: "fixed",
-} as const;
+  availability: "fixed" } as const;
 
 const WorkflowWorkbenchPage = experimental_lazy(() =>
   import("./components/workbench/WorkflowWorkbenchPage.tsx").then((module) => ({
-    default: module.WorkflowWorkbenchPage,
-  })),
+    default: module.WorkflowWorkbenchPage })),
 );
 
 const WorkflowThreadTab = experimental_lazy(() =>
   import("./components/workbench/WorkflowThreadTab.tsx").then((module) => ({
-    default: module.WorkflowThreadTab,
-  })),
+    default: module.WorkflowThreadTab })),
 );
 
 const WorkflowSettingsSection = experimental_lazy(() =>
   import("./components/settings/WorkflowSettingsSection.tsx").then((module) => ({
-    default: module.WorkflowSettingsSection,
-  })),
+    default: module.WorkflowSettingsSection })),
 );
 
 const PendingGateCard = experimental_lazy(() =>
   import("./components/gate/PendingGateCard.tsx").then((module) => ({
-    default: module.PendingGateCard,
-  })),
+    default: module.PendingGateCard })),
 );
 
 const ATTENTION = new Set(["awaiting_graph_approval", "awaiting_human", "failed"]);
@@ -57,11 +52,9 @@ export default definePluginApp((app) => {
     run: ({ composer }) => {
       composer.insert([
         { provider: "workflow-harness", id: "run:graph", label: "Workflow Harness" },
-        " ",
-      ]);
+        " " ]);
       composer.focus();
-    },
-  });
+    } });
 
   app.slots.navPanel({
     id: "workflow-harness",
@@ -69,8 +62,7 @@ export default definePluginApp((app) => {
     icon: WORKFLOW_MARK_ICON,
     path: PANEL_PATH,
     component: WorkflowWorkbenchPage,
-    experimental_useBadge: useWorkflowAttentionBadge,
-  });
+    experimental_useBadge: useWorkflowAttentionBadge });
 
   app.slots.experimental_tab({
     id: THREAD_TAB_REF.id,
@@ -79,27 +71,23 @@ export default definePluginApp((app) => {
     title: "Workflow Harness",
     icon: WORKFLOW_MARK_ICON,
     layout: "flush",
-    component: WorkflowThreadTab,
-  });
+    component: WorkflowThreadTab });
 
   app.slots.pendingInteraction({
     id: "workflow-harness-gate",
-    component: PendingGateCard,
-  });
+    component: PendingGateCard });
 
   app.slots.settingsSection({
     id: "workflow-harness-settings",
     title: "Workflow Harness",
     description: "预设、能力画像与级联、硬安全策略。",
-    component: WorkflowSettingsSection,
-  });
+    component: WorkflowSettingsSection });
 
   app.slots.sidebarFooterAction({
     id: "workflow-harness-open-settings",
     title: "Workflow Harness 设置",
     icon: WORKFLOW_MARK_ICON,
-    run: (context) => context.openSettings(),
-  });
+    run: (context) => context.openSettings() });
 
   app.slots.commandPaletteAction({
     id: "open-workflow-harness-thread-tab",
@@ -107,6 +95,5 @@ export default definePluginApp((app) => {
     isAvailable: ({ threadId }) => threadId !== null,
     run: ({ panel }) => {
       panel.openTab({ tab: THREAD_TAB_REF });
-    },
-  });
+    } });
 });

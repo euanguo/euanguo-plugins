@@ -82,5 +82,4 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
      WHERE parent_exec_id IS NULL`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_wh_node_executions_child
      ON wh_node_executions(run_id, parent_exec_id, item_key)
-     WHERE parent_exec_id IS NOT NULL`,
-];
+     WHERE parent_exec_id IS NOT NULL` ];

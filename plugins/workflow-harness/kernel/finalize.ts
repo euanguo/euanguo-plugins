@@ -23,8 +23,7 @@ export async function finalizeExecution(
     ...exec,
     status: outcome.status === "deferred" ? "running" : outcome.status,
     output: outcome.output ?? exec.output, error: outcome.error ?? null,
-    routeTo: outcome.routeTo ?? null, finishedAt: settled ? now : null,
-  };
+    routeTo: outcome.routeTo ?? null, finishedAt: settled ? now : null };
   const work = async (): Promise<WorkflowNodeExecutionRecord> => {
     await ports.store.putNodeExecution(row);
     for (const artifact of outcome.artifacts ?? []) await ports.store.putArtifact(artifact);
@@ -48,10 +47,7 @@ export async function finalizeExecution(
     await emitEvent(ports, {
       runId: state.run.id, nodeExecId: exec.id,
       eventKey: `node:${exec.id}:settled:${row.status}`, eventType: `node_${row.status}`,
-      payload: {
-        nodeId: exec.nodeId, visitIndex: exec.visitIndex, attempt: exec.attempt,
-        routeTo: row.routeTo, error: row.error,
-      },
+      payload: { nodeId: exec.nodeId, visitIndex: exec.visitIndex, attempt: exec.attempt, routeTo: row.routeTo, error: row.error },
     });
     return row;
   };
@@ -66,16 +62,12 @@ export async function applyGraphPatch(
   const graphHash = ports.hash.sha256Hex(canonicalJsonStringify(patch.graph));
   const next: WorkflowRunRecord = {
     ...run, graph: patch.graph, graphVersion: run.graphVersion + 1, graphHash,
-    updatedAt: ports.clock.nowMs(),
-  };
+    updatedAt: ports.clock.nowMs() };
   await ports.store.putRun(next);
   await emitEvent(ports, {
     runId: run.id, eventKey: `graph:${next.graphVersion}:${patch.patchKey}`,
     eventType: "graph_patched",
-    payload: {
-      kind: patch.kind, patchKey: patch.patchKey, graphVersion: next.graphVersion, graphHash,
-      addedNodeIds: patch.addedNodeIds, removedNodeIds: patch.removedNodeIds,
-    },
+    payload: { kind: patch.kind, patchKey: patch.patchKey, graphVersion: next.graphVersion, graphHash, addedNodeIds: patch.addedNodeIds, removedNodeIds: patch.removedNodeIds },
   });
   return next;
 }

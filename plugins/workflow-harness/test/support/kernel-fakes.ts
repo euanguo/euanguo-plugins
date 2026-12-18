@@ -175,6 +175,7 @@ export interface FakeHostState {
   failCreateWorktreeBranches: Set<string>;
   onCaptureScoped: ((captureIndex: number, state: FakeHostState) => void) | null;
   captureCount: number;
+  detectedGates: { tier: "fast" | "milestone" | "holdout"; commands: string[]; source: string }[];
 }
 
 export interface FakeHost extends WorkflowHostPort {
@@ -191,7 +192,7 @@ export function createFakeHost(clock: ClockPort, repoPath = "/repos/acme-app"): 
     treeDigest: "tree-0", gateExitCode: 0, filesChanged: [], antiGoodhartOk: true,
     scopedFiles: new Map(), registry: new Map(), calls: [], commits: [], merges: [],
     probes: [], cleaned: [], failCreateWorktreeBranches: new Set(), onCaptureScoped: null,
-    captureCount: 0,
+    captureCount: 0, detectedGates: [],
   };
 
   const fingerprintStamp = (workspaceMode: string) => ({
@@ -279,6 +280,10 @@ export function createFakeHost(clock: ClockPort, repoPath = "/repos/acme-app"): 
       return { worktrees: [...state.registry.values()].map((entry) => ({
         path: entry.path, branch: entry.branch, state: entry.state,
       })) };
+    },
+    async detectProjectGates(input) {
+      state.calls.push(`detectProjectGates:${input.repoPath}`);
+      return { gates: state.detectedGates };
     },
     async evaluateAntiGoodhart() {
       state.calls.push("evaluateAntiGoodhart");

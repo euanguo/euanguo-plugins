@@ -61,8 +61,7 @@ export interface NodeRuntime {
 const DELIVERY_LABELS = {
   local_commit: "本地提交",
   merge_worktrees: "合并 worktree",
-  merge_selected_worktree: "合并选中的 worktree",
-} as const;
+  merge_selected_worktree: "合并选中的 worktree" } as const;
 
 /** Kahn layering with a stable tie-break by the graph's own node order. */
 export function computeDagLayers(graph: WorkflowGraph): DagLayout {
@@ -125,8 +124,7 @@ export function loopJumpsOf(graph: WorkflowGraph): readonly LoopJump[] {
       from: edge.from,
       to: edge.to,
       maxVisits: from?.kind === "router" ? from.maxVisits : 1,
-      label: edge.label ?? "回跳",
-    });
+      label: edge.label ?? "回跳" });
   }
   return jumps;
 }
@@ -153,9 +151,7 @@ export function summarizeExecutions(
         status: execution.status,
         visits: execution.visitIndex + 1,
         attempts: attempts.get(nodeId) ?? 1,
-        threadId: execution.threadId,
-      },
-    ]),
+        threadId: execution.threadId }]),
   );
 }
 
@@ -182,13 +178,13 @@ export function collectNodeRefs(node: WorkflowNodeSpec): readonly NodeId[] {
     case "host_exec":
       switch (node.operation.kind) {
         case "read_only_probes":
-          return [node.operation.probesFrom.nodeId];
+        return [node.operation.probesFrom.nodeId];
         case "merge_selected_worktree":
-          return [node.operation.selectionFrom.nodeId];
+        return [node.operation.selectionFrom.nodeId];
         case "cleanup_worktrees":
-          return [node.operation.fromNodeId];
+        return [node.operation.fromNodeId];
         default:
-          return [];
+        return [];
       }
     case "human_gate":
       return [

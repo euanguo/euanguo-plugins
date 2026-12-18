@@ -6,6 +6,7 @@ import { Input } from "@bb-ui/input";
 import { Textarea } from "@bb-ui/textarea";
 import { useRpc, type PluginPendingInteractionProps } from "@get-bb/plugin-sdk/app";
 import { toRpcMethodName } from "../../lib/contracts.ts";
+import { gateKindLabel } from "../ui/catalog-pickers.tsx";
 
 /**
  * Inline gate card for `bb.ui.requestInput` requests whose renderer is
@@ -42,8 +43,7 @@ function readPayload(value: unknown): GatePayload | null {
     ...(typeof record["gateKind"] === "string" ? { gateKind: record["gateKind"] } : {}),
     ...(typeof record["policy"] === "string" ? { policy: record["policy"] } : {}),
     ...(typeof record["label"] === "string" ? { label: record["label"] } : {}),
-    ...(typeof record["title"] === "string" ? { title: record["title"] } : {}),
-  };
+    ...(typeof record["title"] === "string" ? { title: record["title"] } : {}) };
 }
 
 function messageOf(error: unknown): string {
@@ -85,19 +85,18 @@ export function PendingGateCard({ interaction, submit, cancel }: PluginPendingIn
         runId: payload.runId,
         nodeId: payload.nodeId,
         ...(payload.visitIndex === undefined ? {} : { visitIndex: payload.visitIndex }),
-        ...(note.trim() ? { note: note.trim() } : {}),
-      };
+        ...(note.trim() ? { note: note.trim() } : {}) };
       if (decision === "answer") {
         let parsed: unknown = {};
         try {
-          parsed = JSON.parse(answers);
+        parsed = JSON.parse(answers);
         } catch {
-          setError("回答不是合法 JSON");
-          return;
+        setError("回答不是合法 JSON");
+        return;
         }
         if (asRecord(parsed) === null) {
-          setError("回答必须是 JSON 对象");
-          return;
+        setError("回答必须是 JSON 对象");
+        return;
         }
         await rpc.call(toRpcMethodName("gate.answer"), { ...base, answers: parsed } as never);
       } else {
@@ -118,8 +117,10 @@ export function PendingGateCard({ interaction, submit, cancel }: PluginPendingIn
         <p className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
           {payload.label ?? interaction.title}
         </p>
-        {payload.gateKind ? <Badge variant="secondary">{payload.gateKind}</Badge> : null}
-        {payload.policy ? <Badge variant="outline">{payload.policy}</Badge> : null}
+        {payload.gateKind ? <Badge variant="secondary">{gateKindLabel(payload.gateKind)}</Badge> : null}
+        {payload.policy ? (
+          <Badge variant="outline">{payload.policy === "ui_only" ? "仅限界面确认" : "允许会话确认"}</Badge>
+        ) : null}
       </div>
       <p className="min-w-0 truncate font-mono text-[11px] text-subtle-foreground">{payload.runId} · {payload.nodeId}</p>
       <Input value={note} onChange={(event) => setNote(event.target.value)}

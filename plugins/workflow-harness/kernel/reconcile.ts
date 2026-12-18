@@ -41,42 +41,42 @@ export async function reconcileRuns(
       const now = ports.clock.nowMs();
       for (const record of state.executions) {
         if (record.status === "awaiting_human") {
-          keptExecutions += 1;
-          continue;
+        keptExecutions += 1;
+        continue;
         }
         if (record.status !== "running") continue;
         if (!record.threadId) {
-          await ports.store.putNodeExecution({ ...record, status: "failed", error: "orphaned_execution", finishedAt: now });
+        await ports.store.putNodeExecution({ ...record, status: "failed", error: "orphaned_execution", finishedAt: now });
           await emitEvent(ports, {
             runId: run.id, nodeExecId: record.id, eventKey: `reconcile:${record.id}:orphaned`,
-            eventType: "reconciled_orphaned_execution", payload: { nodeId: record.nodeId },
-          });
-          orphanedExecutions += 1;
-          continue;
+        eventType: "reconciled_orphaned_execution", payload: { nodeId: record.nodeId },
+      });
+        orphanedExecutions += 1;
+        continue;
         }
         const snapshot = await ports.threads.get(record.threadId);
         if (snapshot.status === "running") {
-          keptExecutions += 1;
-          continue;
+        keptExecutions += 1;
+        continue;
         }
         if (snapshot.status === "idle") {
-          const output = snapshot.output ?? await ports.threads.output(record.threadId);
-          const settled = hooks.settleIdle
+        const output = snapshot.output ?? await ports.threads.output(record.threadId);
+        const settled = hooks.settleIdle
             ? await hooks.settleIdle(state, record, output)
-            : false;
+        : false;
           if (settled) {
-            settledExecutions += 1;
-            continue;
-          }
+        settledExecutions += 1;
+        continue;
+        }
         }
         await ports.store.putNodeExecution({
-          ...record, status: "failed", error: `thread_${snapshot.status}`, finishedAt: now,
-        });
+        ...record, status: "failed", error: `thread_${snapshot.status}`, finishedAt: now,
+      });
         await emitEvent(ports, {
           runId: run.id, nodeExecId: record.id, eventKey: `reconcile:${record.id}:thread_gone`,
           eventType: "reconciled_thread_gone",
-          payload: { threadId: record.threadId, threadStatus: snapshot.status },
-        });
+        payload: { threadId: record.threadId, threadStatus: snapshot.status },
+      });
         orphanedExecutions += 1;
       }
       const executions = await ports.store.listNodeExecutions(run.id);
@@ -87,8 +87,8 @@ export async function reconcileRuns(
         const owned = owner !== null && [...openIds].some((id) => owner === id || owner.startsWith(`${id}:`));
         if (owned) continue;
         await ports.host.cleanupWorktree({
-          repoPath: run.environmentPath, worktreePath: record.path, deleteBranch: true,
-        });
+        repoPath: run.environmentPath, worktreePath: record.path, deleteBranch: true,
+      });
         await ports.store.putWorktree({ ...record, state: "cleaned", updatedAt: now });
         cleanedWorktrees += 1;
       }
@@ -97,8 +97,8 @@ export async function reconcileRuns(
       for (const entry of registry.worktrees) {
         if (known.has(entry.path) || (!entry.branch.startsWith(`wh/${run.id}/`) && !entry.branch.startsWith(`wf/${run.id}/`))) continue;
         await ports.host.cleanupWorktree({
-          repoPath: run.environmentPath, worktreePath: entry.path, deleteBranch: true,
-        });
+        repoPath: run.environmentPath, worktreePath: entry.path, deleteBranch: true,
+      });
         cleanedWorktrees += 1;
       }
       await emitEvent(ports, {
@@ -128,6 +128,5 @@ export async function reconcileRuns(
   }
   return {
     runs: runs.length, orphanedExecutions, settledExecutions,
-    cleanedWorktrees, keptExecutions, releasedLocks,
-  };
+    cleanedWorktrees, keptExecutions, releasedLocks };
 }

@@ -21,6 +21,7 @@ import {
 import { GraphApprovalDialog, type GraphApprovalTarget } from "../gate/GraphApprovalDialog.tsx";
 import { HumanGateDialog } from "../gate/HumanGateDialog.tsx";
 import { NewRunDialog, type WorkflowDraft } from "../gate/NewRunDialog.tsx";
+import { GATE_KIND_LABELS } from "../ui/catalog-pickers.tsx";
 import { summarizeExecutions } from "../graph/dag-layers.ts";
 import { policySnapshot } from "../graph/graph-draft.ts";
 import { statusMeta } from "../graph/node-visuals.ts";
@@ -32,19 +33,14 @@ import {
   WORKFLOW_SPARKLES_ICON,
 } from "../ui/workflow-glyphs.tsx";
 import {
-  useWorkflowActions,
-  useWorkflowArtifacts,
-  useWorkflowPolicy,
-  useWorkflowPresets,
-  useWorkflowProfiles,
-  useWorkflowRunDetail,
-  useWorkflowRuns,
+  useWorkflowActions, useWorkflowArtifacts, useWorkflowCatalog, useWorkflowPolicy,
+  useWorkflowProfiles, useWorkflowRunDetail, useWorkflowRuns,
 } from "../../hooks/use-workflow-data.ts";
 
 /**
  * The 360px thread panel: this thread's runs first, its compact canvas, and what
- * is waiting on a person. `run.list` returns `originThreadId`, so the panel can
- * filter to the runs this thread started and offer a project-wide toggle.
+ * is waiting on a person. Every run records the thread that started it, so the
+ * panel can filter to this thread and still offer a project-wide toggle.
  */
 const PANEL_PATH = "workflow-harness";
 const ACTIVE = new Set(["awaiting_graph_approval", "running", "awaiting_human", "paused", "blocked"]);
@@ -80,7 +76,7 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
   const run = detail.data?.run ?? visibleRuns.find((entry) => entry.runId === runId) ?? null;
   const policyQuery = useWorkflowPolicy(projectId);
   const profilesQuery = useWorkflowProfiles();
-  const presetsQuery = useWorkflowPresets({ projectKey: projectId, repoPath: resolved?.path });
+  const catalog = useWorkflowCatalog({ includeModels: false });
   const actions = useWorkflowActions();
 
   const graph = detail.data?.run.graph ?? null;
@@ -106,8 +102,7 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
           graphHash: run.graphHash,
           title: run.title,
           presetScope: run.presetScope,
-          graph,
-        }
+          graph }
       : null;
   const status = statusMeta(run?.status ?? null);
 
@@ -127,12 +122,10 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <Button type="button" size="sm" variant={scope === "thread" ? "secondary" : "outline"}
-          onClick={() => setScope("thread")}>
+        <Button type="button" size="sm" variant={scope === "thread" ? "secondary" : "outline"} onClick={() => setScope("thread")}>
           本线程
         </Button>
-        <Button type="button" size="sm" variant={scope === "project" ? "secondary" : "outline"}
-          onClick={() => setScope("project")}>
+        <Button type="button" size="sm" variant={scope === "project" ? "secondary" : "outline"} onClick={() => setScope("project")}>
           项目全部
         </Button>
         <Button type="button" size="sm" className="ml-auto" onClick={() => setNewRunOpen(true)}>
@@ -156,14 +149,13 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
         </Select>
         <Button type="button" size="sm" variant="outline"
           onClick={() => navigate.toPluginPanel(PANEL_PATH, {
-            ...(runId === null ? {} : { subPath: `run/${runId}` }),
-          })}>
+            ...(runId === null ? {} : { subPath: `run/${runId}` }) })}>
           完整视图
         </Button>
       </div>
 
       <p className="text-[11px] leading-4 text-subtle-foreground">
-        {scope === "thread" ? "只显示 originThreadId 指向本线程的运行。" : "显示这个项目的全部运行。"}
+        {scope === "thread" ? "只显示在这个线程里发起的运行。" : "显示这个项目的全部运行。"}
       </p>
 
       {runsQuery.loading ? (
@@ -187,7 +179,7 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
 
       {pendingGate ? (
         <Alert>
-          <AlertTitle>等待人工：{pendingGate.node.gateKind}</AlertTitle>
+          <AlertTitle>等待人工：{GATE_KIND_LABELS[pendingGate.node.gateKind]}</AlertTitle>
           <AlertDescription className="flex flex-col gap-1.5">
             <span className="truncate">{pendingGate.node.label}</span>
             <Button type="button" size="sm" onClick={() => { setWaiveArtifactId(null); setGateOpen(true); }}>
@@ -200,8 +192,7 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
 
       {graph ? (
         <div className="rounded-lg border border-border p-2">
-          <WorkflowDagCanvas graph={graph} runtimeByNode={runtime}
-            selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} compact />
+          <WorkflowDagCanvas graph={graph} runtimeByNode={runtime} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} compact />
         </div>
       ) : runId !== null ? (
         <EmptyState message={detail.error ?? "正在读取运行图…"} />
@@ -211,19 +202,13 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
         open={newRunOpen}
         onOpenChange={setNewRunOpen}
         projectId={projectId}
-        projectKey={projectId}
-        environmentPath={resolved?.path ?? ""}
-        environmentId={environment?.id ?? null}
-        hostId={resolved?.hostId ?? null}
-        baseBranch={resolved?.baseBranch ?? "main"}
         originThreadId={threadId}
-        presets={presetsQuery.data?.presets ?? []}
-        loadingPresets={presetsQuery.loading}
+        projects={catalog.data?.projects ?? []}
         actions={actions}
         onDraft={(next) => {
-          setDraft(next);
-          selectRun(next.runId);
-          setApprovalOpen(true);
+        setDraft(next);
+        selectRun(next.runId);
+        setApprovalOpen(true);
         }}
       />
 
@@ -232,23 +217,18 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
         onOpenChange={setApprovalOpen}
         target={
           draft && draft.runId === runId
-            ? {
-                runId: draft.runId,
-                graphHash: draft.graphHash,
-                title: draft.graph.title,
-                presetScope: "dynamic",
-                graph: draft.graph,
-              }
+            ? { runId: draft.runId, graphHash: draft.graphHash, title: draft.graph.title, presetScope: "dynamic", graph: draft.graph }
             : approvalTarget
         }
         policy={policyQuery.data ? policySnapshot(policyQuery.data.effective) : null}
         profiles={profilesQuery.data?.profiles ?? []}
+        skills={catalog.data?.skills ?? []}
         actions={actions}
         projectKey={projectId}
         repoPath={run?.environmentPath ?? resolved?.path ?? null}
         onApproved={() => {
-          setDraft(null);
-          setApprovalOpen(false);
+        setDraft(null);
+        setApprovalOpen(false);
         }}
       />
 
@@ -262,21 +242,21 @@ export function WorkflowThreadTab({ threadId, environment }: ExperimentalThreadT
         pending={actions.pending !== null}
         error={actions.error}
         onSubmit={async (input) => {
-          if (!runId || !pendingGate) return false;
+        if (!runId || !pendingGate) return false;
           return actions.resolveGate({
             runId,
             nodeId: pendingGate.node.id,
             visitIndex: pendingGate.visitIndex,
             decision: input.decision,
             ...(input.note === undefined ? {} : { note: input.note }),
-            ...(input.answers === undefined ? {} : { answers: input.answers }),
-          });
+        ...(input.answers === undefined ? {} : { answers: input.answers }),
+      });
         }}
         onWaive={async (artifactId, reason) => {
-          if (!runId) return false;
-          const result = await actions.waiveArtifact(runId, artifactId, reason);
-          if (result) artifacts.refresh();
-          return result !== null;
+        if (!runId) return false;
+        const result = await actions.waiveArtifact(runId, artifactId, reason);
+        if (result) artifacts.refresh();
+        return result !== null;
         }}
       />
     </div>

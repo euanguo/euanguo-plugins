@@ -103,8 +103,7 @@ export async function dispatchNode(
     vendorFamily: null, quotaPoolKey: null, workspaceMode: workspaceModeOf(node), workspacePath: null,
     allowedScope: node.kind === "agent" ? node.allowedScope ?? [] : deliveryScopes(state, node.id),
     beforeFingerprint: null, afterFingerprint: null, postSubmitHashes: null, snapshotSha: null,
-    reuseCount: 0, output: null, error: null, startedAt: now, finishedAt: null,
-  };
+    reuseCount: 0, output: null, error: null, startedAt: now, finishedAt: null };
   await ports.store.insertNodeExecution(exec);
   await emitEvent(ports, {
     runId: state.run.id, nodeExecId: exec.id, eventKey: `node:${exec.id}:dispatch`,
@@ -126,8 +125,7 @@ export async function dispatchNode(
     ports, state, node, exec, visitIndex, fence, checkoutLockToken,
     emit: async (eventKey, eventType, payload) => {
       await emitEvent(ports, { runId: state.run.id, nodeExecId: exec.id, eventKey, eventType, payload });
-    },
-  };
+    } };
   const outcome = await runExecutor(ctx);
   if (lockHeld) await releaseCheckoutLock(ports, state.run);
   // The executor persists thread/workspace/vendor facts on this row; reload it

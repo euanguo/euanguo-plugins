@@ -86,8 +86,7 @@ function loadPreset(id: string, scope: PresetScope, raw: unknown, sourcePath?: s
     id, scope, spec: parsed.spec, graph,
     graphHash: sha256(canonicalJsonStringify(graph)),
     contentHash: sha256(canonicalJsonStringify(parsed.spec)),
-    ...(sourcePath === undefined ? {} : { sourcePath }),
-  };
+    ...(sourcePath === undefined ? {} : { sourcePath }) };
 }
 function toRecord(loaded: LoadedPreset, overriddenScopes: readonly PresetScope[]): PresetRecord {
   return {
@@ -96,8 +95,7 @@ function toRecord(loaded: LoadedPreset, overriddenScopes: readonly PresetScope[]
     scope: loaded.scope, spec: loaded.spec, graph: loaded.graph,
     graphHash: loaded.graphHash, contentHash: loaded.contentHash,
     overriddenScopes: [...overriddenScopes],
-    ...(loaded.sourcePath === undefined ? {} : { sourcePath: loaded.sourcePath }),
-  };
+    ...(loaded.sourcePath === undefined ? {} : { sourcePath: loaded.sourcePath }) };
 }
 function builtinTier(): readonly LoadedPreset[] {
   return [
@@ -184,8 +182,7 @@ export function createPresetStore(options: {
       { scope: "builtin", entries: builtinTier() },
       { scope: "global", entries: readDirectoryTier(path.join(dataDir, "presets"), "global") },
       { scope: "project_external", entries: projectKey ? readDirectoryTier(path.join(dataDir, "projects", assertProjectKey(projectKey), "presets"), "project_external") : [] },
-      { scope: "project_repo", entries: await repoPresetTier(repoPath) },
-    ];
+      { scope: "project_repo", entries: await repoPresetTier(repoPath) } ];
     const byId = new Map<string, { loaded: LoadedPreset; scopes: PresetScope[] }>();
     for (const tier of tiers) {
       for (const entry of tier.entries) {

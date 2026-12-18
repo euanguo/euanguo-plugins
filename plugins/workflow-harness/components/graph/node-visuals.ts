@@ -33,16 +33,14 @@ const KIND_TONES = {
   fanout: VIOLET,
   host_exec: EMERALD,
   human_gate: AMBER,
-  router: SLATE,
-} as const satisfies Record<WorkflowNodeSpec["kind"], Tone>;
+  router: SLATE } as const satisfies Record<WorkflowNodeSpec["kind"], Tone>;
 
 export const NODE_KIND_LABELS: Record<WorkflowNodeSpec["kind"], string> = {
   agent: "模型节点",
   fanout: "并行扇出",
   host_exec: "宿主执行",
   human_gate: "人类门禁",
-  router: "路由器",
-};
+  router: "路由器" };
 
 export function kindTone(kind: WorkflowNodeSpec["kind"]): Tone {
   return KIND_TONES[kind];
@@ -57,8 +55,7 @@ const STATUS_TONES: Record<string, { label: string; tone: Tone }> = {
   skipped: { label: "已跳过", tone: MUTED },
   awaiting_human: { label: "等待人工", tone: AMBER },
   stale: { label: "陈旧", tone: MUTED },
-  cancelled: { label: "已取消", tone: MUTED },
-};
+  cancelled: { label: "已取消", tone: MUTED } };
 
 export function statusMeta(status: string | null | undefined): {
   readonly label: string;
@@ -78,23 +75,23 @@ export function nodeOperationLabel(node: WorkflowNodeSpec): string {
     case "host_exec":
       switch (node.operation.kind) {
         case "project_gates":
-          return `门禁 ${node.operation.tier}`;
+        return `门禁 ${node.operation.tier}`;
         case "read_only_probes":
-          return "只读探针";
+        return "只读探针";
         case "git_checkpoint":
-          return "git 检查点";
+        return "git 检查点";
         case "git_local_commit":
-          return "本地提交";
+        return "本地提交";
         case "merge_selected_worktree":
-          return "合并选中 worktree";
+        return "合并选中 worktree";
         case "cleanup_worktrees":
-          return "清理 worktree";
+        return "清理 worktree";
         case "anti_goodhart_guard":
-          return "Anti-Goodhart";
+        return "Anti-Goodhart";
         case "openspec_op":
-          return `OpenSpec ${node.operation.op}`;
+        return `OpenSpec ${node.operation.op}`;
         default:
-          return "宿主操作";
+        return "宿主操作";
       }
     case "human_gate":
       return `${node.gateKind} · ${node.policy}`;

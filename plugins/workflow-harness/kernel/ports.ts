@@ -127,6 +127,8 @@ export interface WorkflowHostPort {
     Promise<In<typeof HostSchemas.listPluginWorktreesOutputSchema>>;
   evaluateAntiGoodhart(input: In<typeof HostSchemas.evaluateAntiGoodhartInputSchema>):
     Promise<In<typeof HostSchemas.evaluateAntiGoodhartOutputSchema>>;
+  detectProjectGates(input: In<typeof HostSchemas.detectProjectGatesInputSchema>):
+    Promise<In<typeof HostSchemas.detectProjectGatesOutputSchema>>;
   executeProjectGates(input: In<typeof HostSchemas.executeProjectGatesInputSchema>):
     Promise<In<typeof HostSchemas.executeProjectGatesOutputSchema>>;
   executeReadOnlyProbes(input: In<typeof HostSchemas.executeReadOnlyProbesInputSchema>):
@@ -220,9 +222,4 @@ export interface KernelPorts {
   readonly logger: LoggerPort;
 }
 /** Default logger for tests and CLI paths that deliberately stay quiet. */
-export const NULL_LOGGER: LoggerPort = {
-  debug: () => undefined,
-  info: () => undefined,
-  warn: () => undefined,
-  error: () => undefined,
-};
+export const NULL_LOGGER: LoggerPort = { debug: () => undefined, info: () => undefined, warn: () => undefined, error: () => undefined };

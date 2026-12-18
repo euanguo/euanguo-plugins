@@ -82,8 +82,7 @@ export function bypassNode(graph: WorkflowGraph, nodeId: NodeId): DraftResult {
   return parse({
     ...graph,
     nodes: graph.nodes.filter((candidate) => candidate.id !== nodeId),
-    edges: dedupe([...kept, ...rerouted]),
-  });
+    edges: dedupe([...kept, ...rerouted]) });
 }
 
 /** Apply several skips in graph order; the first refusal stops the chain. */
@@ -116,8 +115,7 @@ export function patchNode(
     ...graph,
     nodes: graph.nodes.map((candidate) =>
       candidate.id === nodeId ? patched.node : candidate,
-    ),
-  });
+    ) });
 }
 
 type PatchOutcome =
@@ -132,67 +130,45 @@ function heterogeneityPatch(
   return {
     heterogeneity: node.heterogeneity
       ? { ...node.heterogeneity, mode }
-      : { mode, respectQuotaPool: true, onExhausted: "degrade_and_record" },
-  };
+      : { mode, respectQuotaPool: true, onExhausted: "degrade_and_record" } };
 }
 
 function patchOf(node: WorkflowNodeSpec, patch: NodePatch): PatchOutcome {
+  const label = patch.label === undefined ? {} : { label: patch.label };
+  const profile = patch.profile === undefined ? {} : { profile: patch.profile };
+  const skills = patch.skills === undefined ? {} : { skills: [...patch.skills] };
+  const workspace = patch.workspaceMode === undefined ? {} : { workspaceMode: patch.workspaceMode };
   if (node.kind === "agent") {
     return {
       ok: true,
-      node: {
-        ...node,
-        ...(patch.label === undefined ? {} : { label: patch.label }),
-        ...(patch.profile === undefined ? {} : { profile: patch.profile }),
-        ...(patch.skills === undefined ? {} : { skills: [...patch.skills] }),
-        ...heterogeneityPatch(node, patch.heterogeneityMode),
-        ...(patch.workspaceMode === undefined
-          ? {}
-          : { workspaceMode: patch.workspaceMode }),
-      },
+      node: { ...node, ...label, ...profile, ...skills, ...workspace, ...heterogeneityPatch(node, patch.heterogeneityMode) },
     };
   }
   if (node.kind === "fanout") {
     return {
       ok: true,
       node: {
-        ...node,
-        ...(patch.label === undefined ? {} : { label: patch.label }),
-        ...(patch.workspaceMode === undefined
-          ? {}
-          : { workspaceMode: patch.workspaceMode }),
+        ...node, ...label, ...workspace,
         child: {
-          ...node.child,
-          ...(patch.profile === undefined ? {} : { profile: patch.profile }),
-          ...(patch.skills === undefined ? {} : { skills: [...patch.skills] }),
+          ...node.child, ...profile, ...skills,
           ...heterogeneityPatch(node.child, patch.heterogeneityMode),
         },
       },
     };
   }
   if (node.kind === "router") {
-    return {
-      ok: true,
-      node: {
-        ...node,
-        ...(patch.label === undefined ? {} : { label: patch.label }),
-        ...(patch.maxVisits === undefined ? {} : { maxVisits: patch.maxVisits }),
-      },
-    };
+    const maxVisits = patch.maxVisits === undefined ? {} : { maxVisits: patch.maxVisits };
+    return { ok: true, node: { ...node, ...label, ...maxVisits } };
   }
   if (patch.maxVisits !== undefined || patch.profile !== undefined) {
     return {
       ok: false,
-      error:
-        node.kind === "human_gate"
-          ? "人类门禁只有门禁种类和策略，没有 profile 或 maxVisits"
-          : "宿主执行节点没有 profile、skills 或 maxVisits",
+      error: node.kind === "human_gate"
+        ? "人类门禁只有门禁种类和策略，没有 profile 或 maxVisits"
+        : "宿主执行节点没有 profile、skills 或 maxVisits",
     };
   }
-  return {
-    ok: true,
-    node: { ...node, ...(patch.label === undefined ? {} : { label: patch.label }) },
-  };
+  return { ok: true, node: { ...node, ...label } };
 }
 
 /** Add, remove, or rename static fan-out seats. */
@@ -212,8 +188,7 @@ export function setFanoutEntries(
       candidate.id === nodeId && candidate.kind === "fanout"
         ? { ...candidate, items: { kind: "static", entries: [...entries] } }
         : candidate,
-    ),
-  });
+    ) });
 }
 
 /** A `WorkflowSpec` wrapping a raw graph, for `preset.save` and `preset.validate`. */
@@ -233,8 +208,7 @@ export function graphToSpec(
     id: graph.id,
     title: resolved,
     ...(graph.description === undefined ? {} : { description: graph.description }),
-    graph,
-  };
+    graph };
 }
 
 /** The frozen-policy view of an effective policy: warnings are UI-only. */
@@ -251,8 +225,7 @@ export function policySnapshot(effective: EffectivePolicy): GlobalPolicy {
     maxActiveDurationMin: effective.maxActiveDurationMin,
     protectedGlobs: [...effective.protectedGlobs],
     uiOnlyGateKinds: [...effective.uiOnlyGateKinds],
-    gates,
-  };
+    gates };
 }
 
 /** Structural equality through the canonical serializer, for dirty checks. */

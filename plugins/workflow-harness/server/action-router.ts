@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BbPluginApi, ExperimentalPluginRpcHandlerContext, PluginAgentToolContext, PluginAgentToolResult } from "@get-bb/plugin-sdk";
+import type { BbPluginApi, ExperimentalPluginRpcHandlerContext, PluginAgentToolContext } from "@get-bb/plugin-sdk";
 import { WORKFLOW_ACTIONS, WORKFLOW_ACTION_NAMES, toRpcMethodName, workflowHarnessRpcContract, type WorkflowActionName } from "../lib/contracts.ts";
 import type { SkeletonId } from "../lib/compile-spec.ts";
 import { CapabilityProfileSchema, type CapabilityProfile, type PresetScope, type WritablePresetScope } from "../lib/domain-types.ts";
@@ -9,7 +9,7 @@ import type { PolicyViolation } from "../lib/policy-types.ts";
 import { COOLDOWN_CONFIG_KEY, CooldownRecordSchema } from "../kernel/broker.ts";
 import type { StepResult, WorkflowEngine } from "../kernel/engine.ts";
 import type { KernelPorts, WorkflowArtifactRecord, WorkflowNodeExecutionRecord, WorkflowRunRecord } from "../kernel/ports.ts";
-import { canOpenDispute, parseFindingState } from "../kernel/reducers/finding-reducer.ts";
+import type { BbCatalogInput, BbCatalogResult } from "./bb-catalog.ts";
 import type { SpawnNonceRegistry } from "./bb-adapters.ts";
 import type { PresetStore } from "./preset-store.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
@@ -47,6 +47,10 @@ export interface WorkflowActionRuntime {
   getGlobalPolicy(): GlobalPolicy;
   getProjectPolicy(projectId: string): ProjectPolicy | null;
   getEffectivePolicy(projectId?: string | null): EffectivePolicy;
+  /** Live BB discovery for the pickers; absent in minimal harnesses. */
+  readCatalog?(input: BbCatalogInput): Promise<BbCatalogResult>;
+  /** Resolve the active BB host, or switch to `hostId` when the caller names one. */
+  activateHost?(hostId?: string | null): Promise<string>;
   createRunFromPreset(input: CreateRunFromPresetInput): Promise<{ readonly runId: string; readonly graphHash: string; readonly run: WorkflowRunRecord }>;
   createDynamicRun(input: {
     readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
@@ -89,14 +93,12 @@ export function toPolicySnapshot(effective: EffectivePolicy): GlobalPolicy {
     gates: {
       ...(effective.gates.fast ? { fast: [...effective.gates.fast] } : {}),
       ...(effective.gates.milestone ? { milestone: [...effective.gates.milestone] } : {}),
-      ...(effective.gates.holdout ? { holdout: [...effective.gates.holdout] } : {}),
-    },
-  };
+      ...(effective.gates.holdout ? { holdout: [...effective.gates.holdout] } : {}) } };
 }
 function maybe<T>(value: T | undefined, key: string): Record<string, T> {
   return value === undefined ? {} : { [key]: value };
 }
-function toRunSummary(run: WorkflowRunRecord) {
+export function toRunSummary(run: WorkflowRunRecord) {
   return { runId: run.id, title: run.title, status: run.status, presetId: run.presetId,
     presetScope: run.presetScope, graphHash: run.graphHash, graphVersion: run.graphVersion,
     graph: run.graph, originThreadId: run.originThreadId, environmentPath: run.environmentPath,
@@ -107,7 +109,7 @@ function outputSummaryOf(output: unknown): string | null {
   if (typeof output === "string") return output.slice(0, 4000);
   try { return JSON.stringify(output).slice(0, 4000); } catch { return String(output).slice(0, 4000); }
 }
-function toNodeSummary(record: WorkflowNodeExecutionRecord) {
+export function toNodeSummary(record: WorkflowNodeExecutionRecord) {
   return { execId: record.id, nodeId: record.nodeId, status: record.status, visitIndex: record.visitIndex,
     attempt: record.attempt, parentExecId: record.parentExecId, itemKey: record.itemKey,
     threadId: record.threadId === null ? null : record.threadId.slice(0, 120),
@@ -176,7 +178,9 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       return deleted;
     }
     case "preset.validate": {
-      const effective = runtime.getEffectivePolicy(caller.projectId ?? null);
+      const effective = runtime.getEffectivePolicy(
+        (input["projectId"] as string | undefined) ?? caller.projectId ?? null,
+      );
       const result = validateGraphAgainstPolicy(input["graph"] as WorkflowGraph, toPolicySnapshot(effective));
       return { ok: result.ok, violations: result.violations.map(violationSummary), warnings: effective.relaxationWarnings.map((warning) => warning.message) };
     }
@@ -338,38 +342,47 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
       const project = runtime.getProjectPolicy(projectId);
       return { global, project, effective: mergePoliciesMonotonic(global, project) };
     }
-    case "policy.update": {      const projectId = String(input["projectId"]);
-      const project = input["project"] as ProjectPolicy;
-      const global = runtime.getGlobalPolicy();
-      const effective = mergePoliciesMonotonic(global, project);
-      const loosens = project.allowRelaxation === true ||
-        effective.relaxationWarnings.length > 0;
+    case "policy.update": {
+      const nextGlobal = input["global"] as GlobalPolicy | undefined;
       const verifiedUi = caller.callerVerifiedUi &&
         (caller.kind === "rpc" || caller.kind === "internal");
+      if (nextGlobal !== undefined && (input["scope"] === undefined || input["scope"] === "global")) {
+        if (!verifiedUi) {
+          throw new WorkflowActionError("FORBIDDEN_GLOBAL_POLICY_UPDATE",
+        "updating global policy requires a verified client caller");
+        }
+        store.setConfigSync("policy:global", nextGlobal);
+        runtime.notify();
+        return { effective: mergePoliciesMonotonic(nextGlobal, null) };
+      }
+      const projectId = String(input["projectId"]);
+      const project = input["project"] as ProjectPolicy;
+      const effective = mergePoliciesMonotonic(runtime.getGlobalPolicy(), project);
+      const loosens = project.allowRelaxation === true ||
+        effective.relaxationWarnings.length > 0;
       if (loosens && !verifiedUi) {
         throw new WorkflowActionError("FORBIDDEN_POLICY_RELAXATION",
-          "loosening policy requires a verified client caller");
+        "loosening policy requires a verified client caller");
       }
       store.setConfigSync(`policy:project:${projectId}`, project);
       runtime.notify();
       return { effective };
     }
+    case "catalog.list": {
+      if (!runtime.readCatalog) throw new WorkflowActionError("CATALOG_UNAVAILABLE");
+      if (typeof input["hostId"] === "string") await runtime.activateHost?.(input["hostId"]);
+      return runtime.readCatalog(input as BbCatalogInput);
+    }
+    case "policy.detect_gates": {
+      if (typeof input["hostId"] === "string") await runtime.activateHost?.(input["hostId"]);
+      const detected = await runtime.ports.host.detectProjectGates({ repoPath: String(input["repoPath"]) });
+      const tierOf = (tier: "fast" | "milestone" | "holdout") => [
+        ...new Set(detected.gates.filter((gate) => gate.tier === tier).flatMap((gate) => [...gate.commands])),
+      ].slice(0, 32);
+      return { fast: tierOf("fast"), milestone: tierOf("milestone"), holdout: tierOf("holdout"), detectedFrom: [...new Set(detected.gates.map((gate) => gate.source))].slice(0, 16) };
+    }
     default: throw new WorkflowActionError("UNHANDLED_ACTION", actionName);
   }
-}
-const TOOL_TEXT_LIMIT = 12_000;
-function boundToolText(value: unknown): string {
-  let text: string;
-  try { text = typeof value === "string" ? value : JSON.stringify(value); } catch { text = String(value); }
-  return text.length <= TOOL_TEXT_LIMIT ? text : `${text.slice(0, TOOL_TEXT_LIMIT - 24)}\n… [truncated]`;
-}
-function toolOk(value: unknown): PluginAgentToolResult { return { content: [{ type: "text", text: boundToolText(value) }] }; }
-function toolError(code: string, message?: string): PluginAgentToolResult {
-  return { content: [{ type: "text", text: boundToolText({ ok: false, code, message: message ?? code }) }], isError: true };
-}
-function toolErrorFrom(error: unknown): PluginAgentToolResult {
-  if (error instanceof WorkflowActionError) return toolError(error.code, error.message);
-  return toolError("TOOL_ERROR", error instanceof Error ? error.message : String(error));
 }
 export function registerWorkflowRpc(bb: BbPluginApi, execute: (actionName: string, input: unknown, caller: ActionCallerContext) => Promise<unknown>): void {
   const handlers: Record<string, (input: unknown, context: ExperimentalPluginRpcHandlerContext) => Promise<unknown>> = {};
@@ -377,99 +390,4 @@ export function registerWorkflowRpc(bb: BbPluginApi, execute: (actionName: strin
     handlers[toRpcMethodName(actionName)] = (input, context) => execute(actionName, input, rpcCallerContext(context));
   }
   bb.rpc.register(workflowHarnessRpcContract, handlers as never);
-}
-export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRuntime, execute: (actionName: string, input: unknown, caller: ActionCallerContext) => Promise<unknown>): void {
-  bb.agents.registerTool({
-    name: "wh_call",
-    description: "Universal Workflow Harness operator tool for read/operator actions (presets, runs, artifacts, policies, profiles). ui_only_human decisions are refused; use the BB UI for waivers and sign-off.",
-    parameters: z.object({ action: z.string().min(1), params: z.record(z.string(), z.unknown()).optional() }),
-    async execute(params, ctx) {
-      try {
-        const action = WORKFLOW_ACTIONS[params.action as WorkflowActionName];
-        if (!action) return toolError("UNKNOWN_ACTION", params.action);
-        if (action.access === "ui_only_human") return toolError("UI_ONLY_REQUIRES_CLIENT", `${params.action} must be decided in the BB UI`);
-        return toolOk(await execute(params.action, params.params ?? {}, agentToolCallerContext(ctx)));
-      } catch (error) { return toolErrorFrom(error); }
-    },
-  });
-  bb.agents.registerTool({
-    name: "wh_status",
-    experimental_alwaysListed: true,
-    description: "Inspect the Workflow Harness run bound to this thread (or a named runId).",
-    parameters: z.object({ runId: z.string().min(1).optional() }),
-    async execute(params, ctx) {
-      try {
-        const run = params.runId ? await runtime.getRunOrThrow(params.runId) : runtime.findRunByThread(ctx.threadId);
-        if (!run) return toolOk({ ok: false, code: "NO_BOUND_RUN" });
-        const executions = await runtime.store.listNodeExecutions(run.id);
-        return toolOk({ ok: true, run: toRunSummary(run), nodes: executions.slice(-64).map(toNodeSummary) });
-      } catch (error) { return toolErrorFrom(error); }
-    },
-  });
-  bb.agents.registerTool({
-    name: "wh_submit_node",
-    description: "Submit the output for your bound node execution. Requires the exact nodeExecId, visitIndex, attempt, and fence from your prompt.",
-    parameters: z.object({ nodeExecId: z.string().min(1), visitIndex: z.number().int().nonnegative(), attempt: z.number().int().nonnegative(), fence: z.number().int().nonnegative(), output: z.unknown() }),
-    async execute(params, ctx) {
-      try {
-        let record: WorkflowNodeExecutionRecord | null = null;
-        for (const run of runtime.store.listRunsSync()) {
-          const found = runtime.store.listNodeExecutionsSync(run.id).find((entry) => entry.id === params.nodeExecId);
-          if (found) { record = found; break; }
-        }
-        if (!record) return toolError("UNKNOWN_EXECUTION", params.nodeExecId);
-        if (record.threadId !== ctx.threadId) return toolError("THREAD_MISMATCH", "this execution belongs to another thread");
-        const result = await runtime.engine.submitNodeOutput({ runId: record.runId, nodeExecId: record.id, visitIndex: params.visitIndex, attempt: params.attempt, fence: params.fence, output: params.output });
-        if (result.accepted) await runtime.driveRun(record.runId);
-        runtime.notify(record.runId);
-        return toolOk(result);
-      } catch (error) { return toolErrorFrom(error); }
-    },
-  });
-  bb.agents.registerTool({
-    name: "wh_request_gate",
-    description: "Request a human gate decision (clarification, dispute, or approval) for a run. Disputes open at most once per finding artifact.",
-    parameters: z.object({ runId: z.string().min(1).optional(), nodeId: z.string().min(1), visitIndex: z.number().int().nonnegative().optional(), gateKind: z.enum(["clarification", "dispute", "approval"]), payload: z.record(z.string(), z.unknown()).optional() }),
-    async execute(params, ctx) {
-      try {
-        const run = params.runId ? await runtime.getRunOrThrow(params.runId) : runtime.findRunByThread(ctx.threadId);
-        if (!run) return toolError("RUN_NOT_FOUND", params.runId ?? ctx.threadId);
-        const ownsActiveExecution = runtime.store.listNodeExecutionsSync(run.id).some((record) =>
-          record.threadId === ctx.threadId && (record.status === "running" || record.status === "awaiting_human"));
-        if (!ownsActiveExecution) return toolError("THREAD_RUN_MISMATCH", "this thread does not own an active execution of the target run");
-        const now = runtime.ports.clock.nowMs();
-        const payload = params.payload ?? {};
-        if (params.gateKind === "dispute") {
-          const targetArtifactId = typeof payload["targetArtifactId"] === "string" ? payload["targetArtifactId"] : null;
-          if (!targetArtifactId) return toolError("DISPUTE_TARGET_REQUIRED");
-          const artifact = (await runtime.store.listArtifacts(run.id)).find((entry) => entry.id === targetArtifactId && entry.kind === "finding");
-          if (!artifact) return toolError("UNKNOWN_FINDING", targetArtifactId);
-          const finding = parseFindingState(artifact.payload);
-          if (!finding || !canOpenDispute(finding)) return toolError("DISPUTE_LIMIT");
-          await runtime.store.putArtifact({ ...artifact, status: "open", updatedAt: now, payload: { ...finding, disputeCount: finding.disputeCount + 1, status: "open", updatedAt: now } });
-          await runtime.store.appendEvent({ runId: run.id, nodeExecId: artifact.nodeExecId, eventKey: `dispute:${artifact.id}:${finding.disputeCount + 1}`, eventType: "gate_requested", actor: `thread:${ctx.threadId}`, payload: { gateKind: "dispute", nodeId: params.nodeId, targetArtifactId }, createdAt: now });
-          runtime.notify(run.id);
-          return toolOk({ recorded: true, runId: run.id, gateKind: "dispute", artifactId: artifact.id });
-        }
-        const artifactId = `${run.id}:gate_request:${params.gateKind}:${params.nodeId}:${now}`;
-        await runtime.store.putArtifact({
-          id: artifactId, runId: run.id, nodeExecId: null, kind: "gate_request",
-          artifactKey: `request:${params.nodeId}:${params.gateKind}:${now}`, status: "open",
-          payload: { gateKind: params.gateKind, nodeId: params.nodeId, ...(params.visitIndex === undefined ? {} : { visitIndex: params.visitIndex }), payload, requestedByThreadId: ctx.threadId, requestedAt: now },
-          createdAt: now, updatedAt: now,
-        });
-        await runtime.store.appendEvent({ runId: run.id, nodeExecId: null, eventKey: `gate_request:${params.gateKind}:${params.nodeId}:${now}`, eventType: "gate_requested", actor: `thread:${ctx.threadId}`, payload: { gateKind: params.gateKind, nodeId: params.nodeId }, createdAt: now });
-        runtime.notify(run.id);
-        return toolOk({ recorded: true, runId: run.id, gateKind: params.gateKind, artifactId });
-      } catch (error) { return toolErrorFrom(error); }
-    },
-  });
-}
-export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
-  const execute = (actionName: string, input: unknown, caller: ActionCallerContext): Promise<unknown> => executeAction(runtime, actionName, input, caller);
-  return {
-    executeAction: execute,
-    registerRpc(bb: BbPluginApi): void { registerWorkflowRpc(bb, execute); },
-    registerTools(bb: BbPluginApi): void { registerWorkflowTools(bb, runtime, execute); },
-  };
 }

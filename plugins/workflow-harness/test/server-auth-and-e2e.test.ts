@@ -25,7 +25,8 @@ import { cleanupWorktree, createWorktree, listPluginWorktrees } from "../host/wo
 import { mergeWorktree, prepareAndReverseMerge } from "../host/worktree/seed-and-merge.ts";
 import { evaluateAntiGoodhart } from "../host/gates/anti-goodhart.ts";
 import {
-  executeProjectGates, executeReadOnlyProbes, fingerprintForGate, toCheckLedgerEntry,
+  detectProjectGates, executeProjectGates, executeReadOnlyProbes, fingerprintForGate,
+  toCheckLedgerEntry,
 } from "../host/gates/gate-runner.ts";
 import { hostJobCancel, hostJobPoll, hostJobStart } from "../host/gates/host-job-manager.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "../host/presets/repo-presets.ts";
@@ -108,6 +109,7 @@ function createRealHostPort(hostDataDir: string): WorkflowHostPort {
       ...(input.protectedGlobs === undefined ? {} : { protectedGlobs: input.protectedGlobs }),
       hostDataDir,
     }),
+    detectProjectGates: async (input) => detectProjectGates(input),
     executeProjectGates: async (input) => {
       const ledgerInput = { repoPath: input.repoPath, tier: input.tier, commands: input.commands };
       const treeFingerprint = await fingerprintForGate(ledgerInput);
@@ -419,6 +421,8 @@ describe("K-05 / K-06 auth hardening", () => {
         assert.ok(command.usage.startsWith(`bb workflow-harness ${command.name}`), command.usage);
       }
       const registered = new Set(commands.map((command) => command.name));
+      assert.ok(registered.has("catalog"), "the catalog read group must register");
+      assert.ok(registered.has("policy"), "the policy read/write group must register");
       for (const actionName of WORKFLOW_ACTION_NAMES) {
         const [group] = WORKFLOW_ACTIONS[actionName].cliPath.split(/\s+/u).slice(1);
         assert.ok(registered.has(group ?? ""), `cli group ${group} is not registered`);

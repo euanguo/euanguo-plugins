@@ -40,8 +40,7 @@ const NodeOutputSourceSchema = z.strictObject({
     .union([
       z.literal("latest"),
       z.literal("first"),
-      z.number().int().min(0).max(1000),
-    ])
+      z.number().int().min(0).max(1000)])
     .optional(),
   path: ConditionPathSchema.optional(),
 });
@@ -50,32 +49,24 @@ const GitDiffBaseSchema = z.union([
   z.enum(["run_base", "last_checkpoint"]),
   z.strictObject({
     kind: z.literal("node_visit_snapshot"),
-    nodeId: NodeIdSchema,
-  }),
-]);
+    nodeId: NodeIdSchema })]);
 
 export const InputSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("run_input") }),
   NodeOutputSourceSchema,
   z.strictObject({
     kind: z.literal("artifact"),
-    artifactKind: z
-      .string()
-      .regex(/^[a-z][a-z0-9_]{0,63}$/u, "artifact kind"),
+    artifactKind: z .string() .regex(/^[a-z][a-z0-9_]{0,63}$/u, "artifact kind"),
     filter: z.enum(["open", "latest", "all"]).optional(),
     /** Blind review reads artifacts without the approving provenance. */
-    blindStripProvenance: z.boolean().optional(),
-  }),
+    blindStripProvenance: z.boolean().optional() }),
   z.strictObject({
     kind: z.literal("git_diff"),
     base: GitDiffBaseSchema,
-    mode: z.enum(["stat", "indexed", "inline"]),
-  }),
+    mode: z.enum(["stat", "indexed", "inline"]) }),
   z.strictObject({
     kind: z.literal("openspec_read"),
-    changeIdFrom: ConditionPathSchema,
-  }),
-]);
+    changeIdFrom: ConditionPathSchema })]);
 
 export type InputSource = z.infer<typeof InputSourceSchema>;
 
@@ -86,12 +77,7 @@ export const InputBindingSchema = z.strictObject({
 
 export type InputBinding = z.infer<typeof InputBindingSchema>;
 
-export const AgentCommitReducerSchema = z.enum([
-  "review_verdict",
-  "expand_wave_plan",
-  "replan_slice",
-  "record_decisions",
-]);
+export const AgentCommitReducerSchema = z.enum(["review_verdict", "expand_wave_plan", "replan_slice", "record_decisions"]);
 
 export type AgentCommitReducer = z.infer<typeof AgentCommitReducerSchema>;
 
@@ -126,14 +112,11 @@ export type AgentNodeSpec = z.infer<typeof AgentNodeSpecSchema>;
 export const FanoutItemSourceSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("static"),
-    entries: z.array(z.record(z.string(), z.unknown())).min(1).max(32),
-  }),
+    entries: z.array(z.record(z.string(), z.unknown())).min(1).max(32) }),
   z.strictObject({
     kind: z.literal("from_output"),
     nodeId: NodeIdSchema,
-    path: ConditionPathSchema,
-  }),
-]);
+    path: ConditionPathSchema })]);
 
 export type FanoutItemSource = z.infer<typeof FanoutItemSourceSchema>;
 
@@ -141,27 +124,15 @@ export const ChildScopeBindingSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("static_per_item"),
     /** One non-empty scope list per fan-out item, pairwise disjoint. */
-    scopes: z
-      .array(z.array(RepoScopePatternSchema).min(1).max(64))
-      .min(1)
-      .max(32),
-  }),
+    scopes: z .array(z.array(RepoScopePatternSchema).min(1).max(64)) .min(1) .max(32) }),
   z.strictObject({
     /** Dynamic scopes are only safe behind isolated worktrees. */
     kind: z.literal("from_item_field"),
-    field: ConditionPathSchema,
-  }),
-]);
+    field: ConditionPathSchema })]);
 
 export type ChildScopeBinding = z.infer<typeof ChildScopeBindingSchema>;
 
-export const FanoutJoinPolicySchema = z.enum([
-  "all",
-  "quorum",
-  "keep_worktrees",
-  "merge_worktrees",
-  "collect",
-]);
+export const FanoutJoinPolicySchema = z.enum(["all", "quorum", "keep_worktrees", "merge_worktrees", "collect"]);
 
 export type FanoutJoinPolicy = z.infer<typeof FanoutJoinPolicySchema>;
 
@@ -192,9 +163,7 @@ export const FanoutNodeSpecSchema = z.strictObject({
   joinPolicy: FanoutJoinPolicySchema,
   quorumCount: z.number().int().min(1).max(32).optional(),
   preMergeGuard: PreMergeGuardSchema.optional(),
-  mergeConflictStrategy: z
-    .enum(["reverse_merge_self_heal", "fail_fast"])
-    .optional(),
+  mergeConflictStrategy: z .enum(["reverse_merge_self_heal", "fail_fast"]) .optional(),
   commitReducer: z.literal("review_verdict").optional(),
   child: FanoutChildSchema,
 });
@@ -205,44 +174,34 @@ export const HostExecOperationSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     /** The only primitive that can satisfy the zero-gate delivery lock. */
     kind: z.literal("project_gates"),
-    tier: GateTierSchema,
-  }),
+    tier: GateTierSchema }),
   z.strictObject({
     kind: z.literal("read_only_probes"),
     probesFrom: z.strictObject({
       nodeId: NodeIdSchema,
-      path: ConditionPathSchema,
-    }),
-  }),
+      path: ConditionPathSchema }) }),
   z.strictObject({ kind: z.literal("git_checkpoint") }),
   z.strictObject({
     kind: z.literal("git_local_commit"),
-    messageTemplate: z.string().trim().min(1).max(1000),
-  }),
+    messageTemplate: z.string().trim().min(1).max(1000) }),
   z.strictObject({
     kind: z.literal("merge_selected_worktree"),
     /** An artifact path naming the winning fan-out item. */
     selectionFrom: z.strictObject({
       nodeId: NodeIdSchema,
-      path: ConditionPathSchema,
-    }),
-  }),
+      path: ConditionPathSchema }) }),
   z.strictObject({
     kind: z.literal("cleanup_worktrees"),
-    fromNodeId: NodeIdSchema,
-  }),
+    fromNodeId: NodeIdSchema }),
   z.strictObject({
     kind: z.literal("anti_goodhart_guard"),
     base: z.enum(["run_base", "last_checkpoint"]),
     scopeFrom: ConditionPathSchema.optional(),
-    justificationsFrom: ConditionPathSchema.optional(),
-  }),
+    justificationsFrom: ConditionPathSchema.optional() }),
   z.strictObject({
     kind: z.literal("openspec_op"),
     op: z.enum(["validate", "archive"]),
-    changeIdFrom: ConditionPathSchema,
-  }),
-]);
+    changeIdFrom: ConditionPathSchema })]);
 
 export type HostExecOperation = z.infer<typeof HostExecOperationSchema>;
 
@@ -261,11 +220,7 @@ export type HostExecNodeSpec = z.infer<typeof HostExecNodeSpecSchema>;
 
 export { HumanGateKindSchema, type HumanGateKind } from "./domain-types.ts";
 
-export const HumanGatePolicySchema = z.enum([
-  "ui_only",
-  "chat_or_ui",
-  "auto_if",
-]);
+export const HumanGatePolicySchema = z.enum(["ui_only", "chat_or_ui", "auto_if"]);
 
 export type HumanGatePolicy = z.infer<typeof HumanGatePolicySchema>;
 
@@ -291,10 +246,7 @@ export const RouterRouteSchema = z.strictObject({
 
 export type RouterRoute = z.infer<typeof RouterRouteSchema>;
 
-export const RouterMaxVisitsPolicySchema = z.enum([
-  "escalate_human_gate",
-  "fail_run",
-]);
+export const RouterMaxVisitsPolicySchema = z.enum(["escalate_human_gate", "fail_run"]);
 
 export const RouterNodeSpecSchema = z.strictObject({
   kind: z.literal("router"),
@@ -313,8 +265,7 @@ export const WorkflowNodeSpecSchema = z.discriminatedUnion("kind", [
   FanoutNodeSpecSchema,
   HostExecNodeSpecSchema,
   HumanGateNodeSpecSchema,
-  RouterNodeSpecSchema,
-]);
+  RouterNodeSpecSchema]);
 
 export type WorkflowNodeSpec = z.infer<typeof WorkflowNodeSpecSchema>;
 

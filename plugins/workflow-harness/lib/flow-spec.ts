@@ -69,8 +69,7 @@ const LeafStepSchema = z.discriminatedUnion("kind", [
   AgentNodeSpecSchema,
   FanoutNodeSpecSchema,
   HostExecNodeSpecSchema,
-  HumanGateNodeSpecSchema,
-]);
+  HumanGateNodeSpecSchema]);
 
 const nestedFlow = z.lazy(() => FlowStepSchema);
 
@@ -119,8 +118,7 @@ const FlowStepSchema: z.ZodType<FlowStepSpec> = z.lazy(() =>
     StepsBlockSchema,
     ParallelBlockSchema,
     BranchBlockSchema,
-    LoopBlockSchema,
-  ]),
+    LoopBlockSchema]),
 );
 
 const WorkflowSpecObjectSchema = z.strictObject({
@@ -157,8 +155,7 @@ export type WorkflowSpecInput = z.input<typeof WorkflowSpecSchema>;
 /** A preset is a spec plus the physical scope it was loaded from. */
 export const WorkflowPresetSchema = WorkflowSpecObjectSchema.extend({
   scope: PresetScopeSchema,
-  sourcePath: z.string().trim().min(1).max(4096).optional(),
-}).superRefine(refineAuthoringSurface);
+  sourcePath: z.string().trim().min(1).max(4096).optional() }).superRefine(refineAuthoringSurface);
 
 export type WorkflowPreset = z.infer<typeof WorkflowPresetSchema>;
 

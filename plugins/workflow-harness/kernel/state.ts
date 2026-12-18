@@ -99,8 +99,7 @@ export function nodeProgress(state: RunState, nodeId: NodeId): NodeProgress {
     nodeId, visitIndex, activations: countActivations(state, nodeId),
     open: executions.find(isOpen) ?? null,
     failedAttempts: atVisit.filter((record) => record.status === "failed").length,
-    executions,
-  };
+    executions };
 }
 /**
  * A node may run when a token reached it, no execution is open, and every
@@ -169,8 +168,7 @@ function fanoutItems(output: unknown): readonly { readonly status: string }[] | 
   if (!Array.isArray(items)) return undefined;
   return items.map((item) => ({
     status: typeof item === "object" && item !== null && "status" in item
-      ? String((item as { status: unknown }).status) : "failed",
-  }));
+      ? String((item as { status: unknown }).status) : "failed" }));
 }
 export function conditionContext(state: RunState): ConditionContext {
   const nodes: Record<string, ConditionNodeResult> = {};
@@ -178,9 +176,7 @@ export function conditionContext(state: RunState): ConditionContext {
     ...state.run.runInput,
     run: {
       ...state.run.runInput, id: state.run.id, status: state.run.status,
-      baseBranch: state.run.baseBranch, activeCheckpointSha: state.run.activeCheckpointSha,
-    },
-  };
+      baseBranch: state.run.baseBranch, activeCheckpointSha: state.run.activeCheckpointSha } };
   for (const node of state.graph.nodes) {
     const progress = nodeProgress(state, node.id);
     const latest = progress.executions[progress.executions.length - 1];
@@ -208,8 +204,7 @@ export async function loadRunState(ports: KernelPorts, runId: string): Promise<R
     run, graph: run.graph, index: indexGraph(run.graph),
     executions: await ports.store.listNodeExecutions(runId), artifacts,
     worktrees: await ports.store.listWorktrees(runId), events: await ports.store.listEvents(runId),
-    values: {}, findings,
-  };
+    values: {}, findings };
   return { ...state, values: conditionContext(state).values ?? {} };
 }
 export interface EmitEventInput {

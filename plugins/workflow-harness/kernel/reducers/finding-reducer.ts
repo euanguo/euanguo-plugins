@@ -130,8 +130,7 @@ function mergeSeatVerdicts(
           findingKey: incoming.findingKey, chainKey: deriveChainKey(incoming),
           severity: incoming.severity, status: "open", title: incoming.title, detail: incoming.detail,
           file: incoming.file ?? null, line: incoming.line ?? null, proof: incoming.proof ?? null,
-          raisedBy: [seat.seatKey], disputeCount: 0, closedBy: null, updatedAt: now,
-        };
+        raisedBy: [seat.seatKey], disputeCount: 0, closedBy: null, updatedAt: now };
         ledger.set(created.findingKey, created);
         touched.add(created.findingKey);
         continue;
@@ -200,8 +199,7 @@ export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictRes
   return {
     findings, upserts: findings.filter((finding) => touched.has(finding.findingKey)),
     effectivePassed: allPassed && openBlocking === 0, openBlocking,
-    rejectedClosures, revokedWaivers,
-  };
+    rejectedClosures, revokedWaivers };
 }
 
 /** Single-seat convenience wrapper; the reducer itself takes the whole round. */
@@ -237,10 +235,7 @@ export function guardArtifactWaive(input: {
   const needsHuman = input.finding.severity === "P0" &&
     input.policy.uiOnlyGateKinds.includes("p0_waiver");
   if (needsHuman && !input.callerVerifiedUi) {
-    return {
-      allowed: false, code: "pending_p0_waiver",
-      message: "P0 waivers require a verified client caller; the artifact stays open on pending_p0_waiver",
-    };
+    return { allowed: false, code: "pending_p0_waiver", message: "P0 waivers require a verified client caller; the artifact stays open on pending_p0_waiver" };
   }
   return { allowed: true, code: "allowed", message: "waiver accepted" };
 }

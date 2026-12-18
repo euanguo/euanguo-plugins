@@ -55,8 +55,7 @@ export async function approveGraphControl(deps: RunControlDeps, input: {
     const now = deps.ports.clock.nowMs();
     const next: WorkflowRunRecord = {
       ...state.run, status: "queued", graph, graphHash, graphVersion,
-      approvedGraphHash: graphHash, updatedAt: now,
-    };
+      approvedGraphHash: graphHash, updatedAt: now };
     await deps.ports.store.putRun(next);
     await deps.emit(input.runId, `run:${input.runId}:approved:${graphHash.slice(0, 12)}`, "graph_approved",
       { graphHash, graphVersion, edited: input.editedGraph !== undefined });
@@ -103,10 +102,7 @@ export async function resolveGateControl(deps: RunControlDeps, input: {
       const now = deps.ports.clock.nowMs();
       await deps.ports.store.putRun({ ...after.run, status: "running", activeSince: now, updatedAt: now });
     }
-    return {
-      accepted: row.status === "passed", code: "accepted", nodeExecId: row.id,
-      status: row.status, ...(row.error ? { error: row.error } : {}),
-    };
+    return { accepted: row.status === "passed", code: "accepted", nodeExecId: row.id, status: row.status, ...(row.error ? { error: row.error } : {}) };
   });
 }
 export async function waiveArtifactControl(deps: RunControlDeps, input: {
@@ -152,8 +148,7 @@ export async function pauseRunControl(deps: RunControlDeps, input: {
     const now = deps.ports.clock.nowMs();
     const next: WorkflowRunRecord = {
       ...state.run, status: "paused", activeSince: null,
-      activeDurationMs: activeDurationMs(state.run, now), updatedAt: now,
-    };
+      activeDurationMs: activeDurationMs(state.run, now), updatedAt: now };
     await deps.ports.store.putRun(next);
     await deps.emit(input.runId, `run:${input.runId}:paused:${state.run.activeDurationMs}`,
       "run_paused", { reason: input.reason ?? null });

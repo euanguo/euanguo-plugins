@@ -11,7 +11,8 @@ import {
 } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
 import type { WorkflowNodeSpec } from "../../lib/graph-ir.ts";
-import type { ProfileRecord } from "../../hooks/use-workflow-data.ts";
+import type { CatalogSkillView, ProfileRecord } from "../../hooks/use-workflow-data.ts";
+import { SkillPicker } from "../ui/catalog-pickers.tsx";
 import type { NodePatch } from "./graph-draft.ts";
 import { useRowIds } from "./row-identity.ts";
 
@@ -24,15 +25,13 @@ import { useRowIds } from "./row-identity.ts";
 export const WORKSPACE_MODE_OPTIONS = [
   { value: "repo_tree_readonly", label: "仓库树只读 · 非 OS 沙箱" },
   { value: "worktree", label: "独立 worktree" },
-  { value: "scoped_inplace", label: "就地写入 · 声明范围" },
-] as const;
+  { value: "scoped_inplace", label: "就地写入 · 声明范围" }] as const;
 
 export function SkipRow({
   node,
   skipped,
   blocker,
-  onToggle,
-}: {
+  onToggle }: {
   readonly node: WorkflowNodeSpec;
   readonly skipped: boolean;
   readonly blocker: string | null;
@@ -56,16 +55,11 @@ export function SkipRow({
 }
 
 export function NodeEditor({
-  node,
-  profiles,
-  skillDraft,
-  onSkillDraft,
-  onPatch,
-  seats,
-  onSeats,
-}: {
+  node, profiles, availableSkills, skillDraft, onSkillDraft, onPatch, seats, onSeats }: {
   readonly node: WorkflowNodeSpec;
   readonly profiles: readonly ProfileRecord[];
+  /** Live BB skills; when absent the editor falls back to a plain name input. */
+  readonly availableSkills?: readonly CatalogSkillView[];
   readonly skillDraft: string;
   readonly onSkillDraft: (value: string) => void;
   readonly onPatch: (patch: NodePatch) => void;
@@ -130,41 +124,45 @@ export function NodeEditor({
             <span className="text-[11px] text-muted-foreground">
               异构 {mode === "require" ? "必需（耗尽即失败）" : "偏好（可能非异构退化）"}
             </span>
-            <Switch
-              checked={mode === "require"}
-              onCheckedChange={(checked) =>
+            <Switch checked={mode === "require"} onCheckedChange={(checked) =>
                 onPatch({ heterogeneityMode: checked ? "require" : "prefer" })
-              }
+            }
               aria-label="异构要求"
             />
           </div>
 
           <div className="space-y-1">
-            <div className="flex min-w-0 flex-wrap gap-1">
-              {skills.map((skill) => (
-                <span key={skill} className="inline-flex min-w-0 items-center gap-0.5">
-                  <Pill variant="outline" size="sm">{skill}</Pill>
-                  <Button type="button" size="sm" variant="ghost" aria-label={`移除技能 ${skill}`}
-                    onClick={() => onPatch({ skills: skills.filter((entry) => entry !== skill) })}>
-                    移除
-                  </Button>
-                </span>
-              ))}
-            </div>
-            <Input
-              value={skillDraft}
-              aria-label="新增技能"
-              placeholder="技能名，回车添加"
-              onChange={(event) => onSkillDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter") return;
-                event.preventDefault();
-                const name = skillDraft.trim();
-                if (!name || skills.includes(name)) return;
-                onPatch({ skills: [...skills, name] });
-                onSkillDraft("");
-              }}
-            />
+            <p className="text-[11px] text-muted-foreground">挂载技能</p>
+            {availableSkills !== undefined ? (
+              <SkillPicker
+                skills={availableSkills}
+                selected={skills}
+                onChange={(next) => onPatch({ skills: [...next] })}
+              />
+            ) : (
+              <>
+                <div className="flex min-w-0 flex-wrap gap-1">
+                  {skills.map((skill) => (
+                    <span key={skill} className="inline-flex min-w-0 items-center gap-0.5">
+                      <Pill variant="outline" size="sm">{skill}</Pill>
+                      <Button type="button" size="sm" variant="ghost" aria-label={`移除技能 ${skill}`} onClick={() => onPatch({ skills: skills.filter((entry) => entry !== skill) })}>
+                        移除
+                      </Button>
+                    </span>
+                  ))}
+                </div>
+                <Input value={skillDraft} aria-label="新增技能" placeholder="技能名，回车添加"
+                  onChange={(event) => onSkillDraft(event.target.value)}
+                  onKeyDown={(event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        const name = skillDraft.trim();
+        if (!name || skills.includes(name)) return;
+        onPatch({ skills: [...skills, name] });
+        onSkillDraft("");
+        }} />
+              </>
+            )}
           </div>
         </>
       ) : null}
@@ -178,9 +176,9 @@ export function NodeEditor({
             aria-label="maxVisits"
             className="w-20"
             onChange={(event) => {
-              const value = Number.parseInt(event.target.value, 10);
-              if (Number.isFinite(value) && value >= 1) onPatch({ maxVisits: value });
-            }}
+        const value = Number.parseInt(event.target.value, 10);
+        if (Number.isFinite(value) && value >= 1) onPatch({ maxVisits: value });
+        }}
           />
         </div>
       ) : null}
@@ -189,24 +187,21 @@ export function NodeEditor({
         <div className="space-y-1">
           <p className="text-[11px] text-muted-foreground">扇出席位（{seats.length}）</p>
           {seats.map((entry, index) => {
-            const seat = typeof entry["seat"] === "string" ? entry["seat"] : `seat-${index + 1}`;
+        const seat = typeof entry["seat"] === "string" ? entry["seat"] : `seat-${index + 1}`;
             return (
               <div key={seatIds[index]} className="flex min-w-0 items-center gap-1.5">
-                <Input
-                  value={seat}
-                  aria-label={`席位 ${index + 1}`}
-                  onChange={(event) =>
+                <Input value={seat} aria-label={`席位 ${index + 1}`} onChange={(event) =>
                     onSeats(
                       seats.map((candidate, position) =>
                         position === index
                           ? { ...candidate, seat: event.target.value }
                           : candidate,
-                      ),
-                    )
-                  }
+                ),
+        )
+        }
                 />
                 <Button
-                  type="button"
+        type="button"
                   size="sm"
                   variant="ghost"
                   disabled={seats.length <= 1}
@@ -215,10 +210,10 @@ export function NodeEditor({
                   移除
                 </Button>
               </div>
-            );
-          })}
+          );
+        })}
           <Button
-            type="button"
+        type="button"
             size="sm"
             variant="outline"
             onClick={() => onSeats([...seats, { seat: `seat-${seats.length + 1}` }])}

@@ -75,8 +75,7 @@ function mapRun(source: Row): WorkflowRunRecord {
     spentUsd: Number(source["spent_usd"]),
     approvedGraphHash: nullableString(source["approved_graph_hash"]),
     createdAt: Number(source["created_at"]),
-    updatedAt: Number(source["updated_at"]),
-  };
+    updatedAt: Number(source["updated_at"]) };
 }
 function mapExecution(source: Row): WorkflowNodeExecutionRecord {
   return {
@@ -107,8 +106,7 @@ function mapExecution(source: Row): WorkflowNodeExecutionRecord {
     output: parseNullable<unknown>(source["output_json"]),
     error: parseNullable<string>(source["error_json"]),
     startedAt: nullableNumber(source["started_at"]),
-    finishedAt: nullableNumber(source["finished_at"]),
-  };
+    finishedAt: nullableNumber(source["finished_at"]) };
 }
 function mapArtifact(source: Row): WorkflowArtifactRecord {
   return {
@@ -120,8 +118,7 @@ function mapArtifact(source: Row): WorkflowArtifactRecord {
     status: String(source["status"]) as ArtifactStatus,
     payload: parseRequired<unknown>(source["payload_json"]),
     createdAt: Number(source["created_at"]),
-    updatedAt: Number(source["updated_at"]),
-  };
+    updatedAt: Number(source["updated_at"]) };
 }
 function mapEvent(source: Row): WorkflowEventRecord {
   return {
@@ -131,8 +128,7 @@ function mapEvent(source: Row): WorkflowEventRecord {
     eventType: String(source["event_type"]),
     actor: String(source["actor"]),
     payload: parseRequired<unknown>(source["payload_json"]),
-    createdAt: Number(source["created_at"]),
-  };
+    createdAt: Number(source["created_at"]) };
 }
 function mapWorktree(source: Row): WorkflowWorktreeRecord {
   return {
@@ -145,8 +141,7 @@ function mapWorktree(source: Row): WorkflowWorktreeRecord {
     state: String(source["state"]) as WorktreeState,
     headSha: nullableString(source["head_sha"]),
     createdAt: Number(source["created_at"]),
-    updatedAt: Number(source["updated_at"]),
-  };
+    updatedAt: Number(source["updated_at"]) };
 }
 const RUN_COLUMNS = [
   "id", "project_id", "project_key", "host_id", "environment_id",
@@ -154,8 +149,7 @@ const RUN_COLUMNS = [
   "preset_scope", "graph_version", "graph_hash", "graph_json",
   "policy_snapshot_json", "run_input_json", "status", "base_sha",
   "active_checkpoint_sha", "active_duration_ms", "active_since", "spent_usd",
-  "approved_graph_hash", "created_at", "updated_at",
-] as const;
+  "approved_graph_hash", "created_at", "updated_at"] as const;
 const RUN_UPSERT = `INSERT INTO wh_runs (${RUN_COLUMNS.join(", ")})
 VALUES (${RUN_COLUMNS.map(() => "?").join(", ")})
 ON CONFLICT(id) DO UPDATE SET ${RUN_COLUMNS.filter((column) => column !== "id")
@@ -166,8 +160,7 @@ const EXEC_COLUMNS = [
   "provider_id", "model", "vendor_family", "quota_pool_key", "workspace_mode",
   "workspace_path", "allowed_scope_json", "before_fingerprint_json",
   "after_fingerprint_json", "post_submit_hashes_json", "snapshot_sha",
-  "reuse_count", "output_json", "error_json", "started_at", "finished_at",
-] as const;
+  "reuse_count", "output_json", "error_json", "started_at", "finished_at"] as const;
 const EXEC_INSERT = `INSERT INTO wh_node_executions (${EXEC_COLUMNS.join(", ")})
 VALUES (${EXEC_COLUMNS.map(() => "?").join(", ")})`;
 const EXEC_UPSERT = `${EXEC_INSERT}
@@ -182,8 +175,7 @@ function runParams(record: WorkflowRunRecord): unknown[] {
     jsonText(record.policy), jsonText(record.runInput), record.status,
     record.baseSha, record.activeCheckpointSha, record.activeDurationMs,
     record.activeSince, record.spentUsd, record.approvedGraphHash,
-    record.createdAt, record.updatedAt,
-  ];
+    record.createdAt, record.updatedAt ];
 }
 function executionParams(record: WorkflowNodeExecutionRecord): unknown[] {
   return [
@@ -195,8 +187,7 @@ function executionParams(record: WorkflowNodeExecutionRecord): unknown[] {
     jsonText(record.beforeFingerprint), jsonText(record.afterFingerprint),
     jsonText(record.postSubmitHashes), record.snapshotSha, record.reuseCount,
     jsonText(record.output), jsonText(record.error), record.startedAt,
-    record.finishedAt,
-  ];
+    record.finishedAt ];
 }
 export function createWorkflowSqliteStore(db: SqlDatabaseLike): WorkflowSqliteStore {
   const getRunSync = (runId: string): WorkflowRunRecord | null => {
@@ -236,12 +227,12 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike): WorkflowSqliteSt
     ) {
       return (result as unknown as Promise<unknown>).then(
         (value) => {
-          db.exec("COMMIT");
-          return value;
+        db.exec("COMMIT");
+        return value;
         },
         (error: unknown) => {
-          db.exec("ROLLBACK");
-          throw error;
+        db.exec("ROLLBACK");
+        throw error;
         },
       ) as T;
     }
@@ -341,6 +332,5 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike): WorkflowSqliteSt
     },
     async setConfig(key, value) {
       setConfigSync(key, value);
-    },
-  };
+    } };
 }

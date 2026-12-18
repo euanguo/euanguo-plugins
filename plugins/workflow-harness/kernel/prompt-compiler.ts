@@ -19,8 +19,7 @@ const PROVENANCE_KEYS: ReadonlySet<string> = new Set([
   "model",
   "providerId",
   "seatKey",
-  "authorThreadId",
-]);
+  "authorThreadId"]);
 const MAX_SECTION_CHARS = 12_000;
 const MAX_SKILL_BODY_CHARS = 1_500;
 function redact(value: unknown, depth = 0): unknown {
@@ -139,14 +138,13 @@ async function resolveBinding(
           ? wanted.filter((artifact) => artifact.status === "open")
           : source.filter === "all" || source.filter === undefined
             ? wanted
-            : wanted.slice(-1);
+        : wanted.slice(-1);
       const payload = filtered.map((artifact) => ({
         artifactKey: artifact.artifactKey,
         status: artifact.status,
         payload: source.blindStripProvenance
           ? redact(artifact.payload)
-          : artifact.payload,
-      }));
+        : artifact.payload }));
       return bounded(renderJson(payload));
     }
     case "git_diff":
@@ -166,8 +164,7 @@ async function resolveBinding(
       }
       const sections: string[] = [
         `# OpenSpec change: ${change.changeId}`,
-        `path: ${change.changePath}`,
-      ];
+        `path: ${change.changePath}` ];
       if (change.files.proposal !== null) {
         sections.push(`## proposal.md\n${change.files.proposal}`);
       }

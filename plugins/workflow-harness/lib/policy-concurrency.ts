@@ -51,7 +51,7 @@ export function checkScopes(
             "PROTECTED_GLOB_OVERLAP",
             `node "${nodeId}" scope ${JSON.stringify(scope)} overlaps protected glob ${JSON.stringify(protectedGlob)}`,
             [nodeId],
-          );
+        );
         }
       }
     }
@@ -68,9 +68,9 @@ export function checkScopes(
             "SCOPED_INPLACE_EMPTY_SCOPE",
             `scoped_inplace agent "${node.id}" needs a non-empty allowedScope`,
             [node.id],
-          );
+        );
         } else {
-          holders.push({ nodeId: node.id, itemKey: "", scopes });
+        holders.push({ nodeId: node.id, itemKey: "", scopes });
         }
       }
     }
@@ -114,15 +114,14 @@ export function checkScopes(
             "SCOPED_INPLACE_EMPTY_SCOPE",
             `fanout "${node.id}" item ${itemIndex} has an empty scope`,
             [node.id],
-          );
-          continue;
+        );
+        continue;
         }
         validateScopes(node.id, scopes);
         holders.push({
           nodeId: node.id,
           itemKey: String(itemIndex),
-          scopes,
-        });
+        scopes });
       }
     } else if (node.childScopeBinding?.kind === "static_per_item") {
       for (const scopes of node.childScopeBinding.scopes) {

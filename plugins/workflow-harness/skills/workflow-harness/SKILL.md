@@ -28,6 +28,10 @@ description: "Operate BB Workflow Harness declarative workflow graphs from user 
   writable tier.
 - `bb workflow-harness` CLI, plugin RPC, and four chat tools: `wh_call`,
   `wh_status`, `wh_submit_node`, `wh_request_gate`.
+- Two read-only discovery actions behind the UI pickers: `catalog.list` (live BB
+  projects, environments, providers, models, reasoning levels, leaf skills, and
+  optional OpenSpec changes) and `policy.detect_gates` (a repository's own
+  `fast` / `milestone` / `holdout` gate commands plus the files they came from).
 
 ## 2. Presets
 
@@ -48,6 +52,8 @@ graph hash, and policy snapshot, so editing a preset never changes a live run.
 Useful commands:
 
 ```sh
+bb workflow-harness catalog list --json
+bb workflow-harness policy detect-gates --repo-path /repos/acme-app --json
 bb workflow-harness preset list --json
 bb workflow-harness preset get tdd-bugfix --json
 bb workflow-harness run status <runId> --json
@@ -105,6 +111,10 @@ bb workflow-harness call preset.validate --params '{"graph": {...}}'
 - Never mount orchestration-class skills (`interrogate`, `arena`, `swarm`,
   `poteto-mode`, `figure-it-out`) inside leaf worker nodes.
 - Do not edit `bb-ui/` by hand; it mirrors BB's registry.
+- Edit the hard policy on the right scope: `policy.update { global }` is a
+  verified-client action (`FORBIDDEN_GLOBAL_POLICY_UPDATE` otherwise), while
+  `policy.update { projectId, project }` is a monotonic overlay that may only
+  loosen a cap behind `allowRelaxation`, and is refused for chat/CLI callers.
 - Keep every production file under 500 lines and dependencies one-way:
   `lib/` -> `kernel/`; `host/` and `server/` stay below the UI layer.
 - The repository is public: use neutral placeholders in fixtures and docs, never

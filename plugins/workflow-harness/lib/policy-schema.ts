@@ -76,13 +76,7 @@ export const DEFAULT_GLOBAL_POLICY: GlobalPolicy = GlobalPolicySchema.parse({
 export const DEFAULT_PROJECT_POLICY: ProjectPolicy = {};
 
 /** Leaf agents may never mount these: they would recurse into orchestration. */
-export const CLASS_B_ORCHESTRATOR_SKILLS = [
-  "interrogate",
-  "arena",
-  "swarm",
-  "poteto-mode",
-  "figure-it-out",
-] as const;
+export const CLASS_B_ORCHESTRATOR_SKILLS = ["interrogate", "arena", "swarm", "poteto-mode", "figure-it-out"] as const;
 
 export type ClassBOrchestratorSkill =
   (typeof CLASS_B_ORCHESTRATOR_SKILLS)[number];
@@ -118,8 +112,7 @@ const NUMERIC_CAP_KEYS = [
   "maxFanoutWidth",
   "maxLoopVisits",
   "maxCostUsd",
-  "maxActiveDurationMin",
-] as const;
+  "maxActiveDurationMin"] as const;
 
 type NumericCapKey = (typeof NUMERIC_CAP_KEYS)[number];
 
@@ -134,10 +127,7 @@ function relaxationWarning(
     applied,
     requested: String(requested),
     effective: String(effective),
-    message: applied
-      ? `project policy loosened ${field} with an explicit allowRelaxation unlock`
-      : `project policy attempted to loosen ${field}; the global value was kept`,
-  };
+    message: applied ? `project policy loosened ${field} with an explicit allowRelaxation unlock` : `project policy attempted to loosen ${field}; the global value was kept` };
 }
 
 /**
@@ -161,8 +151,7 @@ export function mergePoliciesMonotonic(
     maxActiveDurationMin: globalPolicy.maxActiveDurationMin,
     protectedGlobs: [...globalPolicy.protectedGlobs],
     uiOnlyGateKinds: [...globalPolicy.uiOnlyGateKinds],
-    gates: copyGateCommands(globalPolicy.gates),
-  };
+    gates: copyGateCommands(globalPolicy.gates) };
 
   if (!projectPolicy) {
     return { ...effective, relaxationWarnings: warnings };
@@ -205,8 +194,7 @@ export function mergePoliciesMonotonic(
     } else {
       effective.protectedGlobs = dedupeStrings([
         ...effective.protectedGlobs,
-        ...requested,
-      ]);
+        ...requested]);
     }
   }
 
@@ -223,8 +211,7 @@ export function mergePoliciesMonotonic(
     } else {
       effective.uiOnlyGateKinds = dedupeStrings([
         ...effective.uiOnlyGateKinds,
-        ...requested,
-      ]) as GlobalPolicy["uiOnlyGateKinds"];
+        ...requested]) as GlobalPolicy["uiOnlyGateKinds"];
     }
   }
 
@@ -243,8 +230,7 @@ export function mergePoliciesMonotonic(
     } else {
       effective.gates[tier] = dedupeStrings([
         ...(globalCommands ?? []),
-        ...requested,
-      ]);
+        ...requested]);
     }
   }
 

@@ -26,8 +26,7 @@ function artifact(
     status: "closed",
     payload,
     createdAt: ctx.ports.clock.nowMs(),
-    updatedAt: ctx.ports.clock.nowMs(),
-  };
+    updatedAt: ctx.ports.clock.nowMs() };
 }
 function gateProofOutput(
   ledger: unknown,
@@ -60,8 +59,7 @@ function normalizeProbeGroups(picked: unknown): readonly ProbeGroup[] | null {
       groups.push({
         itemKey,
         worktreePath: typeof worktreePath === "string" ? worktreePath : null,
-        probes,
-      });
+        probes });
       continue;
     }
     const worktreePath = record["worktreePath"];
@@ -94,21 +92,21 @@ export async function executeHostExec(
       if (node.executionMode === "async_host_job") {
         const job = await ctx.ports.host.hostJobStart({
           repoPath, runId: run.id, nodeExecId: ctx.exec.id,
-          kind: "project_gates", payload: { commands: [...commands], timeoutSec },
-        });
+        kind: "project_gates", payload: { commands: [...commands], timeoutSec },
+      });
         let status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
         for (let poll = 0; status.status === "running" && poll < 240; poll += 1) {
-          await ctx.ports.clock.sleep(500);
-          status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
+        await ctx.ports.clock.sleep(500);
+        status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
         }
         if (status.status === "running" || status.status === "cancelled") {
-          await ctx.ports.host.hostJobCancel({ jobId: job.jobId });
-          return failure(`host_job_${status.status}`, { jobId: job.jobId, outputTail: status.outputTail });
+        await ctx.ports.host.hostJobCancel({ jobId: job.jobId });
+        return failure(`host_job_${status.status}`, { jobId: job.jobId, outputTail: status.outputTail });
         }
         if (status.status === "failed") {
           return failure(`gate_failed: host_job_failed`, {
-            jobId: job.jobId, outputTail: status.outputTail,
-          });
+        jobId: job.jobId, outputTail: status.outputTail,
+      });
         }
       }
       const executed = await ctx.ports.host.executeProjectGates({
@@ -127,9 +125,7 @@ export async function executeHostExec(
           ? {}
           : { error: `gate_failed: exit ${executed.ledger.exitCode}` }),
         executedCount: commands.length,
-        artifacts: [
-          artifact(ctx, "gate_ledger", `${node.id}:${ctx.visitIndex}`, proof),
-        ],
+        artifacts: [artifact(ctx, "gate_ledger", `${node.id}:${ctx.visitIndex}`, proof)],
       };
     }
     case "read_only_probes": {
@@ -145,12 +141,12 @@ export async function executeHostExec(
         const response = await ctx.ports.host.executeReadOnlyProbes({
           repoPath,
           worktreePath: group.worktreePath as string,
-          probes: [...group.probes],
-        });
+        probes: [...group.probes],
+      });
         for (const probe of response.probes) {
           results.push({
-            ...probe, itemKey: group.itemKey, worktreePath: group.worktreePath,
-          });
+        ...probe, itemKey: group.itemKey, worktreePath: group.worktreePath,
+      });
         }
       }
       const failedCount = results.filter((probe) =>
@@ -158,8 +154,7 @@ export async function executeHostExec(
         typeof probe["error"] === "string").length;
       const passedCount = results.length - failedCount;
       return pass({
-        results, passedCount, failedCount, groups: groups.length, probes: results,
-      });
+        results, passedCount, failedCount, groups: groups.length, probes: results });
     }
     case "git_checkpoint": {
       const checkpoint = await ctx.ports.host.createCheckpoint({
@@ -184,8 +179,8 @@ export async function executeHostExec(
       if (!decision.allowed) {
         return failure(`mutation_blocked: ${decision.code}`, {
           message: decision.message,
-          files: decision.files,
-        });
+        files: decision.files,
+      });
       }
       const committed = await ctx.ports.host.localCommitOnly({
         repoPath,
@@ -206,8 +201,8 @@ export async function executeHostExec(
                 (picked as Record<string, unknown>)["itemKey"] ??
                   (picked as Record<string, unknown>)["winner"] ??
                   "",
-              )
-            : "";
+        )
+        : "";
       if (selectionKey.length === 0) {
         return failure("selection_unresolved");
       }
@@ -232,8 +227,8 @@ export async function executeHostExec(
       });
       if (!decision.allowed) {
         return failure(`mutation_blocked: ${decision.code}`, {
-          message: decision.message, files: decision.files,
-        });
+        message: decision.message, files: decision.files,
+      });
       }
       const merged = await ctx.ports.host.mergeWorktree({
         repoPath,
@@ -252,12 +247,11 @@ export async function executeHostExec(
         updatedAt: ctx.ports.clock.nowMs(),
       });
       const post = await verifyPostMerge(ctx.ports, {
-        run, allowedScope: ctx.exec.allowedScope, justifications,
-      });
+        run, allowedScope: ctx.exec.allowedScope, justifications });
       if (post) {
         return failure(`mutation_blocked: ${post.code}`, {
-          message: post.message, files: post.files,
-        });
+        message: post.message, files: post.files,
+      });
       }
       return pass({ merged: true, selectionKey, headSha: merged.headSha });
     }
@@ -278,14 +272,14 @@ export async function executeHostExec(
         const response = await ctx.ports.host.cleanupWorktree({
           repoPath,
           worktreePath: record.path,
-          deleteBranch: record.state !== "merged",
-        });
+        deleteBranch: record.state !== "merged",
+      });
         if (response.cleaned) cleaned += 1;
         await ctx.ports.store.putWorktree({
           ...record,
           state: "cleaned",
-          updatedAt: ctx.ports.clock.nowMs(),
-        });
+        updatedAt: ctx.ports.clock.nowMs(),
+      });
       }
       return pass({ cleaned });
     }
@@ -328,23 +322,23 @@ export async function executeHostExec(
           runId: run.id,
           nodeExecId: ctx.exec.id,
           kind: "openspec",
-          payload: { op: operation.op, changeId: String(changeId) },
-        });
+        payload: { op: operation.op, changeId: String(changeId) },
+      });
         let status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
         for (let poll = 0; status.status === "running" && poll < 240; poll += 1) {
-          await ctx.ports.clock.sleep(500);
-          status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
+        await ctx.ports.clock.sleep(500);
+        status = await ctx.ports.host.hostJobPoll({ jobId: job.jobId });
         }
         if (status.status === "running" || status.status === "cancelled") {
-          await ctx.ports.host.hostJobCancel({ jobId: job.jobId });
-          return failure(`host_job_${status.status}`, { jobId: job.jobId });
+        await ctx.ports.host.hostJobCancel({ jobId: job.jobId });
+        return failure(`host_job_${status.status}`, { jobId: job.jobId });
         }
         return status.exitCode === 0
           ? pass({ jobId: job.jobId, status: status.status })
           : failure(`host_job_${status.status}`, {
               jobId: job.jobId,
-              outputTail: status.outputTail,
-            });
+        outputTail: status.outputTail,
+      });
       }
       const response = await ctx.ports.host.openspecOp({
         repoPath,

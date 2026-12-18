@@ -22,14 +22,13 @@ import {
   type NodePatch,
 } from "../graph/graph-draft.ts";
 import { NodeEditor, SkipRow } from "../graph/NodeEditor.tsx";
+import { PRESET_SCOPE_LABELS } from "../ui/catalog-pickers.tsx";
 import { WorkflowDagCanvas } from "../graph/WorkflowDagCanvas.tsx";
 import { WORKFLOW_PLAY_ICON, WORKFLOW_SAVE_ICON } from "../ui/workflow-glyphs.tsx";
-import type { WritablePresetScope } from "../../lib/domain-types.ts";
+import type { PresetScope, WritablePresetScope } from "../../lib/domain-types.ts";
 import { validateGraphAgainstPolicy, type GlobalPolicy } from "../../lib/policy.ts";
 import type {
-  ProfileRecord,
-  WorkflowActionState,
-  WorkflowGraphView,
+  CatalogSkillView, ProfileRecord, WorkflowActionState, WorkflowGraphView,
 } from "../../hooks/use-workflow-data.ts";
 
 /**
@@ -38,17 +37,17 @@ import type {
  * edit re-passes the full static policy proof, so the drawer shows the exact
  * violation a broken edit would hit before anyone approves anything.
  *
- * Approval submits the hot-edited graph itself (`editedGraph`) so the person's
- * edits actually execute: the run advances to a new graph version whose hash
- * the server recomputes and re-proves against the frozen policy. A copy of the
- * draft can also be saved under a new preset id in any writable scope.
+ * Approval submits the hot-edited graph itself, so the person's edits actually
+ * execute: the run advances to a new graph version whose fingerprint the server
+ * recomputes and re-proves against the frozen policy. A copy of the draft can
+ * also be saved under a new preset id in any writable scope.
  */
 
 export interface GraphApprovalTarget {
   readonly runId: string;
   readonly graphHash: string;
   readonly title: string;
-  readonly presetScope: string | null;
+  readonly presetScope: PresetScope | null;
   readonly graph: WorkflowGraphView;
 }
 
@@ -58,6 +57,7 @@ export interface GraphApprovalDialogProps {
   readonly target: GraphApprovalTarget | null;
   readonly policy: GlobalPolicy | null;
   readonly profiles: readonly ProfileRecord[];
+  readonly skills: readonly CatalogSkillView[];
   readonly actions: WorkflowActionState;
   /** Project identity the saved preset is scoped by. */
   readonly projectKey?: string | null;
@@ -68,8 +68,7 @@ export interface GraphApprovalDialogProps {
 const SCOPES: readonly { scope: WritablePresetScope; label: string }[] = [
   { scope: "global", label: "全局" },
   { scope: "project_external", label: "项目外置" },
-  { scope: "project_repo", label: "项目仓内" },
-];
+  { scope: "project_repo", label: "项目仓内" } ];
 
 export function GraphApprovalDialog({
   open,
@@ -77,11 +76,11 @@ export function GraphApprovalDialog({
   target,
   policy,
   profiles,
+  skills,
   actions,
   projectKey = null,
   repoPath = null,
-  onApproved,
-}: GraphApprovalDialogProps) {
+  onApproved }: GraphApprovalDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[90dvh] min-w-0 flex-col overflow-hidden sm:max-w-5xl">
@@ -91,6 +90,7 @@ export function GraphApprovalDialog({
             target={target}
             policy={policy}
             profiles={profiles}
+            skills={skills}
             actions={actions}
             projectKey={projectKey}
             repoPath={repoPath}
@@ -100,7 +100,7 @@ export function GraphApprovalDialog({
         ) : (
           <DialogHeader>
             <DialogTitle>没有待审批的图</DialogTitle>
-            <DialogDescription>先合成或选择一个处于 awaiting_graph_approval 的运行。</DialogDescription>
+            <DialogDescription>先合成或选择一个正在等待图审批的运行。</DialogDescription>
           </DialogHeader>
         )}
       </DialogContent>
@@ -109,11 +109,11 @@ export function GraphApprovalDialog({
 }
 
 function ApprovalBody({
-  target, policy, profiles, actions, projectKey, repoPath, onOpenChange, onApproved,
-}: {
+  target, policy, profiles, skills, actions, projectKey, repoPath, onOpenChange, onApproved }: {
   readonly target: GraphApprovalTarget;
   readonly policy: GlobalPolicy | null;
   readonly profiles: readonly ProfileRecord[];
+  readonly skills: readonly CatalogSkillView[];
   readonly actions: WorkflowActionState;
   readonly projectKey: string | null;
   readonly repoPath: string | null;
@@ -122,7 +122,7 @@ function ApprovalBody({
 }) {
   const [base, setBase] = useState<WorkflowGraphView>(target.graph);
   const [skipped, setSkipped] = useState<readonly string[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(target.graph.nodes[0]?.id ?? null);
   const [editError, setEditError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [skillDraft, setSkillDraft] = useState("");
@@ -224,17 +224,17 @@ function ApprovalBody({
       <DialogHeader className="shrink-0">
         <DialogTitle className="min-w-0 truncate">{target.title}</DialogTitle>
         <DialogDescription className="min-w-0 truncate font-mono text-[11px]">
-          {target.runId} · hash {target.graphHash.slice(0, 12)} ·{" "}
-          {target.presetScope ?? "dynamic"} · {draft.nodes.length} 节点
+          {target.runId} · 图指纹 {target.graphHash.slice(0, 12)} ·{" "}
+          {target.presetScope ? PRESET_SCOPE_LABELS[target.presetScope].label : "动态"} · {draft.nodes.length} 个节点
         </DialogDescription>
       </DialogHeader>
 
       <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
         {dirty ? (
           <Alert>
-            <AlertTitle>草稿与冻结图不同</AlertTitle>
+            <AlertTitle>草稿与冻结的图不同</AlertTitle>
             <AlertDescription>
-              批准时会把这张热改后的图作为 editedGraph 提交：服务器重新校验、写入新 graphVersion，然后按它执行。
+              批准时以这张热改后的图为准：服务器重新校验策略，记为一个新的图版本，然后按它执行。
             </AlertDescription>
           </Alert>
         ) : null}
@@ -248,8 +248,7 @@ function ApprovalBody({
             <p className="text-xs font-semibold text-foreground">安全热编辑</p>
             <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
               {base.nodes.map((node) => (
-                <SkipRow key={node.id} node={node} skipped={skipped.includes(node.id)}
-                  blocker={blockers.get(node.id) ?? null} onToggle={() => toggleSkip(node.id)} />
+                <SkipRow key={node.id} node={node} skipped={skipped.includes(node.id)} blocker={blockers.get(node.id) ?? null} onToggle={() => toggleSkip(node.id)} />
               ))}
             </div>
 
@@ -257,6 +256,7 @@ function ApprovalBody({
               <NodeEditor
                 node={selected}
                 profiles={profiles}
+                availableSkills={skills}
                 skillDraft={skillDraft}
                 onSkillDraft={setSkillDraft}
                 onPatch={applyPatch}
@@ -278,8 +278,8 @@ function ApprovalBody({
             </p>
             <Button type="button" size="sm" variant="outline" disabled={busy}
               onClick={() => {
-                void actions.validateGraph(draft).then((result) => setServerCheck(result ? result.violations : null));
-              }}>
+        void actions.validateGraph(draft, projectKey).then((result) => setServerCheck(result ? result.violations : null));
+        }}>
               用服务器策略再校验
             </Button>
           </div>
@@ -314,8 +314,7 @@ function ApprovalBody({
           </div>
           <div className="flex min-w-0 flex-wrap gap-1.5">
             {SCOPES.map((entry) => (
-              <Button key={entry.scope} type="button" size="sm" variant="outline" disabled={busy}
-                onClick={() => void saveAs(entry.scope)}>
+              <Button key={entry.scope} type="button" size="sm" variant="outline" disabled={busy} onClick={() => void saveAs(entry.scope)}>
                 <Icon name={WORKFLOW_SAVE_ICON} />
                 {entry.label}
               </Button>
@@ -330,7 +329,7 @@ function ApprovalBody({
         <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>关闭</Button>
         <Button type="button" disabled={busy || violations.length > 0} onClick={() => void approveAndRun()}>
           <Icon name={WORKFLOW_PLAY_ICON} />
-          {busy ? "提交中…" : dirty ? "批准冻结图并运行" : "批准并运行"}
+          {busy ? "提交中…" : dirty ? "应用修改并启动" : "批准并启动"}
         </Button>
       </DialogFooter>
     </>

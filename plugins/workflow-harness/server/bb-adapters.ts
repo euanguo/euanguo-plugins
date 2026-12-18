@@ -58,8 +58,7 @@ export function createSpawnNonceRegistry(maxEntries = 2048): SpawnNonceRegistry 
     },
     size() {
       return entries.size;
-    },
-  };
+    } };
 }
 type HostMethodName = keyof typeof workflowHarnessHostContract & string;
 function hostTimeoutMs(method: HostMethodName, input: unknown): number {
@@ -98,8 +97,7 @@ export function createHostPort(
   };
   const entries = Object.keys(workflowHarnessHostContract).map((method) => [
     method,
-    (input: unknown) => call(method as HostMethodName, input),
-  ]);
+    (input: unknown) => call(method as HostMethodName, input)]);
   return Object.fromEntries(entries) as unknown as WorkflowHostPort;
 }
 function mapThreadStatus(
@@ -129,28 +127,21 @@ export function createThreadPort(
   return {
     async spawn(request: ThreadSpawnRequest): Promise<ThreadHandle> {
       const nonce = options.spawnNonces.issue(
-        {
-          runId: request.runId,
-          nodeExecId: request.nodeExecId,
-          visitIndex: request.visitIndex,
-          attempt: request.attempt,
-        },
+        { runId: request.runId, nodeExecId: request.nodeExecId, visitIndex: request.visitIndex, attempt: request.attempt },
         request.nonce,
       );
       const hostId = request.hostId.length > 0 ? request.hostId : options.getHostId();
       const environment = request.workspaceMode === "worktree"
         ? {
-            type: "host" as const,
+        type: "host" as const,
             hostId,
-            workspace: { type: "unmanaged" as const, path: request.workspacePath },
-          }
+            workspace: { type: "unmanaged" as const, path: request.workspacePath } }
         : request.environmentId !== null && request.environmentId.length > 0
           ? { type: "reuse" as const, environmentId: request.environmentId }
           : {
-              type: "host" as const,
+        type: "host" as const,
               hostId,
-              workspace: { type: "unmanaged" as const, path: request.workspacePath },
-            };
+        workspace: { type: "unmanaged" as const, path: request.workspacePath } };
       try {
         const spawned = await bb.sdk.threads.spawn({
           projectId: request.projectId,
@@ -163,20 +154,9 @@ export function createThreadPort(
           permissionMode: "full",
           origin: "plugin",
           environment,
-          pluginMetadata: {
-            managed: true,
-            runId: request.runId,
-            nodeExecId: request.nodeExecId,
-            visitIndex: request.visitIndex,
-            attempt: request.attempt,
-            spawnNonce: nonce,
-          },
-        });
-        return {
-          threadId: spawned.id,
-          providerId: request.providerId,
-          model: request.model,
-        };
+        pluginMetadata: { managed: true, runId: request.runId, nodeExecId: request.nodeExecId, visitIndex: request.visitIndex, attempt: request.attempt, spawnNonce: nonce },
+      });
+        return { threadId: spawned.id, providerId: request.providerId, model: request.model };
       } catch (error) {
         options.spawnNonces.revoke(nonce);
         throw error;
@@ -196,10 +176,10 @@ export function createThreadPort(
         let output: string | null = null;
         if (status === "idle" || status === "error") {
           try {
-            output = (await bb.sdk.threads.output({ threadId })).output ?? null;
-          } catch {
-            output = null;
-          }
+        output = (await bb.sdk.threads.output({ threadId })).output ?? null;
+        } catch {
+        output = null;
+        }
         }
         return { threadId, status, output };
       } catch (error) {
@@ -234,26 +214,20 @@ export function createThreadPort(
             nodeExecId: request.nodeExecId,
             gateKind: request.gateKind,
             body: request.body,
-            ...(request.formSchema === undefined ? {} : { formSchema: request.formSchema }),
-          } as never,
+            ...(request.formSchema === undefined ? {} : { formSchema: request.formSchema }) } as never,
           presentation: {
-            label: {
-              pending: request.title.slice(0, 80),
-              completed: `${request.title} answered`.slice(0, 80),
-            },
-          },
-        });
+        label: { pending: request.title.slice(0, 80), completed: `${request.title} answered`.slice(0, 80) } },
+      });
         if (result.outcome !== "submitted") return { answered: false, answers: {} };
         const value = result.value;
         if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-          return { answered: true, answers: value as Record<string, unknown> };
+        return { answered: true, answers: value as Record<string, unknown> };
         }
         return { answered: true, answers: { value } };
       } catch {
         return { answered: false, answers: {} };
       }
-    },
-  };
+    } };
 }
 /** SkillPort resolving external skills before a thread spawn. */
 export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
@@ -273,34 +247,26 @@ export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
         if (!skill) continue;
         let body = skill.description ?? "";
         try {
-          const content = await bb.sdk.skills.getContent({
+        const content = await bb.sdk.skills.getContent({
             projectId: request.projectId,
             environmentId: request.environmentId,
             skillId: skill.id,
-            path: "SKILL.md",
-          });
-          if (content.content.length > 0) body = content.content;
+        path: "SKILL.md",
+      });
+        if (content.content.length > 0) body = content.content;
         } catch {
           // A listed skill without readable content still mounts with its description.
         }
         resolved.push({ name: skill.name, path: skill.filePath, body });
       }
       return resolved;
-    },
-  };
+    } };
 }
 export function createClockPort(): ClockPort {
-  return {
-    nowMs: () => Date.now(),
-    nowIso: () => new Date().toISOString(),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  };
+  return { nowMs: () => Date.now(), nowIso: () => new Date().toISOString(), sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
 }
 export function createHashPort(): HashPort {
-  return {
-    sha256Hex: (value) => createHash("sha256").update(value).digest("hex"),
-    randomNonce: () => randomBytes(16).toString("hex"),
-  };
+  return { sha256Hex: (value) => createHash("sha256").update(value).digest("hex"), randomNonce: () => randomBytes(16).toString("hex") };
 }
 export function createLoggerPort(bb: BbPluginApi): LoggerPort {
   const write = (level: "debug" | "info" | "warn" | "error", message: string, fields?: Readonly<Record<string, unknown>>) => {
@@ -317,6 +283,5 @@ export function createLoggerPort(bb: BbPluginApi): LoggerPort {
     debug: (message, fields) => write("debug", message, fields),
     info: (message, fields) => write("info", message, fields),
     warn: (message, fields) => write("warn", message, fields),
-    error: (message, fields) => write("error", message, fields),
-  };
+    error: (message, fields) => write("error", message, fields) };
 }

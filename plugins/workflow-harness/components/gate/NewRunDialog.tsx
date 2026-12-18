@@ -3,44 +3,34 @@ import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card } from "@bb-ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-ui/collapsible";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
+  Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@bb-ui/dialog";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@bb-ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { Textarea } from "@bb-ui/textarea";
 import { WorkflowDagCanvas } from "../graph/WorkflowDagCanvas.tsx";
+import {
+  CUSTOM_VALUE, EnvironmentSelect, NO_VALUE, PRESET_SCOPE_LABELS, ProjectSelect, defaultEnvironmentOf,
+  environmentById, projectById, type CatalogEnvironmentView,
+} from "../ui/catalog-pickers.tsx";
 import { WORKFLOW_SPARKLES_ICON } from "../ui/workflow-glyphs.tsx";
 import type { SkeletonId } from "../../lib/compile-spec.ts";
-import type { PresetScope } from "../../lib/domain-types.ts";
 import type {
-  PolicyViolationView,
-  PresetSummary,
-  WorkflowActionState,
-  WorkflowGraphView,
+  CatalogProjectView, PolicyViolationView, PresetSummary, WorkflowActionState, WorkflowGraphView,
 } from "../../hooks/use-workflow-data.ts";
-import { useWorkflowPreset } from "../../hooks/use-workflow-data.ts";
+import { useWorkflowCatalog, useWorkflowPreset, useWorkflowPresets } from "../../hooks/use-workflow-data.ts";
 
 /**
- * Two ways to get a run. "从预设启动" freezes the selected preset's exact graph
- * through `run.create`, so a custom global or project preset runs what it
- * declares instead of being mapped onto a built-in skeleton. "AI 动态合成"
- * drafts a skeleton-first graph through `run.synthesize`. Both hand the person
- * a draft graph to hot-edit and approve on the canvas.
+ * Two ways to get a run. "从预设启动" freezes the selected preset's exact graph,
+ * so a custom global or project preset runs what it declares instead of being
+ * mapped onto a built-in skeleton. "AI 动态合成" drafts a skeleton-first graph.
+ * Both hand the person a draft graph to hot-edit and approve on the canvas.
+ * Projects and workspaces come from the live BB catalog, never from typed ids.
  */
 export interface WorkflowDraft {
   readonly runId: string;
@@ -52,34 +42,20 @@ export interface WorkflowDraft {
 export interface NewRunDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  /** Preferred project; the first live BB project when absent or unknown. */
   readonly projectId: string | null;
-  readonly projectKey?: string | null;
-  readonly environmentPath: string;
-  readonly environmentId?: string | null;
-  readonly hostId?: string | null;
-  readonly baseBranch: string;
   readonly originThreadId?: string | null;
-  readonly presets: readonly PresetSummary[];
-  readonly loadingPresets: boolean;
+  readonly projects: readonly CatalogProjectView[];
   readonly actions: WorkflowActionState;
   readonly onDraft: (draft: WorkflowDraft) => void;
 }
 
 const SKELETONS: readonly { value: string; label: string }[] = [
-  { value: "auto", label: "自动（骨架优先，服务端默认 tdd_fix）" },
-  { value: "tdd_fix", label: "tdd_fix · 复现、修复、门禁、评审" },
-  { value: "arena_interrogate", label: "arena_interrogate · 多候选 + 宿主仲裁" },
-  { value: "parallel_research", label: "parallel_research · 只读并行调研" },
-  { value: "openspec_delivery", label: "openspec_delivery · OpenSpec 多波交付" },
-];
-
-const SCOPE_LABELS: Record<PresetScope, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
-  builtin: { label: "内置", variant: "outline" },
-  global: { label: "全局", variant: "secondary" },
-  project_external: { label: "项目外置", variant: "default" },
-  project_repo: { label: "项目仓内", variant: "destructive" },
-  dynamic: { label: "动态", variant: "outline" },
-};
+  { value: "auto", label: "自动（按任务挑选最合适的骨架）" },
+  { value: "tdd_fix", label: "复现 → 修复 → 门禁 → 评审" },
+  { value: "arena_interrogate", label: "多候选方案 + 宿主仲裁" },
+  { value: "parallel_research", label: "只读并行调研" },
+  { value: "openspec_delivery", label: "OpenSpec 多波交付" } ];
 
 function isOpenSpecPreset(preset: PresetSummary | null): boolean {
   if (!preset) return false;
@@ -87,50 +63,95 @@ function isOpenSpecPreset(preset: PresetSummary | null): boolean {
 }
 
 export function NewRunDialog({
-  open,
-  onOpenChange,
-  projectId,
-  projectKey = null,
-  environmentPath,
-  environmentId = null,
-  hostId = null,
-  baseBranch,
-  originThreadId = null,
-  presets,
-  loadingPresets,
-  actions,
-  onDraft,
-}: NewRunDialogProps) {
+  open, onOpenChange, projectId, originThreadId = null, projects, actions, onDraft }: NewRunDialogProps) {
   const [tab, setTab] = useState<"preset" | "ai">("preset");
   const [presetId, setPresetId] = useState<string | null>(null);
   const [goal, setGoal] = useState("");
   const [changeId, setChangeId] = useState("");
   const [skeleton, setSkeleton] = useState("auto");
-  const [project, setProject] = useState(projectId ?? "");
-  const [workspace, setWorkspace] = useState(environmentPath);
-  const [branch, setBranch] = useState(baseBranch);
+  const [project, setProject] = useState<string | null>(null);
+  const [envId, setEnvId] = useState<string | null>(null);
+  const [hostId, setHostId] = useState<string | null>(null);
+  const [workspace, setWorkspace] = useState("");
+  const [branch, setBranch] = useState("main");
+  const [manual, setManual] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Fill empty fields from the opening context without ever overwriting typing.
+  // The first live project (or the caller's) wins; a project that vanished
+  // from the catalog is replaced instead of leaving a dead selection behind.
   useEffect(() => {
     if (!open) return;
-    setProject((current) => (current.trim() ? current : (projectId ?? "")));
-    setWorkspace((current) => (current.trim() ? current : environmentPath));
-    setBranch((current) => (current.trim() ? current : baseBranch));
-  }, [baseBranch, environmentPath, open, projectId]);
+    setProject((current) => {
+      if (current !== null && projects.some((entry) => entry.id === current)) return current;
+      if (projectId !== null && projects.some((entry) => entry.id === projectId)) return projectId;
+      return projects[0]?.id ?? projectId;
+    });
+  }, [open, projectId, projects]);
+
+  const selectedProject = projectById(projects, project);
+  const environment = environmentById(selectedProject, envId) ?? defaultEnvironmentOf(selectedProject);
+
+  useEffect(() => {
+    if (!open) return;
+    if (environment !== null && environment.id !== envId) setEnvId(environment.id);
+    if (manual) return;
+    setWorkspace(environment?.path ?? "");
+    setBranch(environment?.baseBranch ?? "main");
+    setHostId(environment?.hostId ?? null);
+  }, [envId, environment, manual, open]);
+
+  // Only a workspace-less BB needs the manual path fields up front.
+  useEffect(() => {
+    if (open && (projects.length === 0 || (selectedProject?.environments.length ?? 0) === 0)) setAdvanced(true);
+  }, [open, projects.length, selectedProject]);
+
+  // Closing and reopening starts from the live environment again, not last
+  // session's manual override.
+  useEffect(() => {
+    if (open) return;
+    setManual(false);
+    setAdvanced(false);
+  }, [open]);
+
+  const presetsQuery = useWorkflowPresets({
+    projectKey: selectedProject?.id ?? projectId,
+    repoPath: workspace.trim() || environment?.path,
+  });
+  const presets = presetsQuery.data?.presets ?? [];
+
+  useEffect(() => {
+    if (!open) return;
+    setPresetId((current) =>
+      current !== null && presets.some((preset) => preset.id === current) ? current : (presets[0]?.id ?? null));
+  }, [open, presets]);
 
   const selectedPreset = presets.find((preset) => preset.id === presetId) ?? null;
   const preview = useWorkflowPreset(selectedPreset?.id ?? null, {
-    projectKey: projectKey ?? project,
+    projectKey: selectedProject?.id ?? projectId,
     repoPath: workspace.trim() || null,
   });
   const openspec = isOpenSpecPreset(selectedPreset);
+  const changes = useWorkflowCatalog(
+    {
+      ...(selectedProject?.id ? { projectId: selectedProject.id } : {}),
+      ...(workspace.trim() ? { repoPath: workspace.trim() } : {}),
+      includeModels: false, includeSkills: false, includeOpenSpec: true },
+    { enabled: open && openspec && workspace.trim().length > 0 },
+  );
+  const changeOptions = changes.data?.openspecChanges ?? [];
+  const customChange = changeId !== "" && !changeOptions.includes(changeId);
   const busy = actions.pending !== null;
 
+  const pickEnvironment = (next: CatalogEnvironmentView | null) => {
+    setManual(false);
+    setEnvId(next?.id ?? null);
+  };
+
   const common = () => ({
-    ...(project.trim() ? { projectId: project.trim(), projectKey: project.trim() } : {}),
+    ...(selectedProject ? { projectId: selectedProject.id, projectKey: selectedProject.id } : {}),
     ...(workspace.trim() ? { environmentPath: workspace.trim(), repoPath: workspace.trim() } : {}),
-    ...(environmentId ? { environmentId } : {}),
+    ...(environment !== null ? { environmentId: environment.id } : {}),
     ...(hostId ? { hostId } : {}),
     ...(originThreadId ? { originThreadId } : {}),
     ...(branch.trim() ? { baseBranch: branch.trim() } : {}),
@@ -138,12 +159,12 @@ export function NewRunDialog({
 
   const validate = (): boolean => {
     setFormError(null);
-    if (!project.trim()) {
-      setFormError("需要项目 ID");
+    if (selectedProject === null) {
+      setFormError("先选择一个项目");
       return false;
     }
     if (!workspace.trim()) {
-      setFormError("需要工作区路径（git 仓库或 worktree）");
+      setFormError("需要工作区路径：展开高级选项手填一个 git 仓库或 worktree 路径");
       return false;
     }
     return true;
@@ -156,13 +177,12 @@ export function NewRunDialog({
       return;
     }
     if (openspec && !changeId.trim()) {
-      setFormError("OpenSpec 预设需要一个 change ID，它写进 run input");
+      setFormError("OpenSpec 预设需要选择一个 Change（或手填一个新的 Change 名）");
       return;
     }
     const runInput: Record<string, unknown> = {
       ...(goal.trim() ? { task: goal.trim() } : {}),
-      ...(openspec && changeId.trim() ? { changeId: changeId.trim() } : {}),
-    };
+      ...(openspec && changeId.trim() ? { changeId: changeId.trim() } : {}) };
     const result = await actions.createRun({
       presetId: selectedPreset.id,
       presetScope: selectedPreset.scope,
@@ -175,13 +195,13 @@ export function NewRunDialog({
   };
 
   const synthesize = async (skeletonId: SkeletonId | null) => {
-    if (!validate()) return;
+    if (!validate() || selectedProject === null) return;
     if (!goal.trim()) {
-      setFormError("需要任务目标，它写进 run input");
+      setFormError("先写下这次要达成的目标，AI 会据此起草图");
       return;
     }
     const result = await actions.synthesize({
-      projectId: project.trim(),
+      projectId: selectedProject.id,
       environmentPath: workspace.trim(),
       request: goal.trim(),
       ...(branch.trim() ? { baseBranch: branch.trim() } : {}),
@@ -198,72 +218,89 @@ export function NewRunDialog({
         <DialogHeader className="shrink-0">
           <DialogTitle>新建运行</DialogTitle>
           <DialogDescription>
-            预设运行冻结该预设自己的图；AI 合成给出一张动态草稿。两者都会先进入图审批。
+            预设运行原样冻结该预设的图；AI 合成给出一张动态草稿。两者都会先进入图审批，批准后才开始执行。
           </DialogDescription>
         </DialogHeader>
 
         <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
-            <div className="grid min-w-0 gap-2 @min-[36rem]:grid-cols-2">
-            <Input value={project} onChange={(event) => setProject(event.target.value)}
-              aria-label="项目 ID" placeholder="项目 ID" />
-            <Input value={workspace} onChange={(event) => setWorkspace(event.target.value)}
-              aria-label="工作区路径" placeholder="工作区路径 /repos/acme-app" />
-            <Input value={branch} onChange={(event) => setBranch(event.target.value)}
-              aria-label="基线分支" placeholder="基线分支 main" />
-            {openspec ? (
-              <Input value={changeId} onChange={(event) => setChangeId(event.target.value)}
-                aria-label="OpenSpec change ID" placeholder="OpenSpec change ID，例如 add-billing-export" />
-            ) : null}
+          <div className="grid min-w-0 gap-2 @min-[36rem]:grid-cols-2">
+            <ProjectSelect projects={projects} value={project} onChange={setProject} label="项目" />
+            <EnvironmentSelect project={selectedProject} value={environment?.id ?? null} onChange={pickEnvironment} />
           </div>
+
+          <Collapsible open={advanced} onOpenChange={setAdvanced}>
+            <CollapsibleTrigger asChild>
+              <Button type="button" size="sm" variant="ghost">
+                {advanced ? "收起高级选项" : "高级选项：手动指定路径或基线分支"}
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="grid min-w-0 gap-2 pt-2 @min-[36rem]:grid-cols-2">
+              <Input value={workspace} aria-label="工作区路径" placeholder="工作区路径 /repos/acme-app" onChange={(event) => { setManual(true); setWorkspace(event.target.value); }} />
+              <Input value={branch} aria-label="基线分支" placeholder="基线分支 main" onChange={(event) => { setManual(true); setBranch(event.target.value); }} />
+            </CollapsibleContent>
+          </Collapsible>
 
           <Textarea value={goal} onChange={(event) => setGoal(event.target.value)} rows={3}
             aria-label="任务目标" placeholder="任务目标：例如「修复登录在 Safari 上的重定向循环，并补一条回归测试」" />
 
           <Tabs value={tab} onValueChange={(value) => setTab(value === "ai" ? "ai" : "preset")}>
             <TabsList className="w-full">
-              <TabsTrigger value="preset" className="flex-1">
-                从预设启动
-              </TabsTrigger>
-              <TabsTrigger value="ai" className="flex-1">
-                AI 动态合成工作流
-              </TabsTrigger>
+              <TabsTrigger value="preset" className="flex-1">从预设启动</TabsTrigger>
+              <TabsTrigger value="ai" className="flex-1">AI 动态合成工作流</TabsTrigger>
             </TabsList>
 
             <TabsContent value="preset" className="space-y-2">
               <Alert>
-                <AlertTitle>预设 → 原样冻结</AlertTitle>
+                <AlertTitle>原样执行，不做映射</AlertTitle>
                 <AlertDescription>
-                  走 run.create：传入 presetId 与 presetScope，服务端冻结该预设的图与策略快照；自定义预设不会被映射成内置骨架。
+                  被选中的预设（无论是内置、全局，还是项目外置、项目仓内）都按它自己的图冻结成这次运行，不会被换成某个内置模板。
                 </AlertDescription>
               </Alert>
 
-              {loadingPresets ? (
+              {presetsQuery.loading ? (
                 <EmptyState message="正在读取四层预设…" />
               ) : presets.length === 0 ? (
-                <EmptyState message="没有任何预设：先在设置里从内置预设 Fork 一份。" />
+                <EmptyState message={presetsQuery.error ?? "没有任何预设：先在设置里从内置预设 Fork 一份。"} />
               ) : (
                 <div className="max-h-48 space-y-1 overflow-y-auto pr-1">
                   {presets.map((preset) => {
-                    const scope = SCOPE_LABELS[preset.scope];
-                    const active = presetId === preset.id;
+        const scope = PRESET_SCOPE_LABELS[preset.scope];
+        const active = presetId === preset.id;
                     return (
                       <Card key={`${preset.scope}:${preset.id}`} role="button" tabIndex={0} aria-pressed={active}
                         onClick={() => setPresetId(preset.id)}
                         onKeyDown={(event) => {
-                          if (event.key !== "Enter" && event.key !== " ") return;
-                          event.preventDefault();
-                          setPresetId(preset.id);
-                        }}
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        setPresetId(preset.id);
+        }}
                         className={`flex min-w-0 cursor-pointer items-center justify-between gap-2 px-2 py-1.5 ${active ? "border-primary ring-1 ring-primary/30" : "hover:border-primary/50"}`}>
                         <span className="min-w-0 truncate text-left text-xs">
                           {preset.title} <span className="font-mono opacity-60">{preset.id}</span>
                         </span>
                         <Badge variant={scope.variant} className="shrink-0">{scope.label}</Badge>
                       </Card>
-                    );
-                  })}
+                  );
+        })}
                 </div>
               )}
+
+              {openspec ? (
+                <div className="grid min-w-0 gap-2 @min-[36rem]:grid-cols-2">
+                  <Select
+                    value={customChange ? CUSTOM_VALUE : changeId || NO_VALUE}
+                    onValueChange={(next) => setChangeId(next === CUSTOM_VALUE || next === NO_VALUE ? "" : next)}
+                  >
+                    <SelectTrigger aria-label="OpenSpec Change"><SelectValue placeholder="选择 OpenSpec Change" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NO_VALUE}>暂不指定</SelectItem>
+                      {changeOptions.map((change) => <SelectItem key={change} value={change}>{change}</SelectItem>)}
+                      <SelectItem value={CUSTOM_VALUE}>手动输入 / 新建 Change</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Input value={changeId} aria-label="OpenSpec Change 名称" placeholder="Change 名，例如 add-billing-export" onChange={(event) => setChangeId(event.target.value)} />
+                </div>
+              ) : null}
 
               {preview.data?.preset.graph ? (
                 <div className="rounded-lg border border-border p-2">
@@ -295,9 +332,9 @@ export function NewRunDialog({
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
           <Button type="button" disabled={busy || (tab === "preset" && selectedPreset === null)}
             onClick={() => {
-              if (tab === "preset") void startFromPreset();
-              else void synthesize(skeleton === "auto" ? null : (skeleton as SkeletonId));
-            }}>
+        if (tab === "preset") void startFromPreset();
+        else void synthesize(skeleton === "auto" ? null : (skeleton as SkeletonId));
+        }}>
             <Icon name={WORKFLOW_SPARKLES_ICON} />
             {busy ? "提交中…" : tab === "preset" ? "创建运行并审批" : "合成图草稿并审批"}
           </Button>

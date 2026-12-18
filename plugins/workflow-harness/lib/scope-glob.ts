@@ -16,8 +16,7 @@ const UNIVERSAL_PATTERNS: ReadonlySet<string> = new Set([
   "*",
   "**",
   "**/*",
-  "",
-]);
+  ""]);
 
 export function normalizeScopePattern(pattern: string): string {
   let value = pattern.trim().replace(/\\/gu, "/");
@@ -48,10 +47,10 @@ function globToRegExpSource(glob: string): string {
       if (glob[index + 1] === "*") {
         index += 1;
         if (glob[index + 1] === "/") {
-          index += 1;
-          source += "(?:.*/)?";
+        index += 1;
+        source += "(?:.*/)?";
         } else {
-          source += ".*";
+        source += ".*";
         }
       } else {
         source += "[^/]*";
@@ -89,10 +88,7 @@ function introspectPattern(pattern: string): PatternIntro {
   if (wildcard === -1) return { exact: true, prefix: pattern };
   const head = pattern.slice(0, wildcard);
   const slash = head.lastIndexOf("/");
-  return {
-    exact: false,
-    prefix: slash === -1 ? "" : head.slice(0, slash),
-  };
+  return { exact: false, prefix: slash === -1 ? "" : head.slice(0, slash) };
 }
 
 /**

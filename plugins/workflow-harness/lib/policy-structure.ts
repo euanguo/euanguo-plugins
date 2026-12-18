@@ -46,8 +46,8 @@ function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[]
       for (const excluded of node.heterogeneity?.excludeVendorOf ?? []) {
         references.push({
           target: excluded,
-          label: `${node.id}.heterogeneity.excludeVendorOf`,
-        });
+        label: `${node.id}.heterogeneity.excludeVendorOf`,
+      });
       }
       break;
     }
@@ -61,8 +61,8 @@ function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[]
       for (const excluded of node.child.heterogeneity?.excludeVendorOf ?? []) {
         references.push({
           target: excluded,
-          label: `${node.id}.child.heterogeneity.excludeVendorOf`,
-        });
+        label: `${node.id}.child.heterogeneity.excludeVendorOf`,
+      });
       }
       break;
     }
@@ -71,18 +71,18 @@ function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[]
       if (operation.kind === "read_only_probes") {
         references.push({
           target: operation.probesFrom.nodeId,
-          label: `${node.id}.probesFrom`,
-        });
+        label: `${node.id}.probesFrom`,
+      });
       } else if (operation.kind === "merge_selected_worktree") {
         references.push({
           target: operation.selectionFrom.nodeId,
-          label: `${node.id}.selectionFrom`,
-        });
+        label: `${node.id}.selectionFrom`,
+      });
       } else if (operation.kind === "cleanup_worktrees") {
         references.push({
           target: operation.fromNodeId,
-          label: `${node.id}.fromNodeId`,
-        });
+        label: `${node.id}.fromNodeId`,
+      });
       }
       break;
     }
@@ -90,7 +90,7 @@ function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[]
       references.push(...inputReferences(node.payloadInputs, `${node.id}.payload`));
       if (node.autoIf) {
         for (const target of collectConditionNodeIds(node.autoIf)) {
-          references.push({ target, label: `${node.id}.autoIf` });
+        references.push({ target, label: `${node.id}.autoIf` });
         }
       }
       break;
@@ -100,13 +100,13 @@ function collectNodeReferences(node: WorkflowNodeSpec): readonly NodeReference[]
       for (const [index, route] of node.routes.entries()) {
         references.push({
           target: route.to,
-          label: `${node.id}.routes[${index}]`,
-        });
+        label: `${node.id}.routes[${index}]`,
+      });
         for (const target of collectConditionNodeIds(route.when)) {
           references.push({
             target,
-            label: `${node.id}.routes[${index}].when`,
-          });
+        label: `${node.id}.routes[${index}].when`,
+      });
         }
       }
       break;
@@ -124,8 +124,7 @@ export function checkStructure(
   for (const node of graph.nodes) {
     if (ids.has(node.id)) {
       record(violations, "DUPLICATE_NODE_ID", `duplicate node id "${node.id}"`, [
-        node.id,
-      ]);
+        node.id]);
       return false;
     }
     ids.add(node.id);
@@ -160,8 +159,7 @@ export function checkStructure(
     );
     const targets = new Set([
       ...node.routes.map((route) => route.to),
-      node.defaultTo,
-    ]);
+      node.defaultTo]);
     for (const target of targets) {
       if (!ids.has(target)) continue;
       if (!outgoingTargets.has(target)) {

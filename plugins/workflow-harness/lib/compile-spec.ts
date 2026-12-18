@@ -23,12 +23,7 @@ export {
 } from "./flow-spec.ts";
 export { compileWorkflowSpec } from "./compile-flow.ts";
 
-export const SKELETON_IDS = [
-  "tdd_fix",
-  "arena_interrogate",
-  "parallel_research",
-  "openspec_delivery",
-] as const;
+export const SKELETON_IDS = ["tdd_fix", "arena_interrogate", "parallel_research", "openspec_delivery"] as const;
 
 export type SkeletonId = (typeof SKELETON_IDS)[number];
 
@@ -37,5 +32,4 @@ export const SKELETON_PRESET_IDS: Readonly<Record<SkeletonId, string>> = {
   tdd_fix: "tdd-bugfix",
   arena_interrogate: "arena-interrogate",
   parallel_research: "research-rfc",
-  openspec_delivery: "openspec-delivery",
-};
+  openspec_delivery: "openspec-delivery" };

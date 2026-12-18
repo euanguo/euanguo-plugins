@@ -45,8 +45,7 @@ export function NodeCard({
   highlighted = false,
   blockedReason,
   compact = false,
-  onSelect,
-}: NodeCardProps) {
+  onSelect }: NodeCardProps) {
   const [seatsOpen, setSeatsOpen] = useState(false);
   const kind = kindTone(node.kind);
   const status = statusMeta(runtime?.status);
@@ -131,12 +130,12 @@ export function NodeCard({
             <Pill key={skill} variant="outline" size="sm">
               {skill}
             </Pill>
-          ))}
+        ))}
           {skills.length > visibleSkills.length ? (
             <Pill variant="secondary" size="sm">
               +{skills.length - visibleSkills.length}
             </Pill>
-          ) : null}
+        ) : null}
         </div>
       ) : null}
 
@@ -148,14 +147,14 @@ export function NodeCard({
             </span>
             {seats.length > 2 ? (
               <Button
-                type="button"
+        type="button"
                 size="sm"
                 variant="ghost"
                 className="ml-auto px-2 py-0"
                 onClick={(event) => {
-                  event.stopPropagation();
-                  setSeatsOpen((open) => !open);
-                }}
+        event.stopPropagation();
+        setSeatsOpen((open) => !open);
+        }}
               >
                 {seatsOpen ? "收起" : "展开"}
               </Button>

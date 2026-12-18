@@ -222,8 +222,5 @@ export async function verifyMutation(
       return { ...candidate, ledger: gate.proof.ledger, files: candidate.files.length > 0 ? candidate.files : diff.filesChanged };
     }
   }
-  return {
-    allowed: true, code: "allowed", message: `gate tier "${gate.tier}" authorized the mutation`,
-    ledger: gate.proof.ledger, files: diff.filesChanged,
-  };
+  return { allowed: true, code: "allowed", message: `gate tier "${gate.tier}" authorized the mutation`, ledger: gate.proof.ledger, files: diff.filesChanged };
 }

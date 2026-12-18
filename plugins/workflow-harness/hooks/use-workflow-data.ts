@@ -5,6 +5,7 @@ import {
   useRpc,
 } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
+import type { GlobalPolicy, ProjectPolicy } from "../lib/policy.ts";
 import { type WORKFLOW_ACTIONS, toRpcMethodName } from "../lib/contracts.ts";
 
 /**
@@ -35,6 +36,14 @@ export type ArtifactSummary = ActionOutput<"artifact.list">["artifacts"][number]
 export type ArtifactDetail = ActionOutput<"artifact.read">["artifact"];
 export type ProfileRecord = ActionOutput<"profile.list">["profiles"][number];
 export type PolicyBundle = ActionOutput<"policy.get">;
+export type CatalogView = ActionOutput<"catalog.list">;
+export type CatalogProjectView = CatalogView["projects"][number];
+export type CatalogProviderView = CatalogView["providers"][number];
+export type CatalogModelView = CatalogProviderView["models"][number];
+export type CatalogSkillView = CatalogView["skills"][number];
+export type DetectedGates = ActionOutput<"policy.detect_gates">;
+export type GlobalPolicyView = GlobalPolicy;
+export type ProjectPolicyView = ProjectPolicy;
 export type PolicyViolationView = ActionOutput<"preset.validate">["violations"][number];
 export type WorkflowGraphView = ActionOutput<"preset.get">["preset"]["graph"];
 export type WorkflowNodeView = WorkflowGraphView["nodes"][number];
@@ -84,7 +93,7 @@ interface QueryState<T> {
 function useWorkflowQuery<A extends ActionName>(
   action: A,
   input: ActionInput<A>,
-  options?: { readonly enabled?: boolean; readonly runIdFilter?: string | null },
+  options?: { readonly enabled?: boolean; readonly runIdFilter?: string | null; readonly realtime?: boolean },
 ): WorkflowQuery<ActionOutput<A>> {
   const rpc = useRpc();
   const rpcRef = useRef(rpc);
@@ -96,6 +105,9 @@ function useWorkflowQuery<A extends ActionName>(
   inputRef.current = input;
   const enabled = options?.enabled ?? true;
   const runIdFilter = options?.runIdFilter ?? null;
+  // A catalog read is expensive on the host (model lists), so it never
+  // subscribes to run ticks; the dialog refreshes it explicitly instead.
+  const realtime = options?.realtime ?? true;
 
   const [state, setState] = useState<QueryState<ActionOutput<A>>>({
     key: inputKey,
@@ -152,7 +164,7 @@ function useWorkflowQuery<A extends ActionName>(
 
   const onRealtime = useCallback(
     (payload: unknown) => {
-      if (!enabled) return;
+      if (!enabled || !realtime) return;
       const runId =
         typeof payload === "object" && payload !== null
           ? (payload as { readonly runId?: unknown }).runId
@@ -160,7 +172,7 @@ function useWorkflowQuery<A extends ActionName>(
       if (runIdFilter !== null && typeof runId === "string" && runId !== runIdFilter) return;
       void load("refresh");
     },
-    [enabled, load, runIdFilter],
+    [enabled, load, realtime, runIdFilter],
   );
   useRealtime(WORKFLOW_REALTIME_CHANNEL, onRealtime);
 
@@ -244,10 +256,19 @@ function presetLocation(location?: PresetLocationScope): Record<string, string> 
 }
 
 export function useWorkflowPresets(location?: PresetLocationScope): WorkflowQuery<ActionOutput<"preset.list">> {
-  // The server resolves which project's preset tier the caller may see; a null
-  // project key means "no project context yet", so there is nothing to list.
-  return useWorkflowQuery("preset.list", presetLocation(location) as ActionInput<"preset.list">, {
-    enabled: location?.projectKey !== null,
+  // Always enabled: `{}` still resolves the builtin + global tiers, which is
+  // what global Settings and the standalone panel need before a project exists.
+  return useWorkflowQuery("preset.list", presetLocation(location) as ActionInput<"preset.list">);
+}
+
+/** Live BB projects/environments/providers/skills for the pickers. */
+export function useWorkflowCatalog(
+  input: ActionInput<"catalog.list"> = {},
+  options?: { readonly enabled?: boolean },
+): WorkflowQuery<CatalogView> {
+  return useWorkflowQuery("catalog.list", input, {
+    enabled: options?.enabled ?? true,
+    realtime: false,
   });
 }
 
@@ -297,6 +318,12 @@ export interface WorkflowActionState {
   }) => Promise<boolean>;
   readonly waiveArtifact: (runId: string, artifactId: string, reason: string) => Promise<ActionOutput<"artifact.waive"> | null>;
   readonly readArtifact: (runId: string, artifactId: string) => Promise<ArtifactDetail | null>;
+  readonly getPreset: (
+    id: string,
+    scope?: PresetScopeValue | undefined,
+    location?: PresetLocationScope,
+  ) => Promise<PresetDetail | null>;
+  readonly detectGates: (repoPath: string, hostId?: string | null) => Promise<DetectedGates | null>;
   readonly savePreset: (input: ActionInput<"preset.save">) => Promise<ActionOutput<"preset.save"> | null>;
   readonly deletePreset: (
     id: string,
@@ -305,8 +332,11 @@ export interface WorkflowActionState {
   ) => Promise<boolean>;
   readonly upsertProfile: (profile: ProfileRecord) => Promise<ActionOutput<"profile.upsert"> | null>;
   readonly resetCooldown: (profileId: string, poolKey?: string) => Promise<boolean>;
-  readonly updatePolicy: (projectId: string, project: ActionInput<"policy.update">["project"]) => Promise<ActionOutput<"policy.update"> | null>;
-  readonly validateGraph: (graph: WorkflowGraphView) => Promise<ActionOutput<"preset.validate"> | null>;
+  readonly updatePolicy: (projectId: string, project: ProjectPolicyView) => Promise<ActionOutput<"policy.update"> | null>;
+  readonly updateGlobalPolicy: (global: GlobalPolicyView) => Promise<ActionOutput<"policy.update"> | null>;
+  readonly validateGraph: (graph: WorkflowGraphView, projectId?: string | null) => Promise<ActionOutput<"preset.validate"> | null>;
+  /** A plain read that neither toggles `pending` nor notifies the cache. */
+  readonly read: <A extends ActionName>(action: A, input: ActionInput<A>) => Promise<ActionOutput<A> | null>;
 }
 
 export function useWorkflowActions(): WorkflowActionState {
@@ -337,9 +367,27 @@ export function useWorkflowActions(): WorkflowActionState {
     [],
   );
 
+  /**
+   * Read-only calls stay off the mutation path: no `pending` toggle and no
+   * cache invalidation, so clicking a node or expanding a preset cannot start
+   * a refetch storm across every mounted query.
+   */
+  const read = useCallback(
+    async <A extends ActionName>(action: A, input: ActionInput<A>): Promise<ActionOutput<A> | null> => {
+      try {
+        return await callAction(rpcRef.current, action, input);
+      } catch (caught) {
+        setError(messageOf(caught));
+        return null;
+      }
+    },
+    [],
+  );
+
   const reset = useCallback(() => setError(null), []);
 
   return {
+    read,
     pending,
     error,
     reset,
@@ -356,10 +404,8 @@ export function useWorkflowActions(): WorkflowActionState {
       call("run.retry_node", {
         runId,
         nodeId,
-        ...(visitIndex === undefined ? {} : { visitIndex }),
-      }),
-    rollback: (runId, targetSha) =>
-      call("run.rollback", { runId, ...(targetSha ? { targetSha } : {}) }),
+        ...(visitIndex === undefined ? {} : { visitIndex }) }),
+    rollback: (runId, targetSha) => call("run.rollback", { runId, ...(targetSha ? { targetSha } : {}) }),
     resolveGate: async (input) => {
       const base = {
         runId: input.runId,
@@ -367,21 +413,21 @@ export function useWorkflowActions(): WorkflowActionState {
         ...(input.visitIndex === undefined ? {} : { visitIndex: input.visitIndex }),
         ...(input.note ? { note: input.note } : {}),
       };
-      const result =
-        input.decision === "answer"
-          ? await call("gate.answer", { ...base, answers: input.answers ?? {} })
-          : await call(
-              input.decision === "approve" ? "gate.approve" : "gate.reject",
-              base,
-            );
+      const result = input.decision === "answer"
+        ? await call("gate.answer", { ...base, answers: input.answers ?? {} })
+        : await call(input.decision === "approve" ? "gate.approve" : "gate.reject", base);
       return result !== null;
     },
     waiveArtifact: (runId, artifactId, reason) =>
       call("artifact.waive", { runId, artifactId, reason }),
     readArtifact: async (runId, artifactId) => {
-      const data = await call("artifact.read", { runId, artifactId });
+      const data = await read("artifact.read", { runId, artifactId });
       return data?.artifact ?? null;
     },
+    getPreset: async (id, scope, location) =>
+      (await read("preset.get", { id, ...(scope ? { scope } : {}), ...presetLocation(location) } as ActionInput<"preset.get">))?.preset ?? null,
+    detectGates: (repoPath, hostId) =>
+      read("policy.detect_gates", { repoPath, ...(hostId ? { hostId } : {}) }),
     savePreset: (input) => call("preset.save", input),
     deletePreset: async (id, scope, location) => {
       const result = await call("preset.delete", { id, scope, ...presetLocation(location) } as ActionInput<"preset.delete">);
@@ -395,7 +441,9 @@ export function useWorkflowActions(): WorkflowActionState {
       });
       return result?.cleared ?? false;
     },
-    updatePolicy: (projectId, project) => call("policy.update", { projectId, project }),
-    validateGraph: (graph) => call("preset.validate", { graph }),
+    updatePolicy: (projectId, project) => call("policy.update", { scope: "project", projectId, project }),
+    updateGlobalPolicy: (global) => call("policy.update", { scope: "global", global }),
+    validateGraph: (graph, projectId) =>
+      read("preset.validate", { graph, ...(projectId ? { projectId } : {}) }),
   };
 }

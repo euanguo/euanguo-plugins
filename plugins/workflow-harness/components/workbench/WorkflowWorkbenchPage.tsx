@@ -3,59 +3,45 @@ import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card } from "@bb-ui/card";
+import {
+  Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle,
+} from "@bb-ui/dialog";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@bb-ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Skeleton } from "@bb-ui/skeleton";
 import {
-  experimental_useEnvironment,
-  experimental_useThread,
-  useBbContext,
-  useBbNavigate,
+  experimental_useEnvironment, experimental_useThread, useBbContext, useBbNavigate,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { GraphApprovalDialog, type GraphApprovalTarget } from "../gate/GraphApprovalDialog.tsx";
 import { HumanGateDialog } from "../gate/HumanGateDialog.tsx";
 import { NewRunDialog, type WorkflowDraft } from "../gate/NewRunDialog.tsx";
+import { WorkflowSettingsSection } from "../settings/WorkflowSettingsSection.tsx";
 import { summarizeExecutions } from "../graph/dag-layers.ts";
 import { policySnapshot } from "../graph/graph-draft.ts";
 import { statusMeta } from "../graph/node-visuals.ts";
 import { WorkflowDagCanvas } from "../graph/WorkflowDagCanvas.tsx";
 import {
-  WORKFLOW_GATE_ICON,
-  WORKFLOW_PAUSE_ICON,
-  WORKFLOW_PLAY_ICON,
-  WORKFLOW_RETRY_ICON,
-  WORKFLOW_SPARKLES_ICON,
-  WORKFLOW_STOP_ICON,
-  type WorkflowIconName,
+  GATE_KIND_LABELS, PRESET_SCOPE_LABELS, ProjectSelect, defaultEnvironmentOf, projectById,
+} from "../ui/catalog-pickers.tsx";
+import {
+  WORKFLOW_GATE_ICON, WORKFLOW_MARK_ICON, WORKFLOW_PAUSE_ICON, WORKFLOW_PLAY_ICON,
+  WORKFLOW_RETRY_ICON, WORKFLOW_SPARKLES_ICON, WORKFLOW_STOP_ICON, type WorkflowIconName,
 } from "../ui/workflow-glyphs.tsx";
 import {
-  useWorkflowActions,
-  useWorkflowArtifacts,
-  useWorkflowPolicy,
-  useWorkflowPresets,
-  useWorkflowProfiles,
-  useWorkflowRunDetail,
-  useWorkflowRuns,
-  type RunStatusValue,
-  type RunSummary,
-  type WorkflowActionState,
+  useWorkflowActions, useWorkflowArtifacts, useWorkflowCatalog, useWorkflowPolicy,
+  useWorkflowProfiles, useWorkflowRunDetail, useWorkflowRuns,
+  type RunStatusValue, type RunSummary, type WorkflowActionState,
 } from "../../hooks/use-workflow-data.ts";
 import { NodeInspectorPanel } from "./NodeInspectorPanel.tsx";
 
 /**
- * The full `/workflow-harness` page: run strip, live canvas, node inspector, and
- * one callout per thing that is waiting on a person. The canvas renders
- * `run.status.graph` itself, so a reload or a dynamic `expand_wave_plan` update
- * shows the same graph the engine executes. The route carries the run id
- * (`run/<id>`) so a deep link and browser Back both work.
+ * The full `/workflow-harness` page: project filter, run strip, live canvas,
+ * node inspector, and one callout per thing that is waiting on a person. The
+ * canvas renders `run.status.graph` itself, so a reload or a dynamic
+ * `expand_wave_plan` update shows the same graph the engine executes. The route
+ * carries the run id (`run/<id>`) so a deep link and browser Back both work.
  */
 const PANEL_PATH = "workflow-harness";
 
@@ -67,8 +53,7 @@ const STATUS_FILTERS: readonly { value: "all" | RunStatusValue; label: string }[
   { value: "paused", label: "已暂停" },
   { value: "blocked", label: "阻塞" },
   { value: "failed", label: "失败" },
-  { value: "succeeded", label: "已完成" },
-];
+  { value: "succeeded", label: "已完成" } ];
 
 function runIdFromSubPath(subPath: string): string | null {
   const segments = subPath.split("/").filter(Boolean).map(decodeURIComponent);
@@ -95,25 +80,29 @@ function runControls(run: RunSummary, actions: WorkflowActionState): readonly Ru
       : null,
     run.status === "failed" || run.status === "blocked"
       ? { label: "回滚", icon: WORKFLOW_RETRY_ICON, run: () => actions.rollback(run.runId) }
-      : null,
-  ];
+      : null ];
   return controls.filter((control): control is RunControl => control !== null);
 }
 
 export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const context = useBbContext();
   const navigate = useBbNavigate();
-  const projectId = context.projectId;
   const threadState = experimental_useThread(context.threadId ?? "");
-  const environmentId =
-    threadState.status === "ready" ? (threadState.thread.environmentId ?? "") : "";
+  const environmentId = threadState.status === "ready" ? (threadState.thread.environmentId ?? "") : "";
   const environmentState = experimental_useEnvironment(environmentId);
   const environment = environmentState.status === "ready" ? environmentState.environment : null;
+
+  const catalog = useWorkflowCatalog({ includeModels: false, includeSkills: false });
+  const projects = useMemo(() => catalog.data?.projects ?? [], [catalog.data]);
+  const [projectFilter, setProjectFilter] = useState<string | null>(context.projectId);
+  const activeProject = projectById(projects, projectFilter);
+  const activeEnvironment = defaultEnvironmentOf(activeProject);
 
   const [statusFilter, setStatusFilter] = useState<"all" | RunStatusValue>("all");
   const [pickedRunId, setPickedRunId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [newRunOpen, setNewRunOpen] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
   const [approvalOpen, setApprovalOpen] = useState(false);
   const [gateOpen, setGateOpen] = useState(false);
   const [gateSelection, setGateSelection] = useState<{ nodeId: string; visitIndex?: number } | null>(null);
@@ -121,7 +110,7 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const [draft, setDraft] = useState<WorkflowDraft | null>(null);
 
   const runsQuery = useWorkflowRuns({
-    ...(projectId === null ? {} : { projectId }),
+    ...(activeProject === null ? {} : { projectId: activeProject.id }),
     ...(statusFilter === "all" ? {} : { status: statusFilter }),
     limit: 40,
   });
@@ -130,15 +119,13 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const detail = useWorkflowRunDetail(runId);
   const artifacts = useWorkflowArtifacts(runId);
   const run = detail.data?.run ?? runs.find((entry) => entry.runId === runId) ?? null;
-  const policyQuery = useWorkflowPolicy(projectId);
+  const policyQuery = useWorkflowPolicy(activeProject?.id);
   const profilesQuery = useWorkflowProfiles();
-  const presetsQuery = useWorkflowPresets({ projectKey: projectId, repoPath: environment?.path });
   const actions = useWorkflowActions();
 
   const graph = detail.data?.run.graph ?? null;
   const executions = useMemo(() => detail.data?.nodes ?? [], [detail.data]);
   const runtime = useMemo(() => summarizeExecutions(executions), [executions]);
-
   const pendingGate = useMemo(() => {
     if (!graph) return null;
     for (const execution of executions) {
@@ -151,44 +138,25 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
   const artifactList = useMemo(() => artifacts.data?.artifacts ?? [], [artifacts.data]);
   const needsApproval = run?.status === "awaiting_graph_approval";
-  const runTarget: GraphApprovalTarget | null =
-    run && graph && needsApproval
-      ? {
-          runId: run.runId,
-          graphHash: run.graphHash,
-          title: run.title,
-          presetScope: run.presetScope,
-          graph,
-        }
-      : null;
-  /** A just-created draft has its hash in hand before `run.status` lands. */
   const approvalTarget: GraphApprovalTarget | null =
     draft && draft.runId === runId
-      ? {
-          runId: draft.runId,
-          graphHash: draft.graphHash,
-          title: run?.title ?? draft.graph.title,
-          presetScope: "dynamic",
-          graph: draft.graph,
-        }
-      : runTarget;
-  const gateNode =
-    graph && gateSelection
-      ? (graph.nodes.find((candidate) => candidate.id === gateSelection.nodeId) ?? null)
-      : null;
+      ? { runId: draft.runId, graphHash: draft.graphHash, title: run?.title ?? draft.graph.title, presetScope: "dynamic", graph: draft.graph }
+      : run && graph && needsApproval
+        ? { runId: run.runId, graphHash: run.graphHash, title: run.title, presetScope: run.presetScope, graph }
+        : null;
+  const gateNode = graph && gateSelection
+    ? (graph.nodes.find((candidate) => candidate.id === gateSelection.nodeId) ?? null) : null;
 
   const selectRun = (nextRunId: string) => {
     setPickedRunId(nextRunId);
     setSelectedNodeId(null);
     navigate.toPluginPanel(PANEL_PATH, { subPath: `run/${nextRunId}` });
   };
-
   const openGate = (nodeId: string, visitIndex: number | undefined) => {
     setGateSelection({ nodeId, ...(visitIndex === undefined ? {} : { visitIndex }) });
     setWaiveArtifactId(null);
     setGateOpen(true);
   };
-
   const onDraft = (next: WorkflowDraft) => {
     setDraft(next);
     setPickedRunId(next.runId);
@@ -201,10 +169,15 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
   return (
     <div className="@container mx-auto flex w-full max-w-[84rem] min-w-0 flex-col gap-3 p-4">
       <header className="flex min-w-0 flex-wrap items-center gap-2">
-        <h1 className="text-lg font-semibold text-foreground">Workflow Harness</h1>
+        <h1 className="flex min-w-0 items-center gap-1.5 text-lg font-semibold text-foreground">
+          <Icon name={WORKFLOW_MARK_ICON} className="size-4 shrink-0 text-muted-foreground" />
+          Workflow Harness
+        </h1>
         {run ? <Badge variant="outline">{status.label}</Badge> : null}
-        {run?.presetScope ? <Badge variant="secondary">{run.presetScope}</Badge> : null}
-        {detail.refreshing || runsQuery.refreshing ? (
+        {run?.presetScope ? (
+          <Badge variant="secondary">{PRESET_SCOPE_LABELS[run.presetScope].label}</Badge>
+        ) : null}
+        {detail.refreshing || runsQuery.refreshing || catalog.refreshing ? (
           <Badge variant="outline">同步中…</Badge>
         ) : null}
         <div className="ml-auto flex min-w-0 flex-wrap items-center gap-1.5">
@@ -212,8 +185,10 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
             <Icon name={WORKFLOW_SPARKLES_ICON} />
             新建 / AI 合成
           </Button>
-          <Button type="button" size="sm" variant="ghost"
-            onClick={() => { runsQuery.refresh(); detail.refresh(); artifacts.refresh(); }}>
+          <Button type="button" size="sm" variant="ghost" onClick={() => setConfigOpen(true)}>
+            配置
+          </Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => { runsQuery.refresh(); detail.refresh(); artifacts.refresh(); catalog.refresh(); }}>
             <Icon name={WORKFLOW_RETRY_ICON} />
             刷新
           </Button>
@@ -227,12 +202,7 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
             <span className="min-w-0 flex-1">
               在画布上热改参数、跳过可选节点、另存为预设，然后批准并把这张图当作运行图执行。
             </span>
-            <Button
-              type="button"
-              size="sm"
-              disabled={approvalTarget === null}
-              onClick={() => setApprovalOpen(true)}
-            >
+            <Button type="button" size="sm" disabled={approvalTarget === null} onClick={() => setApprovalOpen(true)}>
               <Icon name={WORKFLOW_PLAY_ICON} />
               打开图审批
             </Button>
@@ -245,7 +215,8 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
           <AlertTitle>有人在等一个真实人类决定</AlertTitle>
           <AlertDescription className="flex min-w-0 flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1">
-              {pendingGate.node.label}（{pendingGate.node.gateKind} · {pendingGate.node.policy}）
+              {pendingGate.node.label}（{GATE_KIND_LABELS[pendingGate.node.gateKind]} ·{" "}
+              {pendingGate.node.policy === "ui_only" ? "仅限界面确认" : "允许会话确认"}）
             </span>
             <Button type="button" size="sm" onClick={() => openGate(pendingGate.node.id, pendingGate.visitIndex)}>
               <Icon name={WORKFLOW_GATE_ICON} />
@@ -257,6 +228,8 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
       <div className="grid min-w-0 gap-3 @min-[48rem]:grid-cols-[15rem_minmax(0,1fr)]">
         <aside className="min-w-0 space-y-2">
+          {catalog.error ? <EmptyState message={catalog.error} /> : null}
+          <ProjectSelect projects={projects} value={projectFilter} onChange={setProjectFilter} allLabel="全部项目" />
           <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as "all" | RunStatusValue)}>
             <SelectTrigger aria-label="按状态筛选"><SelectValue placeholder="全部状态" /></SelectTrigger>
             <SelectContent>
@@ -266,25 +239,23 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
 
           {runsQuery.loading ? (
             <Skeleton className="h-24 w-full" />
-          ) : runs.length === 0 ? (
+        ) : runs.length === 0 ? (
             <EmptyState message="还没有运行。用「新建 / AI 合成」生成第一张图。" />
-          ) : (
+        ) : (
             <ul className="min-w-0 space-y-1">
               {runs.map((entry) => {
-                const entryStatus = statusMeta(entry.status);
-                const active = entry.runId === runId;
+        const entryStatus = statusMeta(entry.status);
+        const active = entry.runId === runId;
                 return (
                   <li key={entry.runId} className="min-w-0">
                     <Card
-                      role="button"
-                      tabIndex={0}
-                      aria-pressed={active}
+                      role="button" tabIndex={0} aria-pressed={active}
                       onClick={() => selectRun(entry.runId)}
                       onKeyDown={(event) => {
-                        if (event.key !== "Enter" && event.key !== " ") return;
-                        event.preventDefault();
-                        selectRun(entry.runId);
-                      }}
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        selectRun(entry.runId);
+        }}
                       className={`min-w-0 cursor-pointer px-2 py-1.5 ${active ? "border-primary ring-1 ring-primary/30" : "hover:border-primary/50"}`}
                     >
                       <span className="flex w-full min-w-0 items-center gap-1.5">
@@ -292,26 +263,26 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
                         <span className="min-w-0 flex-1 truncate text-left text-xs">{entry.title}</span>
                       </span>
                       <span className="mt-0.5 block w-full truncate text-left text-[11px] text-subtle-foreground">
-                        {entryStatus.label} · {entry.presetScope ?? "dynamic"} · v{entry.graphVersion}
+                        {entryStatus.label} ·{" "}
+                        {entry.presetScope ? PRESET_SCOPE_LABELS[entry.presetScope].label : "动态"} · v{entry.graphVersion}
                       </span>
                     </Card>
                   </li>
-                );
-              })}
+              );
+        })}
             </ul>
-          )}
+        )}
 
           {run ? (
             <div className="flex min-w-0 flex-wrap gap-1.5 pt-1">
               {runControls(run, actions).map((control) => (
-                <Button key={control.label} type="button" size="sm" variant="outline"
-                  disabled={actions.pending !== null} onClick={() => void control.run()}>
+                <Button key={control.label} type="button" size="sm" variant="outline" disabled={actions.pending !== null} onClick={() => void control.run()}>
                   <Icon name={control.icon} />
                   {control.label}
                 </Button>
               ))}
             </div>
-          ) : null}
+        ) : null}
         </aside>
 
         <section className="min-w-0 space-y-3">
@@ -326,46 +297,49 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
                 <EmptyState message={detail.error ?? "正在读取运行图…"} />
               )}
             </div>
-          ) : (
+        ) : (
             <div className="grid min-w-0 gap-3 @min-[64rem]:grid-cols-[minmax(0,1fr)_21rem]">
               <div className="min-w-0 rounded-lg border border-border p-3">
-                <WorkflowDagCanvas graph={graph} runtimeByNode={runtime}
-                  selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} />
+                <WorkflowDagCanvas graph={graph} runtimeByNode={runtime} selectedNodeId={selectedNodeId} onSelectNode={setSelectedNodeId} />
               </div>
               <NodeInspectorPanel
-                runId={runId}
-                nodeId={selectedNodeId}
-                graphNodes={graph.nodes}
-                executions={executions}
-                artifacts={artifactList}
-                actions={actions}
+                runId={runId} nodeId={selectedNodeId} graphNodes={graph.nodes}
+                executions={executions} artifacts={artifactList} actions={actions}
                 onOpenGate={openGate}
                 onWaive={(artifactId) => {
-                  setWaiveArtifactId(artifactId);
-                  setGateSelection(null);
-                  setGateOpen(true);
-                }}
+        setWaiveArtifactId(artifactId);
+        setGateSelection(null);
+        setGateOpen(true);
+        }}
               />
             </div>
-          )}
+        )}
         </section>
       </div>
 
       <NewRunDialog
         open={newRunOpen}
         onOpenChange={setNewRunOpen}
-        projectId={projectId}
-        projectKey={projectId}
-        environmentPath={environment?.path ?? ""}
-        environmentId={environment?.id ?? null}
-        hostId={environment?.hostId ?? null}
-        baseBranch={environment?.baseBranch ?? "main"}
+        projectId={activeProject?.id ?? context.projectId}
         originThreadId={context.threadId ?? null}
-        presets={presetsQuery.data?.presets ?? []}
-        loadingPresets={presetsQuery.loading}
+        projects={projects}
         actions={actions}
         onDraft={onDraft}
       />
+
+      <Dialog open={configOpen} onOpenChange={setConfigOpen}>
+        <DialogContent className="flex max-h-[88dvh] min-w-0 flex-col overflow-hidden sm:max-w-3xl">
+          <DialogHeader className="shrink-0">
+            <DialogTitle>Workflow Harness 配置</DialogTitle>
+            <DialogDescription>
+              预设、能力画像与级联、硬安全策略都能在这里改完就继续跑，不用离开工作台。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+            <WorkflowSettingsSection initialProjectId={activeProject?.id ?? null} />
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <GraphApprovalDialog
         open={approvalOpen}
@@ -373,12 +347,13 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
         target={approvalTarget}
         policy={policyQuery.data ? policySnapshot(policyQuery.data.effective) : null}
         profiles={profilesQuery.data?.profiles ?? []}
+        skills={catalog.data?.skills ?? []}
         actions={actions}
-        projectKey={projectId}
-        repoPath={run?.environmentPath ?? environment?.path ?? null}
+        projectKey={activeProject?.id ?? null}
+        repoPath={run?.environmentPath ?? environment?.path ?? activeEnvironment?.path ?? null}
         onApproved={() => {
-          setDraft(null);
-          setApprovalOpen(false);
+        setDraft(null);
+        setApprovalOpen(false);
         }}
       />
 
@@ -392,21 +367,21 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
         pending={actions.pending !== null}
         error={actions.error}
         onSubmit={async (input) => {
-          if (!runId || !gateSelection) return false;
+        if (!runId || !gateSelection) return false;
           return actions.resolveGate({
             runId,
             nodeId: gateSelection.nodeId,
             visitIndex: gateSelection.visitIndex,
             decision: input.decision,
             ...(input.note === undefined ? {} : { note: input.note }),
-            ...(input.answers === undefined ? {} : { answers: input.answers }),
-          });
+        ...(input.answers === undefined ? {} : { answers: input.answers }),
+      });
         }}
         onWaive={async (artifactId, reason) => {
-          if (!runId) return false;
-          const result = await actions.waiveArtifact(runId, artifactId, reason);
-          if (result) artifacts.refresh();
-          return result !== null;
+        if (!runId) return false;
+        const result = await actions.waiveArtifact(runId, artifactId, reason);
+        if (result) artifacts.refresh();
+        return result !== null;
         }}
       />
     </div>

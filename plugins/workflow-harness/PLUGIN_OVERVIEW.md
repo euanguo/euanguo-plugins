@@ -27,6 +27,14 @@ declarative workflow graph:
 - **Real human gates.** A `ui_only` gate drawer renders input forms from
   `formSchema`, and a `pendingInteraction` card answers `bb.ui.requestInput`
   requests inline in the thread.
+- **Live catalog pickers, no typed ids.** Projects, environments, providers,
+  models, reasoning levels, and leaf skills come from a read-only `catalog.list`
+  over the BB SDK, so a new run or a model cascade is picked, never hand-typed.
+- **Gates and policy edited in place.** `policy.detect_gates` reads the chosen
+  repository's own scripts into three gate tiers, and the hard policy is
+  editable on both scopes: the global floor (verified client only) and a
+  monotonic project overlay with an explicit, flagged relaxation unlock. Preset
+  DAGs preview and hot-edit inside Settings.
 
 Four built-in presets ship: `tdd-bugfix`, `arena-interrogate`, `research-rfc`,
 and `openspec-delivery`. Presets resolve across `builtin` < `global` <

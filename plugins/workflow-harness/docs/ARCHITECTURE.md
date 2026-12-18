@@ -39,10 +39,11 @@ layer.
 | **M1-B · kernel + host + presets** *(landed)* | `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, four-tier preset store, RPC/CLI/tools, and both flagship presets | within the 16,000 core / 6,000 host budgets |
 | **M2 · canvas + dynamic synthesis** *(landed)* | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | landed within the core budget |
 | **M3 · UI alignment** *(landed)* | Canvas reads `run.status.graph`, hot-edit approval submits `editedGraph`, inline `pendingInteraction` gate card, living docs and skill | landed |
+| **M4 · catalog + policy editing** *(landed)* | Live BB catalog pickers (`catalog.list`), project gate auto-detection (`policy.detect_gates`), editable global + project policy, preset DAG preview/node edit inside Settings, workbench project filter and in-page config dialog | landed within the core budget |
 
-Measured at M3 over **90 production files**: `core` **15,625 / 16,000**,
-`host/` **4,993 / 6,000**, total **21,019 / 22,000**, largest file **475 lines**,
-**571** static imports across 4 layers with 0 cycles, and **179 tests in 51
+Measured at M4 over **94 production files**: `core` **15,207 / 16,000**,
+`host/` **4,993 / 6,000**, total **20,738 / 22,000**, largest file **451 lines**,
+**611** static imports across 4 layers with 0 cycles, and **194 tests in 59
 suites**. Budgets are enforced by `scripts/check-structure.mjs` and never move
 up; the structural wall is the reason the kernel cannot grow a 12,000-line
 `runtime.ts`.
@@ -145,7 +146,7 @@ not exist.
 | `lib/policy.ts` | Policy facade, caps, Class-B skills, git/read-only/UI-only guards |
 | `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 25-method host RPC contract plus `jobProgress` / `gateProgress` signals |
 | `lib/default-profiles.ts` | Built-in capability profiles seeded into `wh_config` when absent |
-| `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts.ts` | Single-source 28-action registry and the RPC contract derived from it with zero schema duplication |
+| `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts.ts` | Single-source 30-action registry and the RPC contract derived from it with zero schema duplication |
 
 A structured `loop` compiles to a router after the body by default; a loop with `preCheck` enters at the router first so a satisfied `until` skips the body entirely (used by the OpenSpec remediation loop). The router routes `until` to the exit and its loop-back edge re-enters the body head, so removing loop-back edges leaves a DAG. The policy additionally re-runs the delivery proof with each loop-back target as the dominator root, so a gate that only ran before the loop cannot authorize a commit on iteration two.
 
@@ -173,7 +174,9 @@ atomically:
 | `server/store-sqlite.ts` | `StorePort` over BB's synchronous SQLite handle, including synchronous helpers used by the agent-configuration hot path |
 | `server/preset-store.ts` | Four-tier preset resolution, atomic writes, builtin fork refusal, dynamic-run promotion |
 | `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry |
-| `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks and fenced submissions |
+| `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks, fenced submissions, and the global-vs-project policy split |
+| `server/bb-catalog.ts` | One defensive read of live BB projects, environments, providers, models, and skills for the UI pickers; every SDK area is optional |
+| `server/agent-tools.ts` | The four chat tools (`wh_call`, `wh_status`, `wh_submit_node`, `wh_request_gate`) plus the one shared action executor the entry point wires |
 | `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher; help descriptors are one kebab-case top-level group per `cliPath` prefix because BB rejects any `commands[i].name` that is not `[a-z0-9-]+` |
 
 `bb.agents.configure` is synchronous and has three tiers: side-chat forks and
@@ -320,6 +323,41 @@ verified-client RPC.
 Both drawers use an `@container` shell so their two-column desktop layouts
 (`@min-[52rem]`, `@min-[36rem]`) actually apply.
 
+**Live catalog, zero typed ids (M4).** `catalog.list` is a read that unions the
+BB SDK (`projects`, `environments`, `hosts`, `providers` + `models`, `skills`)
+with the host's OpenSpec list, degrading to empty arrays whenever an SDK area is
+absent. `components/ui/catalog-pickers.tsx` renders it through `@bb-ui/select`
+only: `ProjectSelect` (with an optional 全部项目 / 全局配置 sentinel row),
+`EnvironmentSelect` (name + base branch of the chosen project),
+`ProviderModelPicker` (provider → model → reasoning level, with a custom
+fallback), and `SkillPicker` (leaf skills only, orchestrator-class skills
+filtered out). The pure label/resolution/gate-text logic lives in
+`hooks/catalog-logic.ts` so it is unit-tested without a renderer, and one
+`GATE_KIND_LABELS` map means no raw gate enum string reaches the UI.
+
+`useWorkflowCatalog` never subscribes to `workflow-harness` `state_changed`
+ticks: a model list is a host read, so running workflows cannot spam it. Read
+RPCs (`artifact.read`, `preset.get`, `preset.validate`, `policy.detect_gates`) go
+through a non-invalidating `read()` path that leaves the mutation `pending`
+indicator alone and does not refetch every mounted query.
+
+**Policy editing (M4).** `WorkflowSettingsSection` owns one scope bar shared by
+the 预设 and 硬安全策略 tabs: 全局配置 edits the global floor, and a live BB
+project adds its `project_external` / `project_repo` tiers plus gate
+auto-detection. `policy.update` accepts `{ global }` (verified client RPC only,
+`FORBIDDEN_GLOBAL_POLICY_UPDATE` otherwise) alongside the unchanged
+`{ projectId, project }` overlay, which keeps the monotonic merge and the
+`FORBIDDEN_POLICY_RELAXATION` guard. `policy.detect_gates` maps the host's
+detected tiers into `fast` / `milestone` / `holdout` command lists plus the files
+they came from, so a project gate editor starts from the repository's own
+scripts. Presets get the same treatment inside Settings: expanding one loads its
+graph through the non-invalidating read, previews it on the compact DAG canvas,
+and allows node parameter edits that are written back as that tier's graph.
+
+`server.ts` resolves the active BB host on startup (`resolveHostId`), so
+host-side reads work before any run has named a host instead of waiting for
+`host_unresolved` to be replaced by a run creation.
+
 UI constraints: `@bb-ui/dialog` (never the mirror `sheet`, which lacks the
 responsive drawer shell), `@bb-ui/card` for clickable rows, `@bb-ui/badge`,
 `@bb-ui/button`, `@bb-ui/settings-section` for settings rows, no raw form
@@ -332,7 +370,7 @@ npm run typecheck        # tsc --noEmit
 npm run typecheck:strict # exactOptionalPropertyTypes + noUncheckedIndexedAccess over lib/kernel/host/server
 npm run lint             # biome
 npm run lint:boundaries  # dependency wall + structural wall
-npm run test             # 179 tests: gate fixtures, condition/compiler, adversarial policy, contracts
+npm run test             # 194 tests: gate fixtures, condition/compiler, adversarial policy, contracts, catalog + policy scopes
 npm run build            # bb plugin build .
 npm run check            # all of the above
 ```

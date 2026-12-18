@@ -67,8 +67,7 @@ export function indexGraph(graph: WorkflowGraph): GraphIndex {
     outgoing,
     incoming,
     forwardOutgoing,
-    forwardIncoming,
-  };
+    forwardIncoming };
 }
 
 type Adjacency = ReadonlyMap<NodeId, readonly NodeId[]>;
@@ -214,15 +213,15 @@ export function computeDominators(
       const next = new Set<NodeId>([id]);
       if (predecessors.length > 0) {
         for (const candidate of all) {
-          if (candidate === id) continue;
-          let inAll = true;
+        if (candidate === id) continue;
+        let inAll = true;
           for (const pred of predecessors) {
             if (!(dominators.get(pred)?.has(candidate) ?? false)) {
-              inAll = false;
-              break;
-            }
-          }
-          if (inAll) next.add(candidate);
+        inAll = false;
+        break;
+        }
+        }
+        if (inAll) next.add(candidate);
         }
       }
       const previous = dominators.get(id);

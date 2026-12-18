@@ -27,8 +27,7 @@ export async function executeRouter(
   if (visits >= node.maxVisits) {
     if (node.onMaxVisits === "fail_run") {
       return failure(`max_visits_exceeded: ${node.id} reached ${visits}`, {
-        visits,
-      });
+        visits });
     }
     return {
       status: "awaiting_human",
@@ -37,9 +36,7 @@ export async function executeRouter(
         gateKind: "approval",
         title: `${node.label}: visit limit reached`,
         body: `Router "${node.id}" reached its ${node.maxVisits}-visit limit. Decide whether to continue or stop.`,
-        threadId: ctx.exec.threadId,
-      },
-    };
+        threadId: ctx.exec.threadId } };
   }
 
   const context = conditionContext(ctx.state);
@@ -48,12 +45,7 @@ export async function executeRouter(
   );
   const target = selected?.to ?? node.defaultTo;
   return pass(
-    {
-      route: target,
-      label: selected?.label ?? "default",
-      visit: ctx.visitIndex,
-      loops: selected?.isLoopBack ?? false,
-    },
+    { route: target, label: selected?.label ?? "default", visit: ctx.visitIndex, loops: selected?.isLoopBack ?? false },
     { routeTo: target },
   );
 }

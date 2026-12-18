@@ -33,8 +33,7 @@ const VENDOR_RULES: readonly (readonly [RegExp, string])[] = [
   [/(gpt-|o1|o3|o4|codex|openai)/u, "openai"],
   [/deepseek/u, "deepseek"], [/(grok|xai)/u, "xai"], [/qwen/u, "qwen"],
   [/(kimi|moonshot)/u, "moonshot"], [/(glm|zhipu)/u, "zhipu"],
-  [/(mistral|devstral|codestral)/u, "mistral"], [/llama/u, "meta"],
-];
+  [/(mistral|devstral|codestral)/u, "mistral"], [/llama/u, "meta"] ];
 
 /** Underlying vendor, not the provider alias: `pi/anthropic` is anthropic. */
 export function inferVendorFamily(providerId: string, model: string): string {
@@ -78,8 +77,7 @@ export async function recordCooldown(ports: KernelPorts, record: CooldownRecord)
   const merged = [
     ...existing.filter((current) =>
       !(current.providerId === record.providerId && current.model === record.model)),
-    record,
-  ].slice(-200);
+    record ].slice(-200);
   await ports.store.setConfig(COOLDOWN_CONFIG_KEY, merged);
 }
 
@@ -157,8 +155,7 @@ export function selectModel(input: ModelSelectionInput): ModelSelection {
   for (const candidate of input.profile.modelCascade) {
     const vendor = inferVendorFamily(candidate.providerId, candidate.model);
     const cooling = isCandidateCooling({
-      candidate, poolKey, cooldowns: input.cooldowns, nowMs: input.nowMs,
-    });
+      candidate, poolKey, cooldowns: input.cooldowns, nowMs: input.nowMs });
     if (cooling) {
       reasons.push(`${candidate.providerId}/${candidate.model} cooling: ${cooling.reason}`);
       continue;
@@ -180,20 +177,13 @@ export function selectModel(input: ModelSelectionInput): ModelSelection {
   if (pass4) {
     const degraded = usedVendors.has(pass4.vendor) &&
       input.heterogeneity?.heterogeneousSeats === true;
-    return {
-      ok: true, candidate: pass4.candidate, vendorFamily: pass4.vendor,
-      quotaPoolKey: poolKey, degraded, reasons,
-    };
+    return { ok: true, candidate: pass4.candidate, vendorFamily: pass4.vendor, quotaPoolKey: poolKey, degraded, reasons };
   }
 
   const onExhausted = input.heterogeneity?.onExhausted ?? "fail_run";
   const fallback = healthy[0];
   if (onExhausted === "degrade_and_record" && fallback) {
-    return {
-      ok: true, candidate: fallback.candidate, vendorFamily: fallback.vendor,
-      quotaPoolKey: poolKey, degraded: true,
-      reasons: [...reasons, "heterogeneity_exhausted_degraded"],
-    };
+    return { ok: true, candidate: fallback.candidate, vendorFamily: fallback.vendor, quotaPoolKey: poolKey, degraded: true, reasons: [...reasons, "heterogeneity_exhausted_degraded"] };
   }
   return { ok: false, reasons: [...reasons, "no_healthy_candidate"], onExhausted };
 }
@@ -209,16 +199,10 @@ export function checkBudget(input: {
   const duration = activeDurationMs(input.run, input.nowMs);
   const limitMs = input.policy.maxActiveDurationMin * 60_000;
   if (duration > limitMs) {
-    return {
-      ok: false, code: "active_duration_exceeded",
-      message: `active duration ${duration}ms exceeds ${limitMs}ms`,
-    };
+    return { ok: false, code: "active_duration_exceeded", message: `active duration ${duration}ms exceeds ${limitMs}ms` };
   }
   if (input.run.spentUsd > input.policy.maxCostUsd) {
-    return {
-      ok: false, code: "cost_exceeded",
-      message: `spend $${input.run.spentUsd} exceeds $${input.policy.maxCostUsd}`,
-    };
+    return { ok: false, code: "cost_exceeded", message: `spend $${input.run.spentUsd} exceeds $${input.policy.maxCostUsd}` };
   }
   return { ok: true, activeDurationMs: duration };
 }

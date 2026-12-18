@@ -10,6 +10,7 @@ import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import type { HumanGateNodeSpec } from "../../lib/graph-ir.ts";
 import type { ArtifactSummary } from "../../hooks/use-workflow-data.ts";
+import { GATE_KIND_LABELS } from "../ui/catalog-pickers.tsx";
 
 /**
  * One drawer for every human decision: approval, clarification, P0 waiver,
@@ -37,11 +38,6 @@ export interface HumanGateDialogProps {
   }) => Promise<boolean>;
   readonly onWaive: (artifactId: string, reason: string) => Promise<boolean>;
 }
-
-const GATE_LABELS: Record<HumanGateNodeSpec["gateKind"], string> = {
-  approve_graph: "图审批", approval: "审批", clarification: "澄清回答",
-  p0_waiver: "P0 豁免", dispute: "争议申诉", delivery_signoff: "交付签收", input_form: "表单输入",
-};
 
 function sourceLabel(source: HumanGateNodeSpec["payloadInputs"][number]["source"]): string {
   switch (source.kind) {
@@ -88,8 +84,7 @@ function formFieldsOf(schema: unknown): FormField[] {
 }
 
 function FormFieldRow({
-  field, value, onChange,
-}: {
+  field, value, onChange }: {
   readonly field: FormField;
   readonly value: string | boolean | undefined;
   readonly onChange: (value: string | boolean) => void;
@@ -120,8 +115,7 @@ function FormFieldRow({
 
 export function HumanGateDialog({
   open, onOpenChange, runId, node, artifacts, waiveArtifactId = null,
-  pending = false, error = null, onSubmit, onWaive,
-}: HumanGateDialogProps) {
+  pending = false, error = null, onSubmit, onWaive }: HumanGateDialogProps) {
   const waiving = waiveArtifactId !== null;
   const waived = artifacts.find((artifact) => artifact.artifactId === waiveArtifactId) ?? null;
   const fields = useMemo(() => formFieldsOf(node?.formSchema), [node?.formSchema]);
@@ -160,15 +154,15 @@ export function HumanGateDialog({
       if (fields.length > 0) parsed = structuredAnswers();
       else {
         try {
-          const value: unknown = JSON.parse(current.answers);
+        const value: unknown = JSON.parse(current.answers);
           if (asRecord(value) === null) {
-            update({ error: "回答必须是 JSON 对象" });
-            return;
-          }
-          parsed = value as Record<string, unknown>;
+        update({ error: "回答必须是 JSON 对象" });
+        return;
+        }
+        parsed = value as Record<string, unknown>;
         } catch {
-          update({ error: "回答不是合法 JSON" });
-          return;
+        update({ error: "回答不是合法 JSON" });
+        return;
         }
       }
     }
@@ -205,12 +199,12 @@ export function HumanGateDialog({
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           {lockPolicy === "ui_only" ? (
             <Alert>
-              <AlertTitle>UI-Only 安全锁 · 真实人类门禁</AlertTitle>
+              <AlertTitle>仅限界面确认 · 真实人类门禁</AlertTitle>
               <AlertDescription>
                 服务器只接受来自本客户端的调用：聊天消息、`bb workflow-harness` CLI 与 `wh_call` 工具都会被拒绝。这条锁在宿主侧校验，不是提示语。
               </AlertDescription>
             </Alert>
-          ) : null}
+        ) : null}
 
           {waiving ? (
             <div className="space-y-1.5 rounded-md border border-destructive/30 bg-destructive/5 p-3">
@@ -220,12 +214,13 @@ export function HumanGateDialog({
                 {waived ? `${waived.kind} · ${waived.status}` : "该产物记录尚未出现在本运行的产物列表里"}
               </p>
             </div>
-          ) : (
+        ) : (
             <>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Badge variant="secondary">{GATE_LABELS[node?.gateKind ?? "approval"]}</Badge>
-                <Badge variant="outline">{node?.gateKind}</Badge>
-                <Badge variant={node?.policy === "ui_only" ? "default" : "outline"}>策略 {node?.policy}</Badge>
+                <Badge variant="secondary">{GATE_KIND_LABELS[node?.gateKind ?? "approval"]}</Badge>
+                <Badge variant={node?.policy === "ui_only" ? "default" : "outline"}>
+                  {node?.policy === "ui_only" ? "仅限界面确认" : "允许会话确认"}
+                </Badge>
                 {node && node.payloadInputs.length === 0 ? <Badge variant="outline">无载荷绑定</Badge> : null}
               </div>
 
@@ -243,7 +238,7 @@ export function HumanGateDialog({
 
               {openFindings.length > 0 ? (
                 <p className="min-w-0 text-xs leading-5 text-muted-foreground">
-                  本运行未关闭的 finding（{openFindings.length}）：
+                  本运行未关闭的评审问题（{openFindings.length}）：
                   <span className="font-mono">{openFindings.slice(0, 8).map((artifact) => artifact.artifactKey).join("、")}</span>
                 </p>
               ) : null}
@@ -252,8 +247,7 @@ export function HumanGateDialog({
                 <div className="space-y-2 rounded-md border border-border px-3 py-2">
                   <p className="text-xs font-medium text-muted-foreground">表单输入</p>
                   {fields.map((field) => (
-                    <FormFieldRow key={field.name} field={field} value={current.values[field.name]}
-                      onChange={(next) => update({ values: { ...current.values, [field.name]: next } })} />
+                    <FormFieldRow key={field.name} field={field} value={current.values[field.name]} onChange={(next) => update({ values: { ...current.values, [field.name]: next } })} />
                   ))}
                 </div>
               ) : null}
@@ -266,7 +260,7 @@ export function HumanGateDialog({
                 </div>
               ) : null}
             </>
-          )}
+        )}
 
           <div className="space-y-1.5">
             <p className="text-xs font-medium text-foreground">{waiving ? "豁免理由（必填）" : "决策备注（可选）"}</p>
@@ -283,15 +277,13 @@ export function HumanGateDialog({
           {waiving ? (
             <>
               <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>取消</Button>
-              <Button type="button" variant="destructive" disabled={pending || runId === null}
-                onClick={() => void approveWaiver()}>
+              <Button type="button" variant="destructive" disabled={pending || runId === null} onClick={() => void approveWaiver()}>
                 {pending ? "提交中…" : "确认豁免"}
               </Button>
             </>
-          ) : (
+        ) : (
             <>
-              <Button type="button" variant="outline" disabled={pending || runId === null}
-                onClick={() => void submit("reject")}>
+              <Button type="button" variant="outline" disabled={pending || runId === null} onClick={() => void submit("reject")}>
                 拒绝
               </Button>
               {needsAnswer ? (
@@ -300,8 +292,7 @@ export function HumanGateDialog({
                 </Button>
               ) : (
                 <>
-                  <Button type="button" variant="outline" disabled={pending || runId === null}
-                    onClick={() => onOpenChange(false)}>
+                  <Button type="button" variant="outline" disabled={pending || runId === null} onClick={() => onOpenChange(false)}>
                     取消
                   </Button>
                   <Button type="button" disabled={pending || runId === null} onClick={() => void submit("approve")}>
@@ -310,7 +301,7 @@ export function HumanGateDialog({
                 </>
               )}
             </>
-          )}
+        )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

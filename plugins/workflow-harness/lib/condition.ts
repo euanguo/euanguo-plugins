@@ -13,18 +13,13 @@ import { NodeIdSchema, type NodeId } from "./ids.ts";
 export const FindingSeveritySchema = z.enum(["P0", "P1", "P2"]);
 export type FindingSeverity = z.infer<typeof FindingSeveritySchema>;
 
-const SEVERITY_RANK: Readonly<Record<FindingSeverity, number>> = {
-  P0: 0,
-  P1: 1,
-  P2: 2,
-};
+const SEVERITY_RANK: Readonly<Record<FindingSeverity, number>> = { P0: 0, P1: 1, P2: 2 };
 
 /** Prototype-chain keys that a data path may never walk through. */
 const FORBIDDEN_PATH_SEGMENTS: ReadonlySet<string> = new Set([
   "__proto__",
   "constructor",
-  "prototype",
-]);
+  "prototype"]);
 
 export class UnsafeConditionPathError extends Error {
   readonly path: string;
@@ -90,19 +85,9 @@ export const ConditionPathSchema = z
   .max(256)
   .refine(isSafeConditionPath, {
     message:
-      "condition path must be dot-separated and may not contain __proto__, constructor, or prototype",
-  });
+      "condition path must be dot-separated and may not contain __proto__, constructor, or prototype" });
 
-export const CmpOperatorSchema = z.enum([
-  "eq",
-  "neq",
-  "gt",
-  "gte",
-  "lt",
-  "lte",
-  "in",
-  "empty",
-]);
+export const CmpOperatorSchema = z.enum(["eq", "neq", "gt", "gte", "lt", "lte", "in", "empty"]);
 
 export type CmpOperator = z.infer<typeof CmpOperatorSchema>;
 
@@ -145,8 +130,7 @@ const CmpConditionSchema = z
     kind: z.literal("cmp"),
     path: ConditionPathSchema,
     op: CmpOperatorSchema,
-    value: z.unknown().optional(),
-  })
+    value: z.unknown().optional() })
   .superRefine((condition, context) => {
     if (condition.op === "in" && !Array.isArray(condition.value)) {
       context.addIssue({
@@ -190,8 +174,7 @@ export const ConditionSchema: z.ZodType<Condition> = z.lazy(() =>
     CmpConditionSchema,
     HasOpenFindingsConditionSchema,
     NodePassedConditionSchema,
-    AllItemsPassedConditionSchema,
-  ]),
+    AllItemsPassedConditionSchema]),
 );
 
 /** Always-true condition (`allOf` of nothing), used for synthetic routes. */
