@@ -1,68 +1,95 @@
 ---
 name: workflow-harness
-description: "Operate BB Workflow Harness declarative workflow graphs from user chat: start a run from a preset or a described workflow, approve the graph, answer human gates, and read run status. M0 ships the plugin scaffold and its gates only — no run controls exist yet."
+description: "Operate BB Workflow Harness declarative workflow graphs from user chat: list and fork four-tier presets, start a run, approve the graph, answer gates, read status, and promote a dynamic run back into the preset library."
 ---
 
 # Workflow Harness Operator Protocol
 
-> **Status: M0.** This plugin currently registers no tools, no RPC methods, and
-> no CLI commands. It loads, shows its panel and settings section, and enforces
-> its two build gates. Do not tell a user a run can be started, approved, or
-> inspected until M1 lands; say the graph kernel is not shipped yet.
+> **Status: M1.** The pure graph kernel, hardened host layer, SQLite `5 + 1`
+> store, four-tier preset library, RPC/CLI/agent-tool surfaces, and both
+> flagship presets are shipped. The streaming DAG canvas and AI dynamic
+> synthesis UI land in M2.
 
-## 1. What to do today
+## 1. What ships today
 
-- To check the plugin builds and its walls hold: `cd plugins/workflow-harness && npm run check`.
-- To change anything in it, read `plugins/workflow-harness/docs/ARCHITECTURE.md` first.
-- If someone asks for a delivery flow before M1, use the existing tool that ships
-  today rather than promising this one.
+- **`tdd-bugfix`** (builtin): reproduce with a test, fix in declared scope, run
+  fast gates, blind-review with a different vendor, remediate in a bounded loop,
+  run milestone gates, then commit locally.
+- **`arena-interrogate`** (builtin): two heterogeneous candidate worktrees
+  seeded from the working tree, host-verified reproduction probes inside each
+  adversary worktree, a cross-judge winner, fast gates, selected-worktree merge,
+  and cleanup.
+- Four preset tiers, one physical source per tier: `builtin` < `global` <
+  `project_external` < `project_repo`; dynamic run graphs are promotable.
+- `bb workflow-harness` CLI, plugin RPC, and four chat tools:
+  `wh_call`, `wh_status`, `wh_submit_node`, `wh_request_gate`.
 
-## 2. Operator protocol from M1 onward
+## 2. Presets
 
-The sections below describe the intended surface. They are contracts to build
-toward, not capabilities of the shipped plugin.
+| Scope | Where it lives | Editing |
+| --- | --- | --- |
+| `builtin` | bundled `presets/*.json` | Read-only; fork to a writable scope |
+| `global` | server data dir `presets/<id>.json` | Personal workflows across projects |
+| `project_external` | server data dir `projects/<projectKey>/presets/<id>.json` | Project-specific, zero git footprint |
+| `project_repo` | `<repo>/.bb/workflows/<id>.json` | Team-shared, versioned with the repository |
+| `dynamic` | frozen only in `wh_runs.graph_json` | Promote with `preset.save`-style flow |
 
-### 2.1 Start a run
+Never edit `builtin` presets in place; the store throws
+`BUILTIN_PRESET_READ_ONLY` and points at the writable scopes. Preset ids match
+`^[a-z][a-z0-9_-]{0,47}$`. Starting a run freezes the resolved preset, graph
+hash, and policy snapshot, so editing a preset never changes a live run.
 
-- Prefer a named preset (`tdd-bugfix`, `arena-interrogate`, `research-rfc`,
-  `openspec-delivery`) over a hand-built graph.
-- When the workflow is new, describe it in structured terms so the kernel can
-  compile it: steps, parallel fan-out, and bounded loops with `maxVisits`.
-- State the workspace mode honestly: whether review is read-only over the
-  repository tree, or isolated in a worktree. "Read-only" locks the tree and
-  `.git` metadata; it is not an OS sandbox.
+Useful commands:
 
-### 2.2 Approve the graph
+```sh
+bb workflow-harness preset list --json
+bb workflow-harness preset get tdd-bugfix --json
+bb workflow-harness run status <runId> --json
+bb workflow-harness call preset.validate --params '{"graph": {...}}'
+```
 
-- Read the graph before approving: node kinds, capability profiles, fan-out
-  seats, workspace modes, and which node proves each delivery gate.
-- Three safe edits are allowed before approval: enable/skip toggles (some nodes
-  are locked because a downstream input or a required gate depends on them),
-  node parameter hot-edits with live policy validation, and fan-out seat changes
-  or preset promotion.
-- Delivery gates are not optional. A graph that reaches a commit or merge
-  without a host-verified gate is rejected at validation time.
+## 3. Starting and approving a run
 
-### 2.3 Human gates
+- Prefer a named preset over a hand-built graph. State the workspace mode
+  honestly: `repo_tree_readonly` locks the repository tree and `.git` metadata,
+  not an OS sandbox.
+- Delivery is gated. A graph that reaches `git_local_commit`,
+  `merge_selected_worktree`, or a worktree merge without a dominating host
+  `project_gates` node is rejected at validation time, and the runtime
+  MutationGate re-checks the ledger, command-set hash, tree fingerprint, and
+  protected globs at the write itself.
+- `run.approve_graph` and every `ui_only` gate require a verified client RPC
+  caller. Approval from chat, CLI, another plugin, or an agent tool is refused.
 
-- `ui_only` gates — P0 waiver and delivery sign-off — must be answered in the BB
-  UI by the user. Never claim one is approved from chat, CLI, or another agent.
-- Clarifications and approval gates answer only what is asked; send the user to
-  the panel for waiver and sign-off.
+## 4. Managed threads and submissions
 
-### 2.4 Reading status
+- A managed node thread may receive `wh_status`, `wh_submit_node`, and
+  `wh_request_gate`, and only after a one-time spawn nonce or an already
+  registered active thread authorizes it. Forged `pluginMetadata.managed` gets
+  read-only status and a tombstone.
+- `wh_submit_node` requires the exact `nodeExecId`, `visitIndex`, `attempt`, and
+  `fence` from the prompt. Stale tuples and submissions from another thread are
+  rejected.
+- `wh_request_gate` records `clarification`, `approval`, or one-per-finding
+  `dispute` requests. It never self-approves a human gate.
+- CLI non-read actions from inside a thread fail with
+  `FORBIDDEN_AGENT_CLI_MUTATION`; use the agent tools or the UI instead.
+
+## 5. Reading status
 
 - Findings are reduced, not concatenated: report open P0/P1 findings and the
-  deterministic `effectivePassed` value, never a single reviewer's "pass".
-- A "non-heterogeneous" run means model degradation happened and the run was
-  recorded as such; surface it instead of hiding it.
-- Failures fail closed: an unconfigured gate tier, a protected-path write, or a
-  stale fence is a refusal, not a warning.
+  deterministic `effectivePassed` value, never a single reviewer's `pass`.
+- A "non-heterogeneous" event means model degradation happened and was recorded;
+  surface it instead of hiding it.
+- Failures fail closed: an unconfigured gate tier, a protected-path write, a
+  stale fence, or a missing scope snapshot is a refusal, not a warning.
 
-### 2.5 Boundaries
+## 6. Boundaries
 
-- Never mount orchestration-class skills (`interrogate`, `arena`, `swarm`)
-  inside leaf worker nodes.
+- Never mount orchestration-class skills (`interrogate`, `arena`, `swarm`,
+  `poteto-mode`, `figure-it-out`) inside leaf worker nodes.
 - Do not edit `bb-ui/` by hand; it mirrors BB's registry.
-- Keep every production file under 500 lines and keep dependencies one-way:
-  `lib/` → `kernel/` → `host/` and `server/` → `components/`.
+- Keep every production file under 500 lines and dependencies one-way:
+  `lib/` -> `kernel/`; `host/` and `server/` stay below the UI layer.
+- The repository is public: use neutral placeholders in fixtures and docs, never
+  real machine paths or live BB identifiers.

@@ -18,12 +18,10 @@ declarative workflow graph:
   and connections are drawn from live element geometry — no overlapping cards,
   no pixel-coordinate layout file.
 
-This entry currently ships **M1-A**: the full pure Layer 0 — typed conditions,
-graph IR, structured-flow compiler, Mermaid export, four pre-proved skeletons,
-static policy proofs, four-scope presets with monotonic inheritance, the
-single-source action registry, and the complete host RPC contract — plus the
-two permanent quality gates. The kernel, host physics, and canvas arrive in
-M1-B/M2.
+This entry currently ships **M1**: Layer 0 plus the graph kernel, hardened host
+physics, the `5 + 1` SQLite store, four-tier presets, RPC/CLI/tools, and both
+flagship presets (`tdd-bugfix`, `arena-interrogate`). The canvas and dynamic
+synthesis UI arrive in M2.
 
 ## Requirements
 

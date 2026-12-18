@@ -147,6 +147,12 @@ export interface WorkflowHostPort {
     Promise<In<typeof HostSchemas.hostJobCancelOutputSchema>>;
   openspecOp(input: In<typeof HostSchemas.openspecOpInputSchema>):
     Promise<In<typeof HostSchemas.openspecOpOutputSchema>>;
+  readRepoPresets(input: In<typeof HostSchemas.readRepoPresetsInputSchema>):
+    Promise<In<typeof HostSchemas.readRepoPresetsOutputSchema>>;
+  writeRepoPreset(input: In<typeof HostSchemas.writeRepoPresetInputSchema>):
+    Promise<In<typeof HostSchemas.writeRepoPresetOutputSchema>>;
+  deleteRepoPreset(input: In<typeof HostSchemas.deleteRepoPresetInputSchema>):
+    Promise<In<typeof HostSchemas.deleteRepoPresetOutputSchema>>;
 }
 
 /* ---------------------------------------------------------------- thread --- */
@@ -161,6 +167,9 @@ export interface ThreadSpawnRequest {
   readonly reasoningLevel?: ModelCandidate["reasoningLevel"];
   readonly skills: readonly ResolvedSkill[]; readonly nonce: string;
   readonly parentThreadId: string | null;
+  readonly projectId: string; readonly environmentId: string; readonly hostId: string;
+  readonly workspaceMode: WorkspaceMode; readonly workspacePath: string;
+  readonly visitIndex: number; readonly attempt: number;
 }
 
 export interface ThreadHandle {

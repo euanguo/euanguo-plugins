@@ -388,6 +388,15 @@ export const writeRepoPresetOutputSchema = z.strictObject({
   created: z.boolean(),
 });
 
+export const deleteRepoPresetInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  id: PresetIdSchema,
+});
+
+export const deleteRepoPresetOutputSchema = z.strictObject({
+  deleted: z.boolean(),
+});
+
 export const openspecOpInputSchema = z.strictObject({
   repoPath: RepoPathSchema,
   op: z.enum(["validate", "archive"]),

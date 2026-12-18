@@ -1,14 +1,320 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
-
-/**
- * Workflow Harness server entry.
- *
- * M0 is deliberately inert: the plugin must load, surface its panel and settings
- * section, and pass the repository gates without a graph engine yet. The kernel,
- * store and action router arrive in later milestones.
- */
-export default function register(bb: BbPluginApi): void {
-  bb.log.info(
-    "Workflow Harness loaded (M0 scaffold: structural and boundary gates only)",
+import type { BbPluginApi, PluginAgentConfiguration, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
+import { canonicalJsonStringify } from "./lib/canonical-json.ts";
+import { SKELETON_SPECS, WorkflowSpecSchema, compileWorkflowSpec, type SkeletonId } from "./lib/compile-spec.ts";
+import { DEFAULT_CAPABILITY_PROFILES, DEFAULT_PROFILE_IDS } from "./lib/default-profiles.ts";
+import {
+  DEFAULT_GLOBAL_POLICY, GlobalPolicySchema, ProjectPolicySchema, mergePoliciesMonotonic,
+  validateGraphAgainstPolicy, type EffectivePolicy, type GlobalPolicy, type ProjectPolicy,
+} from "./lib/policy.ts";
+import type { PresetScope } from "./lib/domain-types.ts";
+import { createWorkflowEngine, type WorkflowEngine } from "./kernel/engine.ts";
+import type {
+  ClockPort, HashPort, KernelPorts, LoggerPort, WorkflowHostPort, WorkflowNodeExecutionRecord,
+  WorkflowRunRecord, WorkflowSkillPort, WorkflowThreadPort,
+} from "./kernel/ports.ts";
+import {
+  createClockPort, createHashPort, createHostPort, createLoggerPort, createSkillPort,
+  createSpawnNonceRegistry, createThreadPort, type SpawnNonceBinding, type SpawnNonceRegistry,
+} from "./server/bb-adapters.ts";
+import {
+  createWorkflowActionExecutor, toPolicySnapshot, WorkflowActionError, type ActionCallerContext,
+  type CreateRunFromPresetInput, type WorkflowActionRuntime,
+} from "./server/action-router.ts";
+import { registerWorkflowCli } from "./server/cli-register.ts";
+import { WORKFLOW_HARNESS_MIGRATIONS } from "./server/migrations.ts";
+import { createPresetStore, type PresetStore } from "./server/preset-store.ts";
+import { createWorkflowSqliteStore, type SqlDatabaseLike, type WorkflowSqliteStore } from "./server/store-sqlite.ts";
+/** Workflow Harness server entry: store, presets, adapters, engine, actions, events. */
+export interface CreateWorkflowServerRuntimeOptions {
+  readonly bb: BbPluginApi; readonly db?: SqlDatabaseLike; readonly dataDir?: string;
+  readonly host?: WorkflowHostPort; readonly threads?: WorkflowThreadPort;
+  readonly skills?: WorkflowSkillPort; readonly clock?: ClockPort; readonly hash?: HashPort;
+  readonly logger?: LoggerPort; readonly startupReconcileDelayMs?: number;
+  readonly defaultHostId?: string; readonly registerSurfaces?: boolean;
+}
+export interface WorkflowServerRuntime extends WorkflowActionRuntime {
+  readonly engine: WorkflowEngine; readonly presetStore: PresetStore;
+  readonly ports: KernelPorts; readonly spawnNonces: SpawnNonceRegistry;
+  executeAction(actionName: string, input: unknown, caller: ActionCallerContext): Promise<unknown>;
+  handleThreadSettled(input: { readonly threadId: string; readonly output: unknown; readonly nonce?: string }): Promise<void>;
+  handleThreadFailed(input: { readonly threadId: string; readonly error?: string }): Promise<void>;
+  configureAgent(ctx: PluginAgentConfigurationContext): PluginAgentConfiguration;
+  issueSpawnNonce(binding: SpawnNonceBinding, nonce?: string): string;
+  dispose(): void;
+}
+const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set(["running", "awaiting_human", "blocked"]);
+const TOMBSTONE_KEY = "managed_threads.tombstones";
+const MAX_TRACKED = 2_000;
+const READONLY_TOOLS = ["wh_status"] as const;
+const MANAGED_TOOLS = ["wh_status", "wh_submit_node", "wh_request_gate"] as const;
+function seedDefaults(store: WorkflowSqliteStore): void {
+  if (store.getConfigSync("policy:global") === null) store.setConfigSync("policy:global", DEFAULT_GLOBAL_POLICY);
+  for (const profile of DEFAULT_CAPABILITY_PROFILES) {
+    if (store.getConfigSync(`profile:${profile.id}`) === null) store.setConfigSync(`profile:${profile.id}`, profile);
+  }
+  if (!Array.isArray(store.getConfigSync("broker.profile_ids"))) store.setConfigSync("broker.profile_ids", [...DEFAULT_PROFILE_IDS]);
+}
+function executionForBinding(store: WorkflowSqliteStore, binding: SpawnNonceBinding): WorkflowNodeExecutionRecord | null {
+  const run = store.getRunSync(binding.runId);
+  return run ? store.listNodeExecutionsSync(run.id).find((record) => record.id === binding.nodeExecId) ?? null : null;
+}
+export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntimeOptions): WorkflowServerRuntime {
+  const { bb } = options;
+  const db = options.db ?? (bb.storage.database() as unknown as SqlDatabaseLike);
+  bb.storage.migrate(db as never, [...WORKFLOW_HARNESS_MIGRATIONS]);
+  const store = createWorkflowSqliteStore(db);
+  const dataDir = options.dataDir ?? bb.storage.experimental_directory();
+  let hostId = options.defaultHostId ?? "local";
+  const spawnNonces = createSpawnNonceRegistry();
+  const host = options.host ?? createHostPort(bb, { getHostId: () => hostId });
+  const threads = options.threads ?? createThreadPort(bb, { spawnNonces, getHostId: () => hostId });
+  const skills = options.skills ?? createSkillPort(bb);
+  const clock = options.clock ?? createClockPort();
+  const hash = options.hash ?? createHashPort();
+  const logger = options.logger ?? createLoggerPort(bb);
+  const ports: KernelPorts = { store, host, threads, skills, clock, hash, logger };
+  const engine = createWorkflowEngine(ports);
+  const presetStore = createPresetStore({ dataDir, host, nowMs: () => clock.nowMs() });
+  seedDefaults(store);
+  let lastProjectKey: string | null = null;
+  let lastRepoPath: string | null = null;
+  const tombstones = new Set<string>(
+    Array.isArray(store.getConfigSync(TOMBSTONE_KEY))
+      ? (store.getConfigSync(TOMBSTONE_KEY) as unknown[]).filter((entry): entry is string => typeof entry === "string")
+      : [],
   );
+  const descendants = new Set<string>();
+  const spawnAuthorizedThreads = new Map<string, SpawnNonceBinding>();
+  function getGlobalPolicy(): GlobalPolicy {
+    const parsed = GlobalPolicySchema.safeParse(store.getConfigSync("policy:global"));
+    return parsed.success ? parsed.data : DEFAULT_GLOBAL_POLICY;
+  }
+  function getProjectPolicy(projectId: string): ProjectPolicy | null {
+    const parsed = ProjectPolicySchema.safeParse(store.getConfigSync(`policy:project:${projectId}`));
+    return parsed.success ? parsed.data : null;
+  }
+  function getEffectivePolicy(projectId?: string | null): EffectivePolicy {
+    return mergePoliciesMonotonic(getGlobalPolicy(), projectId ? getProjectPolicy(projectId) : null);
+  }
+  function prune(set: Set<string>): void {
+    while (set.size > MAX_TRACKED) { const oldest = set.values().next().value; if (oldest === undefined) break; set.delete(oldest); }
+  }
+  function markTombstone(threadId: string): void {
+    if (tombstones.has(threadId)) return;
+    tombstones.add(threadId);
+    prune(tombstones);
+    try { store.setConfigSync(TOMBSTONE_KEY, [...tombstones].slice(-MAX_TRACKED)); } catch { /* auth stays closed */ }
+  }
+  function markDescendant(threadId: string): void {
+    if (!descendants.has(threadId)) descendants.add(threadId);
+    prune(descendants);
+  }
+  function findActiveExecutionByThread(threadId: string): { readonly run: WorkflowRunRecord; readonly record: WorkflowNodeExecutionRecord } | null {
+    for (const run of store.listRunsSync()) {
+      if (!ACTIVE_RUN_STATUSES.has(run.status)) continue;
+      for (const record of store.listNodeExecutionsSync(run.id)) if (record.threadId === threadId && (record.status === "running" || record.status === "awaiting_human")) return { run, record };
+    }
+    return null;
+  }
+  function findAnyExecutionByThread(threadId: string): { readonly run: WorkflowRunRecord; readonly record: WorkflowNodeExecutionRecord } | null {
+    for (const run of store.listRunsSync()) for (const record of store.listNodeExecutionsSync(run.id)) if (record.threadId === threadId) return { run, record };
+    return null;
+  }
+  function findRunByThread(threadId: string): WorkflowRunRecord | null {
+    return findActiveExecutionByThread(threadId)?.run ?? findAnyExecutionByThread(threadId)?.run ?? null;
+  }
+  function isManagedOrDescendant(threadId: string | null | undefined): boolean {
+    if (!threadId) return false;
+    if (tombstones.has(threadId) || descendants.has(threadId)) return true;
+    return Boolean(findAnyExecutionByThread(threadId));
+  }
+  function configureAgent(ctx: PluginAgentConfigurationContext): PluginAgentConfiguration {
+    if (ctx.origin?.kind === "fork") return { tools: [...READONLY_TOOLS], skills: [] };
+    const meta = ctx.pluginMetadata ?? {};
+    const metaManaged = meta["managed"] === true;
+    const metaRunId = typeof meta["runId"] === "string" ? meta["runId"] : null;
+    const metaNodeExecId = typeof meta["nodeExecId"] === "string" ? meta["nodeExecId"] : null;
+    const metaVisitIndex = typeof meta["visitIndex"] === "number" && Number.isInteger(meta["visitIndex"]) ? meta["visitIndex"] : null;
+    const metaAttempt = typeof meta["attempt"] === "number" && Number.isInteger(meta["attempt"]) ? meta["attempt"] : null;
+    const metaNonce = typeof meta["spawnNonce"] === "string" ? meta["spawnNonce"] : null;
+    if (findActiveExecutionByThread(ctx.thread.id)) return { tools: [...MANAGED_TOOLS], skills: [] };
+    const prior = spawnAuthorizedThreads.get(ctx.thread.id);
+    if (prior && metaRunId === prior.runId && metaNodeExecId === prior.nodeExecId &&
+      metaVisitIndex === prior.visitIndex && metaAttempt === prior.attempt) {
+      const record = executionForBinding(store, prior);
+      if (record && (record.status === "running" || record.status === "awaiting_human")) return { tools: [...MANAGED_TOOLS], skills: [] };
+    }
+    if (metaManaged && metaRunId && metaNodeExecId && metaVisitIndex !== null && metaAttempt !== null && metaNonce) {
+      const binding: SpawnNonceBinding = { runId: metaRunId, nodeExecId: metaNodeExecId, visitIndex: metaVisitIndex, attempt: metaAttempt };
+      if (spawnNonces.consume(metaNonce, binding) && store.getRunSync(metaRunId)) {
+        spawnAuthorizedThreads.set(ctx.thread.id, binding);
+        while (spawnAuthorizedThreads.size > MAX_TRACKED) {
+          const oldest = spawnAuthorizedThreads.keys().next().value;
+          if (oldest === undefined) break;
+          spawnAuthorizedThreads.delete(oldest);
+        }
+        return { tools: [...MANAGED_TOOLS], skills: [] };
+      }
+    }
+    if (metaManaged || tombstones.has(ctx.thread.id) ||
+      isManagedOrDescendant(ctx.thread.parentThreadId) || isManagedOrDescendant(ctx.thread.sourceThreadId)) {
+      if (ctx.thread.parentThreadId && isManagedOrDescendant(ctx.thread.parentThreadId)) markDescendant(ctx.thread.id);
+      else if (ctx.thread.sourceThreadId && isManagedOrDescendant(ctx.thread.sourceThreadId)) markDescendant(ctx.thread.id);
+      markTombstone(ctx.thread.id);
+      return { tools: [...READONLY_TOOLS], skills: [] };
+    }
+    return { tools: ["wh_call"], skills: ["workflow-harness"] };
+  }
+  function notify(runId?: string | null): void {
+    try { bb.realtime?.publish("workflow-harness", { kind: "state_changed", runId: runId ?? null, at: clock.nowMs() }); } catch { /* ephemeral only */ }
+  }
+  async function getRunOrThrow(runId: string): Promise<WorkflowRunRecord> {
+    const run = await store.getRun(runId);
+    if (!run) throw new WorkflowActionError("RUN_NOT_FOUND", runId);
+    return run;
+  }
+  async function driveRun(runId: string) {
+    if (!(await store.getRun(runId))) return null;
+    const result = await engine.stepRun(runId);
+    notify(runId);
+    return result;
+  }
+  async function createRunFromPreset(input: CreateRunFromPresetInput) {
+    const projectKey = input.projectKey ?? input.projectId;
+    const preset = await presetStore.getPreset(input.presetId, { projectKey, repoPath: input.environmentPath });
+    if (!preset) throw new WorkflowActionError("PRESET_NOT_FOUND", input.presetId);
+    const effective = input.projectPolicy
+      ? mergePoliciesMonotonic(getGlobalPolicy(), input.projectPolicy)
+      : getEffectivePolicy(input.projectId);
+    const policy = toPolicySnapshot(effective);
+    const validation = validateGraphAgainstPolicy(preset.graph, policy);
+    if (!validation.ok) throw new WorkflowActionError("POLICY_VIOLATION", validation.violations.map((violation) => `${violation.code}: ${violation.message}`).join("; "));
+    const now = clock.nowMs();
+    const runId = input.runId ?? `run_${hash.randomNonce().slice(0, 12)}`;
+    const run: WorkflowRunRecord = {
+      id: runId, projectId: input.projectId, projectKey, hostId: input.hostId ?? hostId,
+      environmentId: input.environmentId ?? "env_default", environmentPath: input.environmentPath,
+      baseBranch: input.baseBranch ?? "main", originThreadId: input.originThreadId ?? null,
+      title: input.title ?? preset.title, presetId: preset.id, presetScope: preset.scope,
+      graphVersion: 1, graphHash: preset.graphHash, graph: preset.graph, policy,
+      runInput: input.runInput ?? {}, status: "awaiting_graph_approval",
+      baseSha: null, activeCheckpointSha: null, activeDurationMs: 0, activeSince: null,
+      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now,
+    };
+    await store.putRun(run);
+    hostId = run.hostId;
+    lastProjectKey = projectKey;
+    lastRepoPath = input.environmentPath;
+    notify(runId);
+    return { runId, graphHash: run.graphHash, run };
+  }
+  async function createDynamicRun(input: {
+    readonly projectId: string; readonly environmentPath: string; readonly baseBranch?: string;
+    readonly request: string; readonly skeletonId?: SkeletonId;
+    readonly projectPolicy?: ProjectPolicy; readonly originThreadId?: string | null;
+  }) {
+    const skeleton = SKELETON_SPECS[input.skeletonId ?? "tdd_fix"];
+    const short = input.request.length > 80 ? `${input.request.slice(0, 77)}...` : input.request;
+    const spec = WorkflowSpecSchema.parse({ ...skeleton, title: `Synthesized: ${short}` });
+    const graph = compileWorkflowSpec(spec);
+    const policy = toPolicySnapshot(mergePoliciesMonotonic(getGlobalPolicy(), input.projectPolicy ?? getProjectPolicy(input.projectId)));
+    const validation = validateGraphAgainstPolicy(graph, policy);
+    const now = clock.nowMs();
+    const runId = `run_${hash.randomNonce().slice(0, 12)}`;
+    const run: WorkflowRunRecord = {
+      id: runId, projectId: input.projectId, projectKey: input.projectId, hostId,
+      environmentId: "env_default", environmentPath: input.environmentPath,
+      baseBranch: input.baseBranch ?? "main", originThreadId: input.originThreadId ?? null,
+      title: spec.title, presetId: null, presetScope: "dynamic", graphVersion: 1,
+      graphHash: hash.sha256Hex(canonicalJsonStringify(graph)), graph, policy,
+      runInput: { request: input.request }, status: "awaiting_graph_approval",
+      baseSha: null, activeCheckpointSha: null, activeDurationMs: 0, activeSince: null,
+      spentUsd: 0, approvedGraphHash: null, createdAt: now, updatedAt: now,
+    };
+    await store.putRun(run);
+    lastProjectKey = input.projectId;
+    lastRepoPath = input.environmentPath;
+    notify(runId);
+    return { runId, graph, graphHash: run.graphHash, violations: validation.violations };
+  }
+  async function promoteRunToPreset(input: {
+    readonly runId: string; readonly id: string; readonly scope: PresetScope;
+    readonly title: string; readonly description?: string;
+    readonly projectKey?: string; readonly repoPath?: string;
+  }) {
+    const run = await getRunOrThrow(input.runId);
+    const saved = await presetStore.promoteRunToPreset(run, {
+      id: input.id, scope: input.scope, title: input.title,
+      ...(input.description === undefined ? {} : { description: input.description }),
+      ...(input.projectKey === undefined ? {} : { projectKey: input.projectKey }),
+      ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
+    });
+    notify(run.id);
+    return saved;
+  }
+  async function handleThreadSettled(input: { readonly threadId: string; readonly output: unknown; readonly nonce?: string }): Promise<void> {
+    const located = findAnyExecutionByThread(input.threadId);
+    const nonce = input.nonce ?? located?.record.spawnNonce ?? undefined;
+    await engine.onThreadSettled({ threadId: input.threadId, output: input.output, ...(nonce === undefined ? {} : { nonce }) });
+    if (located) await driveRun(located.run.id);
+    notify(located?.run.id ?? null);
+  }
+  async function handleThreadFailed(input: { readonly threadId: string; readonly error?: string }): Promise<void> {
+    const located = findActiveExecutionByThread(input.threadId);
+    if (!located) return;
+    const now = clock.nowMs();
+    await store.putNodeExecution({ ...located.record, status: "failed", error: input.error ?? "thread_failed", finishedAt: now });
+    await store.appendEvent({
+      runId: located.run.id, nodeExecId: located.record.id,
+      eventKey: `thread_failed:${located.record.id}:${now}`, eventType: "thread_failed",
+      actor: "server", payload: { threadId: input.threadId, error: input.error ?? "thread_failed" }, createdAt: now,
+    });
+    await driveRun(located.run.id);
+    notify(located.run.id);
+  }
+  const baseRuntime: WorkflowActionRuntime = {
+    store, engine, presetStore, ports, spawnNonces,
+    getGlobalPolicy, getProjectPolicy, getEffectivePolicy,
+    createRunFromPreset, createDynamicRun, promoteRunToPreset, driveRun, notify,
+    findRunByThread, getRunOrThrow,
+    getDefaultProjectKey: () => lastProjectKey,
+    getDefaultRepoPath: () => lastRepoPath,
+  };
+  const executor = createWorkflowActionExecutor(baseRuntime);
+  let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  const runtime: WorkflowServerRuntime = {
+    ...baseRuntime,
+    executeAction: executor.executeAction,
+    handleThreadSettled, handleThreadFailed, configureAgent,
+    issueSpawnNonce: (binding, nonce) => spawnNonces.issue(binding, nonce),
+    dispose() {
+      if (reconcileTimer !== null) { clearTimeout(reconcileTimer); reconcileTimer = null; }
+    },
+  };
+  if (options.registerSurfaces !== false) {
+    bb.agents.configure(configureAgent);
+    executor.registerRpc(bb);
+    executor.registerTools(bb);
+    registerWorkflowCli(bb, runtime);
+    const fail = (label: string) => (error: unknown) => logger.error(`workflow-harness ${label} handler failed`, { error: String(error) });
+    bb.events.on("thread.idle", (event) => { void handleThreadSettled({ threadId: event.thread.id, output: event.lastAssistantText ?? null }).catch(fail("thread.idle")); });
+    bb.events.on("thread.failed", (event) => { void handleThreadFailed({ threadId: event.thread.id, ...(event.error === null ? {} : { error: event.error }) }).catch(fail("thread.failed")); });
+    bb.events.on("turn.failed", (event) => { void handleThreadFailed({ threadId: event.threadId, error: event.errorInfo?.providerCode ?? "turn_failed" }).catch(fail("turn.failed")); });
+    bb.onDispose(() => runtime.dispose());
+  }
+  const reconcileDelay = options.startupReconcileDelayMs ?? 3_000;
+  if (reconcileDelay > 0) {
+    reconcileTimer = setTimeout(() => {
+      void engine.reconcileOnStartup().then((report) => {
+        logger.info("workflow-harness startup reconcile", { ...report });
+        notify();
+      }).catch((error: unknown) => logger.error("workflow-harness startup reconcile failed", { error: String(error) }));
+    }, reconcileDelay);
+    (reconcileTimer as { unref?: () => void }).unref?.();
+  }
+  return runtime;
+}
+export default function register(bb: BbPluginApi): void {
+  createWorkflowServerRuntime({ bb });
+  bb.log.info("Workflow Harness loaded (M1): graph kernel, SQLite store, 4-tier presets, RPC/CLI/tools");
 }

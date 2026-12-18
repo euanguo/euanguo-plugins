@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  unlinkSync,
 } from "node:fs";
 import path from "node:path";
 import {
@@ -156,4 +157,24 @@ export function writeRepoPreset(input: {
   const content = input.json.endsWith("\n") ? input.json : `${input.json}\n`;
   writeFileAtomic(target, content, 0o644);
   return { path: target, created };
+}
+
+export function deleteRepoPreset(input: {
+  readonly repoPath: string;
+  readonly id: string;
+}): { deleted: boolean } {
+  const id = assertRepoPresetId(input.id);
+  let resolved: { repoRoot: string; presetDir: string };
+  try {
+    resolved = resolvePresetDirectory(input.repoPath);
+  } catch {
+    return { deleted: false };
+  }
+  const target = path.join(resolved.presetDir, `${id}.json`);
+  if (!existsSync(target) || isSymlinkPath(target)) return { deleted: false };
+  if (!isInsideRoot(resolved.repoRoot, target)) {
+    throw new Error(`PRESET_PATH_ESCAPE: ${target} is outside ${resolved.repoRoot}`);
+  }
+  unlinkSync(target);
+  return { deleted: true };
 }

@@ -87,7 +87,7 @@ export async function reconcileRuns(
       const registry = await ports.host.listPluginWorktrees({ repoPath: run.environmentPath, runId: run.id });
       const known = new Set((await ports.store.listWorktrees(run.id)).map((record) => record.path));
       for (const entry of registry.worktrees) {
-        if (known.has(entry.path) || !entry.branch.startsWith(`wf/${run.id}/`)) continue;
+        if (known.has(entry.path) || (!entry.branch.startsWith(`wh/${run.id}/`) && !entry.branch.startsWith(`wf/${run.id}/`))) continue;
         await ports.host.cleanupWorktree({
           repoPath: run.environmentPath, worktreePath: entry.path, deleteBranch: true,
         });

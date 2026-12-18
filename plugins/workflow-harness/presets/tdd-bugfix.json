@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "id": "tdd-bugfix",
+  "title": "TDD Bugfix",
+  "description": "Reproduce a bug with a failing test, fix it inside the declared scope, prove it with host gates, blind-review it, and commit locally only after the final gate passes.",
+  "steps": [
+    {
+      "kind": "loop",
+      "id": "fix_loop",
+      "label": "Fix until no P1 finding remains open",
+      "maxVisits": 3,
+      "onMaxVisits": "escalate_human_gate",
+      "until": {
+        "kind": "not",
+        "item": {
+          "kind": "has_open_findings",
+          "minSeverity": "P1"
+        }
+      },
+      "body": [
+        {
+          "kind": "agent",
+          "id": "repro_and_fix",
+          "label": "Reproduce the failure and fix it",
+          "profile": "coder_fast",
+          "skills": ["tdd", "principle-prove-it-works"],
+          "workspaceMode": "scoped_inplace",
+          "allowedScope": ["src/**"],
+          "inputs": [
+            {
+              "as": "task",
+              "source": { "kind": "run_input" }
+            }
+          ],
+          "instructions": "Reproduce the reported bug with the smallest failing test that proves it, then make the test pass with the smallest correct change. Stay inside the declared scope and report exactly what you changed.",
+          "maxRetries": 1,
+          "timeoutSec": 1800
+        },
+        {
+          "kind": "host_exec",
+          "id": "verify_gates",
+          "label": "Run fast project gates",
+          "workspaceMode": "shared_checkout",
+          "operation": {
+            "kind": "project_gates",
+            "tier": "fast"
+          },
+          "timeoutSec": 900
+        },
+        {
+          "kind": "agent",
+          "id": "blind_review",
+          "label": "Blind review of the change",
+          "profile": "reviewer_strong",
+          "heterogeneity": {
+            "excludeVendorOf": ["repro_and_fix"],
+            "mode": "require",
+            "respectQuotaPool": true,
+            "onExhausted": "fail_run"
+          },
+          "skills": ["blast-radius"],
+          "workspaceMode": "repo_tree_readonly",
+          "inputs": [
+            {
+              "as": "task",
+              "source": { "kind": "run_input" }
+            },
+            {
+              "as": "diff",
+              "source": {
+                "kind": "git_diff",
+                "base": {
+                  "kind": "node_visit_snapshot",
+                  "nodeId": "repro_and_fix"
+                },
+                "mode": "inline"
+              }
+            },
+            {
+              "as": "open_findings",
+              "source": {
+                "kind": "artifact",
+                "artifactKind": "finding",
+                "filter": "open",
+                "blindStripProvenance": true
+              }
+            }
+          ],
+          "instructions": "Review the change as a blind reviewer, not as the author. Report concrete findings with file, line, severity, and proof. Close an earlier finding only with explicit evidence in closures[].",
+          "commitReducer": "review_verdict",
+          "threadReuse": {
+            "mode": "reuse_last_visit",
+            "maxReuses": 3
+          }
+        }
+      ]
+    },
+    {
+      "kind": "host_exec",
+      "id": "final_gates",
+      "label": "Run milestone project gates",
+      "workspaceMode": "shared_checkout",
+      "operation": {
+        "kind": "project_gates",
+        "tier": "milestone"
+      },
+      "timeoutSec": 1800
+    },
+    {
+      "kind": "host_exec",
+      "id": "commit",
+      "label": "Commit the verified fix",
+      "workspaceMode": "shared_checkout",
+      "operation": {
+        "kind": "git_local_commit",
+        "messageTemplate": "fix: address the reproduced failure"
+      }
+    }
+  ]
+}

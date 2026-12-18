@@ -94,7 +94,8 @@ describe("single-source action registry", () => {
 describe("host contract", () => {
   it("covers every machine operation and stays strict", () => {
     const methods = Object.keys(workflowHarnessHostContract);
-    assert.equal(methods.length, 24);
+    assert.equal(methods.length, 25);
+    assert.ok(methods.includes("deleteRepoPreset"));
     assert.ok(methods.includes("localCommitOnly"));
     assert.ok(methods.includes("hostJobStart"));
     assert.ok(methods.includes("openspecOp"));

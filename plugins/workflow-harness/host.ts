@@ -18,7 +18,7 @@ import {
   toCheckLedgerEntry,
 } from "./host/gates/gate-runner.ts";
 import { disposeAllJobs, hostJobCancel, hostJobPoll, hostJobStart } from "./host/gates/host-job-manager.ts";
-import { readRepoPresets, writeRepoPreset } from "./host/presets/repo-presets.ts";
+import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "./host/presets/repo-presets.ts";
 
 /**
  * The machine side of Workflow Harness.
@@ -168,6 +168,7 @@ export default experimental_defineHostEntry({
     hostJobCancel: (input) => hostJobCancel(input),
     readRepoPresets: (input) => readRepoPresets(input),
     writeRepoPreset: (input) => writeRepoPreset(input),
+    deleteRepoPreset: (input) => deleteRepoPreset(input),
     openspecOp: () => openspecUnavailable(),
   },
   dispose: () => disposeAllJobs(),

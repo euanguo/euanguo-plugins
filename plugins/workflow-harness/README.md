@@ -5,11 +5,12 @@ authoring spec compiles into one normalized graph IR, five orthogonal node
 primitives execute it, and a hard policy layer — not prompt text — decides what
 may write to a checkout.
 
-> **Status: M1-A (pure Layer 0).** The typed condition AST, graph IR, structured
-> flow compiler, Mermaid export, four pre-proved skeletons, static policy proofs,
-> monotonic policy merge, single-source 27-action registry, and the full host RPC
-> contract are landed and covered by adversarial tests. The kernel, host physics,
-> store, and runnable presets land in M1-B; the canvas in M2.
+> **Status: M1.** The typed condition AST, graph IR, structured-flow compiler,
+> static policy proofs, pure graph kernel, hardened host physics, real SQLite
+> `5 + 1` store, four-tier preset library, RPC/CLI/agent tools, and the
+> `tdd-bugfix` plus `arena-interrogate` presets are landed and covered by real
+> SQLite, auth-matrix, and real-git end-to-end tests. The streaming DAG canvas
+> and dynamic synthesis UI land in M2.
 
 ## Install
 
@@ -28,7 +29,7 @@ writers and overlapping `scoped_inplace` scopes, bounds loops, rejects
 orchestration skills in leaves, and keeps `ui_only` gate kinds un-downgradable.
 `WORKFLOW_ACTIONS` is the one table from which the RPC surface is derived.
 
-## Gates that ship with M0
+## Gates that ship from M0
 
 Both run inside `npm run check` and cannot be bypassed by a package-local
 exception list.

@@ -111,7 +111,7 @@ async function runSeat(
   if (node.workspaceMode === "worktree") {
     const created = await createRegisteredWorktree({
       ports: ctx.ports, state: ctx.state, execId: seatExecId, nodeId: node.id,
-      itemKey: plan.itemKey, branch: worktreeBranchName(run.id, seatExecId, plan.itemKey),
+      itemKey: plan.itemKey, branch: worktreeBranchName(run.id, plan.itemKey, ctx.ports.hash),
       seedMode: node.worktreeSeedMode ?? "head",
     });
     workspacePath = created.path;
@@ -136,6 +136,8 @@ async function runSeat(
     prompt: prompt.prompt, providerId: candidate.providerId, model: candidate.model,
     reasoningLevel: candidate.reasoningLevel, skills, nonce: ctx.ports.hash.randomNonce(),
     parentThreadId: run.originThreadId,
+    projectId: run.projectId, environmentId: run.environmentId, hostId: run.hostId,
+    workspaceMode: node.workspaceMode, workspacePath, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
   });
   const settled = await settleThread(ctx, handle.threadId, handle.output);
   if (settled.status !== "idle") {

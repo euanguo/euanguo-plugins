@@ -95,9 +95,20 @@ export async function createRegisteredWorktree(input: {
   return { record: active, path: created.worktreePath, headSha: created.headSha, branch: created.branch };
 }
 
-export function worktreeBranchName(runId: string, execId: string, itemKey: string | null): string {
-  const suffix = (itemKey ?? "seat").toLowerCase().replace(/[^a-z0-9._-]+/gu, "-");
-  return `wf/${runId}/${execId}-${suffix}`.slice(0, 180);
+function sanitizeWorktreeSegment(raw: string, hash: KernelPorts["hash"]): string {
+  const trimmed = raw.trim();
+  if (trimmed.length > 0 && trimmed.length <= 64 && /^[A-Za-z0-9._-]+$/u.test(trimmed) &&
+    trimmed !== "." && trimmed !== ".." && !trimmed.endsWith(".lock")) {
+    return trimmed;
+  }
+  const cleaned = trimmed.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/-+/gu, "-")
+    .replace(/^[.-]+|[.-]+$/gu, "").slice(0, 40);
+  const base = cleaned.length > 0 ? cleaned : "item";
+  return `${base}-${hash.sha256Hex(trimmed).slice(0, 8)}`;
+}
+
+export function worktreeBranchName(runId: string, itemKey: string, hash: KernelPorts["hash"]): string {
+  return `wh/${sanitizeWorktreeSegment(runId, hash)}/${sanitizeWorktreeSegment(itemKey, hash)}`;
 }
 
 export async function resolveNodeSkills(ports: KernelPorts, state: RunState, names: readonly string[]) {
@@ -138,7 +149,7 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
   } else if (node.workspaceMode === "worktree") {
     const created = await createRegisteredWorktree({
       ports: ctx.ports, state: ctx.state, execId: ctx.exec.id, nodeId: node.id,
-      itemKey: ctx.exec.itemKey, branch: worktreeBranchName(run.id, ctx.exec.id, ctx.exec.itemKey),
+      itemKey: ctx.exec.itemKey, branch: worktreeBranchName(run.id, ctx.exec.itemKey ?? node.id, ctx.ports.hash),
       seedMode: "head",
     });
     workspacePath = created.path;
@@ -177,6 +188,8 @@ export async function executeAgent(ctx: ExecutorContext): Promise<ExecutorOutcom
       runId: run.id, nodeExecId: ctx.exec.id, title: `${run.title} · ${node.label}`,
       prompt: prompt.prompt, providerId: candidate.providerId, model: candidate.model,
       reasoningLevel: candidate.reasoningLevel, skills, nonce, parentThreadId: run.originThreadId,
+      projectId: run.projectId, environmentId: run.environmentId, hostId: run.hostId,
+      workspaceMode: node.workspaceMode, workspacePath, visitIndex: ctx.visitIndex, attempt: ctx.exec.attempt,
     });
     threadId = handle.threadId;
   }

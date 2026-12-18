@@ -1,0 +1,65 @@
+[
+    {
+      "id": "coder_fast",
+      "label": "Fast coder",
+      "description": "Everyday implementation and bounded fixes.",
+      "modelCascade": [
+        { "providerId": "pi", "model": "deepseek-v4.1-flash-free" },
+        { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
+        { "providerId": "claude-code", "model": "claude-sonnet-4-5" }
+      ],
+      "skills": []
+    },
+    {
+      "id": "coder_strong",
+      "label": "Strong coder",
+      "description": "Complex cross-module implementation.",
+      "modelCascade": [
+        { "providerId": "claude-code", "model": "claude-sonnet-4-5" },
+        { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
+        { "providerId": "pi", "model": "deepseek-v4.1-flash-free" }
+      ],
+      "skills": []
+    },
+    {
+      "id": "reviewer_strong",
+      "label": "Strong blind reviewer",
+      "description": "Blind review and cross-judging with vendor exclusion.",
+      "modelCascade": [
+        { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
+        { "providerId": "pi", "model": "deepseek-v4.1-flash-free" },
+        { "providerId": "claude-code", "model": "claude-sonnet-4-5" }
+      ],
+      "skills": []
+    },
+    {
+      "id": "planner",
+      "label": "Wave planner",
+      "description": "Decomposes work into typed wave plans.",
+      "modelCascade": [
+        { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
+        { "providerId": "pi", "model": "deepseek-v4.1-flash-free" }
+      ],
+      "skills": []
+    },
+    {
+      "id": "researcher",
+      "label": "Researcher",
+      "description": "Read-only investigation and synthesis.",
+      "modelCascade": [
+        { "providerId": "pi", "model": "deepseek-v4.1-flash-free" },
+        { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" }
+      ],
+      "skills": []
+    },
+    {
+      "id": "judge",
+      "label": "Cross-judge",
+      "description": "Selects a winner between candidate implementations.",
+      "modelCascade": [
+        { "providerId": "antigravity-pro", "model": "gemini-4-hydrogen" },
+        { "providerId": "pi", "model": "deepseek-v4.1-flash-free" }
+      ],
+      "skills": []
+    }
+]

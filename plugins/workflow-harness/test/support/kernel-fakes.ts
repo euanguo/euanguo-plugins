@@ -297,6 +297,15 @@ export function createFakeHost(clock: ClockPort, repoPath = "/repos/acme-app"): 
       state.calls.push(`openspecOp:${input.op}`);
       return { ok: true, op: input.op, archivedPath: null };
     },
+    async readRepoPresets() {
+      return { presets: [] };
+    },
+    async writeRepoPreset(input) {
+      return { path: `${repoPath}/.bb/workflows/${input.id}.json`, created: true };
+    },
+    async deleteRepoPreset() {
+      return { deleted: true };
+    },
   };
   return port;
 }

@@ -36,7 +36,7 @@ layer.
 | --- | --- | ---: |
 | **M0 · foundation** | Scaffold, registry, `bb-ui`, biome, dual strict tsconfigs, structural + boundary gates | ~600 |
 | **M1-A · pure Layer 0** *(landed)* | Typed condition AST, graph IR, structured-flow compiler, Mermaid export, four pre-proved skeletons, static policy proofs, four-scope presets, monotonic policy merge, single-source action registry, full host RPC contract | ~5,200 |
-| **M1-B · kernel + host + presets** | `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, two runnable presets | within the 16,000 core / 6,000 host budgets |
+| **M1-B · kernel + host + presets** *(landed)* | `kernel/` (run lock, five executors, mutation gate, finding reducer, heterogeneous broker), hardened `host/`, `server/` with the `5 + 1` tables, four-tier preset store, RPC/CLI/tools, and both flagship presets | within the 16,000 core / 6,000 host budgets |
 | **M2 · canvas + dynamic synthesis** | Streaming DAG canvas, unified human gate on `@bb-ui/dialog`, capability/policy/preset settings, skeleton-first synthesis, graph patches, OpenSpec module | ~9,500 (cumulative ≤ 19,600) |
 | **M3 · migration and retirement** | Asset migration from the previous harness, performance/LOC benchmarks, docs and skill, then freeze the old plugin | ~1,800 (final ≤ 22,000) |
 
@@ -144,7 +144,8 @@ not exist.
 | `lib/policy-concurrency.ts` | Exclusive checkouts, dynamic/empty/overlapping scopes, protected globs |
 | `lib/policy-delivery.ts` | Dominator and mutation-free-path proof for every delivery |
 | `lib/policy.ts` | Policy facade, caps, Class-B skills, git/read-only/UI-only guards |
-| `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 24-method host RPC contract plus `jobProgress` / `gateProgress` signals |
+| `lib/host-schemas.ts`, `lib/host-contract.ts` | Strict input/output schemas and the 25-method host RPC contract plus `jobProgress` / `gateProgress` signals |
+| `lib/default-profiles.ts` | Built-in capability profiles seeded into `wh_config` when absent |
 | `lib/action-types.ts`, `lib/contracts-presets.ts`, `lib/contracts.ts` | Single-source 27-action registry and the RPC contract derived from it with zero schema duplication |
 
 A structured `loop` compiles to a router after the body: the router routes `until` to the exit and its loop-back edge re-enters the body head, so removing loop-back edges leaves a DAG. The policy additionally re-runs the delivery proof with each loop-back target as the dominator root, so a gate that only ran before the loop cannot authorize a commit on iteration two.
@@ -165,6 +166,25 @@ atomically:
 5. It returns a boolean `effectivePassed`; routers read `has_open_findings(P1)`
    and never a single seat's `verdict` string.
 
+### 4.7 Server adapters (M1-B)
+
+| Module | Responsibility |
+| --- | --- |
+| `server/migrations.ts` | Append-only `5 + 1` schema migrations |
+| `server/store-sqlite.ts` | `StorePort` over BB's synchronous SQLite handle, including synchronous helpers used by the agent-configuration hot path |
+| `server/preset-store.ts` | Four-tier preset resolution, atomic writes, builtin fork refusal, dynamic-run promotion |
+| `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry |
+| `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks and fenced submissions |
+| `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher |
+
+`bb.agents.configure` is synchronous and has three tiers: side-chat forks and
+historical/descendant managed threads get `wh_status` only; an active managed
+node thread gets `wh_status`, `wh_submit_node`, and `wh_request_gate` only after
+a valid one-time spawn nonce bound to `(runId, nodeExecId, visitIndex, attempt)`
+or an already registered active `thread_id`; a regular human chat thread gets
+`wh_call` plus the plugin skill. `pluginMetadata.runId` alone never grants
+submission tools.
+
 ## 5. Policy walls
 
 Six host-physical invariants and one explicitly advisory guardrail. A soft
@@ -182,7 +202,10 @@ constraint is never described as a physical lock.
 
 ## 6. Persistence — `5 + 1` orthogonal tables
 
-Implemented in `server/store-sqlite.ts`; the kernel only knows `StorePort`.
+Implemented in `server/store-sqlite.ts` over BB's synchronous database handle;
+the kernel only knows `StorePort`. The same store exposes synchronous run,
+execution, and config reads so `bb.agents.configure` can authorize a thread
+without an `await`.
 
 1. `wh_runs` — project/host/environment identity, preset id and scope, graph
    version/hash/json, frozen policy snapshot, status, base and checkpoint SHAs,
@@ -208,11 +231,17 @@ progress signals instead of holding a 30-minute RPC open.
 
 | Priority | Scope | Location | Behavior |
 | ---: | --- | --- | --- |
-| 1 | `builtin` | `presets/*.json` in the plugin (read-only) | Edit forks to a higher scope |
-| 2 | `global` | `<hostDataDir>/presets/<id>.json` | Personal workflows across projects and hosts |
-| 3 | `project_external` | `<hostDataDir>/projects/<projectKey>/presets/<id>.json` | Project-specific, zero git footprint |
-| 4 | `project_repo` | `<repo>/.bb/workflows/<id>.json` | Team-shared, versioned with the repository |
-| — | `dynamic` | frozen into `wh_runs.graph_json` only | One-off synthesized graph; promotable to any scope above |
+| 1 | `builtin` | `presets/*.json` in the plugin (read-only) | Edit forks to a higher scope; mutation throws and names the writable scopes |
+| 2 | `global` | `<storeDataDir>/presets/<id>.json` | Personal workflows across projects and hosts; atomic temp-file + rename |
+| 3 | `project_external` | `<storeDataDir>/projects/<projectKey>/presets/<id>.json` | Project-specific, zero git footprint |
+| 4 | `project_repo` | `<repo>/.bb/workflows/<id>.json` | Team-shared, versioned with the repository, written through the host RPC |
+| — | `dynamic` | frozen into `wh_runs.graph_json` only | One-off synthesized graph; promotable to any writable scope above |
+
+`storeDataDir` is BB's plugin storage directory
+(`bb.storage.experimental_directory()`). Resolution merges the four tiers by id
+and reports `contentHash` plus `overriddenScopes`, so the UI can show exactly
+which lower scope a preset shadows. `promoteRunToPreset` turns any frozen run
+graph into a preset in `global`, `project_external`, or `project_repo`.
 
 Capability profiles follow the same global → project inheritance. Hard policy
 inherits monotonically: a project policy may only tighten the global one

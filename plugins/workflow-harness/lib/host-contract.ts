@@ -160,6 +160,12 @@ export const workflowHarnessHostContract = {
     experimental_retryable: false,
     experimental_description: "Write one repository-scoped workflow preset.",
   },
+  deleteRepoPreset: {
+    input: hostSchemas.deleteRepoPresetInputSchema,
+    output: hostSchemas.deleteRepoPresetOutputSchema,
+    experimental_retryable: false,
+    experimental_description: "Delete one repository-scoped workflow preset.",
+  },
   openspecOp: {
     input: hostSchemas.openspecOpInputSchema,
     output: hostSchemas.openspecOpOutputSchema,
