@@ -1,0 +1,77 @@
+{
+  "schemaVersion": 1,
+  "id": "research-rfc",
+  "title": "Research RFC",
+  "description": "Run two heterogeneous read-only research tracks in parallel, collect both into one RFC synthesizer, and stop at a human approval gate. Nothing in this workflow writes to the checkout.",
+  "steps": [
+    {
+      "kind": "fanout",
+      "id": "research_tracks",
+      "label": "Parallel read-only research tracks",
+      "items": {
+        "kind": "static",
+        "entries": [
+          { "seat": "prior-art", "angle": "what already exists in the repository and why it is shaped that way" },
+          { "seat": "constraints", "angle": "which invariants, contracts, and limits any proposal must respect" }
+        ]
+      },
+      "maxConcurrency": 2,
+      "workspaceMode": "repo_tree_readonly",
+      "joinPolicy": "collect",
+      "child": {
+        "kind": "agent",
+        "label": "Research track",
+        "profile": "researcher",
+        "heterogeneity": {
+          "heterogeneousSeats": true,
+          "mode": "require",
+          "respectQuotaPool": true,
+          "onExhausted": "fail_run"
+        },
+        "skills": ["research"],
+        "inputs": [
+          {
+            "as": "task",
+            "source": { "kind": "run_input" }
+          }
+        ],
+        "instructions": "Research the question from your assigned angle, read-only. Cite the file and line behind every claim, name what you could not verify, and end with the open questions your angle cannot answer.",
+        "timeoutSec": 2400
+      }
+    },
+    {
+      "kind": "agent",
+      "id": "rfc_synthesis",
+      "label": "Synthesize one RFC from the research tracks",
+      "profile": "planner",
+      "skills": ["research"],
+      "workspaceMode": "repo_tree_readonly",
+      "inputs": [
+        {
+          "as": "task",
+          "source": { "kind": "run_input" }
+        },
+        {
+          "as": "research",
+          "source": { "kind": "node_output", "nodeId": "research_tracks" }
+        }
+      ],
+      "instructions": "Merge the research tracks into one RFC: context, the decision, the alternatives you rejected and why, the invariants the proposal must keep, and the migration and rollback story. Where the tracks disagree, say so instead of averaging them.",
+      "commitReducer": "record_decisions",
+      "timeoutSec": 2400
+    },
+    {
+      "kind": "human_gate",
+      "id": "rfc_approval",
+      "label": "Approve the RFC",
+      "gateKind": "approval",
+      "policy": "chat_or_ui",
+      "payloadInputs": [
+        {
+          "as": "rfc",
+          "source": { "kind": "node_output", "nodeId": "rfc_synthesis" }
+        }
+      ]
+    }
+  ]
+}

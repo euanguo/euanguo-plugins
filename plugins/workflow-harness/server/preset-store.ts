@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSyn
 import path from "node:path";
 import tddBugfixPreset from "../presets/tdd-bugfix.json" with { type: "json" };
 import arenaInterrogatePreset from "../presets/arena-interrogate.json" with { type: "json" };
+import openspecDeliveryPreset from "../presets/openspec-delivery.json" with { type: "json" };
+import researchRfcPreset from "../presets/research-rfc.json" with { type: "json" };
 import { canonicalJsonStringify } from "../lib/canonical-json.ts";
 import { compileWorkflowSpec, WorkflowSpecSchema, type WorkflowSpec } from "../lib/compile-spec.ts";
 import type { PresetScope } from "../lib/domain-types.ts";
@@ -101,6 +103,8 @@ function builtinTier(): readonly LoadedPreset[] {
   return [
     loadPreset("tdd-bugfix", "builtin", tddBugfixPreset, "builtin:tdd-bugfix"),
     loadPreset("arena-interrogate", "builtin", arenaInterrogatePreset, "builtin:arena-interrogate"),
+    loadPreset("openspec-delivery", "builtin", openspecDeliveryPreset, "builtin:openspec-delivery"),
+    loadPreset("research-rfc", "builtin", researchRfcPreset, "builtin:research-rfc"),
   ];
 }
 function readDirectoryTier(directory: string, scope: PresetScope): readonly LoadedPreset[] {

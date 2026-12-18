@@ -199,7 +199,7 @@ describe("four-tier preset store", () => {
     const presetStore = createPresetStore({ dataDir: tempDir("wh-preset-data-"), host: presetHost });
     const resolved = await presetStore.listResolvedPresets();
     const ids = resolved.map((preset) => preset.id);
-    assert.deepEqual(ids, ["arena-interrogate", "tdd-bugfix"]);
+    assert.deepEqual(ids, ["arena-interrogate", "openspec-delivery", "research-rfc", "tdd-bugfix"]);
     for (const preset of resolved) {
       assert.equal(preset.scope, "builtin");
       assert.deepEqual(preset.overriddenScopes, []);

@@ -19,20 +19,16 @@ import {
 } from "./host/gates/gate-runner.ts";
 import { disposeAllJobs, hostJobCancel, hostJobPoll, hostJobStart } from "./host/gates/host-job-manager.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "./host/presets/repo-presets.ts";
+import { executeOpenSpecOp } from "./host/openspec/index.ts";
 
 /**
  * The machine side of Workflow Harness.
  *
  * This file is wiring only: every handler forwards to a module under `host/`,
- * which owns the physics. The one intentional hole is `openspecOp` — OpenSpec
- * lands in M2, and pretending otherwise would fake a capability.
+ * which owns the physics. `openspecOp` forwards to `host/openspec/`, whose
+ * default external root keeps a delivery run from ever writing `openspec/`
+ * into the checkout it is delivering.
  */
-
-function openspecUnavailable(): never {
-  throw new Error(
-    "OPENSPEC_M2_NOT_IMPLEMENTED: OpenSpec host operations land in milestone M2",
-  );
-}
 
 export default experimental_defineHostEntry({
   contract: workflowHarnessHostContract,
@@ -169,7 +165,10 @@ export default experimental_defineHostEntry({
     readRepoPresets: (input) => readRepoPresets(input),
     writeRepoPreset: (input) => writeRepoPreset(input),
     deleteRepoPreset: (input) => deleteRepoPreset(input),
-    openspecOp: () => openspecUnavailable(),
+    openspecOp: (input, context) =>
+      executeOpenSpecOp(input, {
+        hostDataDir: context.experimental_paths.dataDir,
+      }),
   },
   dispose: () => disposeAllJobs(),
 });
