@@ -45,6 +45,13 @@ export async function reconcileRuns(
         continue;
         }
         if (record.status !== "running") continue;
+        // A fan-out parent owns no thread of its own: its children do. Keep it
+        // alive across restarts so `stepRun` can converge once children settle.
+        if (record.parentExecId === null && state.index.nodeMap.get(record.nodeId)?.kind === "fanout" &&
+          state.executions.some((child) => child.parentExecId === record.id && child.status !== "stale")) {
+          keptExecutions += 1;
+          continue;
+        }
         if (!record.threadId) {
         await ports.store.putNodeExecution({ ...record, status: "failed", error: "orphaned_execution", finishedAt: now });
           await emitEvent(ports, {

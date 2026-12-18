@@ -461,6 +461,26 @@ describe("P0-3 · live model resolution and cascade fallback", () => {
     assert.equal(done.status, "succeeded");
   });
 
+  it("reconcileOnStartup preserves a running fan-out parent while its child seats are active", async () => {
+    const graph = compileWorkflowSpec(WorkflowSpecSchema.parse({
+      schemaVersion: 1, id: "reconcile-fanout", title: "Reconcile fanout",
+      steps: [{
+        kind: "fanout", id: "seats", label: "Seats",
+        items: { kind: "static", entries: [{ seat: "one" }] },
+        maxConcurrency: 1, workspaceMode: "repo_tree_readonly", joinPolicy: "all",
+        child: { kind: "agent", label: "Seat", profile: "coder_fast", skills: [], inputs: [], instructions: "Inspect." },
+      }],
+    }));
+    const harness = await boot(graph, [profile("coder_fast", [{ providerId: "pi", model: "m1" }])]);
+    const first = await harness.engine.stepRun(harness.runId);
+    const parent = first.dispatched[0];
+    assert.ok(parent);
+    const report = await harness.engine.reconcileOnStartup();
+    assert.equal(report.orphanedExecutions, 0);
+    const parentRow = (await executions(harness)).find((entry) => entry.id === parent.nodeExecId);
+    assert.equal(parentRow?.status, "running");
+  });
+
   it("flags an unmatched cascade row for the profile editor", () => {
     const providers: readonly CatalogProviderView[] = [{
       id: "pi", name: "Pi", available: true,
