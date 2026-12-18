@@ -70,7 +70,8 @@ export function WorkflowSettingsSection({
       <div className="min-w-0 space-y-2">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="shrink-0 text-[11px] text-muted-foreground">作用域</span>
-          <ProjectSelect projects={projects} value={scopeId} onChange={setScopeId} allLabel="全局配置" label="作用域" />
+          <ProjectSelect projects={projects} value={scopeId} onChange={setScopeId}
+            allLabel="全局配置" label="作用域" loading={catalog.loading} />
         </div>
         <p className="text-[11px] text-subtle-foreground">
           {project

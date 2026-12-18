@@ -46,6 +46,8 @@ export interface NewRunDialogProps {
   readonly projectId: string | null;
   readonly originThreadId?: string | null;
   readonly projects: readonly CatalogProjectView[];
+  /** True while the first catalog read is in flight. */
+  readonly loadingProjects?: boolean;
   readonly actions: WorkflowActionState;
   readonly onDraft: (draft: WorkflowDraft) => void;
 }
@@ -63,7 +65,9 @@ function isOpenSpecPreset(preset: PresetSummary | null): boolean {
 }
 
 export function NewRunDialog({
-  open, onOpenChange, projectId, originThreadId = null, projects, actions, onDraft }: NewRunDialogProps) {
+  open, onOpenChange, projectId, originThreadId = null, projects,
+  loadingProjects = false, actions, onDraft,
+}: NewRunDialogProps) {
   const [tab, setTab] = useState<"preset" | "ai">("preset");
   const [presetId, setPresetId] = useState<string | null>(null);
   const [goal, setGoal] = useState("");
@@ -224,7 +228,7 @@ export function NewRunDialog({
 
         <div className="@container min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
           <div className="grid min-w-0 gap-2 @min-[36rem]:grid-cols-2">
-            <ProjectSelect projects={projects} value={project} onChange={setProject} label="项目" />
+            <ProjectSelect projects={projects} value={project} onChange={setProject} label="项目" loading={loadingProjects} />
             <EnvironmentSelect project={selectedProject} value={environment?.id ?? null} onChange={pickEnvironment} />
           </div>
 

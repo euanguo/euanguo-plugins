@@ -8,7 +8,7 @@ import type {
   CatalogProjectView, CatalogProviderView, CatalogSkillView,
 } from "../../hooks/use-workflow-data.ts";
 import {
-  ALL_PROJECTS, CUSTOM_VALUE, NO_VALUE, addableSkills, defaultModelOf, reasoningLevelsFor,
+  ALL_PROJECTS, CUSTOM_VALUE, NO_VALUE, addableSkills, defaultCandidateOf, reasoningLevelsFor,
   type CatalogEnvironmentView,
 } from "../../hooks/catalog-logic.ts";
 export {
@@ -25,7 +25,8 @@ export type { CatalogEnvironmentView, CatalogProjectView } from "../../hooks/cat
  */
 
 export function ProjectSelect({
-  projects, value, onChange, label = "项目", allLabel, disabled = false }: {
+  projects, value, onChange, label = "项目", allLabel, disabled = false, loading = false,
+}: {
   readonly projects: readonly CatalogProjectView[];
   readonly value: string | null;
   readonly onChange: (projectId: string | null) => void;
@@ -33,8 +34,14 @@ export function ProjectSelect({
   /** When set, the select gains one sentinel row (e.g. 全部项目 / 全局配置). */
   readonly allLabel?: string;
   readonly disabled?: boolean;
+  /** A first read in flight: say so instead of flashing an empty state. */
+  readonly loading?: boolean;
 }) {
-  if (projects.length === 0) return <EmptyState message="BB 里还没有任何项目：先新建一个项目，或在高级选项里手填工作区路径。" />;
+  if (projects.length === 0) {
+    return <EmptyState message={loading
+      ? "正在读取 BB 项目…"
+      : "BB 里还没有任何项目：先新建一个项目，或在高级选项里手填工作区路径。"} />;
+  }
   const sentinel = allLabel === undefined ? null : ALL_PROJECTS;
   const current = value ?? sentinel ?? "";
   const stray = value !== null && !projects.some((project) => project.id === value);
@@ -92,7 +99,8 @@ export interface ModelSelection {
 }
 
 export function ProviderModelPicker({
-  providers, value, onChange, disabled = false, levelLabel = "思考强度" }: {
+  providers, value, onChange, disabled = false, levelLabel = "思考强度",
+}: {
   readonly providers: readonly CatalogProviderView[];
   readonly value: ModelSelection;
   readonly onChange: (next: ModelSelection) => void;
@@ -100,35 +108,56 @@ export function ProviderModelPicker({
   readonly levelLabel?: string;
 }) {
   const [customModel, setCustomModel] = useState(false);
+  const [customProvider, setCustomProvider] = useState(false);
   const provider = providers.find((entry) => entry.id === value.providerId) ?? null;
   const models = provider?.models ?? [];
   const model = models.find((entry) => entry.model === value.model) ?? null;
   const levels = reasoningLevelsFor(model);
-  const customProvider = provider === null;
+  // An empty value (a fresh cascade candidate) shows the list, never a text box;
+  // the text box is only for a provider this host does not know.
+  const manualProvider =
+    providers.length === 0 || customProvider || (value.providerId !== "" && provider === null);
   const customModelField = customModel || models.length === 0 || (value.model !== "" && model === null);
+  const pickProvider = (providerId: string) => {
+    const next = defaultCandidateOf(providers.find((entry) => entry.id === providerId) ?? null);
+    setCustomModel(false);
+    onChange({
+      providerId: next.providerId,
+      model: next.model,
+      ...(next.reasoningLevel === undefined ? {} : { reasoningLevel: next.reasoningLevel }),
+    });
+  };
   return (
     <div className="grid min-w-0 gap-1.5 @min-[32rem]:grid-cols-3">
-      {customProvider ? (
-        <Input value={value.providerId} aria-label="自定义服务商 ID" placeholder="服务商 ID" disabled={disabled} onChange={(event) => onChange({ ...value, providerId: event.target.value })} />
+      {manualProvider ? (
+        <div className="flex min-w-0 items-center gap-1">
+          <Input value={value.providerId} aria-label="服务商 ID" placeholder="服务商 ID"
+            disabled={disabled}
+            onChange={(event) => onChange({ ...value, providerId: event.target.value })} />
+          {providers.length === 0 ? null : (
+            <Button type="button" size="sm" variant="ghost" disabled={disabled}
+              onClick={() => {
+                setCustomProvider(false);
+                onChange({ providerId: "", model: "" });
+              }}>
+              改用列表
+            </Button>
+          )}
+        </div>
       ) : (
         <Select
-          value={provider.id}
+          value={provider?.id ?? ""}
           disabled={disabled}
           onValueChange={(next) => {
             if (next === CUSTOM_VALUE) {
-        onChange({ providerId: "", model: "" });
-        return;
-        }
-        const first = defaultModelOf(providers.find((entry) => entry.id === next) ?? null);
-        setCustomModel(false);
-            onChange({
-              providerId: next,
-              model: first?.model ?? "",
-        ...(first?.defaultReasoningLevel ? { reasoningLevel: first.defaultReasoningLevel } : {}),
-      });
-        }}
+              setCustomProvider(true);
+              onChange({ providerId: "", model: "" });
+              return;
+            }
+            pickProvider(next);
+          }}
         >
-          <SelectTrigger aria-label="服务商"><SelectValue placeholder="服务商" /></SelectTrigger>
+          <SelectTrigger aria-label="服务商"><SelectValue placeholder="选择服务商" /></SelectTrigger>
           <SelectContent>
             {providers.map((entry) => (
               <SelectItem key={entry.id} value={entry.id}>
@@ -140,26 +169,32 @@ export function ProviderModelPicker({
         </Select>
       )}
 
-      {customModelField ? (
-        <Input value={value.model} aria-label="自定义模型" placeholder="模型 ID" disabled={disabled} onChange={(event) => onChange({ ...value, model: event.target.value })} />
+      {provider === null && !customProvider && providers.length > 0 ? (
+        <Select value="" disabled>
+          <SelectTrigger aria-label="模型"><SelectValue placeholder="先选择服务商" /></SelectTrigger>
+          <SelectContent><SelectItem value={NO_VALUE}>先选择服务商</SelectItem></SelectContent>
+        </Select>
+      ) : customModelField ? (
+        <Input value={value.model} aria-label="自定义模型" placeholder="模型 ID" disabled={disabled}
+          onChange={(event) => onChange({ ...value, model: event.target.value })} />
       ) : (
         <Select
           value={model?.model ?? ""}
           disabled={disabled}
           onValueChange={(next) => {
             if (next === CUSTOM_VALUE) {
-        setCustomModel(true);
-        return;
-        }
-        const picked = models.find((entry) => entry.model === next) ?? null;
+              setCustomModel(true);
+              return;
+            }
+            const picked = models.find((entry) => entry.model === next) ?? null;
             onChange({
               ...value,
               model: next,
-        ...(picked?.defaultReasoningLevel ? { reasoningLevel: picked.defaultReasoningLevel } : {}),
-      });
-        }}
+              ...(picked?.defaultReasoningLevel ? { reasoningLevel: picked.defaultReasoningLevel } : {}),
+            });
+          }}
         >
-          <SelectTrigger aria-label="模型"><SelectValue placeholder="模型" /></SelectTrigger>
+          <SelectTrigger aria-label="模型"><SelectValue placeholder="选择模型" /></SelectTrigger>
           <SelectContent>
             {models.map((entry) => (
               <SelectItem key={entry.model} value={entry.model}>
@@ -175,8 +210,8 @@ export function ProviderModelPicker({
         value={value.reasoningLevel ?? NO_VALUE}
         disabled={disabled}
         onValueChange={(next) => {
-        const { reasoningLevel: _previous, ...rest } = value;
-        onChange(next === NO_VALUE ? rest : { ...rest, reasoningLevel: next });
+          const { reasoningLevel: _previous, ...rest } = value;
+          onChange(next === NO_VALUE ? rest : { ...rest, reasoningLevel: next });
         }}
       >
         <SelectTrigger aria-label={levelLabel}><SelectValue placeholder={levelLabel} /></SelectTrigger>

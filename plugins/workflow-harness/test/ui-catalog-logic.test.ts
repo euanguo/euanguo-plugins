@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  GATE_KIND_LABELS, addableSkills, defaultEnvironmentOf, defaultModelOf, environmentById,
-  gateCommandsText, gateKindLabel, parseGateCommands, projectById, reasoningLevelsFor,
+  GATE_KIND_LABELS, addableSkills, defaultCandidateOf, defaultEnvironmentOf, defaultModelOf,
+  environmentById, gateCommandsText, gateKindLabel, isReasoningLevel, parseGateCommands, projectById,
+  reasoningLevelsFor,
   type CatalogEnvironmentView, type CatalogModelView, type CatalogProjectView, type CatalogProviderView,
   type CatalogSkillView } from "../hooks/catalog-logic.ts";
 
@@ -83,6 +84,23 @@ describe("provider and skill pickers", () => {
     assert.equal(defaultModelOf({ ...provider, models: [model({ model: "only" })] })?.model, "only");
     assert.equal(defaultModelOf({ ...provider, models: [] }), null);
     assert.equal(defaultModelOf(null), null);
+  });
+
+  it("prefills a new cascade candidate from a provider's default model and level", () => {
+    const provider: CatalogProviderView = {
+      id: "pi", name: "Pi", available: true,
+      models: [model({ model: "fallback" }), model({ model: "preferred", isDefault: true, defaultReasoningLevel: "max" })],
+    };
+    assert.deepEqual(defaultCandidateOf(provider), { providerId: "pi", model: "preferred", reasoningLevel: "max" });
+    // A level the engine does not accept is dropped instead of written through.
+    assert.deepEqual(
+      defaultCandidateOf({ ...provider, models: [model({ model: "odd", isDefault: true, defaultReasoningLevel: "ultra" })] }),
+      { providerId: "pi", model: "odd" },
+    );
+    assert.deepEqual(defaultCandidateOf(null), { providerId: "", model: "" });
+    assert.equal(isReasoningLevel("max"), true);
+    assert.equal(isReasoningLevel("ultra"), false);
+    assert.equal(isReasoningLevel(null), false);
   });
 });
 

@@ -99,6 +99,8 @@ function openspecChanges(changes: readonly { id: string; archived: boolean }[]) 
 function createRuntime(options: {
   readonly sdk?: unknown;
   readonly openspec?: readonly { id: string; archived: boolean }[];
+  /** Start from the `host_unresolved` sentinel instead of a named host. */
+  readonly resolveHost?: boolean;
 } = {}): { state: MockState; runtime: WorkflowServerRuntime; dataDir: string } {
   const dataDir = tempDir("wh-catalog-");
   const { bb, state } = createMockBb(dataDir, options.sdk);
@@ -203,6 +205,26 @@ describe("catalog.list", () => {
     assert.deepEqual(empty, { projects: [], providers: [], skills: [], openspecChanges: [] });
     degraded.runtime.dispose();
     degraded.state.db.close();
+  });
+});
+
+describe("host resolution", () => {
+  it("resolves the sentinel to the active BB host and honours an explicit host", async () => {
+    const { runtime, state } = createRuntime({
+      resolveHost: false,
+      sdk: catalogSdk({
+        hosts: [{ id: "host_idle0001", lifecycle: { phase: "idle" } }, { id: "host_sample0001", lifecycle: { phase: "active" } }],
+      }),
+    });
+    // Without a named host the runtime must discover the active one, not stay
+    // on the `host_unresolved` sentinel until a run is created.
+    assert.equal(await runtime.activateHost?.(null), "host_sample0001");
+    assert.equal(await runtime.activateHost?.("host_other0001"), "host_other0001");
+    await runtime.executeAction("catalog.list", {}, readCaller);
+    // A read with no hostId keeps the host the session already switched to.
+    assert.equal(await runtime.activateHost?.(null), "host_other0001");
+    runtime.dispose();
+    state.db.close();
   });
 });
 

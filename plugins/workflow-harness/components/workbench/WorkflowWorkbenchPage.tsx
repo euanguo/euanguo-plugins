@@ -92,7 +92,12 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
   const environmentState = experimental_useEnvironment(environmentId);
   const environment = environmentState.status === "ready" ? environmentState.environment : null;
 
-  const catalog = useWorkflowCatalog({ includeModels: false, includeSkills: false });
+  // Skills stay on: the approval dialog's NodeEditor renders a live SkillPicker.
+  const catalog = useWorkflowCatalog({
+    ...(context.projectId === null ? {} : { projectId: context.projectId }),
+    includeModels: false,
+    includeSkills: true,
+  });
   const projects = useMemo(() => catalog.data?.projects ?? [], [catalog.data]);
   const [projectFilter, setProjectFilter] = useState<string | null>(context.projectId);
   const activeProject = projectById(projects, projectFilter);
@@ -229,7 +234,8 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
       <div className="grid min-w-0 gap-3 @min-[48rem]:grid-cols-[15rem_minmax(0,1fr)]">
         <aside className="min-w-0 space-y-2">
           {catalog.error ? <EmptyState message={catalog.error} /> : null}
-          <ProjectSelect projects={projects} value={projectFilter} onChange={setProjectFilter} allLabel="全部项目" />
+          <ProjectSelect projects={projects} value={projectFilter} onChange={setProjectFilter}
+            allLabel="全部项目" loading={catalog.loading} />
           <Select value={statusFilter} onValueChange={(value) => setStatusFilter(value as "all" | RunStatusValue)}>
             <SelectTrigger aria-label="按状态筛选"><SelectValue placeholder="全部状态" /></SelectTrigger>
             <SelectContent>
@@ -323,6 +329,7 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
         projectId={activeProject?.id ?? context.projectId}
         originThreadId={context.threadId ?? null}
         projects={projects}
+        loadingProjects={catalog.loading}
         actions={actions}
         onDraft={onDraft}
       />

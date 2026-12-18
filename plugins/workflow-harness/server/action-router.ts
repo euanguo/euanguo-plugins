@@ -370,11 +370,13 @@ export async function executeAction(runtime: WorkflowActionRuntime, actionName: 
     }
     case "catalog.list": {
       if (!runtime.readCatalog) throw new WorkflowActionError("CATALOG_UNAVAILABLE");
-      if (typeof input["hostId"] === "string") await runtime.activateHost?.(input["hostId"]);
+      // `null` resolves the active host, so a cold CLI/RPC read never sees the
+      // `host_unresolved` sentinel.
+      await runtime.activateHost?.(typeof input["hostId"] === "string" ? input["hostId"] : null);
       return runtime.readCatalog(input as BbCatalogInput);
     }
     case "policy.detect_gates": {
-      if (typeof input["hostId"] === "string") await runtime.activateHost?.(input["hostId"]);
+      await runtime.activateHost?.(typeof input["hostId"] === "string" ? input["hostId"] : null);
       const detected = await runtime.ports.host.detectProjectGates({ repoPath: String(input["repoPath"]) });
       const tierOf = (tier: "fast" | "milestone" | "holdout") => [
         ...new Set(detected.gates.filter((gate) => gate.tier === tier).flatMap((gate) => [...gate.commands])),

@@ -1,4 +1,4 @@
-import type { GateTier, HumanGateKind, PresetScope } from "../lib/domain-types.ts";
+import type { GateTier, HumanGateKind, ModelCandidate, PresetScope } from "../lib/domain-types.ts";
 import type {
   CatalogModelView, CatalogProjectView, CatalogProviderView, CatalogSkillView,
 } from "./use-workflow-data.ts";
@@ -68,6 +68,27 @@ export function reasoningLevelsFor(model: CatalogModelView | null): readonly str
 /** The default model a provider switch should select. */
 export function defaultModelOf(provider: CatalogProviderView | null): CatalogModelView | null {
   return provider?.models.find((model) => model.isDefault) ?? provider?.models[0] ?? null;
+}
+
+/** True only for a level the engine actually accepts. */
+export function isReasoningLevel(value: string | null | undefined): boolean {
+  return value !== null && value !== undefined && (REASONING_LEVELS as readonly string[]).includes(value);
+}
+
+/**
+ * The candidate a picker should prefill: a provider's default model and its
+ * declared reasoning level, with an undeclared level dropped rather than
+ * written as an invalid one.
+ */
+export function defaultCandidateOf(provider: CatalogProviderView | null): ModelCandidate {
+  const model = defaultModelOf(provider);
+  return {
+    providerId: provider?.id ?? "",
+    model: model?.model ?? "",
+    ...(isReasoningLevel(model?.defaultReasoningLevel)
+      ? { reasoningLevel: model?.defaultReasoningLevel as ModelCandidate["reasoningLevel"] }
+      : {}),
+  };
 }
 
 /** Gate commands are edited as one command per line. */

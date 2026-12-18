@@ -232,7 +232,8 @@ export function PolicyEditor({
           </div>
         )}
 
-        <CapGrid numbers={active.numbers} onChange={(numbers) => patchActive({ numbers })} />
+        <CapGrid numbers={active.numbers} placeholder={editingGlobal ? "必填" : "继承"}
+          onChange={(numbers) => patchActive({ numbers })} />
         <GlobEditor globs={active.protectedGlobs} glob={glob} onGlob={setGlob}
           onChange={(protectedGlobs) => patchActive({ protectedGlobs })} />
         <GateKindToggle kinds={active.uiOnlyGateKinds}
@@ -263,16 +264,18 @@ export function PolicyEditor({
   );
 }
 
-function CapGrid({ numbers, onChange }: {
+function CapGrid({ numbers, onChange, placeholder }: {
   readonly numbers: NumberDraft;
   readonly onChange: (numbers: NumberDraft) => void;
+  readonly placeholder: string;
 }) {
   return (
     <div className="grid min-w-0 gap-2 @min-[34rem]:grid-cols-3">
       {CAP_FIELDS.map((field) => (
         <div key={field.key} className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
           <span className="block truncate">{field.label}</span>
-          <Input value={numbers[field.key] ?? ""} aria-label={field.label} inputMode="decimal" placeholder="继承" onChange={(event) => onChange({ ...numbers, [field.key]: event.target.value })} />
+          <Input value={numbers[field.key] ?? ""} aria-label={field.label} inputMode="decimal"
+            placeholder={placeholder} onChange={(event) => onChange({ ...numbers, [field.key]: event.target.value })} />
         </div>
       ))}
     </div>

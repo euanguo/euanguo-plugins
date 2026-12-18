@@ -7,6 +7,7 @@ import type { CapabilityProfile, ModelCandidate } from "../../lib/domain-types.t
 import type {
   CatalogProviderView, CatalogSkillView, WorkflowActionState,
 } from "../../hooks/use-workflow-data.ts";
+import { defaultCandidateOf } from "../../hooks/catalog-logic.ts";
 import { ProviderModelPicker, SkillPicker } from "../ui/catalog-pickers.tsx";
 import { useRowIds } from "../graph/row-identity.ts";
 
@@ -122,7 +123,13 @@ export function ProfilesEditor({
                 />
               </div>
             ))}
-            <Button type="button" size="sm" variant="outline" onClick={() => update({ modelCascade: [...draft.modelCascade, { providerId: "", model: "" }] })}>
+            <Button type="button" size="sm" variant="outline"
+              onClick={() => {
+                // Prefill the host's first usable provider so a new cascade row
+                // is one pick away from valid instead of two empty boxes.
+                const usable = providers.find((entry) => entry.available) ?? providers[0] ?? null;
+                update({ modelCascade: [...draft.modelCascade, defaultCandidateOf(usable)] });
+              }}>
               添加候选
             </Button>
           </div>
