@@ -9,13 +9,7 @@ import type {
   WorkflowHostPort, WorkflowSkillPort, WorkflowThreadPort,
 } from "../kernel/ports.ts";
 import type { ModelCandidate } from "../lib/domain-types.ts";
-/**
- * BB SDK adapters for the kernel's narrow ports.
- *
- * Everything side-effectful in the kernel goes through these ports. This file
- * owns the real BB wiring: host RPC calls, thread spawn/send/output, the
- * one-time spawn-nonce registry, skill pre-resolution, clocks, hashing, logging.
- */
+/** BB SDK adapters for the kernel's narrow ports: host RPC, threads, skills, clock, hash, logging. */
 export interface SpawnNonceBinding {
   readonly runId: string;
   readonly nodeExecId: string;
@@ -125,15 +119,7 @@ interface ProviderCatalog {
 }
 const CANDIDATE_CACHE_MS = 60_000;
 type ProviderModels = Map<string, { available: boolean; models: string[] }>;
-/**
- * Resolve one profile candidate against the live host catalog.
- *
- * A model id on a real machine may carry a vendor prefix
- * (`pi/vendor/deepseek-v4.1-flash-free` vs `deepseek-v4.1-flash-free`), so an
- * exact match is not the only healthy answer. An unreachable catalog fails
- * open (test doubles, disconnected host); an unavailable provider or an
- * unmatchable model fails closed so the cascade moves on (#P0-3).
- */
+/** Resolve a profile candidate against the live host catalog; prefixed ids match, missing catalog fails open. */
 function createCandidateResolver(
   bb: BbPluginApi,
 ): (candidate: ModelCandidate, hostId?: string) => Promise<ModelCandidate | null> {

@@ -1,16 +1,4 @@
-/**
- * Deterministic JSON serialization.
- *
- * Graph versions are hashed, presets are compared, and policy snapshots are
- * frozen by value. `JSON.stringify` is insertion-order dependent, so two
- * semantically identical objects would hash differently. This serializer sorts
- * object keys, keeps array order, and rejects values JSON cannot round-trip
- * (functions, symbols, non-finite numbers, cycles) instead of silently
- * dropping them.
- *
- * `lib/` may not import Node, the BB SDK, SQLite, or React; this file uses
- * nothing at all.
- */
+/** Deterministic JSON serialization: sorted keys, stable array order, reject non-round-trip values. */
 
 function fail(message: string): never {
   throw new TypeError(`canonicalJsonStringify: ${message}`);

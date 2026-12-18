@@ -6,10 +6,7 @@ import type { NodeId } from "../lib/ids.ts";
 import type { GlobalPolicy } from "../lib/policy.ts";
 import { collectNodeReferences } from "../lib/policy-structure.ts";
 
-/**
- * Pure layout and safety math for the DAG canvas.
- *
- */
+/** Pure layout and safety math for the DAG canvas. */
 
 export interface DagLayer {
   readonly depth: number;
@@ -103,10 +100,7 @@ export function computeDagLayers(graph: WorkflowGraph): DagLayout {
   return { layers, loopJumps: loopJumpsOf(graph), depth, cyclic };
 }
 
-/**
- * A loop body that has no forward way in: the only edge into its head is the
- * router's `loop_back`, and the chain sequences back into that same router.
- */
+/** A loop body reachable only through a router loop-back edge. */
 export interface PreCheckBranch {
   /** The router that owns the loop: it re-enters `body[0]` and the tail closes back onto it. */
   readonly routerId: NodeId;
@@ -117,10 +111,7 @@ export interface PreCheckBranch {
   readonly closingEdge: { readonly from: NodeId; readonly to: NodeId };
 }
 
-/**
- * Every pre-check loop body in the graph, in declaration order.
- *
- */
+/** Every pre-check loop body in the graph, in declaration order. */
 export function findLoopOnlyBranches(graph: WorkflowGraph): readonly PreCheckBranch[] {
   const index = indexGraph(graph);
   const claimed = new Set<NodeId>();
@@ -202,10 +193,7 @@ export type StepTimelineRow =
       readonly nodeIds: readonly NodeId[];
     };
 
-/**
- * The vertical step stream's order: entry first, every loop body indented right
- * under the router that owns it, then the rest of the spine.
- */
+/** Step stream order: entry first, loop bodies under their router, then the spine. */
 export function computeStepTimeline(graph: WorkflowGraph): readonly StepTimelineRow[] {
   const branches = findLoopOnlyBranches(graph);
   const bodyIds = new Set(branches.flatMap((branch) => branch.body));
@@ -272,10 +260,7 @@ function block(reason: string): DisableDecision {
   return { allowed: false, reason };
 }
 
-/**
- * Whether a pre-approval editor may skip this node.
- *
- */
+/** Whether a pre-approval editor may skip this node. */
 export function canDisableNode(
   graph: WorkflowGraph,
   nodeId: NodeId,

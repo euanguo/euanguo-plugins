@@ -5,13 +5,7 @@ import {
   WorkflowNodeSpecSchema, type HostExecOperation, type WorkflowNodeSpec,
 } from "./node-schemas.ts";
 
-/**
- * The normalized graph IR.
- *
- * Five orthogonal node primitives, one edge type, one condition AST. This file
- * describes graph topology and node behavior; `compile-spec.ts` produces
- * graphs, `policy.ts` proves them, and the kernel executes them.
- */
+/** The normalized graph IR: five node primitives, one edge type, one condition AST. */
 
 export {
   canonicalJsonStringify, type JsonValue,

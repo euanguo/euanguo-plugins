@@ -7,14 +7,7 @@ import type { GlobalPolicy } from "../lib/policy.ts";
 import type { KernelPorts, WorkflowRunRecord } from "./ports.ts";
 import { activeDurationMs } from "./state.ts";
 
-/**
- * Capability profiles, the four-pass heterogeneity ladder, cooldowns, budgets.
- *
- * Two seats on the same vendor review each other's work and agree on the same
- * blind spot, so heterogeneity is a hard property of seat selection, not a
- * suggestion in a prompt. `quotaPoolKey` is the second axis: two models behind
- * one pool share a 429, so they are the same seat for cooling-off purposes.
- */
+/** Capability profiles, heterogeneous seat selection, cooldowns, and budgets. */
 
 export const CooldownRecordSchema = z.strictObject({
   providerId: z.string().min(1).max(120), model: z.string().min(1).max(200),
@@ -141,17 +134,7 @@ interface CandidateView {
   readonly candidate: ModelCandidate; readonly vendor: string;
 }
 
-/**
- * Four passes, weakest relaxation last:
- *  1. new vendor, not excluded, unused quota pool;
- *  2. new vendor, not excluded (pool shared);
- *  3. not excluded, unused quota pool (vendor reused);
- *  4. not excluded (everything relaxed).
- *
- * An empty result with `degrade_and_record` still picks the least-bad healthy
- * candidate and flags it, so the run continues with an explicit
- * `non_heterogeneous_degraded` event instead of a silent lie.
- */
+/** Four passes, weakest relaxation last: new vendor/fresh pool, new vendor, fresh pool, then least-bad healthy. */
 export function selectModel(input: ModelSelectionInput): ModelSelection {
   const excluded = new Set(input.excludedVendors);
   const usedVendors = new Set(input.usedVendors);

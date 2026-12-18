@@ -3,12 +3,7 @@ import type { NodePackExecutionMode, NodePackNode } from "../lib/node-pack.ts";
 /** A pack never runs in the shared checkout: that is a whole-run privilege. */
 export type PackWorkspaceMode = "repo_tree_readonly" | "scoped_inplace" | "worktree";
 
-/**
- * Pure draft <-> node conversion for single-node skill packs.
- *
- * The Settings manager only ever holds strings, so every schema rule (ids,
- * kind switches, fan-out shape) is enforced here and unit-tested, never in JSX.
- */
+/** Pure draft <-> node conversion for single-node skill packs. */
 
 export interface NodePackDraft {
   readonly id: string;

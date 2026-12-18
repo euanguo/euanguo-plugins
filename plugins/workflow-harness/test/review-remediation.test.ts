@@ -151,14 +151,16 @@ describe("review remediation regressions", () => {
       /FORBIDDEN_POLICY_RELAXATION/u,
     );
     assert.equal(runtime.getProjectPolicy("proj_sample0001"), null);
-    const whCall = state.tools.get("wh_call");
-    assert.ok(whCall);
-    const blocked = await whCall.execute({
+    const toolCtx = { threadId: "thr_sample0001", projectId: "proj_sample0001", signal: new AbortController().signal };
+    const whControl = state.tools.get("wh_control");
+    assert.ok(whControl);
+    const blocked = await whControl.execute({
       action: "policy.update",
-      params: { projectId: "proj_sample0001", project: { allowRelaxation: true, protectedGlobs: [] } },
-    }, { threadId: "thr_sample0001", projectId: "proj_sample0001", signal: new AbortController().signal }) as { isError?: boolean };
+      projectId: "proj_sample0001",
+      project: { allowRelaxation: true, protectedGlobs: [] },
+    }, toolCtx) as { isError?: boolean };
     assert.equal(blocked.isError, true);
-    assert.match(toolText(blocked), /FORBIDDEN_POLICY_RELAXATION/u);
+    assert.match(toolText(blocked), /INVALID_INPUT|policy\.update/u);
     assert.equal(runtime.getProjectPolicy("proj_sample0001"), null);
     assert.equal(
       WORKFLOW_ACTIONS["run.synthesize"].input.safeParse({
@@ -167,11 +169,14 @@ describe("review remediation regressions", () => {
       }).success,
       false,
     );
-    const synth = await whCall.execute({
-      action: "run.synthesize",
-      params: { projectId: "proj_sample0001", environmentPath: "/repos/acme-app", request: "fix", projectPolicy: { allowRelaxation: true } },
-    }, { threadId: "thr_sample0001", projectId: "proj_sample0001", signal: new AbortController().signal }) as { isError?: boolean };
+    const whLaunch = state.tools.get("wh_launch");
+    assert.ok(whLaunch);
+    const synth = await whLaunch.execute({
+      mode: "synthesize", task: "fix", projectId: "proj_sample0001", repoPath: "/repos/acme-app",
+      projectPolicy: { allowRelaxation: true },
+    }, toolCtx) as { isError?: boolean };
     assert.equal(synth.isError, true);
+    assert.match(toolText(synth), /INVALID_INPUT/u);
     assert.equal(runtime.store.listRunsSync().length, 0);
     const mention = state.mentionProviders.find((provider) => provider.id === "workflow-harness");
     assert.ok(mention);

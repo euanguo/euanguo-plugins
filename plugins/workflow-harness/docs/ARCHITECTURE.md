@@ -191,13 +191,14 @@ atomically:
 | `server/preset-store.ts` | Four-tier preset resolution, atomic writes, builtin fork refusal, dynamic-run promotion |
 | `server/node-pack-store.ts` | The same four-tier resolution for single-node skill packs, including the repository tier through `subdir: "node-packs"` |
 | `server/node-pack-actions.ts` | The five `node_pack.*` actions: list/get/save/delete and the one-node run compilation |
-| `server/mention-provider.ts` | One `@` provider for packs, presets, and single preset nodes: bounded inline instruction blocks and exact `wh_call` instructions |
+| `server/mention-provider.ts` | One `@` provider for packs, presets, and single preset nodes: bounded inline instruction blocks with fair per-skill budgeting (`read_file:` pointers when truncated) and exact `wh_launch` / `wh_inspect` instructions |
 | `server/run-target.ts` | Best-effort host/environment/path/base-branch resolution shared by every run entry point |
 | `server/store-paths.ts`, `server/atomic-json.ts`, `server/action-errors.ts` | Shared store identities, atomic JSON writes, and action error codes |
 | `server/bb-adapters.ts` | Host RPC, thread spawn/send/output, UI gate input, skill pre-resolution, clock/hash/logger, one-time spawn nonce registry, and `resolveCandidate`: a 60-second-cached read of the live provider/model catalog that maps a profile candidate onto this host (exact, vendor-prefixed, or `provider:model`) and fails open when no catalog is reachable |
 | `server/action-router.ts` | Single-source `WORKFLOW_ACTIONS` dispatcher for RPC, CLI, and tools; verified-client checks, fenced submissions, and the global-vs-project policy split |
 | `server/bb-catalog.ts` | One defensive read of live BB projects, environments, providers, models, and skills for the UI pickers; every SDK area is optional. A `repoPath` scans OpenSpec changes by default and returns the resolved `openspecRoot`; `compact` drops descriptions and reasoning levels so the payload fits an agent-tool result |
-| `server/agent-tools.ts` | The four chat tools (`wh_call`, `wh_status`, `wh_submit_node`, `wh_request_gate`) plus the one shared action executor the entry point wires |
+| `server/agent-tools.ts` | The 3 task-level operator tools (`wh_inspect`, `wh_launch`, `wh_control`), upgraded `wh_status`, managed tools (`wh_submit_node`, `wh_request_gate`), implicit project/workspace context binding, and plain-text actionable errors |
+| `server/agent-format.ts` | Compact plain-text/TOON formatters for runs, presets, packs, catalog slices, artifacts, policy, and profiles; detailed payloads over 4 KB spill to `<dataDir>/spills/` with 40-file pruning |
 | `server/cli-register.ts` | `bb workflow-harness ...` command parsing over the same dispatcher; `--help` / `-h` / `help` / a bare invocation print the plugin summary and every usage line and exit 0, and a refusal is printed as `CODE: message` exactly once; help descriptors are one kebab-case top-level group per `cliPath` prefix because BB rejects any `commands[i].name` that is not `[a-z0-9-]+` |
 
 `bb.agents.configure` is synchronous and has three tiers: side-chat forks and
@@ -205,8 +206,14 @@ historical/descendant managed threads get `wh_status` only; an active managed
 node thread gets `wh_status`, `wh_submit_node`, and `wh_request_gate` only after
 a valid one-time spawn nonce bound to `(runId, nodeExecId, visitIndex, attempt)`
 or an already registered active `thread_id`; a regular human chat thread gets
-`wh_call` plus the plugin skill. `pluginMetadata.runId` alone never grants
-submission tools.
+`wh_inspect`, `wh_launch`, and `wh_control` plus the plugin skill. `pluginMetadata.runId`
+alone never grants submission tools. The operator tools are structurally
+UI-only-safe: `run.approve_graph`, `gate.*`, `artifact.waive`, global policy
+updates, and `allowRelaxation` are absent, and `wh_control.set_project_gates` only
+adds or tightens project gate commands through the same `policy.update` guard.
+`catalog.list` takes optional `sections` (skipping unrequested SDK reads) and
+`skillQuery`; `wh_inspect` returns compact TOON/line text by default and
+`format="detailed"` spills oversized payloads to files instead of truncating.
 
 ## 5. Policy walls
 
@@ -352,7 +359,7 @@ and redundancy removal). A pack carries `executionMode`:
   node's instructions and every bundled `SKILL.md` (16,000 characters total,
   3,500 per skill), so a single chat turn really follows the whole pack.
 - `harness_run` — the mention resolves to one exact
-  `wh_call("node_pack.run", ...)` invocation; the engine opens a normal
+  `wh_launch({ "mode": "node_pack", ... })` invocation; the engine opens a normal
   `awaiting_graph_approval` run.
 
 `node_pack.run` compiles the pack into a one-node `WorkflowGraph`, validates it

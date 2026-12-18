@@ -4,10 +4,7 @@ import {
 import type { NodeId } from "../lib/ids.ts";
 import type { EffectivePolicy, GlobalPolicy } from "../lib/policy.ts";
 
-/**
- * Pure draft edits for the pre-approval hot editor.
- *
- */
+/** Pure draft edits for the pre-approval hot editor. */
 
 export type DraftResult =
   | { readonly ok: true; readonly graph: WorkflowGraph }

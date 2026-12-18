@@ -20,14 +20,7 @@ import { executeNodePackAction } from "./node-pack-actions.ts";
 import { maybe } from "./action-errors.ts";
 import type { PresetStore } from "./preset-store.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
-/**
- * Single-source action dispatcher derived from WORKFLOW_ACTIONS.
- *
- * One implementation serves BB RPC, `bb workflow-harness` CLI, and agent tools.
- * `callerVerifiedUi` is true only for an RPC handler whose
- * ExperimentalPluginRpcHandlerContext names a client caller; CLI mutations from
- * inside a managed thread are refused before input parsing (K-05).
- */
+/** Single-source action dispatcher for RPC, CLI, and agent tools; `callerVerifiedUi` is true only for verified client RPC. */
 import { WorkflowActionError } from "./action-errors.ts";
 export { WorkflowActionError };
 export interface ActionCallerContext {
@@ -87,6 +80,7 @@ export interface WorkflowActionRuntime {
   getRunOrThrow(runId: string): Promise<WorkflowRunRecord>;
   getDefaultProjectKey?(): string | null;
   getDefaultRepoPath?(): string | null;
+  getDataDir?(): string;
 }
 /** Only a verified client RPC context may claim a human-UI decision. */
 export function isVerifiedClientRpc(context: ExperimentalPluginRpcHandlerContext | null | undefined): boolean {

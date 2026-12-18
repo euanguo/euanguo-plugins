@@ -220,7 +220,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
       markTombstone(ctx.thread.id);
       return { tools: [...READONLY_TOOLS], skills: [] };
     }
-    return { tools: ["wh_call"], skills: ["workflow-harness"] };
+    return { tools: ["wh_inspect", "wh_launch", "wh_control"], skills: ["workflow-harness"] };
   }
   function notify(runId?: string | null): void {
     try { bb.realtime?.publish("workflow-harness", { kind: "state_changed", runId: runId ?? null, at: clock.nowMs() }); } catch { /* ephemeral only */ }
@@ -316,7 +316,8 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     createRunFromPreset, runNodePack, createDynamicRun, promoteRunToPreset, driveRun, notify,
     findRunByThread, getRunOrThrow,
     getDefaultProjectKey: () => lastProjectKey,
-    getDefaultRepoPath: () => lastRepoPath };
+    getDefaultRepoPath: () => lastRepoPath,
+    getDataDir: () => dataDir };
   const executor = createWorkflowActionExecutor(baseRuntime);
   let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
   const runtime: WorkflowServerRuntime = {

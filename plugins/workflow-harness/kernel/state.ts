@@ -9,14 +9,7 @@ import type {
   WorkflowRunRecord, WorkflowWorktreeRecord,
 } from "./ports.ts";
 import { parseFindingState, type FindingState } from "./reducers/finding-reducer.ts";
-/**
- * Derived run state plus the transition rules of the token model.
- *
- * Nothing here is cached across `await`: readiness is recomputed from persisted
- * rows, so a crash between any two writes cannot strand a phantom in-memory
- * frontier. Flow tokens are derived the same way — a node re-enters only when a
- * completed router actually selected the edge back to it.
- */
+/** Derived run state plus token-transition rules, always recomputed from persisted rows. */
 const PASSED_STATUSES: ReadonlySet<string> = new Set(["passed", "skipped"]);
 const OPEN_STATUSES: ReadonlySet<string> = new Set(["running", "awaiting_human"]);
 export interface RunState {

@@ -581,7 +581,7 @@ describe("mention provider", () => {
     assert.ok(context.length <= 16_000);
   });
 
-  it("emits an exact node_pack.run instruction for engine-managed mentions", async () => {
+  it("emits wh_launch instructions for engine-managed mentions", async () => {
     const repo = tempDir("wh-mention-engine-");
     const dataDir = tempDir("wh-mention-engine-data-");
     const nodePackStore = createNodePackStore({ dataDir, host: repoHost });
@@ -590,17 +590,19 @@ describe("mention provider", () => {
     const provider = createWorkflowMentionProvider({
       bb, nodePackStore, presetStore, skills: createFakeSkills(), getDefaultProjectKey: () => "acme-app" });
     const harness = await provider.resolve("preset-node-run:builtin:research-rfc:rfc_synthesis");
-    assert.match(harness.context, /node_pack\.run/u);
-    assert.match(harness.context, /"fromPreset"/u);
+    assert.match(harness.context, /wh_launch/u);
+    assert.match(harness.context, /"mode": "node_pack"/u);
+    assert.match(harness.context, /"presetId": "research-rfc"/u);
     assert.match(harness.context, /"nodeId": "rfc_synthesis"/u);
     const forced = await provider.resolve("node-run:builtin:research");
-    assert.match(forced.context, /"id": "research"/u);
+    assert.match(forced.context, /"packId": "research"/u);
     assert.match(forced.context, /awaiting_graph_approval/u);
+    assert.match(forced.context, /wh_inspect\(\{ "target": "run"/u);
     const managed = await provider.resolve("node:builtin:parallel-research");
     assert.match(managed.context, /引擎托管/u);
   });
 
-  it("extracts one preset node with its skills and emits run.create for a whole preset", async () => {
+  it("extracts one preset node with its skills and emits wh_launch for a whole preset", async () => {
     const repo = tempDir("wh-mention-preset-");
     const dataDir = tempDir("wh-mention-preset-data-");
     const nodePackStore = createNodePackStore({ dataDir, host: repoHost });
@@ -613,8 +615,11 @@ describe("mention provider", () => {
     assert.match(single.context, /Synthesize one RFC/u);
     assert.match(single.context, /\/skills\/research\/SKILL.md/u);
     const whole = await provider.resolve("preset:builtin:research-rfc");
-    assert.match(whole.context, /run\.create/u);
+    assert.match(whole.context, /wh_launch/u);
+    assert.match(whole.context, /"mode": "preset"/u);
     assert.match(whole.context, /"presetId": "research-rfc"/u);
+    assert.match(whole.context, /"mode": "node_pack"/u);
+    assert.match(whole.context, /"mode": "synthesize"/u);
     const unknown = await provider.resolve("not-a-mention");
     assert.match(unknown.context, /无法识别/u);
     await assert.rejects(Promise.resolve(provider.resolve("node:builtin:no-such-pack")), /NODE_PACK_NOT_FOUND/u);

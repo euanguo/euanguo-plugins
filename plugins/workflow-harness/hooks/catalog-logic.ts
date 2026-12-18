@@ -5,12 +5,7 @@ import type {
   CatalogModelView, CatalogProjectView, CatalogProviderView, CatalogSkillView,
 } from "./use-workflow-data.ts";
 
-/**
- * Pure catalog vocabulary and picker logic, kept out of the `.tsx` so it can be
- * unit-tested without a renderer: gate/preset labels, project and environment
- * resolution, and the one-line-per-command gate text format. It types against
- * the contract-derived views, so the labels cannot drift from the RPC surface.
- */
+/** Pure catalog vocabulary and picker logic, unit-tested without a renderer. */
 
 /** One vocabulary for gate kinds so no raw enum string leaks into the UI. */
 export const GATE_KIND_LABELS: Record<HumanGateKind, string> = {
@@ -25,11 +20,7 @@ export function gateKindLabel(kind: string | null | undefined): string {
     : "人工确认";
 }
 
-/**
- * A cascade row is healthy when its provider is live and the model is in that
- * provider's catalog — exactly, or as a vendor-prefixed / `provider:model` id
- * (#P0-3). An empty catalog, or no catalog at all, cannot refute a row.
- */
+/** A cascade row is healthy when its provider is live and the model matches the catalog. */
 export function candidateMatchesProvider(
   candidate: ModelCandidate,
   providers: readonly CatalogProviderView[],

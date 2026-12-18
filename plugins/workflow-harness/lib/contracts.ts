@@ -45,6 +45,10 @@ const CATALOG_ACTIONS = {
       includeModels: z.boolean().optional(),
       includeSkills: z.boolean().optional(),
       includeOpenSpec: z.boolean().optional(),
+      /** Slice the read to only the sections the caller needs. */
+      sections: z.array(z.enum(["projects", "providers", "skills", "openspec"])).min(1).max(4).optional(),
+      /** Case-insensitive substring filter over skill name and description. */
+      skillQuery: z.string().trim().min(1).max(120).optional(),
       /** Drop verbose descriptions and reasoning levels to keep the payload small. */
       compact: z.boolean().optional() }),
     output: z.strictObject({
@@ -68,16 +72,7 @@ const CATALOG_ACTIONS = {
     cliPath: "workflow-harness policy detect-gates",
     summary: "Detect fast, milestone, and holdout gate commands from a repository." } } as const satisfies Readonly<Record<string, WorkflowActionDefinition>>;
 
-/**
- * Single-source action registry.
- *
- * Every operator, CLI, and UI capability is one entry with one input schema and
- * one output schema. `workflowHarnessRpcContract` is derived from this table, so
- * there is no second place to forget an action or drift a payload shape.
- *
- * The preset/run half lives in `contracts-presets.ts` and is merged here; the
- * result is still one exported registry.
- */
+/** Single-source action registry; the RPC contract is derived from this table. */
 
 export type {
   WorkflowActionAccess, WorkflowActionDefinition, WorkflowRpcContract, WorkflowRpcMethodContract,

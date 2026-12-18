@@ -518,17 +518,17 @@ describe("K-05 / K-06 auth hardening", () => {
     const descendant = configure(context("thr_sample0301", {}, { parentThreadId: "thr_sample0307" }));
     assert.deepEqual(descendant.tools, ["wh_status"]);
     const human = configure(context("thr_sample0303", {}));
-    assert.deepEqual(human.tools, ["wh_call"]);
+    assert.deepEqual(human.tools, ["wh_inspect", "wh_launch", "wh_control"]);
     assert.deepEqual(human.skills, ["workflow-harness"]);
 
-    const whCall = state.tools.get("wh_call");
-    assert.ok(whCall);
-    const blocked = await whCall.execute(
-      { action: "artifact.waive", params: { runId: created.runId, artifactId: "x", reason: "x" } },
+    const whControl = state.tools.get("wh_control");
+    assert.ok(whControl);
+    const blocked = await whControl.execute(
+      { action: "artifact.waive", runId: created.runId, artifactId: "x", reason: "x" },
       { threadId: "thr_sample0303", projectId: "proj_sample0001", signal: new AbortController().signal },
     ) as { isError?: boolean };
     assert.equal(blocked.isError, true);
-    assert.match(toolText(blocked), /UI_ONLY_REQUIRES_CLIENT/iu);
+    assert.match(toolText(blocked), /INVALID_INPUT|artifact\.waive/u);
 
     await runtime.store.insertNodeExecution({
       id: "exec_submit01", runId: created.runId, nodeId: "repro_and_fix",

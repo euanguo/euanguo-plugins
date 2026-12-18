@@ -7,15 +7,7 @@ import {
 } from "./node-schemas.ts";
 import { isClassBOrchestratorSkill } from "./policy-schema.ts";
 
-/**
- * Single-node skill packs: one runnable node, bundled with its own skills,
- * instructions, profile, and workspace policy.
- *
- * A pack is either driven inline (the mention resolves to an instruction block
- * carrying every bundled skill) or handed to the engine as a one-node graph.
- * The pack itself is pure data, so the composer, the store, and the action
- * router share one shape and can never drift.
- */
+/** Single-node skill packs: one runnable node with skills, instructions, profile, and workspace policy. */
 
 export const NodePackExecutionModeSchema = z.enum(["inline", "harness_run"]);
 
@@ -59,11 +51,7 @@ export function nodePackNodeProfile(node: NodePackNode): string {
   return node.kind === "agent" ? node.profile : node.child.profile;
 }
 
-/**
- * A pack may only mount atomic skills. An orchestrator skill on a leaf would
- * recurse into orchestration from inside a single node, so it fails closed here
- * (and again in the static policy proof of the compiled graph).
- */
+/** A pack may only mount atomic skills; orchestrator skills fail closed here and in policy proof. */
 export function assertNodePackAtomicSkills(node: NodePackNode): void {
   const refused = nodeSkills(node).filter((skill) =>
     isClassBOrchestratorSkill(skill),
@@ -154,14 +142,7 @@ function isMentionKind(value: string): value is WorkflowMentionKind {
   return (WORKFLOW_MENTION_KINDS as readonly string[]).includes(value);
 }
 
-/**
- * Wire id the host namespaces as `workflow-harness:<id>`.
- *
- * `node:<scope>:<id>[@<projectKey>]`, `node-run:<scope>:<id>`,
- * `preset:<scope>:<id>`, and `preset-node[-run]:<scope>:<presetId>:<nodeId>`.
- * A project key is only appended for a project tier, so the same global pack
- * always produces the same id.
- */
+/** Wire id namespaced as `workflow-harness:<id>`; project keys only ride on project tiers. */
 export function encodeWorkflowMentionId(ref: WorkflowMentionRef): string {
   const scope = NodePackScopeSchema.parse(ref.scope);
   const id = PresetIdSchema.parse(ref.id);

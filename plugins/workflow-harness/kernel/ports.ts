@@ -6,15 +6,7 @@ import type {
 import type { WorkflowGraph } from "../lib/graph-ir.ts";
 import type * as HostSchemas from "../lib/host-schemas.ts";
 import type { GlobalPolicy } from "../lib/policy.ts";
-/**
- * Runtime-agnostic ports: the only way the kernel touches the outside world.
- *
- * `kernel/` may import `lib/` and nothing else that does IO, so every side
- * effect — SQLite rows, BB threads, git, skills, time, hashing — arrives as one
- * of these narrow interfaces. Tests bind them to in-memory fakes; `server/`
- * binds them to BB and the host RPC. Host methods are typed straight from the
- * Layer-0 RPC schemas so the port cannot drift from the contract.
- */
+/** Runtime-agnostic ports: the only way the kernel touches the outside world. */
 type In<S extends z.ZodType> = z.infer<S>;
 /* ------------------------------------------------------------------ rows --- */
 /** `wh_runs` — one frozen graph + policy snapshot per run. */
@@ -187,11 +179,7 @@ export interface WorkflowThreadPort {
   output(threadId: string): Promise<string>;
   /** Thread-bound UI gate; BB maps this to `bb.ui.requestInput()`. */
   requestHumanInput(request: HumanInputRequest): Promise<HumanInputResult>;
-  /**
-   * Map a profile candidate onto the live host catalog before a spawn, so a
-   * vendor-prefixed or renamed model is resolved instead of failing (#P0-3).
-   * `null` means this host cannot run the candidate at all.
-   */
+  /** Map a profile candidate onto the live host catalog; `null` means this host cannot run it. */
   resolveCandidate?(candidate: ModelCandidate, hostId?: string): Promise<ModelCandidate | null>;
 }
 /* ------------------------------------------------------- skills + clocks --- */

@@ -274,14 +274,14 @@ describe("policy.update", () => {
   it("refuses a global update from an agent tool, an unverified RPC, and a managed CLI", async () => {
     const { runtime, state } = createRuntime();
 
-    const tool = state.tools.get("wh_call");
+    const tool = state.tools.get("wh_control");
     assert.ok(tool);
     const toolResult = await tool.execute(
-      { action: "policy.update", params: { scope: "global", global: nextGlobal } },
+      { action: "policy.update", scope: "global", global: nextGlobal },
       toolCtx,
     ) as { isError?: boolean };
     assert.equal(toolResult.isError, true);
-    assert.match(toolText(toolResult), /FORBIDDEN_GLOBAL_POLICY_UPDATE/u);
+    assert.match(toolText(toolResult), /INVALID_INPUT|policy\.update/u);
 
     await assert.rejects(
       state.rpcHandlers["policyUpdate"]?.({ scope: "global", global: nextGlobal }, {

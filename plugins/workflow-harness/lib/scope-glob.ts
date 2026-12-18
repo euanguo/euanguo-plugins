@@ -1,16 +1,4 @@
-/**
- * Repository-relative glob reasoning.
- *
- * Scopes describe what a node may touch inside a checkout. The policy layer
- * must answer two questions without ever reading a filesystem:
- *
- *  1. does a declared scope cover a protected path (a redline violation)?
- *  2. can two scopes that may run concurrently touch the same file?
- *
- * The second answer is deliberately conservative: when two patterns *might*
- * overlap, they do. Only statically disjoint directory prefixes are treated as
- * safe, which is the property `scoped_inplace` relies on.
- */
+/** Repository-relative glob reasoning: protected-path coverage and conservative overlap checks. */
 
 const UNIVERSAL_PATTERNS: ReadonlySet<string> = new Set([
   "*",

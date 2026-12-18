@@ -6,14 +6,7 @@ import type { z } from "zod";
 import type { GlobalPolicy, ProjectPolicy } from "../lib/policy.ts";
 import { type WORKFLOW_ACTIONS, toRpcMethodName } from "../lib/contracts.ts";
 
-/**
- * The one place the workbench talks to the plugin's RPC surface.
- *
- * Reads go through `useRpc` plus a small query wrapper: `workflow-harness`
- * `state_changed` notifications, a reconnected socket, a focused window, and
- * every mutation all re-read from the server, so the UI can never show a
- * frontier the host has already moved past.
- */
+/** The one place the workbench talks to the plugin's RPC surface. */
 
 export const WORKFLOW_REALTIME_CHANNEL = "workflow-harness";
 
@@ -102,8 +95,6 @@ function useWorkflowQuery<A extends ActionName>(
   inputRef.current = input;
   const enabled = options?.enabled ?? true;
   const runIdFilter = options?.runIdFilter ?? null;
-  // A catalog read is expensive on the host (model lists), so it never
-  // subscribes to run ticks; the dialog refreshes it explicitly instead.
   const realtime = options?.realtime ?? true;
 
   const [state, setState] = useState<QueryState<ActionOutput<A>>>({

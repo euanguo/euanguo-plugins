@@ -4,13 +4,7 @@ import type { PresetNodeSummary } from "../lib/domain-types.ts";
 import type { NodePackSummary } from "../lib/contracts-node-packs.ts";
 import type { PresetSummary } from "./use-workflow-data.ts";
 
-/**
- * Pure composer-picker logic: which rows exist, how they group by tier, and
- * exactly which wire mention each action inserts.
- *
- * Kept out of the `.tsx` so the cascade is unit-tested without a renderer, and
- * so the composer popup only paints rows it was handed.
- */
+/** Pure composer-picker logic: rows, tier grouping, and inserted wire mentions. */
 
 export type PickerFilter = "all" | "node" | "preset";
 

@@ -13,14 +13,7 @@ import {
   recordViolation as record, type PolicyValidationOptions, type PolicyValidationResult, type Violations,
 } from "./policy-types.ts";
 
-/**
- * Hard policy: the static half of every wall in ARCHITECTURE.md §5.
- *
- * The checks behind this facade are proofs over the graph, not advice in a
- * prompt. A graph that reaches a delivery without a dominating project gate,
- * runs writers in parallel over one checkout, loops without a bound, or mounts
- * an orchestrator skill into a leaf is rejected before a single node executes.
- */
+/** Hard policy: static graph proofs evaluated before a single node executes. */
 
 export {
   CLASS_B_ORCHESTRATOR_SKILLS, DEFAULT_GLOBAL_POLICY, DEFAULT_PROJECT_POLICY, EffectivePolicySchema,
@@ -31,13 +24,7 @@ export type {
   PolicyValidationOptions, PolicyValidationResult, PolicyViolation,
 } from "./policy-types.ts";
 
-/**
- * Gate tiers this graph references but the policy has no commands for.
- *
- * The runtime fails closed at the write itself when a tier is unconfigured;
- * naming the gap while the draft is still editable is far cheaper than
- * discovering it after approval (#P0-5).
- */
+/** Gate tiers this graph references but the policy has no commands for. */
 export function missingGateTiersForGraph(
   graph: WorkflowGraph, policy: GlobalPolicy,
 ): readonly GateTier[] {
@@ -50,13 +37,7 @@ export function missingGateTiersForGraph(
   return [...missing];
 }
 
-/**
- * Validate one graph against the effective policy.
- *
- * Returns every violation it can find, not just the first, so the UI and the
- * authoring agent can fix a spec in one round. A forward cycle aborts the proof
- * early: dominators and topological claims are meaningless on a cycle.
- */
+/** Validate one graph against the effective policy, returning every violation found. */
 export function validateGraphAgainstPolicy(
   graph: WorkflowGraph,
   policy: GlobalPolicy,

@@ -196,7 +196,7 @@ export function HumanGateDialog({
             <Alert>
               <AlertTitle>仅限界面确认 · 真实人类门禁</AlertTitle>
               <AlertDescription>
-                服务器只接受来自本客户端的调用：聊天消息、`bb workflow-harness` CLI 与 `wh_call` 工具都会被拒绝。这条锁在宿主侧校验，不是提示语。
+                服务器只接受来自本客户端的调用：聊天消息、`bb workflow-harness` CLI 与 Agent 工具都会被拒绝。这条锁在宿主侧校验，不是提示语。
               </AlertDescription>
             </Alert>
         ) : null}

@@ -16,15 +16,7 @@ import type {
 } from "../ports.ts";
 import { latestExecution, type RunState } from "../state.ts";
 import { artifactFor, failure, parseJsonOutput, pass, type ExecutorContext, type ExecutorOutcome } from "./types.ts";
-/**
- * The agent executor: one model worker inside a host-verified workspace.
- *
- * The kernel never believes a worker's claim about its own workspace. It
- * fingerprints a read-only tree before and after, freezes per-file hashes for
- * `scoped_inplace`, and applies the commit reducer in host code. Thread reuse
- * is guarded four ways and falls back to a cold spawn rather than reusing a
- * thread that drifted.
- */
+/** Agent executor: host-verified workspaces, scoped hashes, commit reducer, and guarded thread reuse. */
 export type SeatSelectionResult =
   | { readonly ok: true; readonly value: ModelSelectionSuccess }
   | { readonly ok: false; readonly error: string };
@@ -56,15 +48,7 @@ export async function selectSeat(input: {
 export type SpawnAttempt =
   | { readonly ok: true; readonly value: ModelSelectionSuccess; readonly candidate: ModelCandidate }
   | { readonly ok: false; readonly error: string };
-/**
- * Select → resolve on the live host → spawn, stepping down the profile cascade.
- *
- * A stale builtin model id, an unavailable provider, or a spawn that throws in
- * `thread.start` must try the next healthy candidate instead of failing the
- * node (#P0-3). Shared by the single-agent and fan-out executors so both seats
- * obey one rule; `first` seeds the candidate the caller already picked for
- * heterogeneity.
- */
+/** Select, resolve on the host, and spawn while stepping down the profile cascade. */
 export async function spawnWithCascade(input: {
   readonly ports: KernelPorts; readonly profileId: string;
   /** The host the run targets; resolution is per host, not global. */
@@ -103,11 +87,7 @@ export async function spawnWithCascade(input: {
   }
   return { ok: false, error: last };
 }
-/**
- * Reuse the last passing visit's thread when model, count, delta, and liveness
- * all agree; otherwise the caller cold-spawns. Shared by the agent and fan-out
- * executors so the four guards can never diverge.
- */
+/** Reuse the last passing thread only when model, count, delta, and liveness all agree. */
 export async function reuseLastThread(input: {
   readonly ports: KernelPorts; readonly previous: WorkflowNodeExecutionRecord | undefined;
   readonly reuse: { readonly mode: string; readonly maxReuses: number; readonly maxDeltaBytes?: number | undefined } | undefined;
@@ -126,13 +106,7 @@ export interface CreatedWorktree {
   readonly record: WorkflowWorktreeRecord; readonly path: string;
   readonly headSha: string; readonly branch: string;
 }
-/**
- * Register the worktree *before* asking git to create it.
- *
- * A crash between these two calls leaves a `creating` row that
- * `reconcileOnStartup()` can clean up; the reverse order would leak an untracked
- * worktree and its branch forever.
- */
+/** Register a `creating` worktree row before git creates it so startup reconcile can clean up crashes. */
 export async function createRegisteredWorktree(input: {
   readonly ports: KernelPorts; readonly state: RunState; readonly execId: string;
   readonly nodeId: string; readonly itemKey: string | null;
@@ -317,13 +291,7 @@ function reviewVerdictSubmission(input: {
     artifacts,
     recordPatch: input.recordPatch };
 }
-/**
- * Apply a worker's submission in host code.
- *
- * Workspace proof first (a read-only tree that moved, or a missing scope hash,
- * fails the attempt), then the commit reducer. A reducer failure is a failed
- * attempt, never a partially applied graph patch.
- */
+/** Apply a worker submission in host code: workspace proof first, then the commit reducer. */
 export async function applyAgentSubmission(input: {
   readonly ports: KernelPorts; readonly state: RunState; readonly node: AgentNodeSpec;
   readonly exec: WorkflowNodeExecutionRecord; readonly rawOutput: unknown;
