@@ -1,4 +1,5 @@
 import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { z } from "zod";
 import type { WORKFLOW_ACTIONS } from "../lib/contracts.ts";
@@ -46,7 +47,7 @@ function pruneSpills(directory: string): void {
 export function spillPayload(value: unknown, dataDir: string | undefined, label = "payload"): string {
   const raw = payloadText(value);
   if (raw.length <= MAX_INLINE_CHARS) return capText(raw);
-  const directory = path.join(dataDir ?? path.join(process.cwd(), ".workflow-harness"), "spills");
+  const directory = path.join(dataDir ?? path.join(os.tmpdir(), "workflow-harness"), "spills");
   mkdirSync(directory, { recursive: true });
   spillSeq += 1;
   const safe = label.replace(/[^a-z0-9_-]+/giu, "-").slice(0, 40) || "payload";

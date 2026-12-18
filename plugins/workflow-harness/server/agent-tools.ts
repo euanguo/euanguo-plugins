@@ -236,7 +236,7 @@ export function registerWorkflowTools(bb: BbPluginApi, runtime: WorkflowActionRu
           case "start": case "pause": case "resume": case "cancel": {
             if (!p.runId) return missing("runId", `call wh_inspect(target="runs") to find a runId`);
             const names = { start: "run.start", pause: "run.pause", resume: "run.resume", cancel: "run.cancel" } as const;
-            return okText(`run ${p.runId}: ${(await act(execute, names[p.action], { runId: p.runId, ...opt("reason", p.reason) }, caller)).status}`);
+            return okText(`run ${p.runId}: ${(await act(execute, names[p.action], { runId: p.runId, ...(p.action === "pause" || p.action === "cancel" ? opt("reason", p.reason) : {}) }, caller)).status}`);
           }
           case "retry_node": {
             if (!p.runId) return missing("runId", `call wh_inspect(target="runs") to find a runId`);
