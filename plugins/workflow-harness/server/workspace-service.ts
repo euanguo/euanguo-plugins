@@ -1,0 +1,269 @@
+import { evaluateCommitEligibility } from "../kernel/commit-guard.ts";
+import type { GateTier, SessionWorktreeRecord } from "../lib/domain-types.ts";
+import type { EffectivePolicy } from "../lib/policy-schema.ts";
+import { globMatches } from "../lib/scope-glob.ts";
+import { WorkflowActionError } from "./action-errors.ts";
+import type { ClockPort, HashPort, WorkflowHostPort } from "./ports.ts";
+import type { SessionService, TargetInput } from "./session-service.ts";
+import type { WorkflowSqliteStore } from "./store-sqlite.ts";
+
+/**
+ * Workspace physics service: checkpoints, rollback, isolated worktrees with
+ * pre/post-merge Anti-Goodhart + protectedGlobs guards, and local-only commits.
+ */
+
+export interface WorkspaceServiceDeps {
+  readonly store: WorkflowSqliteStore;
+  readonly host: WorkflowHostPort;
+  readonly sessions: SessionService;
+  readonly clock: ClockPort;
+  readonly hash: HashPort;
+  readonly getEffectivePolicy: (projectId?: string | null) => EffectivePolicy;
+  readonly notify: (sessionId?: string | null) => void;
+}
+
+export function createWorkspaceService(deps: WorkspaceServiceDeps) {
+  async function checkpoint(input: TargetInput & { readonly sessionId?: string | undefined; readonly label?: string | undefined }) {
+    const session = await deps.sessions.ensureForCall(input, input.label ?? "Checkpoint");
+    const result = await deps.host.createCheckpoint({
+      repoPath: session.repoPath,
+      runId: session.sessionId,
+      label: input.label ?? "checkpoint",
+    });
+    deps.store.putSession({ ...session, checkpointSha: result.sha, updatedAt: deps.clock.nowMs() });
+    deps.sessions.recordEvent(session.sessionId, "checkpoint_created", "agent", { sha: result.sha });
+    deps.notify(session.sessionId);
+    return { sessionId: session.sessionId, sha: result.sha };
+  }
+
+  async function rollback(input: { readonly sessionId: string; readonly targetSha?: string | undefined }) {
+    const session = deps.sessions.getOrThrow(input.sessionId);
+    const sha = input.targetSha ?? session.checkpointSha ?? session.baseSha;
+    if (!sha) throw new WorkflowActionError("NO_ROLLBACK_TARGET", "no checkpoint or baseSha recorded for this session");
+    const result = await deps.host.rollbackCheckpoint({ repoPath: session.repoPath, sha });
+    deps.sessions.recordEvent(session.sessionId, "checkpoint_rolled_back", "agent", { headSha: result.headSha });
+    deps.notify(session.sessionId);
+    return { headSha: result.headSha };
+  }
+
+  async function worktreeCreate(input: TargetInput & {
+    readonly sessionId?: string | undefined;
+    readonly label: string;
+    readonly branch?: string | undefined;
+    readonly baseRef?: string | undefined;
+    readonly seedMode?: "head" | "working_tree_snapshot" | undefined;
+  }) {
+    const session = await deps.sessions.ensureForCall(input, `Worktree ${input.label}`);
+    const policy = deps.getEffectivePolicy(session.projectId);
+    const openCount = deps.store.listWorktrees(session.sessionId).filter((w) => w.state === "creating" || w.state === "active" || w.state === "kept").length;
+    if (openCount >= policy.maxOpenWorktrees) {
+      throw new WorkflowActionError("MAX_OPEN_WORKTREES", `open worktrees (${openCount}) reached policy cap (${policy.maxOpenWorktrees})`);
+    }
+
+    const slug = input.label.toLowerCase().replace(/[^a-z0-9_-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40) || "wt";
+    const id = `wt_${deps.hash.randomNonce().slice(0, 12)}`;
+    const branch = input.branch ?? `wh/${session.sessionId}/${slug}`;
+    const created = await deps.host.createWorktree({
+      repoPath: session.repoPath,
+      runId: session.sessionId,
+      nodeExecId: id,
+      itemKey: slug,
+      branch,
+      baseRef: input.baseRef ?? "HEAD",
+      seedMode: input.seedMode ?? "head",
+    });
+    const now = deps.clock.nowMs();
+    const worktree: SessionWorktreeRecord = {
+      id,
+      sessionId: session.sessionId,
+      label: input.label,
+      path: created.worktreePath,
+      branch: created.branch,
+      state: "active",
+      headSha: created.headSha,
+      createdAt: now,
+      updatedAt: now,
+    };
+    deps.store.putWorktree(worktree);
+    deps.sessions.recordEvent(session.sessionId, "worktree_created", "agent", { worktreeId: id, branch: worktree.branch });
+    deps.notify(session.sessionId);
+    return { sessionId: session.sessionId, worktree };
+  }
+
+  async function scanAntiGoodhart(repoPath: string, baseSha: string | null, policy: EffectivePolicy) {
+    return deps.host.evaluateAntiGoodhart({
+      repoPath,
+      base: "run_base",
+      ...(baseSha ? { baseSha } : {}),
+      scopeGlobs: [],
+      justifications: [],
+      protectedGlobs: [...policy.protectedGlobs],
+    });
+  }
+
+  async function worktreeMerge(input: {
+    readonly sessionId: string;
+    readonly worktreeId: string;
+    readonly message?: string | undefined;
+    readonly strategy?: "reverse_merge_self_heal" | "fail_fast" | undefined;
+  }) {
+    const session = deps.sessions.getOrThrow(input.sessionId);
+    const worktree = deps.store.listWorktrees(session.sessionId).find((w) => w.id === input.worktreeId);
+    if (!worktree) throw new WorkflowActionError("WORKTREE_NOT_FOUND", `worktree "${input.worktreeId}" not found`);
+    const policy = deps.getEffectivePolicy(session.projectId);
+
+    // Pre-merge Anti-Goodhart + protectedGlobs check inside the isolated worktree.
+    const preScan = await scanAntiGoodhart(worktree.path, session.baseSha, policy);
+    const preProtected = preScan.violations.filter((v) => v.ruleId === "protected_path" || v.severity === "P0");
+    if (preProtected.length > 0) {
+      throw new WorkflowActionError(
+        "WORKTREE_MERGE_BLOCKED",
+        `pre-merge guard failed: ${preProtected.map((v) => `${v.ruleId}:${v.path}`).slice(0, 6).join(", ")}`,
+      );
+    }
+
+    const preHead = (await deps.host.inspectWorkspace({ repoPath: session.repoPath })).headSha;
+    const result = await deps.host.mergeWorktree({
+      repoPath: session.repoPath,
+      worktreePath: worktree.path,
+      selectionKey: worktree.id,
+      strategy: input.strategy ?? "reverse_merge_self_heal",
+      message: input.message ?? `chore: merge worktree ${worktree.label}`,
+    });
+
+    if (result.merged) {
+      // Post-merge Anti-Goodhart + protectedGlobs check on the target checkout.
+      const postScan = await scanAntiGoodhart(session.repoPath, preHead ?? session.baseSha, policy);
+      const postProtected = postScan.violations.filter((v) => v.ruleId === "protected_path");
+      if (postProtected.length > 0) {
+        if (preHead) await deps.host.rollbackCheckpoint({ repoPath: session.repoPath, sha: preHead }).catch(() => undefined);
+        throw new WorkflowActionError(
+          "PROTECTED_VIOLATION",
+          `post-merge guard rolled back merge touching protected path(s): ${postProtected.map((v) => v.path).join(", ")}`,
+        );
+      }
+    }
+
+    const updated: SessionWorktreeRecord = {
+      ...worktree,
+      state: result.merged ? "merged" : worktree.state,
+      headSha: result.headSha ?? worktree.headSha,
+      updatedAt: deps.clock.nowMs(),
+    };
+    deps.store.putWorktree(updated);
+    deps.sessions.recordEvent(session.sessionId, "worktree_merged", "agent", {
+      worktreeId: worktree.id, merged: result.merged, conflicts: result.conflicts,
+    });
+    deps.notify(session.sessionId);
+    return { merged: result.merged, headSha: result.headSha, conflicts: result.conflicts, worktree: updated };
+  }
+
+  async function worktreeCleanup(input: { readonly sessionId: string; readonly worktreeId: string; readonly deleteBranch?: boolean | undefined }) {
+    const session = deps.sessions.getOrThrow(input.sessionId);
+    const worktree = deps.store.listWorktrees(session.sessionId).find((w) => w.id === input.worktreeId);
+    if (!worktree) throw new WorkflowActionError("WORKTREE_NOT_FOUND", `worktree "${input.worktreeId}" not found`);
+    const result = await deps.host.cleanupWorktree({
+      repoPath: session.repoPath,
+      worktreePath: worktree.path,
+      deleteBranch: input.deleteBranch ?? true,
+    });
+    deps.store.putWorktree({ ...worktree, state: "cleaned", updatedAt: deps.clock.nowMs() });
+    deps.sessions.recordEvent(session.sessionId, "worktree_cleaned", "agent", { worktreeId: worktree.id });
+    deps.notify(session.sessionId);
+    return result;
+  }
+
+  async function commit(input: TargetInput & {
+    readonly sessionId?: string | undefined;
+    readonly message: string;
+    readonly paths?: readonly string[] | undefined;
+    readonly requireGateTier?: GateTier | undefined;
+    readonly requireZeroBlockingFindings?: boolean | undefined;
+  }) {
+    const session = await deps.sessions.ensureForCall(input, input.message.slice(0, 60));
+    const policy = deps.getEffectivePolicy(session.projectId);
+    const phases = deps.store.listPhases(session.sessionId);
+    const playbook = await deps.sessions.loadPlaybookFor(session);
+    const activePhase = phases.find((p) => p.phaseId === session.activePhaseId) ?? null;
+    const activeDef = playbook?.phases.find((p) => p.id === session.activePhaseId) ?? null;
+
+    const inspected = await deps.host.inspectWorkspace({ repoPath: session.repoPath });
+    if (!inspected.isGitRepo) {
+      throw new WorkflowActionError("NOT_GIT_REPOSITORY", "workspace.commit requires a git repository");
+    }
+    const currentFingerprint = await deps.host.captureWorkspaceFingerprint({
+      repoPath: session.repoPath,
+      workspaceMode: "scoped_inplace",
+    });
+
+    const candidatePaths = input.paths && input.paths.length > 0
+      ? inspected.dirtyPaths.filter((file) => input.paths!.some((pattern) => globMatches(pattern, file)))
+      : inspected.dirtyPaths;
+    const protectedViolations = candidatePaths.filter((file) =>
+      policy.protectedGlobs.some((glob) => globMatches(glob, file)));
+
+    const agReport = await scanAntiGoodhart(session.repoPath, inspected.headSha ?? session.baseSha, policy).catch(() => null);
+    const agViolations = agReport
+      ? agReport.violations
+        .filter((v) => v.severity === "P0")
+        .filter((v) => !input.paths?.length || input.paths.some((p) => globMatches(p, v.path)))
+        .map((v) => `${v.ruleId}:${v.path}`)
+      : [];
+
+    const eligibility = evaluateCommitEligibility({
+      baseSha: session.baseSha,
+      headSha: inspected.headSha,
+      currentFingerprint,
+      gateLedgers: deps.store.listGateLedgers(session.sessionId),
+      findings: deps.store.listFindings(session.sessionId),
+      protectedViolations,
+      antiGoodhartViolations: agViolations,
+      policy,
+      ...(input.requireGateTier ?? activePhase?.requireGateTier
+        ? { requireGateTier: (input.requireGateTier ?? activePhase?.requireGateTier)! }
+        : {}),
+      minBlockingSeverity: activeDef?.reviewPreset?.minBlockingSeverity ?? "P1",
+      requireZeroBlockingFindings: Boolean(input.requireZeroBlockingFindings ?? activePhase?.requireZeroBlockingFindings),
+      requireHumanSignoff: Boolean(activePhase?.requireHumanSignoff),
+      signoffApproved: session.signoffApprovedAt !== null,
+    });
+    if (!eligibility.ok) {
+      throw new WorkflowActionError(eligibility.code, eligibility.message);
+    }
+
+    const committed = await deps.host.localCommitOnly({
+      repoPath: session.repoPath,
+      runId: session.sessionId,
+      message: input.message,
+      ...(input.paths && input.paths.length > 0 ? { allowPaths: [...input.paths] } : {}),
+      ...(inspected.headSha ? { expectedHeadSha: inspected.headSha } : {}),
+    });
+
+    const now = deps.clock.nowMs();
+    deps.store.putCommit({
+      id: `cmt_${deps.hash.randomNonce().slice(0, 12)}`,
+      sessionId: session.sessionId,
+      sha: committed.sha,
+      message: input.message,
+      paths: input.paths ? [...input.paths] : [],
+      gateLedgerId: eligibility.gateLedgerId,
+      createdAt: now,
+    });
+    deps.sessions.recordEvent(session.sessionId, "local_commit_created", "agent", {
+      sha: committed.sha, gateLedgerId: eligibility.gateLedgerId, paths: input.paths ?? [],
+    });
+    deps.notify(session.sessionId);
+
+    return {
+      sha: committed.sha,
+      gateLedgerId: eligibility.gateLedgerId,
+      paths: input.paths ? [...input.paths] : [],
+      auditStatus: eligibility.audit.auditStatus,
+      message: input.message,
+    };
+  }
+
+  return { checkpoint, rollback, worktreeCreate, worktreeMerge, worktreeCleanup, commit };
+}
+
+export type WorkspaceService = ReturnType<typeof createWorkspaceService>;

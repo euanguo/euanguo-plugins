@@ -1,336 +1,433 @@
 import type {
-  ArtifactStatus, NodeExecStatus, PresetScope, RunStatus, TreeFingerprint,
-  WorkspaceMode, WorktreeState,
+  BlockingSeverity, FindingSeverity, FindingState, FindingStatus, GateLedgerRecord,
+  GateLedgerStatus, GateTier, PhaseKind, PhaseStatus, ReviewRoundRecord,
+  ReviewRoundStatus, ReviewSeatRecord, ReviewSeatStatus, ReviewVerdictOutput,
+  SessionCommitRecord, SessionEventRecord, SessionPhaseView, SessionStatus,
+  SessionSummary, SessionWorktreeRecord, TierScope, TreeFingerprint, WorktreeState,
 } from "../lib/domain-types.ts";
-import type { WorkflowGraph } from "../lib/graph-ir.ts";
-import type { GlobalPolicy } from "../lib/policy.ts";
-import type {
-  WorkflowArtifactRecord, WorkflowEventRecord, WorkflowNodeExecutionRecord,
-  WorkflowRunRecord, WorkflowStorePort, WorkflowWorktreeRecord,
-} from "../kernel/ports.ts";
-/** Narrow structural view shared by better-sqlite3 and node:sqlite. */
+
+/** Typed SQLite repository for v2 session, gate, review, finding, commit, and worktree tables. */
+
 export interface SqlStatementLike {
-  run(...params: unknown[]): unknown;
   get(...params: unknown[]): unknown;
   all(...params: unknown[]): unknown[];
+  run(...params: unknown[]): { changes: number | bigint; lastInsertRowid?: number | bigint };
 }
+
 export interface SqlDatabaseLike {
   prepare(sql: string): SqlStatementLike;
-  exec(sql: string): unknown;
+  exec(sql: string): void;
 }
-export interface WorkflowSqliteStore extends WorkflowStorePort {
-  getRunSync(runId: string): WorkflowRunRecord | null;
-  listRunsSync(): readonly WorkflowRunRecord[];
-  listNodeExecutionsSync(runId: string): readonly WorkflowNodeExecutionRecord[];
-  getConfigSync(key: string): unknown;
-  setConfigSync(key: string, value: unknown): void;
+
+type Row = Readonly<Record<string, unknown>>;
+
+const str = (r: Row, k: string): string => String(r[k] ?? "");
+const nstr = (r: Row, k: string): string | null => (r[k] === null || r[k] === undefined ? null : String(r[k]));
+const num = (r: Row, k: string): number => Number(r[k] ?? 0);
+const nnum = (r: Row, k: string): number | null => (r[k] === null || r[k] === undefined ? null : Number(r[k]));
+const bool = (r: Row, k: string): boolean => Number(r[k] ?? 0) !== 0;
+
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== "string" || raw.length === 0) return fallback;
+  try { return JSON.parse(raw) as T; } catch { return fallback; }
 }
-type Row = Record<string, unknown>;
-function row(value: unknown): Row | undefined {
-  return typeof value === "object" && value !== null ? (value as Row) : undefined;
+
+export interface SessionRecord extends SessionSummary {
+  readonly checkpointSha: string | null;
 }
-function nullableString(value: unknown): string | null {
-  return value === null || value === undefined ? null : String(value);
+
+function mapSession(r: Row): SessionRecord {
+  return {
+    sessionId: str(r, "id"),
+    projectId: str(r, "project_id"),
+    projectKey: str(r, "project_key"),
+    hostId: str(r, "host_id"),
+    environmentId: str(r, "environment_id"),
+    repoPath: str(r, "repo_path"),
+    baseBranch: str(r, "base_branch"),
+    baseSha: nstr(r, "base_sha"),
+    originThreadId: nstr(r, "origin_thread_id"),
+    title: str(r, "title"),
+    task: str(r, "task"),
+    playbookId: nstr(r, "playbook_id"),
+    playbookScope: nstr(r, "playbook_scope") as TierScope | null,
+    activePhaseId: nstr(r, "active_phase_id"),
+    status: str(r, "status") as SessionStatus,
+    checkpointSha: nstr(r, "checkpoint_sha"),
+    signoffApprovedAt: nnum(r, "signoff_approved_at"),
+    signoffNote: nstr(r, "signoff_note"),
+    decisions: parseJson<SessionSummary["decisions"]>(r["decisions_json"], []),
+    createdAt: num(r, "created_at"),
+    updatedAt: num(r, "updated_at"),
+  };
 }
-function nullableNumber(value: unknown): number | null {
-  return value === null || value === undefined ? null : Number(value);
+
+function mapPhase(r: Row): SessionPhaseView {
+  return {
+    phaseId: str(r, "phase_id"),
+    title: str(r, "title"),
+    kind: str(r, "kind") as PhaseKind,
+    status: str(r, "status") as PhaseStatus,
+    visitCount: num(r, "visit_count"),
+    note: nstr(r, "note"),
+    optional: bool(r, "optional"),
+    skillPackId: nstr(r, "skill_pack_id"),
+    requireGateTier: nstr(r, "require_gate_tier") as GateTier | null,
+    requireZeroBlockingFindings: bool(r, "require_zero_blocking"),
+    requireHumanSignoff: bool(r, "require_human_signoff"),
+    allowMultiCommit: bool(r, "allow_multi_commit"),
+    updatedAt: num(r, "updated_at"),
+  };
 }
-function parseRequired<T>(value: unknown): T {
-  return JSON.parse(String(value)) as T;
+
+function mapGate(r: Row): GateLedgerRecord {
+  return {
+    id: str(r, "id"),
+    sessionId: str(r, "session_id"),
+    tier: str(r, "tier") as GateTier,
+    status: str(r, "status") as GateLedgerStatus,
+    commands: parseJson<string[]>(r["commands_json"], []),
+    commandSetHash: nstr(r, "command_set_hash"),
+    treeFingerprint: parseJson<TreeFingerprint | null>(r["tree_fingerprint_json"], null),
+    headSha: nstr(r, "head_sha"),
+    exitCode: nnum(r, "exit_code"),
+    timedOut: bool(r, "timed_out"),
+    durationMs: num(r, "duration_ms"),
+    outputTail: str(r, "output_tail"),
+    spillPath: nstr(r, "spill_path"),
+    jobId: nstr(r, "job_id"),
+    createdAt: num(r, "created_at"),
+    finishedAt: nnum(r, "finished_at"),
+  };
 }
-function parseNullable<T>(value: unknown): T | null {
-  if (value === null || value === undefined) return null;
-  try {
-    return JSON.parse(String(value)) as T;
-  } catch {
-    return null;
+
+function mapSeat(r: Row): ReviewSeatRecord {
+  return {
+    id: str(r, "id"),
+    roundId: str(r, "round_id"),
+    sessionId: str(r, "session_id"),
+    seatKey: str(r, "seat_key"),
+    angle: str(r, "angle"),
+    fence: num(r, "fence"),
+    status: str(r, "status") as ReviewSeatStatus,
+    threadId: nstr(r, "thread_id"),
+    providerId: nstr(r, "provider_id"),
+    model: nstr(r, "model"),
+    vendorFamily: nstr(r, "vendor_family"),
+    degraded: bool(r, "degraded"),
+    verdict: parseJson<ReviewVerdictOutput | null>(r["verdict_json"], null),
+    error: nstr(r, "error"),
+    startedAt: num(r, "started_at"),
+    finishedAt: nnum(r, "finished_at"),
+  };
+}
+
+function mapFinding(r: Row): FindingState {
+  return {
+    findingKey: str(r, "finding_key"),
+    chainKey: str(r, "chain_key"),
+    severity: str(r, "severity") as FindingSeverity,
+    status: str(r, "status") as FindingStatus,
+    title: str(r, "title"),
+    detail: str(r, "detail"),
+    file: nstr(r, "file"),
+    line: nnum(r, "line"),
+    proof: nstr(r, "proof"),
+    raisedBy: parseJson<string[]>(r["raised_by_json"], []),
+    disputeCount: num(r, "dispute_count"),
+    disputeReason: nstr(r, "dispute_reason"),
+    waiveReason: nstr(r, "waive_reason"),
+    closedBy: nstr(r, "closed_by"),
+    updatedAt: num(r, "updated_at"),
+  };
+}
+
+function mapWorktree(r: Row): SessionWorktreeRecord {
+  return {
+    id: str(r, "id"),
+    sessionId: str(r, "session_id"),
+    label: str(r, "label"),
+    path: str(r, "path"),
+    branch: str(r, "branch"),
+    state: str(r, "state") as WorktreeState,
+    headSha: nstr(r, "head_sha"),
+    createdAt: num(r, "created_at"),
+    updatedAt: num(r, "updated_at"),
+  };
+}
+
+function mapCommit(r: Row): SessionCommitRecord {
+  return {
+    id: str(r, "id"),
+    sessionId: str(r, "session_id"),
+    sha: str(r, "sha"),
+    message: str(r, "message"),
+    paths: parseJson<string[]>(r["paths_json"], []),
+    gateLedgerId: nstr(r, "gate_ledger_id"),
+    createdAt: num(r, "created_at"),
+  };
+}
+
+export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
+  function listSeatsForRound(roundId: string): ReviewSeatRecord[] {
+    const rows = db.prepare(`SELECT * FROM wh_review_seats WHERE round_id = ? ORDER BY started_at ASC, seat_key ASC`).all(roundId) as Row[];
+    return rows.map(mapSeat);
   }
-}
-function jsonText(value: unknown): string {
-  return JSON.stringify(value ?? null);
-}
-function mapRun(source: Row): WorkflowRunRecord {
+
+  function mapRound(r: Row): ReviewRoundRecord {
+    const id = str(r, "id");
+    return {
+      id,
+      sessionId: str(r, "session_id"),
+      status: str(r, "status") as ReviewRoundStatus,
+      diffBaseRef: str(r, "diff_base_ref"),
+      minBlockingSeverity: str(r, "min_blocking_severity") as BlockingSeverity,
+      beforeFingerprint: parseJson<TreeFingerprint | null>(r["before_fingerprint_json"], null),
+      summary: nstr(r, "summary"),
+      spillPath: nstr(r, "spill_path"),
+      notified: bool(r, "notified"),
+      createdAt: num(r, "created_at"),
+      finishedAt: nnum(r, "finished_at"),
+      seats: listSeatsForRound(id),
+    };
+  }
+
   return {
-    id: String(source["id"]),
-    projectId: String(source["project_id"]),
-    projectKey: String(source["project_key"]),
-    hostId: String(source["host_id"]),
-    environmentId: String(source["environment_id"]),
-    environmentPath: String(source["environment_path"]),
-    baseBranch: String(source["base_branch"]),
-    originThreadId: nullableString(source["origin_thread_id"]),
-    title: String(source["title"]),
-    presetId: nullableString(source["preset_id"]),
-    presetScope: nullableString(source["preset_scope"]) as PresetScope | null,
-    graphVersion: Number(source["graph_version"]),
-    graphHash: String(source["graph_hash"]),
-    graph: parseRequired<WorkflowGraph>(source["graph_json"]),
-    policy: parseRequired<GlobalPolicy>(source["policy_snapshot_json"]),
-    runInput: parseRequired<Readonly<Record<string, unknown>>>(source["run_input_json"]),
-    status: String(source["status"]) as RunStatus,
-    baseSha: nullableString(source["base_sha"]),
-    activeCheckpointSha: nullableString(source["active_checkpoint_sha"]),
-    activeDurationMs: Number(source["active_duration_ms"]),
-    activeSince: nullableNumber(source["active_since"]),
-    spentUsd: Number(source["spent_usd"]),
-    approvedGraphHash: nullableString(source["approved_graph_hash"]),
-    createdAt: Number(source["created_at"]),
-    updatedAt: Number(source["updated_at"]) };
-}
-function mapExecution(source: Row): WorkflowNodeExecutionRecord {
-  return {
-    id: String(source["id"]),
-    runId: String(source["run_id"]),
-    nodeId: String(source["node_id"]),
-    parentExecId: nullableString(source["parent_exec_id"]),
-    itemKey: nullableString(source["item_key"]),
-    visitIndex: Number(source["visit_index"]),
-    attempt: Number(source["attempt"]),
-    fence: Number(source["fence"]),
-    status: String(source["status"]) as NodeExecStatus,
-    routeTo: nullableString(source["route_to"]),
-    threadId: nullableString(source["thread_id"]),
-    spawnNonce: nullableString(source["spawn_nonce"]),
-    providerId: nullableString(source["provider_id"]),
-    model: nullableString(source["model"]),
-    vendorFamily: nullableString(source["vendor_family"]),
-    quotaPoolKey: nullableString(source["quota_pool_key"]),
-    workspaceMode: nullableString(source["workspace_mode"]) as WorkspaceMode | null,
-    workspacePath: nullableString(source["workspace_path"]),
-    allowedScope: parseRequired<readonly string[]>(source["allowed_scope_json"]),
-    beforeFingerprint: parseNullable<TreeFingerprint>(source["before_fingerprint_json"]),
-    afterFingerprint: parseNullable<TreeFingerprint>(source["after_fingerprint_json"]),
-    postSubmitHashes: parseNullable<Readonly<Record<string, string>>>(source["post_submit_hashes_json"]),
-    snapshotSha: nullableString(source["snapshot_sha"]),
-    reuseCount: Number(source["reuse_count"]),
-    output: parseNullable<unknown>(source["output_json"]),
-    error: parseNullable<string>(source["error_json"]),
-    startedAt: nullableNumber(source["started_at"]),
-    finishedAt: nullableNumber(source["finished_at"]) };
-}
-function mapArtifact(source: Row): WorkflowArtifactRecord {
-  return {
-    id: String(source["id"]),
-    runId: String(source["run_id"]),
-    nodeExecId: nullableString(source["node_exec_id"]),
-    kind: String(source["kind"]),
-    artifactKey: String(source["artifact_key"]),
-    status: String(source["status"]) as ArtifactStatus,
-    payload: parseRequired<unknown>(source["payload_json"]),
-    createdAt: Number(source["created_at"]),
-    updatedAt: Number(source["updated_at"]) };
-}
-function mapEvent(source: Row): WorkflowEventRecord {
-  return {
-    runId: String(source["run_id"]),
-    nodeExecId: nullableString(source["node_exec_id"]),
-    eventKey: String(source["event_key"]),
-    eventType: String(source["event_type"]),
-    actor: String(source["actor"]),
-    payload: parseRequired<unknown>(source["payload_json"]),
-    createdAt: Number(source["created_at"]) };
-}
-function mapWorktree(source: Row): WorkflowWorktreeRecord {
-  return {
-    id: String(source["id"]),
-    runId: String(source["run_id"]),
-    nodeExecId: nullableString(source["node_exec_id"]),
-    itemKey: nullableString(source["item_key"]),
-    path: String(source["path"]),
-    branch: String(source["branch"]),
-    state: String(source["state"]) as WorktreeState,
-    headSha: nullableString(source["head_sha"]),
-    createdAt: Number(source["created_at"]),
-    updatedAt: Number(source["updated_at"]) };
-}
-const RUN_COLUMNS = [
-  "id", "project_id", "project_key", "host_id", "environment_id",
-  "environment_path", "base_branch", "origin_thread_id", "title", "preset_id",
-  "preset_scope", "graph_version", "graph_hash", "graph_json",
-  "policy_snapshot_json", "run_input_json", "status", "base_sha",
-  "active_checkpoint_sha", "active_duration_ms", "active_since", "spent_usd",
-  "approved_graph_hash", "created_at", "updated_at"] as const;
-const RUN_UPSERT = `INSERT INTO wh_runs (${RUN_COLUMNS.join(", ")})
-VALUES (${RUN_COLUMNS.map(() => "?").join(", ")})
-ON CONFLICT(id) DO UPDATE SET ${RUN_COLUMNS.filter((column) => column !== "id")
-  .map((column) => `${column} = excluded.${column}`).join(", ")}`;
-const EXEC_COLUMNS = [
-  "id", "run_id", "node_id", "parent_exec_id", "item_key", "visit_index",
-  "attempt", "fence", "status", "route_to", "thread_id", "spawn_nonce",
-  "provider_id", "model", "vendor_family", "quota_pool_key", "workspace_mode",
-  "workspace_path", "allowed_scope_json", "before_fingerprint_json",
-  "after_fingerprint_json", "post_submit_hashes_json", "snapshot_sha",
-  "reuse_count", "output_json", "error_json", "started_at", "finished_at"] as const;
-const EXEC_INSERT = `INSERT INTO wh_node_executions (${EXEC_COLUMNS.join(", ")})
-VALUES (${EXEC_COLUMNS.map(() => "?").join(", ")})`;
-const EXEC_UPSERT = `${EXEC_INSERT}
-ON CONFLICT(id) DO UPDATE SET ${EXEC_COLUMNS.filter((column) => column !== "id")
-  .map((column) => `${column} = excluded.${column}`).join(", ")}`;
-function runParams(record: WorkflowRunRecord): unknown[] {
-  return [
-    record.id, record.projectId, record.projectKey, record.hostId,
-    record.environmentId, record.environmentPath, record.baseBranch,
-    record.originThreadId, record.title, record.presetId, record.presetScope,
-    record.graphVersion, record.graphHash, jsonText(record.graph),
-    jsonText(record.policy), jsonText(record.runInput), record.status,
-    record.baseSha, record.activeCheckpointSha, record.activeDurationMs,
-    record.activeSince, record.spentUsd, record.approvedGraphHash,
-    record.createdAt, record.updatedAt ];
-}
-function executionParams(record: WorkflowNodeExecutionRecord): unknown[] {
-  return [
-    record.id, record.runId, record.nodeId, record.parentExecId, record.itemKey,
-    record.visitIndex, record.attempt, record.fence, record.status, record.routeTo,
-    record.threadId, record.spawnNonce, record.providerId, record.model,
-    record.vendorFamily, record.quotaPoolKey, record.workspaceMode,
-    record.workspacePath, jsonText(record.allowedScope),
-    jsonText(record.beforeFingerprint), jsonText(record.afterFingerprint),
-    jsonText(record.postSubmitHashes), record.snapshotSha, record.reuseCount,
-    jsonText(record.output), jsonText(record.error), record.startedAt,
-    record.finishedAt ];
-}
-export function createWorkflowSqliteStore(db: SqlDatabaseLike): WorkflowSqliteStore {
-  const getRunSync = (runId: string): WorkflowRunRecord | null => {
-    const found = row(db.prepare("SELECT * FROM wh_runs WHERE id = ?").get(runId));
-    return found ? mapRun(found) : null;
-  };
-  const listRunsSync = (): readonly WorkflowRunRecord[] =>
-    db.prepare("SELECT * FROM wh_runs ORDER BY created_at ASC, rowid ASC").all()
-      .map((entry) => mapRun(row(entry) ?? {}));
-  const listNodeExecutionsSync = (runId: string): readonly WorkflowNodeExecutionRecord[] =>
-    db.prepare("SELECT * FROM wh_node_executions WHERE run_id = ? ORDER BY rowid ASC").all(runId)
-      .map((entry) => mapExecution(row(entry) ?? {}));
-  const getConfigSync = (key: string): unknown => {
-    const found = row(db.prepare("SELECT value_json FROM wh_config WHERE key = ?").get(key));
-    return parseNullable<unknown>(found?.["value_json"]);
-  };
-  const listConfigKeysSync = (): readonly string[] =>
-    db.prepare("SELECT key FROM wh_config ORDER BY key ASC").all()
-      .map((entry) => String(row(entry)?.["key"] ?? ""))
-      .filter((key) => key.length > 0);
-  const nativeTransaction = (db as { transaction?: <T>(fn: () => T) => () => T }).transaction;
-  const transaction = <T>(fn: () => T): T => {
-    if (typeof nativeTransaction === "function" && fn.constructor?.name !== "AsyncFunction") {
-      return nativeTransaction.call(db, fn) as T;
-    }
-    db.exec("BEGIN");
-    let result: T;
-    try {
-      result = fn();
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-    if (
-      typeof result === "object" && result !== null &&
-      typeof (result as { then?: unknown }).then === "function"
-    ) {
-      return (result as unknown as Promise<unknown>).then(
-        (value) => {
-        db.exec("COMMIT");
-        return value;
-        },
-        (error: unknown) => {
-        db.exec("ROLLBACK");
-        throw error;
-        },
-      ) as T;
-    }
-    db.exec("COMMIT");
-    return result;
-  };
-  const setConfigSync = (key: string, value: unknown): void => {
-    if (value === null || value === undefined) {
-      db.prepare("DELETE FROM wh_config WHERE key = ?").run(key);
-      return;
-    }
-    db.prepare(
-      `INSERT INTO wh_config (key, value_json, updated_at) VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    ).run(key, jsonText(value), Date.now());
-  };
-  return {
-    getRunSync,
-    listRunsSync,
-    listNodeExecutionsSync,
-    getConfigSync,
-    setConfigSync,
-    listConfigKeys: async () => listConfigKeysSync(),
-    transaction,
-    async getRun(runId) {
-      return getRunSync(runId);
+    getConfigSync(key: string): unknown {
+      const row = db.prepare(`SELECT value_json FROM wh_config WHERE key = ?`).get(key) as Row | undefined;
+      return row ? parseJson<unknown>(row["value_json"], null) : null;
     },
-    async listRuns() {
-      return listRunsSync();
-    },
-    async putRun(record) {
-      db.prepare(RUN_UPSERT).run(...runParams(record));
-    },
-    async listNodeExecutions(runId) {
-      return listNodeExecutionsSync(runId);
-    },
-    async insertNodeExecution(record) {
-      db.prepare(EXEC_INSERT).run(...executionParams(record));
-    },
-    async putNodeExecution(record) {
-      db.prepare(EXEC_UPSERT).run(...executionParams(record));
-    },
-    async listArtifacts(runId) {
-      return db.prepare("SELECT * FROM wh_artifacts WHERE run_id = ? ORDER BY rowid ASC").all(runId)
-        .map((entry) => mapArtifact(row(entry) ?? {}));
-    },
-    async putArtifact(record) {
+    setConfigSync(key: string, value: unknown, nowMs = Date.now()): void {
       db.prepare(
-        `INSERT INTO wh_artifacts
-           (id, run_id, node_exec_id, kind, artifact_key, status, payload_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO wh_config (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+      ).run(key, JSON.stringify(value), nowMs);
+    },
+    putSession(session: SessionRecord): void {
+      db.prepare(
+        `INSERT INTO wh_sessions (
+           id, project_id, project_key, host_id, environment_id, repo_path, base_branch, base_sha,
+           origin_thread_id, title, task, playbook_id, playbook_scope, active_phase_id, status,
+           checkpoint_sha, signoff_approved_at, signoff_note, decisions_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           node_exec_id = excluded.node_exec_id, kind = excluded.kind,
-           artifact_key = excluded.artifact_key, status = excluded.status,
-           payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
+           base_sha = excluded.base_sha, active_phase_id = excluded.active_phase_id,
+           status = excluded.status, checkpoint_sha = excluded.checkpoint_sha,
+           signoff_approved_at = excluded.signoff_approved_at, signoff_note = excluded.signoff_note,
+           decisions_json = excluded.decisions_json, updated_at = excluded.updated_at`,
       ).run(
-        record.id, record.runId, record.nodeExecId, record.kind, record.artifactKey,
-        record.status, jsonText(record.payload), record.createdAt, record.updatedAt,
+        session.sessionId, session.projectId, session.projectKey, session.hostId, session.environmentId,
+        session.repoPath, session.baseBranch, session.baseSha, session.originThreadId, session.title,
+        session.task, session.playbookId, session.playbookScope, session.activePhaseId, session.status,
+        session.checkpointSha, session.signoffApprovedAt, session.signoffNote,
+        JSON.stringify(session.decisions), session.createdAt, session.updatedAt,
       );
     },
-    async appendEvent(event) {
-      const result = db.prepare(
-        `INSERT OR IGNORE INTO wh_events
-           (run_id, node_exec_id, event_key, event_type, actor, payload_json, created_at)
+    getSession(sessionId: string): SessionRecord | null {
+      const row = db.prepare(`SELECT * FROM wh_sessions WHERE id = ?`).get(sessionId) as Row | undefined;
+      return row ? mapSession(row) : null;
+    },
+    findLatestSessionByThread(threadId: string): SessionRecord | null {
+      const row = db.prepare(
+        `SELECT * FROM wh_sessions WHERE origin_thread_id = ? ORDER BY updated_at DESC LIMIT 1`,
+      ).get(threadId) as Row | undefined;
+      return row ? mapSession(row) : null;
+    },
+    listSessions(filter?: { readonly projectId?: string; readonly status?: SessionStatus; readonly limit?: number }): SessionRecord[] {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter?.projectId) { clauses.push("project_id = ?"); params.push(filter.projectId); }
+      if (filter?.status) { clauses.push("status = ?"); params.push(filter.status); }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const limit = Math.min(200, Math.max(1, filter?.limit ?? 50));
+      const rows = db.prepare(`SELECT * FROM wh_sessions ${where} ORDER BY updated_at DESC LIMIT ?`).all(...params, limit) as Row[];
+      return rows.map(mapSession);
+    },
+    countSessions(filter?: { readonly projectId?: string; readonly status?: SessionStatus }): number {
+      const clauses: string[] = [];
+      const params: unknown[] = [];
+      if (filter?.projectId) { clauses.push("project_id = ?"); params.push(filter.projectId); }
+      if (filter?.status) { clauses.push("status = ?"); params.push(filter.status); }
+      const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+      const row = db.prepare(`SELECT COUNT(*) AS cnt FROM wh_sessions ${where}`).get(...params) as Row | undefined;
+      return row ? num(row, "cnt") : 0;
+    },
+    putPhase(sessionId: string, phase: SessionPhaseView): void {
+      db.prepare(
+        `INSERT INTO wh_phase_states (
+           session_id, phase_id, title, kind, status, visit_count, note, optional,
+           skill_pack_id, require_gate_tier, require_zero_blocking, require_human_signoff,
+           allow_multi_commit, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id, phase_id) DO UPDATE SET
+           status = excluded.status, visit_count = excluded.visit_count,
+           note = excluded.note, updated_at = excluded.updated_at`,
+      ).run(
+        sessionId, phase.phaseId, phase.title, phase.kind, phase.status, phase.visitCount,
+        phase.note, phase.optional ? 1 : 0, phase.skillPackId, phase.requireGateTier,
+        phase.requireZeroBlockingFindings ? 1 : 0, phase.requireHumanSignoff ? 1 : 0,
+        phase.allowMultiCommit ? 1 : 0, phase.updatedAt,
+      );
+    },
+    listPhases(sessionId: string): SessionPhaseView[] {
+      const rows = db.prepare(`SELECT * FROM wh_phase_states WHERE session_id = ? ORDER BY rowid ASC`).all(sessionId) as Row[];
+      return rows.map(mapPhase);
+    },
+    putGateLedger(entry: GateLedgerRecord): void {
+      db.prepare(
+        `INSERT INTO wh_gate_ledgers (
+           id, session_id, tier, status, commands_json, command_set_hash, tree_fingerprint_json,
+           head_sha, exit_code, timed_out, duration_ms, output_tail, spill_path, job_id, created_at, finished_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status, exit_code = excluded.exit_code, timed_out = excluded.timed_out,
+           duration_ms = excluded.duration_ms, output_tail = excluded.output_tail,
+           spill_path = excluded.spill_path, job_id = excluded.job_id, finished_at = excluded.finished_at`,
+      ).run(
+        entry.id, entry.sessionId, entry.tier, entry.status, JSON.stringify(entry.commands),
+        entry.commandSetHash, entry.treeFingerprint ? JSON.stringify(entry.treeFingerprint) : null,
+        entry.headSha, entry.exitCode, entry.timedOut ? 1 : 0, entry.durationMs,
+        entry.outputTail, entry.spillPath, entry.jobId, entry.createdAt, entry.finishedAt,
+      );
+    },
+    getGateLedger(id: string): GateLedgerRecord | null {
+      const row = db.prepare(`SELECT * FROM wh_gate_ledgers WHERE id = ?`).get(id) as Row | undefined;
+      return row ? mapGate(row) : null;
+    },
+    listGateLedgers(sessionId: string, tier?: GateTier): GateLedgerRecord[] {
+      const rows = tier
+        ? db.prepare(`SELECT * FROM wh_gate_ledgers WHERE session_id = ? AND tier = ? ORDER BY created_at DESC LIMIT 100`).all(sessionId, tier) as Row[]
+        : db.prepare(`SELECT * FROM wh_gate_ledgers WHERE session_id = ? ORDER BY created_at DESC LIMIT 100`).all(sessionId) as Row[];
+      return rows.map(mapGate);
+    },
+    listRunningGateLedgers(): GateLedgerRecord[] {
+      const rows = db.prepare(`SELECT * FROM wh_gate_ledgers WHERE status = 'running'`).all() as Row[];
+      return rows.map(mapGate);
+    },
+    putReviewRound(round: Omit<ReviewRoundRecord, "seats">): void {
+      db.prepare(
+        `INSERT INTO wh_review_rounds (
+           id, session_id, status, diff_base_ref, min_blocking_severity, before_fingerprint_json,
+           summary, spill_path, notified, created_at, finished_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status, summary = excluded.summary, spill_path = excluded.spill_path,
+           notified = excluded.notified, finished_at = excluded.finished_at`,
+      ).run(
+        round.id, round.sessionId, round.status, round.diffBaseRef, round.minBlockingSeverity,
+        round.beforeFingerprint ? JSON.stringify(round.beforeFingerprint) : null,
+        round.summary, round.spillPath, round.notified ? 1 : 0, round.createdAt, round.finishedAt,
+      );
+    },
+    getReviewRound(roundId: string): ReviewRoundRecord | null {
+      const row = db.prepare(`SELECT * FROM wh_review_rounds WHERE id = ?`).get(roundId) as Row | undefined;
+      return row ? mapRound(row) : null;
+    },
+    listReviewRounds(sessionId: string): ReviewRoundRecord[] {
+      const rows = db.prepare(`SELECT * FROM wh_review_rounds WHERE session_id = ? ORDER BY created_at DESC LIMIT 64`).all(sessionId) as Row[];
+      return rows.map(mapRound);
+    },
+    listRunningReviewRounds(): ReviewRoundRecord[] {
+      const rows = db.prepare(`SELECT * FROM wh_review_rounds WHERE status = 'running'`).all() as Row[];
+      return rows.map(mapRound);
+    },
+    putReviewSeat(seat: ReviewSeatRecord): void {
+      db.prepare(
+        `INSERT INTO wh_review_seats (
+           id, round_id, session_id, seat_key, angle, fence, status, thread_id,
+           provider_id, model, vendor_family, degraded, verdict_json, error, started_at, finished_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status, thread_id = excluded.thread_id,
+           verdict_json = excluded.verdict_json, error = excluded.error, finished_at = excluded.finished_at`,
+      ).run(
+        seat.id, seat.roundId, seat.sessionId, seat.seatKey, seat.angle, seat.fence, seat.status,
+        seat.threadId, seat.providerId, seat.model, seat.vendorFamily, seat.degraded ? 1 : 0,
+        seat.verdict ? JSON.stringify(seat.verdict) : null, seat.error, seat.startedAt, seat.finishedAt,
+      );
+    },
+    findActiveSeatByThread(threadId: string): ReviewSeatRecord | null {
+      const row = db.prepare(
+        `SELECT * FROM wh_review_seats WHERE thread_id = ? AND status IN ('pending', 'running') ORDER BY started_at DESC LIMIT 1`,
+      ).get(threadId) as Row | undefined;
+      return row ? mapSeat(row) : null;
+    },
+    findAnySeatByThread(threadId: string): ReviewSeatRecord | null {
+      const row = db.prepare(
+        `SELECT * FROM wh_review_seats WHERE thread_id = ? ORDER BY started_at DESC LIMIT 1`,
+      ).get(threadId) as Row | undefined;
+      return row ? mapSeat(row) : null;
+    },
+    putFinding(sessionId: string, finding: FindingState): void {
+      db.prepare(
+        `INSERT INTO wh_findings (
+           session_id, finding_key, chain_key, severity, status, title, detail, file, line,
+           proof, raised_by_json, dispute_count, dispute_reason, waive_reason, closed_by, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id, finding_key) DO UPDATE SET
+           chain_key = excluded.chain_key, severity = excluded.severity, status = excluded.status,
+           title = excluded.title, detail = excluded.detail, file = excluded.file, line = excluded.line,
+           proof = excluded.proof, raised_by_json = excluded.raised_by_json,
+           dispute_count = excluded.dispute_count, dispute_reason = excluded.dispute_reason,
+           waive_reason = excluded.waive_reason, closed_by = excluded.closed_by, updated_at = excluded.updated_at`,
+      ).run(
+        sessionId, finding.findingKey, finding.chainKey, finding.severity, finding.status,
+        finding.title, finding.detail, finding.file, finding.line, finding.proof,
+        JSON.stringify(finding.raisedBy), finding.disputeCount, finding.disputeReason ?? null,
+        finding.waiveReason ?? null, finding.closedBy, finding.updatedAt,
+      );
+    },
+    listFindings(sessionId: string): FindingState[] {
+      const rows = db.prepare(`SELECT * FROM wh_findings WHERE session_id = ? ORDER BY updated_at DESC`).all(sessionId) as Row[];
+      return rows.map(mapFinding);
+    },
+    putWorktree(wt: SessionWorktreeRecord): void {
+      db.prepare(
+        `INSERT INTO wh_session_worktrees (
+           id, session_id, label, path, branch, state, head_sha, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           state = excluded.state, head_sha = excluded.head_sha, updated_at = excluded.updated_at`,
+      ).run(wt.id, wt.sessionId, wt.label, wt.path, wt.branch, wt.state, wt.headSha, wt.createdAt, wt.updatedAt);
+    },
+    listWorktrees(sessionId: string): SessionWorktreeRecord[] {
+      const rows = db.prepare(`SELECT * FROM wh_session_worktrees WHERE session_id = ? ORDER BY created_at DESC`).all(sessionId) as Row[];
+      return rows.map(mapWorktree);
+    },
+    putCommit(commit: SessionCommitRecord): void {
+      db.prepare(
+        `INSERT INTO wh_session_commits (id, session_id, sha, message, paths_json, gate_ledger_id, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        event.runId, event.nodeExecId, event.eventKey, event.eventType, event.actor,
-        jsonText(event.payload), event.createdAt,
-      );
-      const changes = (result as { changes?: number | bigint } | undefined)?.changes;
-      return Number(changes ?? 0) > 0;
+      ).run(commit.id, commit.sessionId, commit.sha, commit.message, JSON.stringify(commit.paths), commit.gateLedgerId, commit.createdAt);
     },
-    async listEvents(runId) {
-      return db.prepare("SELECT * FROM wh_events WHERE run_id = ? ORDER BY seq ASC").all(runId)
-        .map((entry) => mapEvent(row(entry) ?? {}));
+    listCommits(sessionId: string): SessionCommitRecord[] {
+      const rows = db.prepare(`SELECT * FROM wh_session_commits WHERE session_id = ? ORDER BY created_at DESC LIMIT 128`).all(sessionId) as Row[];
+      return rows.map(mapCommit);
     },
-    async listWorktrees(runId) {
-      return db.prepare("SELECT * FROM wh_run_worktrees WHERE run_id = ? ORDER BY rowid ASC").all(runId)
-        .map((entry) => mapWorktree(row(entry) ?? {}));
+    appendEvent(input: {
+      readonly sessionId: string; readonly eventKey: string; readonly eventType: string;
+      readonly actor: string; readonly payload: Readonly<Record<string, unknown>>; readonly createdAt: number;
+    }): boolean {
+      const result = db.prepare(
+        `INSERT OR IGNORE INTO wh_session_events (session_id, event_key, event_type, actor, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(input.sessionId, input.eventKey, input.eventType, input.actor, JSON.stringify(input.payload), input.createdAt);
+      return Number(result.changes) > 0;
     },
-    async putWorktree(record) {
-      db.prepare(
-        `INSERT INTO wh_run_worktrees
-           (id, run_id, node_exec_id, item_key, path, branch, state, head_sha, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           node_exec_id = excluded.node_exec_id, item_key = excluded.item_key,
-           path = excluded.path, branch = excluded.branch, state = excluded.state,
-           head_sha = excluded.head_sha, updated_at = excluded.updated_at`,
-      ).run(
-        record.id, record.runId, record.nodeExecId, record.itemKey, record.path,
-        record.branch, record.state, record.headSha, record.createdAt, record.updatedAt,
-      );
+    listEvents(sessionId: string, limit = 100): SessionEventRecord[] {
+      const rows = db.prepare(
+        `SELECT * FROM (SELECT * FROM wh_session_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
+      ).all(sessionId, limit) as Row[];
+      return rows.map((r) => ({
+        seq: num(r, "seq"),
+        sessionId: str(r, "session_id"),
+        eventType: str(r, "event_type"),
+        actor: str(r, "actor"),
+        payload: parseJson<Record<string, unknown>>(r["payload_json"], {}),
+        createdAt: num(r, "created_at"),
+      }));
     },
-    async getConfig(key) {
-      return getConfigSync(key);
-    },
-    async setConfig(key, value) {
-      setConfigSync(key, value);
-    } };
+  };
 }
+
+export type WorkflowSqliteStore = ReturnType<typeof createWorkflowSqliteStore>;

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import type { WritablePresetScope } from "../lib/domain-types.ts";
-import type { WorkflowHostPort } from "../kernel/ports.ts";
+import type { WritableScope } from "../lib/domain-types.ts";
+import type { WorkflowHostPort } from "./ports.ts";
 import { writeJsonAtomic } from "./atomic-json.ts";
 import { assertProjectKey, assertStoreId, STORE_ID_PATTERN } from "./store-paths.ts";
 
@@ -12,8 +12,8 @@ const MAX_DOC_BYTES = 2_000_000;
 
 export interface TieredStoreConfig<T extends { readonly id: string; readonly scope: TieredScope }> {
   readonly dataDir: string;
-  readonly folder: "presets" | "node-packs";
-  readonly repoSubdir?: "node-packs";
+  readonly folder: "playbooks" | "node-packs";
+  readonly repoSubdir?: "playbooks" | "node-packs";
   readonly host: Pick<WorkflowHostPort, "readRepoPresets" | "writeRepoPreset" | "deleteRepoPreset">;
   readonly nowMs: () => number;
   readonly idErrorCode: string;
@@ -113,9 +113,9 @@ export function createTieredStore<T extends { readonly id: string; readonly scop
   }
 
   async function write(input: {
-    readonly id: string; readonly scope: WritablePresetScope; readonly json: string;
+    readonly id: string; readonly scope: WritableScope; readonly json: string;
     readonly overwrite?: boolean; readonly projectKey?: string; readonly repoPath?: string;
-  }): Promise<{ readonly id: string; readonly scope: WritablePresetScope; readonly savedAt: number }> {
+  }): Promise<{ readonly id: string; readonly scope: WritableScope; readonly savedAt: number }> {
     const id = assertId(input.id);
     if (input.scope === "project_repo") {
       if (!input.repoPath) throw new Error(`REPO_PATH_REQUIRED: project_repo ${config.entityLabel}s need a repository path`);
@@ -137,7 +137,7 @@ export function createTieredStore<T extends { readonly id: string; readonly scop
   }
 
   async function remove(input: {
-    readonly id: string; readonly scope: WritablePresetScope;
+    readonly id: string; readonly scope: WritableScope;
     readonly projectKey?: string; readonly repoPath?: string;
   }): Promise<{ readonly deleted: boolean }> {
     const id = assertId(input.id);

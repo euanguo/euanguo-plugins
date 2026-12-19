@@ -4,11 +4,7 @@ import { cliCallerContext, executeAction, WorkflowActionError, type WorkflowActi
 
 /**
  * `bb workflow-harness ...` CLI.
- *
- * Direct command paths come from each action's `cliPath`; `call <action>
- * --params <json>` reaches every action. Access control lives in the action
- * router: non-read actions from inside a thread (ctx.threadId present) are
- * refused with FORBIDDEN_AGENT_CLI_MUTATION before input parsing (K-05).
+ * Top-level descriptors stay strictly kebab-case (`^[a-z0-9-]+$`).
  */
 
 const COMMAND_MAP = new Map<string, WorkflowActionName>();
@@ -21,11 +17,6 @@ for (const actionName of WORKFLOW_ACTION_NAMES) {
   COMMAND_MAP.set(tokens.join(":"), actionName);
 }
 
-/**
- * BB validates every descriptor as `{ name: /^[a-z0-9-]+$/, summary, usage }`,
- * so each entry is one top-level group derived from the actions' `cliPath`s
- * (never a multi-word path such as `preset list`), in the order they appear.
- */
 function commandDescriptors(): PluginCliCommandInfo[] {
   const groups = new Map<string, { subcommands: string[]; summary: string }>();
   for (const actionName of WORKFLOW_ACTION_NAMES) {
@@ -39,7 +30,6 @@ function commandDescriptors(): PluginCliCommandInfo[] {
     groups.set(group, { subcommands: subcommand ? [subcommand] : [], summary });
   }
   return [
-    { name: "call", summary: "Invoke any workflow-harness action with JSON params", usage: "bb workflow-harness call <action> --params '<json>'" },
     ...[...groups].map(([name, group]) => ({
       name,
       summary: group.subcommands.length > 0 ? `${name} subcommands: ${group.subcommands.join(", ")}` : group.summary,
@@ -47,23 +37,24 @@ function commandDescriptors(): PluginCliCommandInfo[] {
         ? `bb workflow-harness ${name} <${group.subcommands.join("|")}> [args] --json`
         : `bb workflow-harness ${name} [options] --json`,
     })),
+    { name: "call", summary: "Invoke any workflow-harness action with JSON params", usage: "bb workflow-harness call <action> --params '<json>'" },
   ];
 }
 
-/** `bb workflow-harness --help`: the plugin summary plus every usage line. */
 function helpText(): string {
   return [
-    "Workflow Harness — declarative workflow graphs: presets, runs, gates, artifacts, profiles, policy.",
+    "Workflow Harness v2 — Routing Playbooks + 4+1 deterministic primitives.",
     "",
     "Usage: bb workflow-harness <command> [args] --json",
     "       bb workflow-harness call <action> --params '<json>'",
     "",
     "Commands:",
-    ...commandDescriptors().map((descriptor) => `  ${descriptor.usage}\n      ${descriptor.summary}`),
+    ...commandDescriptors().map((d) => `  ${d.usage}\n      ${d.summary}`),
     "",
     `Actions: ${WORKFLOW_ACTION_NAMES.join(", ")}`,
   ].join("\n") + "\n";
 }
+
 function parseTokens(tokens: readonly string[]): { positionals: string[]; options: Record<string, unknown> } {
   const positionals: string[] = [];
   const options: Record<string, unknown> = {};
@@ -112,11 +103,9 @@ function resolveCommand(argv: readonly string[]): { actionName: WorkflowActionNa
 export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRuntime): void {
   bb.cli.register({
     name: "workflow-harness",
-    summary: "Declarative workflow graph engine — presets, runs, gates, artifacts, profiles, and policy",
+    summary: "Routing Playbooks + 4+1 deterministic primitives (session, gate, review, workspace)",
     commands: commandDescriptors(),
     async run(argv: string[], ctx: PluginCliContext): Promise<PluginCliResult> {
-      // `--help`, `-h`, `help`, and a bare invocation are not errors: they must
-      // never surface as `UNKNOWN_COMMAND` (#P1-8).
       if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
         return { exitCode: 0, stdout: helpText() };
       }
@@ -125,16 +114,20 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
         const { positionals, options } = parseTokens(tokens);
         const merged: Record<string, unknown> = { ...options };
         if (positionals.length > 0) {
-        if (actionName === "preset.get" || actionName === "preset.delete") merged["id"] = positionals[0];
-        else if (["run.status", "run.start", "run.approve_graph", "run.pause", "run.resume", "run.cancel", "run.rollback"].includes(actionName)) merged["runId"] = positionals[0];
-          else if (actionName === "run.retry_node") { merged["runId"] = positionals[0]; merged["nodeId"] = positionals[1]; }
+          if (actionName === "playbook.get" || actionName === "playbook.delete" || actionName === "skill_pack.get" || actionName === "skill_pack.delete") {
+            merged["id"] = positionals[0];
+          } else if (actionName.startsWith("session.") && actionName !== "session.list" && actionName !== "session.start") {
+            merged["sessionId"] = positionals[0];
+          } else if (actionName === "gate.status" || actionName === "review.status" || actionName === "review.findings") {
+            merged["sessionId"] = positionals[0];
+          }
         }
         const result = await executeAction(runtime, actionName, parseParams(merged), cliCallerContext(ctx));
         return { exitCode: 0, stdout: `${JSON.stringify(result, null, 2)}\n` };
       } catch (error) {
-        // `WorkflowActionError.message` already carries the `CODE: ` prefix.
         if (error instanceof WorkflowActionError) return { exitCode: 1, stderr: `${error.message}\n` };
         return { exitCode: 1, stderr: `${error instanceof Error ? error.message : String(error)}\n` };
       }
-    } });
+    },
+  });
 }

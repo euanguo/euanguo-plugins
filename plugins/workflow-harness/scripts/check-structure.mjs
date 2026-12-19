@@ -34,13 +34,13 @@ export const MAX_FILE_LINES = 500;
 const CORE_FILES = ["server.ts", "host.ts", "app.tsx"];
 
 /**
- * M5 raised the ceiling once, for the single-node skill packs and the composer
- * cascading picker that came with them. Every later change ratchets down.
+ * v2 ratcheted budgets for Routing Playbook + 4+1 deterministic primitives.
+ * Wave 1 leaves ample room in `core` for Wave 2 Cockpit/Studio/Composer UI.
  */
 export const BUDGETS = {
-  core: 17_800,
-  host: 6_000,
-  total: 24_200,
+  core: 12_500,
+  host: 5_500,
+  total: 18_500,
 };
 
 const CORE_DIRS = ["lib/", "kernel/", "server/", "components/"];

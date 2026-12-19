@@ -10,7 +10,7 @@ import type {
 } from "../../hooks/use-workflow-data.ts";
 import { candidateMatchesProvider, defaultCandidateOf } from "../../hooks/catalog-logic.ts";
 import { ProviderModelPicker, SkillPicker } from "../ui/catalog-pickers.tsx";
-import { useRowIds } from "../graph/row-identity.ts";
+import { useRowIds } from "../ui/row-identity.ts";
 
 /**
  * Capability cascades: the ordered models one profile may use, its quota pool,

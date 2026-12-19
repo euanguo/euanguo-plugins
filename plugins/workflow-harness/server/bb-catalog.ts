@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { isClassBOrchestratorSkill } from "../lib/policy.ts";
-import type { KernelPorts } from "../kernel/ports.ts";
+import type { WorkflowHostPort } from "./ports.ts";
 
 /** One defensive read of the live BB catalog for the UI pickers and agent tools. */
 export interface BbCatalogInput {
@@ -62,7 +62,7 @@ function reasoningLevelsOf(raw: readonly unknown[] | undefined): string[] {
   return [...new Set(levels)].slice(0, 16);
 }
 
-export async function readBbCatalog(bb: BbPluginApi, ports: KernelPorts, input: BbCatalogInput) {
+export async function readBbCatalog(bb: BbPluginApi, ports: { readonly host: WorkflowHostPort }, input: BbCatalogInput) {
   const compact = input.compact === true;
   const wants = (section: "projects" | "providers" | "skills" | "openspec") =>
     input.sections === undefined || input.sections.includes(section);

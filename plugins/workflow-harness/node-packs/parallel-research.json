@@ -1,32 +1,10 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "parallel-research",
   "title": "多路并行调研",
-  "description": "两个独立只读视角并行调研并汇总对照（走引擎托管）",
-  "executionMode": "harness_run",
-  "node": {
-    "kind": "fanout",
-    "id": "parallel_research",
-    "label": "多路并行调研",
-    "description": "引擎拉起两个独立只读席位，分别从一手源码与边界风险切入并行调研后汇总。",
-    "items": {
-      "kind": "static",
-      "entries": [
-        { "seat": "primary-sources", "focus": "一手源码与官方文档" },
-        { "seat": "tradeoffs", "focus": "边界风险、替代方案与实证反例" }
-      ]
-    },
-    "maxConcurrency": 2,
-    "workspaceMode": "repo_tree_readonly",
-    "joinPolicy": "collect",
-    "child": {
-      "kind": "agent",
-      "label": "调研席位",
-      "profile": "researcher",
-      "skills": ["research"],
-      "inputs": [{ "as": "task", "source": { "kind": "run_input" } }],
-      "instructions": "你在只读调研席位工作：仓库树只读，禁止修改文件、禁止执行写入命令。\n\n按你的席位 focus 切入同一个 task：\n- 只信一手证据：仓内 `file:line`、官方文档与上游源码。\n- 每一条结论都要带证据，没有证据的判断标「推断」。\n- 明确写出你这一路视角看不到、也无法验证的部分。\n\n输出：结论先行 3–5 条（带证据）、关键证据清单、风险与未知、你建议另一路去核对的问题。不要产出补丁。",
-      "timeoutSec": 1800
-    }
-  }
+  "description": "从一手源码与边界风险两个独立只读视角并行采集证据",
+  "profile": "researcher",
+  "workspaceMode": "repo_tree_readonly",
+  "skills": ["research"],
+  "instructions": "你在只读并行调研模式下工作：禁止修改文件。分别从「一手源码与官方文档」和「边界风险与实证反例」两条视角给出带证据的结论、风险清单与待交叉验证问题。"
 }

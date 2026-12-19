@@ -12,10 +12,10 @@ import {
   type CatalogEnvironmentView,
 } from "../../hooks/catalog-logic.ts";
 export {
-  ALL_PROJECTS, CUSTOM_VALUE, GATE_KIND_LABELS, NO_VALUE, PRESET_SCOPE_LABELS, REASONING_LEVELS,
-  WRITABLE_SCOPES,
-  defaultEnvironmentOf, environmentById, gateCommandsText, gateKindLabel, parseGateCommands,
-  projectById,
+  ALL_PROJECTS, CUSTOM_VALUE, NO_VALUE, REASONING_LEVELS, TIER_SCOPE_LABELS,
+  UI_ONLY_LOCK_LABELS, WRITABLE_SCOPES,
+  defaultEnvironmentOf, environmentById, gateCommandsText, parseGateCommands,
+  projectById, uiOnlyLockLabel,
 } from "../../hooks/catalog-logic.ts";
 export type { CatalogEnvironmentView, CatalogProjectView } from "../../hooks/catalog-logic.ts";
 

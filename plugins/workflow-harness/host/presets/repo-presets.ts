@@ -8,18 +8,18 @@ import {
 
 /**
  * Repository-scoped documents (`project_repo`), the only scope with a git
- * footprint: workflow presets at `<repo>/.bb/workflows/<id>.json` and single
- * node packs at `<repo>/.bb/node-packs/<id>.json`, and nowhere else.
+ * footprint: playbooks at `<repo>/.bb/playbooks/<id>.json` and single-node
+ * skill packs at `<repo>/.bb/node-packs/<id>.json`, and nowhere else.
  *
  * The id grammar is stricter than the shared schema on purpose: a filename may
  * not contain a dot, so `..` traversal cannot be spelled as an id, and
  * containment is re-checked with real paths against symlinked `.bb` dirs.
  */
 
-export const REPO_PRESET_DIRECTORY = ".bb/workflows";
+export const REPO_PRESET_DIRECTORY = ".bb/playbooks";
 
-/** One `.bb/` subdirectory, selected per call; `workflows` stays the default. */
-export const REPO_PRESET_SUBDIRS = ["workflows", "node-packs"] as const;
+/** One `.bb/` subdirectory, selected per call; `playbooks` stays the default. */
+export const REPO_PRESET_SUBDIRS = ["playbooks", "node-packs"] as const;
 
 export type RepoPresetSubdir = (typeof REPO_PRESET_SUBDIRS)[number];
 
@@ -30,7 +30,7 @@ const MAX_PRESETS = 256;
 export function assertRepoPresetSubdir(
   subdir: string | undefined,
 ): RepoPresetSubdir {
-  if (subdir === undefined) return "workflows";
+  if (subdir === undefined) return "playbooks";
   if ((REPO_PRESET_SUBDIRS as readonly string[]).includes(subdir)) {
     return subdir as RepoPresetSubdir;
   }
@@ -54,7 +54,7 @@ export function assertRepoPresetId(id: string): string {
 
 function resolvePresetDirectory(
   repoPath: string,
-  subdir: RepoPresetSubdir = "workflows",
+  subdir: RepoPresetSubdir = "playbooks",
 ): {
   repoRoot: string;
   presetDir: string;

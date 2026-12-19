@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 2,
+  "id": "poteto-engineering",
+  "title": "Poteto Engineering",
+  "description": "自适应工程交付：复述目标与域建模 → 减法实现与门禁 → 异构双席盲审 → 本地受保护提交。",
+  "routingRules": "按需求复杂度自由跳转或跳过可选阶段；改代码后先跑 wh_gate 再发起异构盲审，P0/P1 清零后再执行 wh_workspace.commit。",
+  "phases": [
+    {
+      "id": "frame",
+      "title": "目标复述与域建模",
+      "kind": "think",
+      "skillPackId": "poteto-architect",
+      "guidance": "只读梳理目标、边界与先减后加清单，记录关键架构决策到 wh_session.decision。",
+      "exitHint": "核心数据结构与最小可验证切分已确认。"
+    },
+    {
+      "id": "implement",
+      "title": "减法实现与快门禁",
+      "kind": "build",
+      "skillPackId": "poteto-simplify",
+      "guidance": "先删旧路径再按最小单元实现，同步迁移所有调用方；完成后调用 wh_gate(tier='fast')。",
+      "exitHint": "fast 门禁全绿，工作树干净无意外改动。",
+      "requireGateTier": "fast"
+    },
+    {
+      "id": "blind_review",
+      "title": "异构只读盲审",
+      "kind": "review",
+      "skillPackId": "code-review",
+      "guidance": "发起双席异构只读盲审（爆炸半径与简洁度）；若存在 P0/P1，从根因修复并重跑 wh_gate 与复审。",
+      "exitHint": "无未解决 P0/P1 阻断发现。",
+      "reviewPreset": {
+        "seats": ["blast-radius", "simplicity"],
+        "profile": "reviewer_strong",
+        "minBlockingSeverity": "P1",
+        "heterogeneity": "prefer"
+      },
+      "requireZeroBlockingFindings": true
+    },
+    {
+      "id": "deliver",
+      "title": "终检与本地提交",
+      "kind": "deliver",
+      "guidance": "运行里程碑门禁确认指纹一致后，通过 wh_workspace.commit 执行本地提交（禁止 push）。",
+      "exitHint": "auditStatus 为 verified 且已记录本地提交 SHA。",
+      "requireGateTier": "milestone",
+      "requireZeroBlockingFindings": true,
+      "allowMultiCommit": true
+    }
+  ]
+}

@@ -1,40 +1,28 @@
 import type { z } from "zod";
 
-/**
- * The contract every action entry and every derived RPC method shares.
- *
- * Kept in its own file so the preset/run and gate/artifact tables can both
- * satisfy it without importing each other.
- */
+/** Single-source action descriptor shared by RPC, CLI, agent tools, and UI hooks. */
 
-export type WorkflowActionAccess = "read" | "operator" | "ui_only_human";
+export type ActionAccess = "agent" | "ui_only_human";
 
-export interface WorkflowActionDefinition {
-  readonly input: z.ZodType;
-  readonly output: z.ZodType;
-  readonly access: WorkflowActionAccess;
-  readonly cliPath: string;
+export interface ActionSpec<
+  I extends z.ZodType = z.ZodType,
+  O extends z.ZodType = z.ZodType,
+> {
+  readonly input: I;
+  readonly output: O;
+  readonly access: ActionAccess;
+  readonly retryable: boolean;
   readonly summary: string;
+  readonly cliPath: string;
+  readonly agentTool?: string;
 }
 
-export interface WorkflowRpcMethodContract {
-  readonly input: z.ZodType;
-  readonly output: z.ZodType;
-  readonly experimental_description?: string;
+export function defineAction<I extends z.ZodType, O extends z.ZodType>(
+  spec: ActionSpec<I, O>,
+): ActionSpec<I, O> {
+  return spec;
 }
 
-export type WorkflowRpcContract = Readonly<
-  Record<string, WorkflowRpcMethodContract>
->;
-
-/** `run.approve_graph` -> `runApproveGraph`, the BB RPC method name. */
 export function toRpcMethodName(actionName: string): string {
-  const [group = "", verb = ""] = actionName.split(".");
-  const camel = verb
-    .split("_")
-    .map((part, index) =>
-      index === 0 ? part : `${part.charAt(0).toUpperCase()}${part.slice(1)}`,
-    )
-    .join("");
-  return `${group}${camel.charAt(0).toUpperCase()}${camel.slice(1)}`;
+  return `wh.${actionName}`;
 }

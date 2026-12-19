@@ -1,24 +1,16 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "poteto-architect",
   "title": "架构与域建模 (pstack)",
-  "description": "先用自己的话复述真实目标，再从第一性原理设计数据结构、状态机、类型边界与最小可验证切分（只读）",
-  "executionMode": "inline",
-  "node": {
-    "kind": "agent",
-    "id": "poteto_architect",
-    "label": "架构与域建模 (pstack)",
-    "description": "只读架构设计：先复述目标，再从第一性原理设计域模型、类型边界与可验证切分。",
-    "profile": "planner",
-    "skills": [
-      "in-your-own-words",
-      "architect",
-      "principle-redesign-from-first-principles",
-      "principle-foundational-thinking",
-      "principle-model-the-domain"
-    ],
-    "workspaceMode": "repo_tree_readonly",
-    "inputs": [{ "as": "task", "source": { "kind": "run_input" } }],
-    "instructions": "你在只读架构设计模式下工作：禁止修改任何代码或写文件，只读源码、类型、测试与文档。\n\n方法：\n1. 先用自己的话复述目标、约束与非目标，暴露隐藏假设与二义点。\n2. 回到第一性原理，不盲从现有补丁式设计：先定核心数据结构、合法状态集合与不变量，让下游逻辑自然变简单。\n3. 给出清晰的类型签名、模块归属与依赖方向；标出动手前应先删掉的死路径或旧抽象。\n4. 拆成可独立验证的小交付单元（每步写出验证方式与通过标准）。\n5. 所有引用必须落到真实 `file:line`，未核实的假设明确标注「待确认」。\n\n输出结构（中文，Markdown）：目标复述 → 核心域模型与不变量 → 类型/模块草图 → 先减后加清单 → 可验证实施序列 → 风险与待确认问题。"
-  }
+  "description": "复述目标并从第一性原理设计数据结构、状态机、类型边界与最小可验证切分（只读）",
+  "profile": "planner",
+  "workspaceMode": "repo_tree_readonly",
+  "skills": [
+    "in-your-own-words",
+    "architect",
+    "principle-redesign-from-first-principles",
+    "principle-foundational-thinking",
+    "principle-model-the-domain"
+  ],
+  "instructions": "你在只读架构设计模式下工作：禁止修改文件。先用自己的话复述目标、约束与非目标，再定核心数据结构与不变量，列出先减后加清单与可验证实施序列，引用真实 file:line。"
 }

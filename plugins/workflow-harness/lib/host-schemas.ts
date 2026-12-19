@@ -159,7 +159,7 @@ export const hostJobStartInputSchema = z.strictObject({
         export const hostJobCancelOutputSchema = z.strictObject({ cancelled: z.boolean() });
         export const repoPresetEntrySchema = z.strictObject({ id: PresetIdSchema, path: z.string().min(1).max(4096), json: z.string().max(2_000_000) });
         /** Which `.bb/` directory a repository-scoped document lives in. */
-        export const repoPresetSubdirSchema = z.enum(["workflows", "node-packs"]);
+        export const repoPresetSubdirSchema = z.enum(["playbooks", "node-packs"]);
         export const readRepoPresetsInputSchema = z.strictObject({ repoPath: RepoPathSchema, subdir: repoPresetSubdirSchema.optional() });
         export const readRepoPresetsOutputSchema = z.strictObject({ presets: z.array(repoPresetEntrySchema).max(256) });
         export const writeRepoPresetInputSchema = z.strictObject({ repoPath: RepoPathSchema, id: PresetIdSchema, json: z.string().max(2_000_000), subdir: repoPresetSubdirSchema.optional() });

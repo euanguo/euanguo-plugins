@@ -1,0 +1,140 @@
+import {
+  CLOSURE_PROOF_MIN_LEN, FINDING_SEVERITIES, FINDING_STATUSES,
+  type FindingState, type ReviewVerdictOutput,
+} from "../lib/domain-types.ts";
+import type { ResolvedSkillText } from "../lib/skill-pack.ts";
+
+/**
+ * Pure blind review prompt compiler.
+ * Contract text and example are derived directly from `lib/domain-types.ts` so
+ * prompt instructions can never drift from `ReviewVerdictOutputSchema`.
+ */
+
+export const REVIEW_PROVENANCE_KEYS: ReadonlySet<string> = new Set([
+  "approvedBy",
+  "approval",
+  "waivedBy",
+  "waiver",
+  "provenance",
+  "seatKey",
+  "threadId",
+  "model",
+  "providerId",
+  "authorThreadId",
+  "raisedBy",
+  "closedBy",
+]);
+
+const MAX_DIFF_CHARS = 16_000;
+const MAX_SKILL_CHARS = 2_000;
+
+export function redactProvenance(value: unknown, depth = 0): unknown {
+  if (depth > 4 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => redactProvenance(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (REVIEW_PROVENANCE_KEYS.has(key)) continue;
+    out[key] = redactProvenance(entry, depth + 1);
+  }
+  return out;
+}
+
+/** Single-source JSON shape description derived from domain constants. */
+export function buildReviewVerdictContractText(): string {
+  const severities = FINDING_SEVERITIES.map((s) => JSON.stringify(s)).join("|");
+  const statuses = FINDING_STATUSES.map((s) => JSON.stringify(s)).join("|");
+  return [
+    `{"verdict":"pass"|"fail","summary":"<1..4000 chars>","findings":[{"findingKey":"<^[a-z0-9][a-z0-9._:/-]{0,127}$>","chainKey":"<optional, same grammar>","severity":${severities},"status":${statuses},"title":"<1..240 chars>","detail":"<1..8000 chars>","file":"<optional repo path>","line":1,"proof":"<optional evidence>"}],"closures":[{"findingKey":"<existing findingKey>","proof":"<${CLOSURE_PROOF_MIN_LEN}..8000 chars>"}]}`,
+    `Rules: strict object (no unknown keys); severity must be one of ${FINDING_SEVERITIES.join(", ")} (P3 is non-blocking); closure proof must be at least ${CLOSURE_PROOF_MIN_LEN} chars; silence never closes an existing finding.`,
+  ].join("\n");
+}
+
+/** Canonical valid example aligned with `buildReviewVerdictContractText()`. */
+export function buildReviewVerdictExample(): ReviewVerdictOutput {
+  return {
+    verdict: "fail",
+    summary: "Found one verified boundary defect and one minor P3 note.",
+    findings: [
+      {
+        findingKey: "server/example.ts:42-null-deref",
+        chainKey: "example-null-deref",
+        severity: "P1",
+        status: "open",
+        title: "Missing null check before reading value",
+        detail: "When optional record is absent, property lookup throws TypeError.",
+        file: "server/example.ts",
+        line: 42,
+        proof: "Reproduced via unit test input { record: undefined }.",
+      },
+      {
+        findingKey: "server/example.ts:88-comment-drift",
+        severity: "P3",
+        status: "open",
+        title: "Minor comment wording drift",
+        detail: "Comment references old parameter name; non-blocking.",
+        file: "server/example.ts",
+        line: 88,
+      },
+    ],
+    closures: [
+      {
+        findingKey: "server/prior.ts:12-missing-bound",
+        proof: "Verified upper-bound guard added and passing test case added.",
+      },
+    ],
+  };
+}
+
+export interface CompileReviewSeatPromptInput {
+  readonly roundId: string;
+  readonly seatKey: string;
+  readonly angle: string;
+  readonly fence: number;
+  readonly task: string;
+  readonly repoPath: string;
+  readonly diffBaseRef: string;
+  readonly diffStat: string;
+  readonly diffPatch: string;
+  readonly openFindings: readonly FindingState[];
+  readonly skills: readonly ResolvedSkillText[];
+  readonly extraInstructions?: string;
+}
+
+function clip(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit)}\n… [truncated]`;
+}
+
+export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): string {
+  const blindFindings = input.openFindings
+    .filter((finding) => finding.status === "open")
+    .map((finding) => redactProvenance({
+      findingKey: finding.findingKey,
+      chainKey: finding.chainKey,
+      severity: finding.severity,
+      status: finding.status,
+      title: finding.title,
+      detail: finding.detail,
+      file: finding.file,
+      line: finding.line,
+      proof: finding.proof,
+    }));
+
+  const skillsBlock = input.skills.length === 0
+    ? "(no extra skills mounted)"
+    : input.skills.map((skill) => `- ${skill.name} @ ${skill.path}\n${clip(skill.body.trim(), MAX_SKILL_CHARS)}`).join("\n\n");
+
+  const diffSection = clip(`${input.diffStat}\n\n${input.diffPatch}`.trim(), MAX_DIFF_CHARS);
+
+  return [
+    "> READ-ONLY BLIND REVIEW SEAT. Do NOT edit, create, delete, or format any file in the repository.",
+    "> Do NOT attempt to waive findings or approve commits. Your ONLY submission channel is `wh_submit_review`.",
+    `# Seat\nroundId: ${input.roundId}\nseatKey: ${input.seatKey}\nfence: ${input.fence}\nangle: ${input.angle}\nrepo: ${input.repoPath}\ndiffBase: ${input.diffBaseRef}`,
+    `# Task\n${input.task}`,
+    ...(input.extraInstructions ? [`# Extra Focus\n${input.extraInstructions}`] : []),
+    `# Diff\n${diffSection || "(empty diff)"}`,
+    `# Open Findings (blind, provenance stripped)\n${blindFindings.length === 0 ? "(none)" : JSON.stringify(blindFindings, null, 2)}`,
+    `# Skills\n${skillsBlock}`,
+    `# Output Contract\n${buildReviewVerdictContractText()}`,
+    `# Submit\nCall wh_submit_review({"roundId":${JSON.stringify(input.roundId)},"seatKey":${JSON.stringify(input.seatKey)},"fence":${input.fence},"output":<ReviewVerdictOutput>}).\nIf validation fails, fix the reported field path and resubmit in the same turn.`,
+  ].join("\n\n");
+}

@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 2,
+  "id": "tdd-bugfix",
+  "title": "TDD Bugfix",
+  "description": "可复现缺陷修复：先复现并定位根因 → 失败优先补测修复 → 盲审复核 → 本地提交。",
+  "routingRules": "先拿到可复现失败证据再动生产代码；若修复波及多模块，可随时回跳 reproduce 补充测试。",
+  "phases": [
+    {
+      "id": "reproduce",
+      "title": "复现与根因定位",
+      "kind": "think",
+      "skillPackId": "research",
+      "guidance": "用最小用例稳定复现缺陷，追溯首个出错点并记录根因决策。",
+      "exitHint": "已拿到可重复触发失败的命令或测试。"
+    },
+    {
+      "id": "fix",
+      "title": "失败优先修复与快门禁",
+      "kind": "build",
+      "guidance": "先补失败测试再修根因，禁止加兜底吞错补丁；完成后跑 wh_gate(tier='fast')。",
+      "exitHint": "新增回归测试与 fast 门禁全绿。",
+      "requireGateTier": "fast"
+    },
+    {
+      "id": "blind_review",
+      "title": "回归风险盲审",
+      "kind": "review",
+      "skillPackId": "code-review",
+      "guidance": "只读盲审根因是否彻底消除、是否引入边界回归或多余防御代码。",
+      "exitHint": "无未解决 P0/P1 阻断发现。",
+      "reviewPreset": {
+        "seats": ["root-cause", "regression-check"],
+        "profile": "reviewer_strong",
+        "minBlockingSeverity": "P1",
+        "heterogeneity": "prefer"
+      },
+      "requireZeroBlockingFindings": true
+    },
+    {
+      "id": "deliver",
+      "title": "验证并提交",
+      "kind": "deliver",
+      "guidance": "确认工作树指纹与绿门禁一致后执行 wh_workspace.commit 本地提交。",
+      "exitHint": "已提交且 auditStatus 为 verified。",
+      "requireGateTier": "fast",
+      "requireZeroBlockingFindings": true
+    }
+  ]
+}

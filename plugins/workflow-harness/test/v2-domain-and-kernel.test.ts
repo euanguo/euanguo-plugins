@@ -1,0 +1,369 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  FINDING_SEVERITIES, ReviewVerdictOutputSchema, type FindingState,
+  type GateLedgerRecord, type TreeFingerprint,
+} from "../lib/domain-types.ts";
+import {
+  compilePlaybookToRoutingSkill, encodeWorkflowMentionId, parseWorkflowMentionId,
+  PlaybookSpecSchema, ROUTING_SKILL_MAX_BYTES,
+} from "../lib/playbook.ts";
+import { DEFAULT_GLOBAL_POLICY, mergePoliciesMonotonic } from "../lib/policy-schema.ts";
+import {
+  assertAtomicSkills, compileSkillPackPrompt, SkillPackSpecSchema,
+} from "../lib/skill-pack.ts";
+import { evaluateCommitEligibility, evaluateSessionAudit } from "../kernel/commit-guard.ts";
+import {
+  guardFindingWaive, isBlockingFinding, reduceReviewVerdict,
+} from "../kernel/finding-reducer.ts";
+import { assignHeterogeneousSeats } from "../kernel/model-cascade.ts";
+import {
+  buildReviewVerdictContractText, buildReviewVerdictExample, compileReviewSeatPrompt,
+} from "../kernel/review-prompt.ts";
+import { DEFAULT_CAPABILITY_PROFILES } from "../lib/default-profiles.ts";
+import potetoEngineering from "../playbooks/poteto-engineering.json" with { type: "json" };
+import tddBugfix from "../playbooks/tdd-bugfix.json" with { type: "json" };
+import openspecDelivery from "../playbooks/openspec-delivery.json" with { type: "json" };
+import researchRfc from "../playbooks/research-rfc.json" with { type: "json" };
+import securityHardening from "../playbooks/security-hardening.json" with { type: "json" };
+import codeReviewPack from "../node-packs/code-review.json" with { type: "json" };
+import potetoArchitectPack from "../node-packs/poteto-architect.json" with { type: "json" };
+import potetoSimplifyPack from "../node-packs/poteto-simplify.json" with { type: "json" };
+import researchPack from "../node-packs/research.json" with { type: "json" };
+import parallelResearchPack from "../node-packs/parallel-research.json" with { type: "json" };
+
+function fp(tag: string): TreeFingerprint {
+  const hex = tag.repeat(64).slice(0, 64);
+  return {
+    algorithm: "sha256",
+    statusDigest: hex,
+    ignoredDigest: "0".repeat(64),
+    untrackedDigest: hex,
+    gitMetaDigest: "1".repeat(64),
+    entryCount: 1,
+    capturedAt: 1_000,
+  };
+}
+
+function greenGate(treeFingerprint: TreeFingerprint, headSha: string | null = "aaaaaaa"): GateLedgerRecord {
+  return {
+    id: "gate_01",
+    sessionId: "ses_sample01",
+    tier: "fast",
+    status: "passed",
+    commands: ["npm test"],
+    commandSetHash: "2".repeat(64),
+    treeFingerprint,
+    headSha,
+    exitCode: 0,
+    timedOut: false,
+    durationMs: 120,
+    outputTail: "ok",
+    spillPath: null,
+    jobId: null,
+    createdAt: 1_000,
+    finishedAt: 1_120,
+  };
+}
+
+describe("v2 domain assets and prompt anti-drift", () => {
+  const packs = [codeReviewPack, potetoArchitectPack, potetoSimplifyPack, researchPack, parallelResearchPack]
+    .map((raw) => SkillPackSpecSchema.parse(raw));
+  const playbooks = [potetoEngineering, tddBugfix, openspecDelivery, researchRfc, securityHardening]
+    .map((raw) => PlaybookSpecSchema.parse(raw));
+
+  it("validates all 5 built-in playbooks and 5 skill packs with linked IDs", () => {
+    const packIds = new Set(packs.map((p) => p.id));
+    for (const pb of playbooks) {
+      for (const phase of pb.phases) {
+        if (phase.skillPackId) assert.ok(packIds.has(phase.skillPackId), `missing pack ${phase.skillPackId}`);
+      }
+      for (const mode of ["full", "single_phase", "resume_from"] as const) {
+        const compiled = compilePlaybookToRoutingSkill(pb, {
+          packs,
+          policy: DEFAULT_GLOBAL_POLICY,
+          phaseId: pb.phases[0]!.id,
+          mode,
+        });
+        const bytes = new TextEncoder().encode(compiled).byteLength;
+        assert.ok(bytes <= ROUTING_SKILL_MAX_BYTES, `${pb.id} (${mode}) exceeded 1.4 KB: ${bytes}`);
+        assert.ok(compiled.includes("wh_session"));
+        assert.ok(compiled.includes("wh_gate"));
+        assert.ok(compiled.includes("wh_review"));
+        assert.ok(compiled.includes("wh_workspace"));
+      }
+    }
+  });
+
+  it("keeps review prompt contract and example strictly aligned with ReviewVerdictOutputSchema", () => {
+    const contract = buildReviewVerdictContractText();
+    for (const severity of FINDING_SEVERITIES) {
+      assert.ok(contract.includes(JSON.stringify(severity)), `contract missing ${severity}`);
+    }
+    const example = buildReviewVerdictExample();
+    const parsed = ReviewVerdictOutputSchema.parse(example);
+    assert.ok(parsed.findings.some((f) => f.severity === "P3"));
+    const prompt = compileReviewSeatPrompt({
+      roundId: "rev_01",
+      seatKey: "blast-radius",
+      angle: "check regressions",
+      fence: 1,
+      task: "review sample change",
+      repoPath: "/work/acme-app",
+      diffBaseRef: "main",
+      diffStat: "1 file changed",
+      diffPatch: "+const ok = true;",
+      openFindings: [{
+        findingKey: "server/a.ts:10",
+        chainKey: "server/a.ts:10",
+        severity: "P1",
+        status: "open",
+        title: "issue",
+        detail: "detail",
+        file: "server/a.ts",
+        line: 10,
+        proof: null,
+        raisedBy: ["secret-seat-model"],
+        disputeCount: 0,
+        closedBy: "secret-author",
+        updatedAt: 1,
+      }],
+      skills: [],
+    });
+    assert.ok(!prompt.includes("secret-seat-model"));
+    assert.ok(!prompt.includes("secret-author"));
+    assert.ok(prompt.includes("wh_submit_review"));
+  });
+
+  it("rejects Class B orchestrators in skill packs and splits budget fairly", () => {
+    for (const bad of ["interrogate", "arena", "swarm", "poteto-mode", "figure-it-out", "workflow-harness", "spec-harness", "plugin:arena", "poteto_mode"]) {
+      assert.throws(() => assertAtomicSkills([bad]), /NON_ATOMIC_SKILL/u);
+    }
+    const pack = SkillPackSpecSchema.parse({
+      schemaVersion: 2,
+      id: "multi-test",
+      title: "Multi",
+      profile: "researcher",
+      workspaceMode: "repo_tree_readonly",
+      skills: ["alpha", "beta", "missing-skill"],
+      instructions: "Test fair budget splitting.",
+    });
+    const out = compileSkillPackPrompt(
+      pack,
+      [
+        { name: "alpha", path: "/work/alpha/SKILL.md", body: "A".repeat(4000) },
+        { name: "beta", path: "/work/beta/SKILL.md", body: "B".repeat(4000) },
+      ],
+      { totalBudgetChars: 1600, perSkillCapChars: 1000 },
+    );
+    assert.ok(out.includes("alpha"));
+    assert.ok(out.includes("beta"));
+    assert.ok(out.includes("read_file: /work/alpha/SKILL.md"));
+    assert.ok(out.includes("read_file: /work/beta/SKILL.md"));
+    assert.ok(out.includes("missing-skill"));
+  });
+
+  it("round-trips Composer mention wire codecs", () => {
+    const cases = [
+      "playbook:builtin:poteto-engineering",
+      "phase:global:tdd-bugfix:blind_review:single",
+      "phase:project_repo:openspec-delivery:implement:resume",
+      "pack:project_external:code-review",
+    ];
+    for (const raw of cases) {
+      const parsed = parseWorkflowMentionId(raw);
+      assert.ok(parsed, `failed to parse ${raw}`);
+      assert.equal(encodeWorkflowMentionId(parsed), raw);
+    }
+    assert.equal(parseWorkflowMentionId("preset:builtin:foo"), null);
+    assert.equal(parseWorkflowMentionId("phase:builtin:foo:bar:invalid"), null);
+  });
+
+  it("enforces monotonic policy merge with default UI-only locks excluding delivery_signoff", () => {
+    assert.deepEqual(DEFAULT_GLOBAL_POLICY.uiOnlyLocks, ["p0_waiver", "policy_relaxation"]);
+    const blocked = mergePoliciesMonotonic(DEFAULT_GLOBAL_POLICY, {
+      maxReviewSeats: 12,
+      protectedGlobs: ["secrets/**"],
+    });
+    assert.equal(blocked.maxReviewSeats, DEFAULT_GLOBAL_POLICY.maxReviewSeats);
+    assert.ok(blocked.protectedGlobs.includes("secrets/**"));
+    assert.ok(blocked.relaxationWarnings.some((w) => w.field === "maxReviewSeats" && !w.applied));
+
+    const relaxed = mergePoliciesMonotonic(DEFAULT_GLOBAL_POLICY, {
+      maxReviewSeats: 10,
+      allowRelaxation: true,
+    });
+    assert.equal(relaxed.maxReviewSeats, 10);
+    assert.ok(relaxed.relaxationWarnings.some((w) => w.field === "maxReviewSeats" && w.applied));
+  });
+});
+
+describe("finding reducer, heterogeneous cascade, and honest audit guard", () => {
+  it("treats P3 as non-blocking, enforces cross-seat veto, waiver revocation, and UI-only P0 waive", () => {
+    const p3Only = reduceReviewVerdict({
+      existing: [],
+      verdicts: [{
+        seatKey: "s1",
+        verdict: {
+          verdict: "pass",
+          summary: "minor note only",
+          findings: [{
+            findingKey: "src/a.ts:5-style",
+            severity: "P3",
+            status: "open",
+            title: "minor wording",
+            detail: "non-blocking note",
+            file: "src/a.ts",
+            line: 5,
+          }],
+          closures: [],
+        },
+      }],
+      minBlockingSeverity: "P1",
+      now: 10,
+    });
+    assert.equal(p3Only.effectivePassed, true);
+    assert.equal(p3Only.openP3, 1);
+    assert.equal(p3Only.openBlocking, 0);
+    assert.equal(isBlockingFinding(p3Only.findings[0]!, "P2"), false);
+
+    const existingWaived: FindingState = {
+      findingKey: "src/auth.ts:12",
+      chainKey: "auth-bypass",
+      severity: "P1",
+      status: "waived",
+      title: "missing guard",
+      detail: "detail",
+      file: "src/auth.ts",
+      line: 12,
+      proof: null,
+      raisedBy: ["s1"],
+      disputeCount: 0,
+      waiveReason: "temporary",
+      closedBy: null,
+      updatedAt: 5,
+    };
+    const escalated = reduceReviewVerdict({
+      existing: [existingWaived],
+      verdicts: [
+        {
+          seatKey: "s1",
+          verdict: {
+            verdict: "fail",
+            summary: "actually P0",
+            findings: [{
+              findingKey: "src/auth.ts:12",
+              chainKey: "auth-bypass",
+              severity: "P0",
+              status: "open",
+              title: "missing guard",
+              detail: "remote bypass",
+              file: "src/auth.ts",
+              line: 12,
+            }],
+            closures: [],
+          },
+        },
+        {
+          seatKey: "s2",
+          verdict: {
+            verdict: "pass",
+            summary: "trying to close",
+            findings: [],
+            closures: [{ findingKey: "src/auth.ts:12", proof: "Added guard test proving fix works." }],
+          },
+        },
+      ],
+      now: 20,
+    });
+    assert.deepEqual(escalated.revokedWaivers, ["src/auth.ts:12"]);
+    assert.equal(escalated.findings[0]?.status, "open");
+    assert.equal(escalated.findings[0]?.severity, "P0");
+    assert.equal(escalated.rejectedClosures[0]?.reason, "cross_seat_veto");
+
+    const blockedWaive = guardFindingWaive({
+      finding: escalated.findings[0]!,
+      policy: DEFAULT_GLOBAL_POLICY,
+      callerVerifiedUi: false,
+    });
+    assert.equal(blockedWaive.allowed, false);
+    const allowedWaive = guardFindingWaive({
+      finding: escalated.findings[0]!,
+      policy: DEFAULT_GLOBAL_POLICY,
+      callerVerifiedUi: true,
+    });
+    assert.equal(allowedWaive.allowed, true);
+  });
+
+  it("assigns distinct vendor families and degrades transparently when diversity runs out", () => {
+    const profile = DEFAULT_CAPABILITY_PROFILES.find((p) => p.id === "reviewer_strong")!;
+    const picked = assignHeterogeneousSeats({
+      seatKeys: ["a", "b"],
+      profile,
+      heterogeneity: "prefer",
+      cooldowns: [],
+      nowMs: 1_000,
+    });
+    assert.equal(picked.ok, true);
+    if (picked.ok) {
+      assert.notEqual(picked.seats[0]!.vendorFamily, picked.seats[1]!.vendorFamily);
+      assert.equal(picked.seats[0]!.degraded, false);
+      assert.equal(picked.seats[1]!.degraded, false);
+    }
+
+    const cooling = assignHeterogeneousSeats({
+      seatKeys: ["a", "b"],
+      profile,
+      heterogeneity: "prefer",
+      cooldowns: [
+        { providerId: "pi", model: "deepseek-v4.1-flash-free", untilMs: 10_000, reason: "429" },
+        { providerId: "claude-code", model: "claude-sonnet-4-5", untilMs: 10_000, reason: "429" },
+      ],
+      nowMs: 1_000,
+    });
+    assert.equal(cooling.ok, true);
+    if (cooling.ok) assert.equal(cooling.seats[1]!.degraded, true);
+  });
+
+  it("computes honest auditStatus and optional delivery_signoff eligibility", () => {
+    const f1 = fp("a");
+    const f2 = fp("b");
+    const policy = { gates: { fast: ["npm test"] }, uiOnlyLocks: DEFAULT_GLOBAL_POLICY.uiOnlyLocks };
+
+    assert.equal(
+      evaluateSessionAudit({
+        baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f1,
+        gateLedgers: [greenGate(f1)], findings: [], protectedViolations: ["package-lock.json"], policy,
+      }).auditStatus,
+      "protected_violation",
+    );
+    assert.equal(
+      evaluateSessionAudit({
+        baseSha: "aaaaaaa", headSha: "bbbbbbb", currentFingerprint: f2,
+        gateLedgers: [greenGate(f1, "aaaaaaa")], findings: [], protectedViolations: [], policy,
+      }).auditStatus,
+      "unverified_commit",
+    );
+    assert.equal(
+      evaluateSessionAudit({
+        baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f2,
+        gateLedgers: [greenGate(f1)], findings: [], protectedViolations: [], policy,
+      }).auditStatus,
+      "stale_gate",
+    );
+    assert.equal(
+      evaluateCommitEligibility({
+        baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f1,
+        gateLedgers: [greenGate(f1)], findings: [], protectedViolations: [], policy,
+      }).ok,
+      true,
+    );
+    const needSignoff = evaluateCommitEligibility({
+      baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f1,
+      gateLedgers: [greenGate(f1)], findings: [], protectedViolations: [], policy,
+      requireHumanSignoff: true, signoffApproved: false,
+    });
+    assert.equal(needSignoff.ok, false);
+    if (!needSignoff.ok) assert.equal(needSignoff.code, "SIGNOFF_REQUIRED");
+  });
+});

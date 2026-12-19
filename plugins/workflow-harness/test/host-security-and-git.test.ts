@@ -264,13 +264,13 @@ describe("checkpoints, scoped hashes, and scoped restore", () => {
   });
 });
 
-describe("project_repo presets stay inside <repo>/.bb/workflows", () => {
+describe("project_repo presets stay inside <repo>/.bb/playbooks", () => {
   it("rejects traversal ids, symlinked directories, and invalid JSON", () => {
     const repo = makeRepo();
     const outside = tempDir("wh-preset-outside-");
     writeFileSync(path.join(outside, "evil.json"), "{}");
     mkdirSync(path.join(repo, ".bb"), { recursive: true });
-    symlinkSync(outside, path.join(repo, ".bb", "workflows"));
+    symlinkSync(outside, path.join(repo, ".bb", "playbooks"));
 
     assert.throws(
       () => writeRepoPreset({ repoPath: repo, id: "tdd-fix", json: '{"id":"tdd-fix"}' }),
@@ -278,7 +278,7 @@ describe("project_repo presets stay inside <repo>/.bb/workflows", () => {
     );
     assert.deepEqual(readRepoPresets({ repoPath: repo }).presets, []);
 
-    rmSync(path.join(repo, ".bb", "workflows"));
+    rmSync(path.join(repo, ".bb", "playbooks"));
     const written = writeRepoPreset({
       repoPath: repo,
       id: "tdd-fix",
@@ -287,7 +287,7 @@ describe("project_repo presets stay inside <repo>/.bb/workflows", () => {
     assert.equal(written.created, true);
     assert.equal(
       realpathSync(written.path),
-      realpathSync(path.join(repo, ".bb", "workflows", "tdd-fix.json")),
+      realpathSync(path.join(repo, ".bb", "playbooks", "tdd-fix.json")),
     );
 
     const presets = readRepoPresets({ repoPath: repo });

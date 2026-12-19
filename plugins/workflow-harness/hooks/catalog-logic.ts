@@ -1,26 +1,24 @@
 import type {
-  HumanGateKind, ModelCandidate, PresetScope, WritablePresetScope,
+  ModelCandidate, TierScope, UiOnlyLockKind, WritableScope,
 } from "../lib/domain-types.ts";
 import type {
   CatalogModelView, CatalogProjectView, CatalogProviderView, CatalogSkillView,
 } from "./use-workflow-data.ts";
 
-/** Pure catalog vocabulary and picker logic, unit-tested without a renderer. */
+/** Pure catalog vocabulary and picker logic shared by Wave-1 Settings and Wave-2 UI. */
 
-/** One vocabulary for gate kinds so no raw enum string leaks into the UI. */
-export const GATE_KIND_LABELS: Record<HumanGateKind, string> = {
-  approve_graph: "图审批", approval: "人工审批", clarification: "信息澄清",
-  p0_waiver: "P0 豁免", dispute: "争议仲裁", delivery_signoff: "交付签收",
-  input_form: "表单填写" };
+export const UI_ONLY_LOCK_LABELS: Record<UiOnlyLockKind, string> = {
+  p0_waiver: "P0 豁免",
+  policy_relaxation: "策略放宽",
+  delivery_signoff: "交付签收",
+};
 
-/** Safe for a payload whose gate kind is still a plain string. */
-export function gateKindLabel(kind: string | null | undefined): string {
-  return kind !== null && kind !== undefined && kind in GATE_KIND_LABELS
-    ? GATE_KIND_LABELS[kind as HumanGateKind]
-    : "人工确认";
+export function uiOnlyLockLabel(kind: string | null | undefined): string {
+  return kind !== null && kind !== undefined && kind in UI_ONLY_LOCK_LABELS
+    ? UI_ONLY_LOCK_LABELS[kind as UiOnlyLockKind]
+    : "界面确认";
 }
 
-/** A cascade row is healthy when its provider is live and the model matches the catalog. */
 export function candidateMatchesProvider(
   candidate: ModelCandidate,
   providers: readonly CatalogProviderView[],
@@ -29,20 +27,23 @@ export function candidateMatchesProvider(
   const provider = providers.find((entry) => entry.id === candidate.providerId);
   if (!provider?.available) return false;
   if (provider.models.length === 0) return true;
-  return provider.models.some((entry) => entry.model === candidate.model ||
-    entry.model.endsWith(`/${candidate.model}`) || entry.model.endsWith(`:${candidate.model}`));
+  return provider.models.some((entry) =>
+    entry.model === candidate.model ||
+    entry.model.endsWith(`/${candidate.model}`) ||
+    entry.model.endsWith(`:${candidate.model}`));
 }
 
-export const PRESET_SCOPE_LABELS: Record<PresetScope, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
+export const TIER_SCOPE_LABELS: Record<TierScope, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }> = {
   builtin: { label: "内置", variant: "outline" },
   global: { label: "全局", variant: "secondary" },
   project_external: { label: "项目外置", variant: "default" },
   project_repo: { label: "项目仓内", variant: "destructive" },
-  dynamic: { label: "动态", variant: "outline" } };
+};
 
-/** Scopes a person may write; `builtin` and `dynamic` are read-only here. */
-export const WRITABLE_SCOPES: readonly { scope: WritablePresetScope }[] = [
-  { scope: "global" }, { scope: "project_external" }, { scope: "project_repo" },
+export const WRITABLE_SCOPES: readonly { scope: WritableScope }[] = [
+  { scope: "global" },
+  { scope: "project_external" },
+  { scope: "project_repo" },
 ];
 
 export const ALL_PROJECTS = "__all__";
@@ -61,13 +62,11 @@ export function environmentById(project: CatalogProjectView | null, id: string |
   return project?.environments.find((env) => env.id === id) ?? null;
 }
 
-/** The environment a switch to this project should land on. */
 export function defaultEnvironmentOf(project: CatalogProjectView | null): CatalogEnvironmentView | null {
   return project?.environments.find((env) => env.status === null || env.status === "ready")
     ?? project?.environments[0] ?? null;
 }
 
-/** Leaf skills only: an orchestrator skill on a leaf node would recurse. */
 export function addableSkills(
   skills: readonly CatalogSkillView[],
   selected: readonly string[],
@@ -75,26 +74,18 @@ export function addableSkills(
   return skills.filter((skill) => !skill.isClassB && !selected.includes(skill.name));
 }
 
-/** The reasoning levels a model declares, or the engine-wide fallback list. */
 export function reasoningLevelsFor(model: CatalogModelView | null): readonly string[] {
   return model !== null && model.reasoningLevels.length > 0 ? model.reasoningLevels : REASONING_LEVELS;
 }
 
-/** The default model a provider switch should select. */
 export function defaultModelOf(provider: CatalogProviderView | null): CatalogModelView | null {
   return provider?.models.find((model) => model.isDefault) ?? provider?.models[0] ?? null;
 }
 
-/** True only for a level the engine actually accepts. */
 export function isReasoningLevel(value: string | null | undefined): boolean {
   return value !== null && value !== undefined && (REASONING_LEVELS as readonly string[]).includes(value);
 }
 
-/**
- * The candidate a picker should prefill: a provider's default model and its
- * declared reasoning level, with an undeclared level dropped rather than
- * written as an invalid one.
- */
 export function defaultCandidateOf(provider: CatalogProviderView | null): ModelCandidate {
   const model = defaultModelOf(provider);
   return {
@@ -106,7 +97,6 @@ export function defaultCandidateOf(provider: CatalogProviderView | null): ModelC
   };
 }
 
-/** Gate commands are edited as one command per line. */
 export function gateCommandsText(commands: readonly string[] | undefined): string {
   return (commands ?? []).join("\n");
 }

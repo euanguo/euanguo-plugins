@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 2,
+  "id": "research-rfc",
+  "title": "Research & RFC",
+  "description": "只读多路调研与方案对比：并行采集一手证据 → 合成结构化 RFC 决策文档。",
+  "routingRules": "全程保持只读不改生产代码；每条结论必须引用一手 file:line 或官方文档 URL。",
+  "phases": [
+    {
+      "id": "parallel_research",
+      "title": "多路一手证据调研",
+      "kind": "think",
+      "skillPackId": "parallel-research",
+      "guidance": "拆分 2-5 个关键子问题，并行采集仓内源码与官方文档证据，显式标注未知项。",
+      "exitHint": "已覆盖所有关键子问题并附一手证据引用。"
+    },
+    {
+      "id": "synthesize_rfc",
+      "title": "合成 RFC 与方案对比",
+      "kind": "deliver",
+      "skillPackId": "research",
+      "guidance": "输出结论先行、方案对比表、代价与风险排序以及需要人工拍板的开放问题，并记录关键决策。",
+      "exitHint": "RFC 可直接指导后续实现或选型。",
+      "optional": false
+    }
+  ]
+}

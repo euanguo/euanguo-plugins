@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 2,
+  "id": "openspec-delivery",
+  "title": "OpenSpec Delivery",
+  "description": "规格驱动交付：规格建模 → 按任务实现与门禁 → 盲审 → 归档与本地提交。",
+  "routingRules": "以 OpenSpec 外置规格为准绳；需求变更时先更新规格决策再推进实现与提交。",
+  "phases": [
+    {
+      "id": "frame_spec",
+      "title": "规格核对与域建模",
+      "kind": "think",
+      "skillPackId": "poteto-architect",
+      "guidance": "对照 proposal/design/specs/tasks 确认验收条件与边界，记录未决问题。",
+      "exitHint": "规格约束与变更范围清晰无歧义。"
+    },
+    {
+      "id": "implement",
+      "title": "实现与里程碑门禁",
+      "kind": "build",
+      "guidance": "按任务逐项落地并补充测试，完成后运行 wh_gate(tier='fast')。",
+      "exitHint": "任务实现完毕且 fast 门禁全绿。",
+      "requireGateTier": "fast"
+    },
+    {
+      "id": "blind_review",
+      "title": "规格一致性盲审",
+      "kind": "review",
+      "skillPackId": "code-review",
+      "guidance": "双席盲审实现是否严格匹配规格、是否存在遗漏边界或契约漂移。",
+      "exitHint": "P0/P1 清零且规格差异已闭环。",
+      "reviewPreset": {
+        "seats": ["spec-conformance", "correctness"],
+        "profile": "reviewer_strong",
+        "minBlockingSeverity": "P1",
+        "heterogeneity": "prefer"
+      },
+      "requireZeroBlockingFindings": true
+    },
+    {
+      "id": "archive_and_deliver",
+      "title": "终检、归档与交付提交",
+      "kind": "deliver",
+      "guidance": "运行里程碑门禁后完成规格归档与 wh_workspace.commit（可按模块多笔提交）。",
+      "exitHint": "milestone 门禁通过并完成归档与本地提交。",
+      "requireGateTier": "milestone",
+      "requireZeroBlockingFindings": true,
+      "allowMultiCommit": true
+    }
+  ]
+}

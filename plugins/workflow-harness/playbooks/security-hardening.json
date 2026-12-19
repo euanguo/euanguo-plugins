@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 2,
+  "id": "security-hardening",
+  "title": "Security Hardening",
+  "description": "安全加固流水线：威胁建模 → 加固与验证 → 红队盲审 → 人工签收并提交。",
+  "routingRules": "高危权限或策略变更必须走 UI 签收；严禁放宽 protectedGlobs 或以注释替代校验。",
+  "phases": [
+    {
+      "id": "threat_model",
+      "title": "威胁建模与攻击面盘点",
+      "kind": "think",
+      "skillPackId": "poteto-architect",
+      "guidance": "只读识别信任边界、鉴权路径、输入解析与文件/命令执行风险点，记录安全不变量。",
+      "exitHint": "高危攻击面与加固目标均已枚举。"
+    },
+    {
+      "id": "harden",
+      "title": "最小特权加固与门禁",
+      "kind": "build",
+      "guidance": "收敛校验到边界层，补充负向/越权测试；完成后运行 wh_gate(tier='fast')。",
+      "exitHint": "负向安全测试与 fast 门禁全绿。",
+      "requireGateTier": "fast"
+    },
+    {
+      "id": "red_team_review",
+      "title": "异构红队对抗盲审",
+      "kind": "review",
+      "skillPackId": "code-review",
+      "guidance": "拉起双席强异构盲审尝试绕过鉴权、路径穿越与注入防护，优先 require 不同厂商。",
+      "exitHint": "所有 P0/P1 安全发现均已修复并附实证 closure。",
+      "reviewPreset": {
+        "seats": ["auth-bypass", "boundary-escape"],
+        "profile": "reviewer_strong",
+        "minBlockingSeverity": "P1",
+        "heterogeneity": "require"
+      },
+      "requireZeroBlockingFindings": true
+    },
+    {
+      "id": "deliver",
+      "title": "里程碑门禁与人工签收提交",
+      "kind": "deliver",
+      "guidance": "运行 milestone 门禁并等待 BB UI 签收后执行本地提交（严禁自动 push）。",
+      "exitHint": "人工签收完成且 auditStatus 为 verified。",
+      "requireGateTier": "milestone",
+      "requireZeroBlockingFindings": true,
+      "requireHumanSignoff": true
+    }
+  ]
+}

@@ -90,4 +90,82 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
   `DROP INDEX IF EXISTS idx_wh_node_executions_child`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_wh_node_executions_child
      ON wh_node_executions(run_id, parent_exec_id, item_key)
-     WHERE parent_exec_id IS NOT NULL AND status != 'stale'` ];
+     WHERE parent_exec_id IS NOT NULL AND status != 'stale'`,
+  // v2 full replacement: drop legacy static-DAG tables while keeping `wh_config`
+  // intact so existing capability profiles and policies survive migration.
+  `DROP TABLE IF EXISTS wh_run_worktrees`,
+  `DROP TABLE IF EXISTS wh_events`,
+  `DROP TABLE IF EXISTS wh_artifacts`,
+  `DROP TABLE IF EXISTS wh_node_executions`,
+  `DROP TABLE IF EXISTS wh_runs`,
+  `CREATE TABLE IF NOT EXISTS wh_sessions (
+     id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project_key TEXT NOT NULL,
+     host_id TEXT NOT NULL, environment_id TEXT NOT NULL, repo_path TEXT NOT NULL,
+     base_branch TEXT NOT NULL, base_sha TEXT, origin_thread_id TEXT,
+     title TEXT NOT NULL, task TEXT NOT NULL DEFAULT '',
+     playbook_id TEXT, playbook_scope TEXT, active_phase_id TEXT,
+     status TEXT NOT NULL, checkpoint_sha TEXT,
+     signoff_approved_at INTEGER, signoff_note TEXT,
+     decisions_json TEXT NOT NULL DEFAULT '[]',
+     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_sessions_updated ON wh_sessions(updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_sessions_origin_thread ON wh_sessions(origin_thread_id)`,
+  `CREATE TABLE IF NOT EXISTS wh_phase_states (
+     session_id TEXT NOT NULL, phase_id TEXT NOT NULL, title TEXT NOT NULL,
+     kind TEXT NOT NULL, status TEXT NOT NULL, visit_count INTEGER NOT NULL DEFAULT 0,
+     note TEXT, optional INTEGER NOT NULL DEFAULT 0, skill_pack_id TEXT,
+     require_gate_tier TEXT, require_zero_blocking INTEGER NOT NULL DEFAULT 0,
+     require_human_signoff INTEGER NOT NULL DEFAULT 0,
+     allow_multi_commit INTEGER NOT NULL DEFAULT 0,
+     updated_at INTEGER NOT NULL,
+     PRIMARY KEY(session_id, phase_id))`,
+  `CREATE TABLE IF NOT EXISTS wh_gate_ledgers (
+     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, tier TEXT NOT NULL,
+     status TEXT NOT NULL, commands_json TEXT NOT NULL, command_set_hash TEXT,
+     tree_fingerprint_json TEXT, head_sha TEXT, exit_code INTEGER,
+     timed_out INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0,
+     output_tail TEXT NOT NULL DEFAULT '', spill_path TEXT, job_id TEXT,
+     created_at INTEGER NOT NULL, finished_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_gate_ledgers_session ON wh_gate_ledgers(session_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS wh_review_rounds (
+     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL,
+     diff_base_ref TEXT NOT NULL, min_blocking_severity TEXT NOT NULL,
+     before_fingerprint_json TEXT, summary TEXT, spill_path TEXT,
+     notified INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL, finished_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_review_rounds_session ON wh_review_rounds(session_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS wh_review_seats (
+     id TEXT PRIMARY KEY, round_id TEXT NOT NULL, session_id TEXT NOT NULL,
+     seat_key TEXT NOT NULL, angle TEXT NOT NULL, fence INTEGER NOT NULL,
+     status TEXT NOT NULL, thread_id TEXT, provider_id TEXT, model TEXT,
+     vendor_family TEXT, degraded INTEGER NOT NULL DEFAULT 0,
+     verdict_json TEXT, error TEXT,
+     started_at INTEGER NOT NULL, finished_at INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_review_seats_round ON wh_review_seats(round_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_review_seats_thread ON wh_review_seats(thread_id)`,
+  `CREATE TABLE IF NOT EXISTS wh_findings (
+     session_id TEXT NOT NULL, finding_key TEXT NOT NULL, chain_key TEXT NOT NULL,
+     severity TEXT NOT NULL, status TEXT NOT NULL, title TEXT NOT NULL,
+     detail TEXT NOT NULL, file TEXT, line INTEGER, proof TEXT,
+     raised_by_json TEXT NOT NULL DEFAULT '[]',
+     dispute_count INTEGER NOT NULL DEFAULT 0,
+     dispute_reason TEXT, waive_reason TEXT, closed_by TEXT,
+     updated_at INTEGER NOT NULL,
+     PRIMARY KEY(session_id, finding_key))`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_findings_session ON wh_findings(session_id)`,
+  `CREATE TABLE IF NOT EXISTS wh_session_worktrees (
+     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, label TEXT NOT NULL,
+     path TEXT NOT NULL, branch TEXT NOT NULL, state TEXT NOT NULL,
+     head_sha TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_session_worktrees_session ON wh_session_worktrees(session_id)`,
+  `CREATE TABLE IF NOT EXISTS wh_session_commits (
+     id TEXT PRIMARY KEY, session_id TEXT NOT NULL, sha TEXT NOT NULL,
+     message TEXT NOT NULL, paths_json TEXT NOT NULL DEFAULT '[]',
+     gate_ledger_id TEXT, created_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_session_commits_session ON wh_session_commits(session_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS wh_session_events (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+     event_key TEXT NOT NULL, event_type TEXT NOT NULL, actor TEXT NOT NULL,
+     payload_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+     UNIQUE(session_id, event_key))`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_session_events_session_seq ON wh_session_events(session_id, seq ASC)` ];
