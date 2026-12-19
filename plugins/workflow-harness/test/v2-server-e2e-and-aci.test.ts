@@ -403,6 +403,14 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       assert.equal(wakeups.length, 1);
       assert.ok(wakeups[0]!.prompt.includes("status=failed"));
 
+      const p0Only = await runtime.executeAction("review.findings", {
+        sessionId, severity: "P0", limit: 1, offset: 0,
+      }, agentCallerContext({})) as { findings: { findingKey: string }[]; total: number; openP0: number };
+      assert.equal(p0Only.total, 1);
+      assert.equal(p0Only.openP0, 1);
+      assert.equal(p0Only.findings.length, 1);
+      assert.equal(p0Only.findings[0]?.findingKey, "src.txt:1-bug");
+
       // Agent cannot waive P0; verified UI can.
       await assert.rejects(
         () => runtime.executeAction("review.waive", { sessionId, findingKey: "src.txt:1-bug", reason: "trying to bypass" }, agentCallerContext({})),
@@ -531,6 +539,129 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       await runtime.executeAction("review.start", { sessionId, seats: ["correctness"] }, agent);
       assert.equal(spawned.length, 1);
       assert.ok(spawned[0]?.model.startsWith("live/"), `expected live-resolved model, got ${spawned[0]?.model}`);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("pins review rounds to explicit repoPath, uses content-only readonly digests, and applies phase defaults", async () => {
+    const repo = makeRepo();
+    const reviewRepo = makeRepo();
+    const dataDir = makeTempDir("wh-v2-review-pin-");
+    const db = new DatabaseSync(":memory:");
+    const tools = new Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>();
+    const cliRef = { commands: [] as { name: string }[] };
+    const spawned: ReviewSeatSpawnRequest[] = [];
+    const skillRequests: string[][] = [];
+    const threads: ReviewThreadPort = {
+      spawnSeat: async (req) => {
+        spawned.push(req);
+        return { threadId: `thr_${req.seatKey}_f${req.fence}`, providerId: req.providerId, model: req.model };
+      },
+      send: async () => undefined,
+      get: async (threadId) => ({ threadId, status: "running", output: null }),
+      stop: async () => undefined,
+    };
+    const runtime = createWorkflowServerRuntime({
+      bb: makeFakeBb(db, dataDir, tools, cliRef) as never,
+      db,
+      dataDir,
+      host: makeHostPort(dataDir),
+      threads,
+      skills: {
+        resolveSkills: async (req) => {
+          skillRequests.push([...req.names]);
+          return req.names.map((name) => ({ name, path: `/skills/${name}/SKILL.md`, body: `body of ${name}` }));
+        },
+      },
+      startupReconcileDelayMs: 0,
+    });
+    const agent = agentCallerContext({ threadId: "thr_parent01" });
+    try {
+      const started = await runtime.executeAction("session.start", {
+        task: "review plan", playbookId: "poteto-engineering",
+        projectId: "proj_sample0001", repoPath: repo, threadId: "thr_parent01",
+      }, agent) as { session: { sessionId: string } };
+      const sessionId = started.session.sessionId;
+      await runtime.executeAction("session.advance", { sessionId, phaseId: "blind_review" }, agent);
+
+      // 1. Phase preset seats/profile/skills apply automatically to wh_review.
+      const phaseRound = await runtime.executeAction("review.start", { sessionId }, agent) as {
+        round: { id: string; repoPath: string; readonlyDigest: string; profileId: string };
+      };
+      assert.equal(phaseRound.round.repoPath, repo);
+      assert.equal(phaseRound.round.profileId, "reviewer_strong");
+      assert.match(phaseRound.round.readonlyDigest, /^[0-9a-f]{64}$/u);
+      const presetSeats = spawned.filter((seat) => seat.roundId === phaseRound.round.id);
+      assert.deepEqual(presetSeats.map((seat) => seat.seatKey), ["blast-radius", "simplicity"]);
+      assert.ok(presetSeats[0]?.prompt.includes("body of ce-code-review"));
+      assert.ok(skillRequests.some((names) => names.includes("ce-code-review")));
+      for (const seat of presetSeats) {
+        const submitted = JSON.parse(await tools.get("wh_submit_review")!.execute({
+          roundId: phaseRound.round.id, seatKey: seat.seatKey, fence: 1,
+          output: { verdict: "pass", summary: "clean plan", findings: [], closures: [] },
+        }, { threadId: `thr_${seat.seatKey}_f1` })) as { accepted: boolean };
+        assert.equal(submitted.accepted, true);
+      }
+      const settled = await runtime.executeAction("review.status", { sessionId, roundId: phaseRound.round.id }, agent) as {
+        latest: { status: string; summary: string | null };
+      };
+      assert.equal(settled.latest.status, "passed");
+
+      // 2. Concurrent commit with identical file bytes does not trip READONLY_VIOLATION.
+      writeFileSync(path.join(repo, "src.txt"), "edited before review\n");
+      const commitRound = await runtime.executeAction("review.start", {
+        sessionId, repoPath: repo, seats: ["commit-ok"], heterogeneity: "none",
+      }, agent) as { round: { id: string } };
+      execFileSync("git", ["add", "src.txt"], { cwd: repo });
+      execFileSync("git", ["commit", "-m", "concurrent commit"], { cwd: repo });
+      const commitSubmit = JSON.parse(await tools.get("wh_submit_review")!.execute({
+        roundId: commitRound.round.id, seatKey: "commit-ok", fence: 1,
+        output: { verdict: "pass", summary: "ok after commit", findings: [], closures: [] },
+      }, { threadId: "thr_commit-ok_f1" })) as { accepted: boolean };
+      assert.equal(commitSubmit.accepted, true);
+
+      // 3. Explicit repoPath pins the round to the review checkout and carries reasoningLevel.
+      writeFileSync(path.join(repo, "draft.md"), "v1\n");
+      const pinnedRound = await runtime.executeAction("review.start", {
+        sessionId, repoPath: reviewRepo, seats: ["wt"], model: "custom/model",
+        providerId: "pi", reasoningLevel: "max", heterogeneity: "none",
+      }, agent) as { round: { id: string; repoPath: string } };
+      assert.equal(pinnedRound.round.repoPath, reviewRepo);
+      const pinnedSeat = spawned.find((seat) => seat.roundId === pinnedRound.round.id);
+      assert.equal(pinnedSeat?.repoPath, reviewRepo);
+      assert.equal(pinnedSeat?.reasoningLevel, "max");
+      assert.equal(pinnedSeat?.model, "custom/model");
+      assert.ok(pinnedSeat?.prompt.includes(`repo: ${reviewRepo}`));
+      writeFileSync(path.join(repo, "draft.md"), "external main-checkout edit\n");
+      const pinnedSubmit = JSON.parse(await tools.get("wh_submit_review")!.execute({
+        roundId: pinnedRound.round.id, seatKey: "wt", fence: 1,
+        output: { verdict: "pass", summary: "review checkout clean", findings: [], closures: [] },
+      }, { threadId: "thr_wt_f1" })) as { accepted: boolean };
+      assert.equal(pinnedSubmit.accepted, true);
+
+      // 4. A real content edit in the pinned review checkout still rejects the seat.
+      const violateRound = await runtime.executeAction("review.start", {
+        sessionId, repoPath: reviewRepo, seats: ["violate"], heterogeneity: "none",
+      }, agent) as { round: { id: string } };
+      writeFileSync(path.join(reviewRepo, "src.txt"), "mutated by reviewer\n");
+      const violated = JSON.parse(await tools.get("wh_submit_review")!.execute({
+        roundId: violateRound.round.id, seatKey: "violate", fence: 1,
+        output: { verdict: "pass", summary: "trying to submit", findings: [], closures: [] },
+      }, { threadId: "thr_violate_f1" })) as { accepted: boolean; error: string };
+      assert.equal(violated.accepted, false);
+      assert.equal(violated.error, "READONLY_VIOLATION");
+
+      // 5. diffBaseRef=head means current HEAD -> working tree, not session start base.
+      const headRound = await runtime.executeAction("review.start", {
+        sessionId, repoPath: repo, seats: ["head-diff"], heterogeneity: "none", diffBaseRef: "HEAD",
+      }, agent) as { round: { id: string } };
+      const headSeat = spawned.find((seat) => seat.roundId === headRound.round.id);
+      const diffStart = headSeat?.prompt.indexOf("# Diff") ?? -1;
+      const diffEnd = headSeat?.prompt.indexOf("# Open Findings") ?? -1;
+      const diffBlock = headSeat?.prompt.slice(diffStart, diffEnd) ?? "";
+      assert.ok(!diffBlock.includes("concurrent commit") && !diffBlock.includes("src.txt"));
     } finally {
       runtime.dispose();
       db.close();

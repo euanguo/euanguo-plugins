@@ -71,7 +71,7 @@ export function spillPayload(value: unknown, dataDir: string | undefined, label 
 }
 
 export function formatSessionDetail(detail: Out<"session.status">, format: OutputFormat = "concise", dataDir?: string): string {
-  const { session, audit, phases, gateLedgers, reviewRounds } = detail;
+  const { session, audit, phases, gateLedgers, reviewRounds, worktrees } = detail;
   const header = [
     `session: ${session.sessionId} [${session.status}] audit=${audit.auditStatus} ${cell(session.title, 80)}`,
     `git: ${session.baseBranch} @ ${shortSha(audit.headSha)} (base ${shortSha(audit.baseSha)}, green ${shortSha(audit.latestGreenGateSha)}, treeMatch=${audit.verifiedTreeMatches})`,
@@ -94,6 +94,10 @@ export function formatSessionDetail(detail: Out<"session.status">, format: Outpu
   const latestRound = reviewRounds[0];
   if (latestRound) {
     lines.push(`latest_review: ${latestRound.id} status=${latestRound.status} seats=${latestRound.seats.length}`);
+  }
+  const latestWorktree = worktrees.find((w) => w.state !== "cleaned");
+  if (latestWorktree) {
+    lines.push(`latest_worktree: ${latestWorktree.id} ${latestWorktree.state} ${latestWorktree.branch} ${cell(latestWorktree.path, 80)}`);
   }
   lines.push('next: format="detailed" for full history/events');
   return capText(lines.join("\n"), 1_500);
@@ -122,8 +126,8 @@ export function formatGateLedger(ledger: GateLedgerRecord, format: OutputFormat 
 
 export function formatReviewRound(round: ReviewRoundRecord, format: OutputFormat = "concise", dataDir?: string): string {
   const lines = [
-    `round: ${round.id} status=${round.status} diffBase=${round.diffBaseRef} minBlock=${round.minBlockingSeverity}`,
-    ...(round.summary ? [`summary: ${oneLine(round.summary, 200)}`] : []),
+    `round: ${round.id} status=${round.status} diffBase=${round.diffBaseRef} minBlock=${round.minBlockingSeverity}${round.repoPath ? ` repo=${cell(round.repoPath, 80)}` : ""}`,
+    ...(round.summary ? [`summary: ${oneLine(round.summary, 260)}`] : []),
     ...(round.spillPath ? [`report: ${round.spillPath}`] : []),
     `seats[${round.seats.length}]{seat,status,model,vendor,degraded,err}:`,
     ...round.seats.map((seat) =>
@@ -135,17 +139,20 @@ export function formatReviewRound(round: ReviewRoundRecord, format: OutputFormat
   return capText(lines.join("\n"), 1_500);
 }
 
-export function formatFindings(findings: readonly FindingState[], counts: { openP0: number; openP1: number; openP2: number; openP3: number }, format: OutputFormat = "concise", dataDir?: string): string {
-  const header = `findings(${findings.length}): open P0=${counts.openP0} P1=${counts.openP1} P2=${counts.openP2} P3=${counts.openP3}`;
+export function formatFindings(findings: readonly FindingState[], counts: { readonly total?: number; readonly openP0: number; readonly openP1: number; readonly openP2: number; readonly openP3: number }, format: OutputFormat = "concise", dataDir?: string): string {
+  const total = counts.total ?? findings.length;
+  const header = `findings(${total}): open P0=${counts.openP0} P1=${counts.openP1} P2=${counts.openP2} P3=${counts.openP3}`;
   if (format === "detailed") {
     return `${header}\n${spillPayload(findings, dataDir, "findings")}`;
   }
   const shown = findings.slice(0, 20);
-  return capText([
+  const lines = [
     header,
-    `items[${shown.length}/${findings.length}]{key,sev,status,loc,title}:`,
+    `items[${shown.length}/${total}]{key,sev,status,loc,title}:`,
     ...shown.map((f) => `  ${f.findingKey} | ${f.severity} | ${f.status} | ${f.file ? `${f.file}:${f.line ?? 0}` : "-"} | ${cell(f.title, 60)}`),
-  ].join("\n"), 1_500);
+  ];
+  if (shown.length < total) lines.push('next: pass severity/statusFilter/limit/offset to narrow the list');
+  return capText(lines.join("\n"), 1_500);
 }
 
 export function formatPlaybooks(out: Out<"playbook.list">): string {

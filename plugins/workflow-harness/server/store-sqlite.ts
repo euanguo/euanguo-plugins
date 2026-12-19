@@ -181,8 +181,13 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
       sessionId: str(r, "session_id"),
       status: str(r, "status") as ReviewRoundStatus,
       diffBaseRef: str(r, "diff_base_ref"),
+      repoPath: nstr(r, "meta_repo_path"),
+      profileId: nstr(r, "meta_profile_id"),
+      heterogeneity: nstr(r, "meta_heterogeneity") as ReviewRoundRecord["heterogeneity"],
+      skillNames: parseJson<string[] | null>(r["meta_skill_names_json"], null),
       minBlockingSeverity: str(r, "min_blocking_severity") as BlockingSeverity,
       beforeFingerprint: parseJson<TreeFingerprint | null>(r["before_fingerprint_json"], null),
+      readonlyDigest: nstr(r, "meta_readonly_digest"),
       summary: nstr(r, "summary"),
       spillPath: nstr(r, "spill_path"),
       notified: bool(r, "notified"),
@@ -319,17 +324,41 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
         round.beforeFingerprint ? JSON.stringify(round.beforeFingerprint) : null,
         round.summary, round.spillPath, round.notified ? 1 : 0, round.createdAt, round.finishedAt,
       );
+      db.prepare(
+        `INSERT INTO wh_review_round_meta (
+           round_id, repo_path, readonly_digest, profile_id, heterogeneity, skill_names_json
+         ) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(round_id) DO UPDATE SET
+           repo_path = excluded.repo_path, readonly_digest = excluded.readonly_digest,
+           profile_id = excluded.profile_id, heterogeneity = excluded.heterogeneity,
+           skill_names_json = excluded.skill_names_json`,
+      ).run(
+        round.id, round.repoPath, round.readonlyDigest, round.profileId, round.heterogeneity,
+        round.skillNames ? JSON.stringify(round.skillNames) : null,
+      );
     },
     getReviewRound(roundId: string): ReviewRoundRecord | null {
-      const row = db.prepare(`SELECT * FROM wh_review_rounds WHERE id = ?`).get(roundId) as Row | undefined;
+      const row = db.prepare(
+        `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json
+         FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id
+         WHERE r.id = ?`,
+      ).get(roundId) as Row | undefined;
       return row ? mapRound(row) : null;
     },
     listReviewRounds(sessionId: string): ReviewRoundRecord[] {
-      const rows = db.prepare(`SELECT * FROM wh_review_rounds WHERE session_id = ? ORDER BY created_at DESC LIMIT 64`).all(sessionId) as Row[];
+      const rows = db.prepare(
+        `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json
+         FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id
+         WHERE r.session_id = ? ORDER BY r.created_at DESC LIMIT 64`,
+      ).all(sessionId) as Row[];
       return rows.map(mapRound);
     },
     listRunningReviewRounds(): ReviewRoundRecord[] {
-      const rows = db.prepare(`SELECT * FROM wh_review_rounds WHERE status = 'running'`).all() as Row[];
+      const rows = db.prepare(
+        `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json
+         FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id
+         WHERE r.status = 'running'`,
+      ).all() as Row[];
       return rows.map(mapRound);
     },
     putReviewSeat(seat: ReviewSeatRecord): void {

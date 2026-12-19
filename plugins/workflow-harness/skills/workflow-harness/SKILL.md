@@ -9,7 +9,7 @@ description: "Operate BB Workflow Harness v2 sessions using Routing Playbooks an
 
 - `wh_session`: `start | status | list | advance | decision | finish | catalog | playbooks | packs`. Call `status` first after `/compact` or restart.
 - `wh_gate`: `run | status | detect | set_project_gates`. Waits up to 60s inline, then hands off to a background host job and wakes you once on completion.
-- `wh_review`: `start | status | findings | dispute`. Spawns heterogeneous read-only blind-review seats and wakes you once with a consolidated verdict.
+- `wh_review`: `start | status | findings | dispute`. Spawns heterogeneous read-only blind-review seats and wakes you once with a consolidated verdict. `start` inherits the active phase `reviewPreset` + skill pack unless overridden; pass `repoPath` to pin a worktree review; `findings` accepts `statusFilter`, `severity`, `limit`, `offset`.
 - `wh_workspace`: `checkpoint | rollback | worktree_create | worktree_merge | worktree_cleanup | commit`. Local-only commits (never `git push`).
 - `wh_submit_review` *(review seats only)*: submit fenced `ReviewVerdictOutput` JSON; invalid schemas return field hints so you can resubmit immediately.
 
@@ -25,7 +25,8 @@ wh_gate({ "action": "detect" })
 wh_gate({ "action": "set_project_gates", "gates": { "fast": ["npm test"], "milestone": ["npm run build"] } })
 wh_gate({ "action": "run", "tier": "fast" })
 wh_review({ "action": "start", "seats": ["blast-radius", "simplicity"] })
-wh_review({ "action": "findings", "sessionId": "<id>" })
+wh_review({ "action": "findings", "sessionId": "<id>", "statusFilter": "open", "severity": "P1", "limit": 20, "offset": 0 })
+wh_workspace({ "action": "worktree_create", "label": "slice-a" })
 wh_workspace({ "action": "commit", "message": "feat: ...", "paths": ["src/"] })
 ```
 

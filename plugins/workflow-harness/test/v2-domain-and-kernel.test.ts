@@ -135,6 +135,44 @@ describe("v2 domain assets and prompt anti-drift", () => {
     assert.ok(prompt.includes("wh_submit_review"));
   });
 
+  it("caps the open-findings prompt block and keeps blocking findings first", () => {
+    const openFindings: FindingState[] = Array.from({ length: 60 }, (_, index) => ({
+      findingKey: `plan:${100 + index}-item-${index}`,
+      chainKey: `chain-${index}`,
+      severity: index === 59 ? "P0" : index % 3 === 0 ? "P1" : "P2",
+      status: "open",
+      title: `问题 ${index}`,
+      detail: "细节".repeat(400),
+      file: "docs/plan.md",
+      line: 100 + index,
+      proof: "证据".repeat(200),
+      raisedBy: ["secret-seat-model"],
+      disputeCount: 0,
+      closedBy: "secret-author",
+      updatedAt: 1,
+    }));
+    const prompt = compileReviewSeatPrompt({
+      roundId: "rev_cap",
+      seatKey: "blast-radius",
+      angle: "check",
+      fence: 1,
+      task: "review plan",
+      repoPath: "/work/acme-app",
+      diffBaseRef: "HEAD",
+      diffStat: "",
+      diffPatch: "",
+      openFindings,
+      skills: [],
+    });
+    const start = prompt.indexOf("# Open Findings");
+    const end = prompt.indexOf("# Skills");
+    const block = prompt.slice(start, end);
+    assert.ok(block.length < 14_000, `open findings block too large: ${block.length}`);
+    assert.ok(block.includes("plan:159-item-59"), "P0 finding should survive the cap");
+    assert.ok(block.includes("more open findings omitted"));
+    assert.ok(block.length < JSON.stringify(openFindings).length);
+  });
+
   it("rejects Class B orchestrators in skill packs and splits budget fairly", () => {
     for (const bad of ["interrogate", "arena", "swarm", "poteto-mode", "figure-it-out", "workflow-harness", "spec-harness", "plugin:arena", "poteto_mode"]) {
       assert.throws(() => assertAtomicSkills([bad]), /NON_ATOMIC_SKILL/u);
@@ -295,6 +333,163 @@ describe("finding reducer, heterogeneous cascade, and honest audit guard", () =>
     assert.equal(allowedWaive.allowed, true);
   });
 
+  it("closes findings by stable identity without nearby-line or self-seat vetoes, and ignores duplicate closures", () => {
+    const target: FindingState = {
+      findingKey: "plan:174-health",
+      chainKey: "health-integral",
+      severity: "P0",
+      status: "open",
+      title: "health 计划无法落地",
+      detail: "detail",
+      file: "docs/plan.md",
+      line: 174,
+      proof: null,
+      raisedBy: ["s1"],
+      disputeCount: 0,
+      closedBy: null,
+      updatedAt: 1,
+    };
+    const verdict = (seatKey: string, line: number, findingKey: string, title: string) => ({
+      seatKey,
+      verdict: {
+        verdict: "fail" as const,
+        summary: "still checking",
+        findings: [{
+          findingKey,
+          severity: "P1" as const,
+          status: "open" as const,
+          title,
+          detail: "unrelated nearby issue",
+          file: "docs/plan.md",
+          line,
+        }],
+        closures: [{ findingKey: "plan:174-health", proof: "plan 174 已按建议修正并复核通过" }],
+      },
+    });
+    const reduced = reduceReviewVerdict({
+      existing: [target],
+      verdicts: [
+        verdict("s1", 176, "plan:176-other", "并发锁设计存在缺口"),
+        verdict("s2", 188, "plan:188-other", "日志格式发生漂移"),
+      ],
+      minBlockingSeverity: "P1",
+      now: 10,
+    });
+    const closed = reduced.findings.find((finding) => finding.findingKey === "plan:174-health");
+    assert.equal(closed?.status, "closed");
+    assert.equal(closed?.closedBy, "s1");
+    // Duplicate closure from s2 is a no-op; nearby-line findings are not vetoes.
+    assert.equal(reduced.rejectedClosures.length, 0);
+    assert.equal(reduced.openBlocking, 2);
+
+    // A genuine other-seat report of the same finding still vetoes the closure.
+    const vetoed = reduceReviewVerdict({
+      existing: [target],
+      verdicts: [
+        verdict("s1", 176, "plan:176-other", "并发锁设计存在缺口"),
+        {
+          seatKey: "s2",
+          verdict: {
+            verdict: "fail",
+            summary: "same issue persists",
+            findings: [{
+              findingKey: "plan:174-health",
+              chainKey: "health-integral",
+              severity: "P0",
+              status: "open",
+              title: "health 计划无法落地",
+              detail: "still broken",
+              file: "docs/plan.md",
+              line: 174,
+            }],
+            closures: [],
+          },
+        },
+      ],
+      minBlockingSeverity: "P1",
+      now: 20,
+    });
+    assert.equal(vetoed.findings.find((finding) => finding.findingKey === "plan:174-health")?.status, "open");
+    assert.ok(vetoed.rejectedClosures.some((rejected) => rejected.reason === "cross_seat_veto"));
+
+    // Closures of findings already closed in a previous round are ignored, not rejected.
+    const stale = reduceReviewVerdict({
+      existing: [{ ...target, status: "closed", closedBy: "s1", proof: "closed earlier" }],
+      verdicts: [{
+        seatKey: "s2",
+        verdict: {
+          verdict: "pass",
+          summary: "verify closed",
+          findings: [],
+          closures: [{ findingKey: "plan:174-health", proof: "confirmed already closed" }],
+        },
+      }],
+      now: 30,
+    });
+    assert.equal(stale.rejectedClosures.length, 0);
+    assert.equal(stale.effectivePassed, true);
+  });
+
+  it("merges CJK-title duplicates and treats minBlockingSeverity as the pass boundary", () => {
+    const merged = reduceReviewVerdict({
+      existing: [],
+      verdicts: [{
+        seatKey: "s1",
+        verdict: {
+          verdict: "fail",
+          summary: "same issue twice",
+          findings: [
+            {
+              findingKey: "plan:174-health-a",
+              severity: "P1",
+              status: "open",
+              title: "计划的健康指标无法落地",
+              detail: "first",
+              file: "docs/plan.md",
+              line: 174,
+            },
+            {
+              findingKey: "plan:175-health-b",
+              severity: "P1",
+              status: "open",
+              title: "计划的健康指标无法落地",
+              detail: "second",
+              file: "docs/plan.md",
+              line: 176,
+            },
+          ],
+          closures: [],
+        },
+      }],
+      minBlockingSeverity: "P1",
+      now: 40,
+    });
+    assert.equal(merged.findings.length, 1);
+
+    const p2Only = reduceReviewVerdict({
+      existing: [],
+      verdicts: [{
+        seatKey: "s1",
+        verdict: {
+          verdict: "fail",
+          summary: "non-blocking only",
+          findings: [{
+            findingKey: "plan:180-p2",
+            severity: "P2",
+            status: "open",
+            title: "minor issue",
+            detail: "non-blocking under P1 threshold",
+          }],
+          closures: [],
+        },
+      }],
+      minBlockingSeverity: "P1",
+      now: 50,
+    });
+    assert.equal(p2Only.openBlocking, 0);
+    assert.equal(p2Only.effectivePassed, true);
+  });
+
   it("assigns distinct vendor families and degrades transparently when diversity runs out", () => {
     const profile = DEFAULT_CAPABILITY_PROFILES.find((p) => p.id === "reviewer_strong")!;
     const picked = assignHeterogeneousSeats({
@@ -323,6 +518,20 @@ describe("finding reducer, heterogeneous cascade, and honest audit guard", () =>
     });
     assert.equal(cooling.ok, true);
     if (cooling.ok) assert.equal(cooling.seats[1]!.degraded, true);
+
+    const overridden = assignHeterogeneousSeats({
+      seatKeys: ["a"],
+      profile,
+      heterogeneity: "none",
+      cooldowns: [],
+      nowMs: 1_000,
+      override: { providerId: "pi", model: "custom/model", reasoningLevel: "max" },
+    });
+    assert.equal(overridden.ok, true);
+    if (overridden.ok) {
+      assert.equal(overridden.seats[0]!.candidate.model, "custom/model");
+      assert.equal(overridden.seats[0]!.candidate.reasoningLevel, "max");
+    }
   });
 
   it("computes honest auditStatus and optional delivery_signoff eligibility", () => {

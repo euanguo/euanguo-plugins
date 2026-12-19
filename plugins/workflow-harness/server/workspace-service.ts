@@ -49,7 +49,6 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
   async function worktreeCreate(input: TargetInput & {
     readonly sessionId?: string | undefined;
     readonly label: string;
-    readonly branch?: string | undefined;
     readonly baseRef?: string | undefined;
     readonly seedMode?: "head" | "working_tree_snapshot" | undefined;
   }) {
@@ -62,7 +61,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
 
     const slug = input.label.toLowerCase().replace(/[^a-z0-9_-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40) || "wt";
     const id = `wt_${deps.hash.randomNonce().slice(0, 12)}`;
-    const branch = input.branch ?? `wh/${session.sessionId}/${slug}`;
+    const branch = `wh/${session.sessionId}/${slug}`;
     const created = await deps.host.createWorktree({
       repoPath: session.repoPath,
       runId: session.sessionId,

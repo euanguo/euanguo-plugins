@@ -27,6 +27,10 @@ export const REVIEW_PROVENANCE_KEYS: ReadonlySet<string> = new Set([
 
 const MAX_DIFF_CHARS = 16_000;
 const MAX_SKILL_CHARS = 2_000;
+const MAX_OPEN_FINDINGS_CHARS = 12_000;
+const MAX_FINDING_DETAIL_CHARS = 700;
+const MAX_FINDING_PROOF_CHARS = 300;
+const FINDING_SEVERITY_ORDER: Readonly<Record<string, number>> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 
 export function redactProvenance(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== "object") return value;
@@ -104,6 +108,40 @@ function clip(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}\n… [truncated]`;
 }
 
+function formatOpenFindingsBlock(blindFindings: readonly Record<string, unknown>[]): string {
+  if (blindFindings.length === 0) return "(none)";
+  const ordered = [...blindFindings].sort((left, right) =>
+    (FINDING_SEVERITY_ORDER[String(left["severity"] ?? "P3")] ?? 9) -
+    (FINDING_SEVERITY_ORDER[String(right["severity"] ?? "P3")] ?? 9));
+  const blocks: string[] = [];
+  let used = 0;
+  let omitted = 0;
+  for (const finding of ordered) {
+    const compact = {
+      findingKey: finding["findingKey"],
+      chainKey: finding["chainKey"],
+      severity: finding["severity"],
+      status: finding["status"],
+      title: finding["title"],
+      detail: clip(String(finding["detail"] ?? ""), MAX_FINDING_DETAIL_CHARS),
+      file: finding["file"],
+      line: finding["line"],
+      proof: finding["proof"] == null ? null : clip(String(finding["proof"]), MAX_FINDING_PROOF_CHARS),
+    };
+    const text = JSON.stringify(compact, null, 2);
+    if (blocks.length > 0 && used + text.length + 2 > MAX_OPEN_FINDINGS_CHARS) {
+      omitted += 1;
+      continue;
+    }
+    blocks.push(text);
+    used += text.length + 2;
+  }
+  if (omitted > 0) {
+    blocks.push(`... (${omitted} more open findings omitted; call wh_review(action="findings") with statusFilter/severity/limit/offset for the full list)`);
+  }
+  return blocks.join("\n");
+}
+
 export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): string {
   const blindFindings = input.openFindings
     .filter((finding) => finding.status === "open")
@@ -117,13 +155,14 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
       file: finding.file,
       line: finding.line,
       proof: finding.proof,
-    }));
+    }) as Record<string, unknown>);
 
   const skillsBlock = input.skills.length === 0
     ? "(no extra skills mounted)"
     : input.skills.map((skill) => `- ${skill.name} @ ${skill.path}\n${clip(skill.body.trim(), MAX_SKILL_CHARS)}`).join("\n\n");
 
   const diffSection = clip(`${input.diffStat}\n\n${input.diffPatch}`.trim(), MAX_DIFF_CHARS);
+  const openFindingsBlock = formatOpenFindingsBlock(blindFindings);
 
   return [
     "> READ-ONLY BLIND REVIEW SEAT. Do NOT edit, create, delete, or format any file in the repository.",
@@ -132,7 +171,7 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
     `# Task\n${input.task}`,
     ...(input.extraInstructions ? [`# Extra Focus\n${input.extraInstructions}`] : []),
     `# Diff\n${diffSection || "(empty diff)"}`,
-    `# Open Findings (blind, provenance stripped)\n${blindFindings.length === 0 ? "(none)" : JSON.stringify(blindFindings, null, 2)}`,
+    `# Open Findings (blind, provenance stripped)\n${openFindingsBlock}`,
     `# Skills\n${skillsBlock}`,
     `# Output Contract\n${buildReviewVerdictContractText()}`,
     `# Submit\nCall wh_submit_review({"roundId":${JSON.stringify(input.roundId)},"seatKey":${JSON.stringify(input.seatKey)},"fence":${input.fence},"output":<ReviewVerdictOutput>}).\nIf validation fails, fix the reported field path and resubmit in the same turn.`,

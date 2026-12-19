@@ -2,7 +2,8 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { WORKFLOW_ACTION_NAMES, workflowHarnessRpcContract, type WorkflowActionName } from "../lib/contracts.ts";
 import {
-  BlockingSeveritySchema, GateTierSchema, PhaseStatusSchema, SessionStatusSchema, TierScopeSchema,
+  BlockingSeveritySchema, FindingSeveritySchema, GateTierSchema, PhaseStatusSchema,
+  ReasoningLevelSchema, SessionStatusSchema, TierScopeSchema,
 } from "../lib/domain-types.ts";
 import { GateCommandsSchema } from "../lib/policy-schema.ts";
 import { agentCallerContext, executeAction, rpcCallerContext, WorkflowActionError, type WorkflowActionRuntime } from "./action-router.ts";
@@ -30,8 +31,13 @@ function toolErrorText(error: unknown): string {
   return `Error: ${error instanceof Error ? error.message : String(error)}`;
 }
 
-async function resolveImplicitTarget(bb: BbPluginApi, runtime: WorkflowActionRuntime, ctx: { readonly projectId?: string | null }, override: { readonly projectId?: string | undefined; readonly repoPath?: string | undefined }) {
+async function resolveImplicitTarget(bb: BbPluginApi, runtime: WorkflowActionRuntime, ctx: { readonly projectId?: string | null }, override: { readonly projectId?: string | undefined; readonly repoPath?: string | undefined; readonly sessionId?: string | undefined }) {
   const projectId = override.projectId ?? ctx.projectId ?? runtime.getDefaultProjectKey() ?? undefined;
+  // A bound session already owns its repoPath. Never let another thread's last
+  // repo silently override it unless the caller named one explicitly.
+  if (override.sessionId && !override.repoPath) {
+    return projectId ? { projectId, projectKey: projectId } : {};
+  }
   let repoPath = override.repoPath ?? runtime.getDefaultRepoPath() ?? undefined;
   if (!repoPath && projectId) {
     try {
@@ -264,12 +270,16 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         profile: z.string().trim().min(1).max(48).optional(),
         model: z.string().trim().min(1).max(200).optional(),
         providerId: z.string().trim().min(1).max(120).optional(),
+        reasoningLevel: ReasoningLevelSchema.optional(),
         diffBaseRef: z.string().trim().min(1).max(200).optional(),
         minBlockingSeverity: BlockingSeveritySchema.optional(),
         heterogeneity: z.enum(["prefer", "require", "none"]).optional(),
         skills: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
         instructions: z.string().trim().max(4000).optional(),
         statusFilter: z.enum(["open", "waived", "closed", "all"]).optional(),
+        severity: FindingSeveritySchema.optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        offset: z.number().int().min(0).max(10_000).optional(),
         findingKey: z.string().trim().min(1).max(128).optional(),
         reason: z.string().trim().min(8).max(4000).optional(),
         format: FormatSchema,
@@ -288,6 +298,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.profile ? { profile: input.profile } : {}),
                 ...(input.model ? { model: input.model } : {}),
                 ...(input.providerId ? { providerId: input.providerId } : {}),
+                ...(input.reasoningLevel ? { reasoningLevel: input.reasoningLevel } : {}),
                 ...(input.diffBaseRef ? { diffBaseRef: input.diffBaseRef } : {}),
                 ...(input.minBlockingSeverity ? { minBlockingSeverity: input.minBlockingSeverity } : {}),
                 ...(input.heterogeneity ? { heterogeneity: input.heterogeneity } : {}),
@@ -311,8 +322,14 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               const res = await executeAction(runtime, "review.findings", {
                 sessionId: input.sessionId,
                 ...(input.statusFilter ? { status: input.statusFilter } : {}),
-              }, caller) as { findings: Parameters<typeof formatFindings>[0]; openP0: number; openP1: number; openP2: number; openP3: number };
-              return formatFindings(res.findings, res, format, dataDir());
+                ...(input.severity ? { severity: input.severity } : {}),
+                ...(input.limit ? { limit: input.limit } : {}),
+                ...(input.offset ? { offset: input.offset } : {}),
+              }, caller) as {
+                findings: Parameters<typeof formatFindings>[0]; total: number;
+                openP0: number; openP1: number; openP2: number; openP3: number;
+              };
+              return formatFindings(res.findings, { ...res, total: res.total }, format, dataDir());
             }
             case "dispute": {
               if (!input.sessionId || !input.findingKey || !input.reason) {
@@ -340,7 +357,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         label: z.string().trim().min(1).max(120).optional(),
         targetSha: z.string().trim().min(7).max(64).optional(),
         worktreeId: z.string().trim().min(1).max(96).optional(),
-        branch: z.string().trim().min(1).max(180).optional(),
         baseRef: z.string().trim().min(1).max(200).optional(),
         seedMode: z.enum(["head", "working_tree_snapshot"]).optional(),
         strategy: z.enum(["reverse_merge_self_heal", "fail_fast"]).optional(),
@@ -377,12 +393,11 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               const res = await executeAction(runtime, "workspace.worktree_create", {
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 label: input.label,
-                ...(input.branch ? { branch: input.branch } : {}),
                 ...(input.baseRef ? { baseRef: input.baseRef } : {}),
                 ...(input.seedMode ? { seedMode: input.seedMode } : {}),
                 ...target,
               }, caller) as { sessionId: string; worktree: { id: string; branch: string; path: string } };
-              return `worktree: ${res.worktree.id} session=${res.sessionId} branch=${res.worktree.branch}\npath: ${res.worktree.path}`;
+              return `worktree: ${res.worktree.id} session=${res.sessionId} branch=${res.worktree.branch}\npath: ${res.worktree.path}\nhint: plugin-managed worktree lives outside BB environments; run commands with absolute paths`;
             }
             case "worktree_merge": {
               if (!input.sessionId || !input.worktreeId) return "Error (MISSING_ARGS): worktree_merge requires sessionId and worktreeId.";

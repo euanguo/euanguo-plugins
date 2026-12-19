@@ -170,7 +170,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     store, host, threads, sessions, clock, hash, logger, getEffectivePolicy, getDataDir: () => dataDir, notify,
   });
   const reviews = createReviewService({
-    store, host, threads, skills, spawnNonces, clock, hash, logger, sessions, getEffectivePolicy, getDataDir: () => dataDir, notify,
+    store, host, threads, skills, spawnNonces, clock, hash, logger, sessions, skillPackStore, getEffectivePolicy, getDataDir: () => dataDir, notify,
   });
   const workspace = createWorkspaceService({
     store, host, sessions, clock, hash, getEffectivePolicy, notify,

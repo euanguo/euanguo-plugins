@@ -139,12 +139,17 @@ export function assignHeterogeneousSeats(input: {
   readonly heterogeneity: HeterogeneityMode;
   readonly cooldowns: readonly CooldownRecord[];
   readonly nowMs: number;
-  readonly override?: { readonly providerId?: string; readonly model: string };
+  readonly override?: {
+    readonly providerId?: string;
+    readonly model: string;
+    readonly reasoningLevel?: ModelCandidate["reasoningLevel"];
+  };
 }): { readonly ok: true; readonly seats: SeatAssignment[] } | { readonly ok: false; readonly reasons: readonly string[] } {
   if (input.override) {
     const candidate: ModelCandidate = {
       providerId: input.override.providerId ?? input.profile.modelCascade[0]?.providerId ?? "default",
       model: input.override.model,
+      ...(input.override.reasoningLevel ? { reasoningLevel: input.override.reasoningLevel } : {}),
     };
     const vendor = inferVendorFamily(candidate.providerId, candidate.model);
     return {

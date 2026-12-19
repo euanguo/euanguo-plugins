@@ -77,7 +77,20 @@ function sameLocation(
 }
 
 function tokens(value: string): ReadonlySet<string> {
-  return new Set(value.toLowerCase().split(/[^a-z0-9\u4e00-\u9fa5]+/gu).filter(Boolean));
+  const out = new Set<string>();
+  const lower = value.toLowerCase();
+  for (const match of lower.matchAll(/[a-z0-9]+/gu)) out.add(match[0]);
+  for (const match of lower.matchAll(/[\u4e00-\u9fa5]+/gu)) {
+    const run = match[0];
+    if (run.length === 1) {
+      out.add(run);
+      continue;
+    }
+    for (let index = 0; index < run.length - 1; index += 1) {
+      out.add(run.slice(index, index + 2));
+    }
+  }
+  return out;
 }
 
 function titleSimilarity(left: string, right: string): number {
@@ -194,6 +207,14 @@ function mergeSeatVerdicts(
   return { touched, revokedWaivers };
 }
 
+function payloadMatchesTarget(
+  incoming: { readonly findingKey: string; readonly chainKey?: string | undefined; readonly file?: string | undefined; readonly line?: number | undefined; readonly title: string },
+  target: FindingState,
+): boolean {
+  if (normalizeFindingKey(incoming.findingKey) === target.findingKey) return true;
+  return deriveChainKey(incoming) === target.chainKey;
+}
+
 export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictResult {
   const minBlockingSeverity = input.minBlockingSeverity ?? "P1";
   const ledger = new Map<string, FindingState>(
@@ -201,6 +222,7 @@ export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictRes
   );
   const { touched, revokedWaivers } = mergeSeatVerdicts(ledger, input.verdicts, input.now);
   const rejectedClosures: RejectedClosure[] = [];
+  const handledClosures = new Set<string>();
 
   for (const seat of input.verdicts) {
     for (const closure of seat.verdict.closures) {
@@ -211,14 +233,17 @@ export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictRes
         rejectedClosures.push({ findingKey: closure.findingKey, seatKey: seat.seatKey, reason });
       };
       if (!target) { reject("unknown_finding"); continue; }
+      // Duplicate closures across seats (or stale closures of findings already closed in an
+      // earlier round) are no-ops, not rejections: they must not inflate the round summary.
+      if (target.status === "closed" || handledClosures.has(target.findingKey)) continue;
       if (closure.proof.trim().length < CLOSURE_PROOF_MIN_LEN) { reject("thin_proof"); continue; }
       if (target.disputeCount >= 1) { reject("dispute_open"); continue; }
       if (target.severity === "P0" && target.status === "waived") { reject("p0_waiver_open"); continue; }
-      if (target.status === "closed") { reject("already_closed"); continue; }
-      const vetoed = input.verdicts.some((other) => other.verdict.findings.some((finding) =>
-        deriveChainKey(finding) === target.chainKey ||
-        sameLocation(target, { file: finding.file ?? null, line: finding.line ?? null })));
+      const vetoed = input.verdicts.some((other) =>
+        other.seatKey !== seat.seatKey &&
+        other.verdict.findings.some((finding) => payloadMatchesTarget(finding, target)));
       if (vetoed) { reject("cross_seat_veto"); continue; }
+      handledClosures.add(target.findingKey);
       ledger.set(target.findingKey, {
         ...target,
         status: "closed",
@@ -233,11 +258,10 @@ export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictRes
   const findings = [...ledger.values()];
   const counts = countOpenBySeverity(findings);
   const openBlocking = findings.filter((finding) => isBlockingFinding(finding, minBlockingSeverity)).length;
-  const allPassed = input.verdicts.length > 0 && input.verdicts.every((seat) => seat.verdict.verdict === "pass");
   return {
     findings,
     upserts: findings.filter((finding) => touched.has(finding.findingKey)),
-    effectivePassed: allPassed && openBlocking === 0,
+    effectivePassed: input.verdicts.length > 0 && openBlocking === 0,
     openBlocking,
     ...counts,
     rejectedClosures,

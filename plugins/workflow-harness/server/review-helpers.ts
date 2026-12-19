@@ -1,7 +1,8 @@
 import { COOLDOWN_CONFIG_KEY, CooldownRecordSchema } from "../kernel/model-cascade.ts";
 import {
   CapabilityProfileSchema,
-  type CapabilityProfile, type ModelCandidate, type ReviewRoundRecord, type ReviewSeatRecord,
+  type CapabilityProfile, type FindingSeverity, type FindingState, type ModelCandidate,
+  type ReviewRoundRecord, type ReviewSeatRecord,
 } from "../lib/domain-types.ts";
 import { WorkflowActionError } from "./action-errors.ts";
 import { MAX_INLINE_CHARS, writeSpillFile } from "./agent-format.ts";
@@ -85,13 +86,36 @@ export function persistFailureCooldown(
   store.setConfigSync(COOLDOWN_CONFIG_KEY, existing.slice(-200), nowMs);
 }
 
-export async function readRoundDiff(host: WorkflowHostPort, session: SessionRecord, diffBaseRef: string) {
+export async function readRoundDiff(
+  host: WorkflowHostPort,
+  session: SessionRecord,
+  diffBaseRef: string,
+  repoPath: string = session.repoPath,
+) {
   try {
-    const base = /^[0-9a-f]{7,64}$/iu.test(diffBaseRef)
-      ? { kind: "commit" as const, sha: diffBaseRef }
-      : "run_base" as const;
+    const trimmed = diffBaseRef.trim();
+    const lower = trimmed.toLowerCase();
+    let base: "run_base" | "last_checkpoint" | "head" | { readonly kind: "commit"; readonly sha: string };
+    if (/^[0-9a-f]{7,64}$/iu.test(trimmed)) {
+      base = { kind: "commit", sha: trimmed };
+    } else if (lower === "head") {
+      base = "head";
+    } else if (lower === "run_base") {
+      base = "run_base";
+    } else if (lower === "last_checkpoint") {
+      base = "last_checkpoint";
+    } else {
+      try {
+        const inspected = await host.inspectWorkspace({ repoPath, diffBaseRef: trimmed });
+        base = inspected.resolvedDiffBaseSha
+          ? { kind: "commit", sha: inspected.resolvedDiffBaseSha }
+          : "run_base";
+      } catch {
+        base = "run_base";
+      }
+    }
     return await host.readDiff({
-      repoPath: session.repoPath,
+      repoPath,
       base,
       ...(base === "run_base" && session.baseSha ? { baseSha: session.baseSha } : {}),
       mode: "inline",
@@ -108,4 +132,46 @@ export function maybeSpillReviewReport(reportPayload: unknown, dataDir: string, 
   } catch {
     return null;
   }
+}
+
+export interface FindingsQuery {
+  readonly status?: "open" | "waived" | "closed" | "all" | undefined;
+  readonly severity?: FindingSeverity | undefined;
+  readonly limit?: number | undefined;
+  readonly offset?: number | undefined;
+}
+
+export function queryFindings(all: readonly FindingState[], query: FindingsQuery) {
+  const severityOrder: Readonly<Record<FindingSeverity, number>> = { P0: 0, P1: 1, P2: 2, P3: 3 };
+  const filtered = all
+    .filter((finding) =>
+      (!query.status || query.status === "all" || finding.status === query.status) &&
+      (!query.severity || finding.severity === query.severity))
+    .sort((left, right) =>
+      severityOrder[left.severity] - severityOrder[right.severity] ||
+      right.updatedAt - left.updatedAt);
+  let openP0 = 0; let openP1 = 0; let openP2 = 0; let openP3 = 0;
+  for (const finding of all) {
+    if (finding.status !== "open") continue;
+    if (finding.severity === "P0") openP0 += 1;
+    else if (finding.severity === "P1") openP1 += 1;
+    else if (finding.severity === "P2") openP2 += 1;
+    else openP3 += 1;
+  }
+  const offset = query.offset ?? 0;
+  const findings = query.limit
+    ? filtered.slice(offset, offset + query.limit)
+    : filtered.slice(offset);
+  return { findings, total: filtered.length, openP0, openP1, openP2, openP3 };
+}
+
+export async function captureReadonlyDigest(
+  host: WorkflowHostPort,
+  repoPath: string,
+): Promise<string | null> {
+  return host.captureScopedFileHashes({
+    repoPath,
+    scopes: ["**"],
+    includeUntracked: true,
+  }).then((snapshot) => snapshot.digest).catch(() => null);
 }

@@ -168,4 +168,10 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
      event_key TEXT NOT NULL, event_type TEXT NOT NULL, actor TEXT NOT NULL,
      payload_json TEXT NOT NULL, created_at INTEGER NOT NULL,
      UNIQUE(session_id, event_key))`,
-  `CREATE INDEX IF NOT EXISTS idx_wh_session_events_session_seq ON wh_session_events(session_id, seq ASC)` ];
+  `CREATE INDEX IF NOT EXISTS idx_wh_session_events_session_seq ON wh_session_events(session_id, seq ASC)`,
+  // v2 review rounds pin the actual reviewed checkout and a content-only
+  // read-only digest (tracked + untracked working-tree content, independent of
+  // HEAD/index changes such as a concurrent commit of identical bytes).
+  `CREATE TABLE IF NOT EXISTS wh_review_round_meta (
+     round_id TEXT PRIMARY KEY, repo_path TEXT, readonly_digest TEXT,
+     profile_id TEXT, heterogeneity TEXT, skill_names_json TEXT)` ];

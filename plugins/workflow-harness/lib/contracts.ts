@@ -2,8 +2,9 @@ import { z } from "zod";
 import { defineAction, toRpcMethodName } from "./action-types.ts";
 import { CommitOutputSchema, DetectedGatesSummarySchema, RESOURCE_ACTIONS } from "./contracts-resources.ts";
 import {
-  BlockingSeveritySchema, FindingStateSchema, GateLedgerRecordSchema, GateTierSchema,
-  GitObjectIdSchema, GitRefSchema, PhaseStatusSchema, ReviewRoundRecordSchema,
+  BlockingSeveritySchema, FindingSeveritySchema, FindingStateSchema, GateLedgerRecordSchema,
+  GateTierSchema, GitObjectIdSchema, GitRefSchema, PhaseStatusSchema, ReasoningLevelSchema,
+  ReviewRoundRecordSchema,
   SessionAuditSchema, SessionCommitRecordSchema, SessionEventRecordSchema,
   SessionPhaseViewSchema, SessionStatusSchema, SessionSummarySchema,
   SessionWorktreeRecordSchema, TierScopeSchema,
@@ -199,6 +200,7 @@ export const WORKFLOW_ACTIONS = {
       profile: CapabilityProfileIdSchema.optional(),
       model: z.string().trim().min(1).max(200).optional(),
       providerId: z.string().trim().min(1).max(120).optional(),
+      reasoningLevel: ReasoningLevelSchema.optional(),
       diffBaseRef: GitRefSchema.optional(),
       minBlockingSeverity: BlockingSeveritySchema.optional(),
       heterogeneity: z.enum(["prefer", "require", "none"]).optional(),
@@ -235,9 +237,13 @@ export const WORKFLOW_ACTIONS = {
     input: z.strictObject({
       sessionId: SessionIdSchema,
       status: z.enum(["open", "waived", "closed", "all"]).optional(),
+      severity: FindingSeveritySchema.optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+      offset: z.number().int().min(0).max(10_000).optional(),
     }),
     output: z.strictObject({
       findings: z.array(FindingStateSchema).max(512),
+      total: z.number().int().nonnegative(),
       openP0: z.number().int().nonnegative(),
       openP1: z.number().int().nonnegative(),
       openP2: z.number().int().nonnegative(),
@@ -303,7 +309,6 @@ export const WORKFLOW_ACTIONS = {
     input: z.strictObject({
       sessionId: SessionIdSchema.optional(),
       label: z.string().trim().min(1).max(120),
-      branch: z.string().trim().min(1).max(180).optional(),
       baseRef: z.string().trim().min(1).max(200).optional(),
       seedMode: z.enum(["head", "working_tree_snapshot"]).optional(),
       ...TargetOverrideFields,
