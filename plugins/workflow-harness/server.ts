@@ -75,7 +75,32 @@ function failureDetail(event: unknown): string | undefined {
 }
 
 function seedDefaults(store: WorkflowSqliteStore): void {
-  if (store.getConfigSync("policy:global") === null) store.setConfigSync("policy:global", DEFAULT_GLOBAL_POLICY);
+  const existingGlobal = store.getConfigSync("policy:global");
+  if (!GlobalPolicySchema.safeParse(existingGlobal).success) {
+    const legacy = (typeof existingGlobal === "object" && existingGlobal !== null)
+      ? (existingGlobal as Record<string, unknown>)
+      : null;
+    const rawGlobs = legacy?.["protectedGlobs"];
+    const validGlobs = Array.isArray(rawGlobs)
+      ? rawGlobs.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : null;
+    const rawGates = (legacy?.["gates"] && typeof legacy["gates"] === "object")
+      ? (legacy["gates"] as Record<string, unknown>)
+      : null;
+    const cleanGates: Record<string, string[]> = {};
+    for (const tier of ["fast", "milestone", "holdout"] as const) {
+      const list = rawGates?.[tier];
+      if (!Array.isArray(list)) continue;
+      const cmds = list.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+      if (cmds.length > 0) cleanGates[tier] = cmds;
+    }
+    const migrated = GlobalPolicySchema.safeParse({
+      ...DEFAULT_GLOBAL_POLICY,
+      ...(validGlobs && validGlobs.length > 0 ? { protectedGlobs: validGlobs } : {}),
+      ...(Object.keys(cleanGates).length > 0 ? { gates: cleanGates } : {}),
+    });
+    store.setConfigSync("policy:global", migrated.success ? migrated.data : DEFAULT_GLOBAL_POLICY);
+  }
   for (const profile of DEFAULT_CAPABILITY_PROFILES) {
     if (store.getConfigSync(`profile:${profile.id}`) === null) store.setConfigSync(`profile:${profile.id}`, profile);
   }

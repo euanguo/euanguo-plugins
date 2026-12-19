@@ -448,4 +448,92 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
     assert.ok(lines <= 60, `SKILL.md has ${lines} lines (max 60)`);
     assert.ok(Buffer.byteLength(skillText, "utf8") <= 3_072);
   });
+
+  it("supports sequential multi-commit paths[] split, resolves live review candidates, and upgrades legacy global policy", async () => {
+    const repo = makeRepo();
+    const dataDir = makeTempDir("wh-v2-multicommit-");
+    const db = new DatabaseSync(":memory:");
+    for (const sql of WORKFLOW_HARNESS_MIGRATIONS) db.exec(sql);
+    // Seed a v1-shaped policy:global (missing v2 fields + empty milestone array) to prove upgrade preserves valid rules.
+    db.prepare(`INSERT INTO wh_config (key, value_json, updated_at) VALUES (?, ?, ?)`).run(
+      "policy:global",
+      JSON.stringify({
+        gates: { fast: ["node -e 'process.exit(0)'"], milestone: [] },
+        protectedGlobs: ["package-lock.json", "secrets/**"],
+        maxTotalNodes: 64,
+      }),
+      100,
+    );
+    const tools = new Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>();
+    const cliRef = { commands: [] as { name: string }[] };
+    const spawned: ReviewSeatSpawnRequest[] = [];
+    const threads: ReviewThreadPort = {
+      spawnSeat: async (req) => {
+        spawned.push(req);
+        return { threadId: `thr_${req.seatKey}_f${req.fence}`, providerId: req.providerId, model: req.model };
+      },
+      send: async () => undefined,
+      get: async (threadId) => ({ threadId, status: "running", output: null }),
+      stop: async () => undefined,
+      resolveCandidate: async (candidate) => ({ ...candidate, model: `live/${candidate.model}` }),
+    };
+    const runtime = createWorkflowServerRuntime({
+      bb: makeFakeBb(db, dataDir, tools, cliRef) as never,
+      db,
+      dataDir,
+      host: makeHostPort(dataDir),
+      threads,
+      skills: { resolveSkills: async () => [] },
+      startupReconcileDelayMs: 0,
+    });
+    const agent = agentCallerContext({ threadId: "thr_sample0001" });
+    try {
+      const upgraded = runtime.getGlobalPolicy();
+      assert.deepEqual(upgraded.gates.fast, ["node -e 'process.exit(0)'"]);
+      assert.equal(upgraded.gates.milestone, undefined);
+      assert.ok(upgraded.protectedGlobs.includes("secrets/**"));
+      assert.deepEqual(upgraded.uiOnlyLocks, ["p0_waiver", "policy_relaxation"]);
+
+      const started = await runtime.executeAction("session.start", {
+        task: "split delivery into logical commits",
+        projectId: "proj_sample0001",
+        repoPath: repo,
+      }, agent) as { session: { sessionId: string } };
+      const sessionId = started.session.sessionId;
+
+      writeFileSync(path.join(repo, "alpha.ts"), "export const a = 1;\n");
+      writeFileSync(path.join(repo, "beta.ts"), "export const b = 2;\n");
+      writeFileSync(path.join(repo, "gamma.ts"), "export const c = 3;\n");
+
+      const gate = await runtime.executeAction("gate.run", { sessionId, tier: "fast", waitSec: 15 }, agent) as { ledger: { status: string } };
+      assert.equal(gate.ledger.status, "passed");
+
+      // Commit 1 + Commit 2 proceed back-to-back without re-running the gate.
+      const c1 = await runtime.executeAction("workspace.commit", {
+        sessionId, message: "feat: land alpha", paths: ["alpha.ts"],
+      }, agent) as { sha: string };
+      assert.ok(c1.sha.length >= 7);
+      const c2 = await runtime.executeAction("workspace.commit", {
+        sessionId, message: "feat: land beta", paths: ["beta.ts"],
+      }, agent) as { sha: string };
+      assert.ok(c2.sha.length >= 7 && c2.sha !== c1.sha);
+
+      // Any single-byte edit before Commit 3 must trip STALE_GATE.
+      writeFileSync(path.join(repo, "gamma.ts"), "export const c = 30;\n");
+      await assert.rejects(
+        () => runtime.executeAction("workspace.commit", {
+          sessionId, message: "feat: land tampered gamma", paths: ["gamma.ts"],
+        }, agent),
+        /STALE_GATE/u,
+      );
+
+      // Review spawn resolves candidates through live host catalog before seat assignment.
+      await runtime.executeAction("review.start", { sessionId, seats: ["correctness"] }, agent);
+      assert.equal(spawned.length, 1);
+      assert.ok(spawned[0]?.model.startsWith("live/"), `expected live-resolved model, got ${spawned[0]?.model}`);
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
 });

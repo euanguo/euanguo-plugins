@@ -239,6 +239,27 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
       ...(inspected.headSha ? { expectedHeadSha: inspected.headSha } : {}),
     });
 
+    // For a multi-commit split (`paths[]`), committing a verified subset moves only
+    // staged files into HEAD without modifying any remaining bytes on disk. Refresh
+    // the verified gate's continuation fingerprint so the next split commit passes
+    // cleanly while any single-byte edit between commits still trips `STALE_GATE`.
+    if (input.paths && input.paths.length > 0) {
+      const verifiedLedger = deps.store.getGateLedger(eligibility.gateLedgerId);
+      if (verifiedLedger?.status === "passed") {
+        const postFingerprint = await deps.host.captureWorkspaceFingerprint({
+          repoPath: session.repoPath,
+          workspaceMode: "scoped_inplace",
+        }).catch(() => null);
+        if (postFingerprint) {
+          deps.store.putGateLedger({
+            ...verifiedLedger,
+            headSha: committed.sha,
+            treeFingerprint: postFingerprint,
+          });
+        }
+      }
+    }
+
     const now = deps.clock.nowMs();
     deps.store.putCommit({
       id: `cmt_${deps.hash.randomNonce().slice(0, 12)}`,

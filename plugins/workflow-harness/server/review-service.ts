@@ -18,7 +18,8 @@ import type {
 } from "./ports.ts";
 import {
   DEFAULT_SEATS, formatZodIssue, liveSeatsOf, loadActiveCooldowns,
-  loadReviewProfile, maybeSpillReviewReport, persistFailureCooldown, readRoundDiff, seatSlug,
+  loadReviewProfile, maybeSpillReviewReport, persistFailureCooldown, readRoundDiff,
+  resolveProfileCandidates, seatSlug,
 } from "./review-helpers.ts";
 import type { SessionService, TargetInput } from "./session-service.ts";
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
@@ -147,7 +148,11 @@ export function createReviewService(deps: ReviewServiceDeps) {
       );
     }
 
-    const profile = loadReviewProfile(deps.store, input.profile ?? "reviewer_strong");
+    const profile = await resolveProfileCandidates(
+      loadReviewProfile(deps.store, input.profile ?? "reviewer_strong"),
+      deps.threads,
+      session.hostId,
+    );
     const heterogeneity: HeterogeneityMode = input.heterogeneity ?? "prefer";
     const seatKeys = requestedSeats.map((raw, idx) => seatSlug(raw, idx));
     const assignments = assignHeterogeneousSeats({
@@ -362,11 +367,12 @@ export function createReviewService(deps: ReviewServiceDeps) {
       .map((s) => ({ providerId: s.providerId!, model: s.model! }));
 
     if (profile.success) {
+      const resolvedProfile = await resolveProfileCandidates(profile.data, deps.threads, session.hostId);
       const otherVendors = liveSeatsOf(round)
         .filter((s) => s.seatKey !== seat.seatKey && s.vendorFamily)
         .map((s) => s.vendorFamily!);
       const next = selectSeatModel({
-        profile: profile.data,
+        profile: resolvedProfile,
         heterogeneity: "prefer",
         usedVendors: otherVendors,
         excludedCandidates: triedCandidates,

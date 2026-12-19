@@ -5,7 +5,7 @@ import {
 } from "../lib/domain-types.ts";
 import { WorkflowActionError } from "./action-errors.ts";
 import { MAX_INLINE_CHARS, writeSpillFile } from "./agent-format.ts";
-import type { WorkflowHostPort } from "./ports.ts";
+import type { ReviewThreadPort, WorkflowHostPort } from "./ports.ts";
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
 
 /** Shared helper utilities for `server/review-service.ts`. */
@@ -36,6 +36,21 @@ export function loadReviewProfile(store: WorkflowSqliteStore, profileId: string)
     throw new WorkflowActionError("PROFILE_NOT_FOUND", `capability profile "${profileId}" does not exist`);
   }
   return parsed.data;
+}
+
+/** Resolve cascade entries against the host's live provider catalog so short slugs match exact models. */
+export async function resolveProfileCandidates(
+  profile: CapabilityProfile,
+  threads: Pick<ReviewThreadPort, "resolveCandidate">,
+  hostId?: string,
+): Promise<CapabilityProfile> {
+  if (!threads.resolveCandidate) return profile;
+  const resolved: ModelCandidate[] = [];
+  for (const candidate of profile.modelCascade) {
+    const matched = await threads.resolveCandidate(candidate, hostId).catch(() => candidate);
+    if (matched) resolved.push(matched);
+  }
+  return resolved.length > 0 ? { ...profile, modelCascade: resolved } : profile;
 }
 
 export function loadActiveCooldowns(store: WorkflowSqliteStore, nowMs: number) {

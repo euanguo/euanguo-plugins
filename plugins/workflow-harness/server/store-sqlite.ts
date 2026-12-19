@@ -280,7 +280,8 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
            head_sha, exit_code, timed_out, duration_ms, output_tail, spill_path, job_id, created_at, finished_at
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           status = excluded.status, exit_code = excluded.exit_code, timed_out = excluded.timed_out,
+           status = excluded.status, tree_fingerprint_json = excluded.tree_fingerprint_json,
+           head_sha = excluded.head_sha, exit_code = excluded.exit_code, timed_out = excluded.timed_out,
            duration_ms = excluded.duration_ms, output_tail = excluded.output_tail,
            spill_path = excluded.spill_path, job_id = excluded.job_id, finished_at = excluded.finished_at`,
       ).run(
