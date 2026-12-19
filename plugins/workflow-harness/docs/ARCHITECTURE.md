@@ -1,6 +1,6 @@
 # Workflow Harness v2 Architecture
 
-Workflow Harness v2 replaces the legacy 32-node static DAG compiler, React Flow canvas, and node-execution runtime with **Routing Playbooks (路由 Skill) + 4+1 Deterministic Primitives**.
+Workflow Harness v2 replaces the legacy 32-node static DAG compiler, React Flow canvas, and node-execution runtime with **Routing Playbooks (路由 Skill) + 4+1 Deterministic Primitives** and a complete `@bb-ui/*`-native UI.
 
 ## Layers (strict one-way dependencies, enforced by `scripts/check-boundaries.mjs`)
 
@@ -21,11 +21,18 @@ Workflow Harness v2 replaces the legacy 32-node static DAG compiler, React Flow 
    - `host/worktree/`: `lifecycle.ts`, `paths.ts`, `seed-and-merge.ts`.
    - `host/openspec/`: external-root OpenSpec operations.
    - `host/presets/`: `repo-presets.ts` confined to `<repo>/.bb/playbooks/` and `<repo>/.bb/node-packs/`.
-4. **Layer 3 (`server/` + `server.ts`)** — BB SDK + SQLite + 4+1 tools:
+4. **Layer 3a (`server/` + `server.ts`)** — BB SDK + SQLite + 4+1 tools:
    - `migrations.ts`: append-only (statements 0..20 kept verbatim; v2 drops legacy DAG tables while preserving `wh_config` and creates 9 v2 session/gate/review/finding/worktree/commit/event tables).
    - `playbook-store.ts` & `skill-pack-store.ts`: 4-tier `tiered-store.ts` (`builtin < global < project_external < project_repo`).
    - `session-service.ts`, `gate-service.ts` (sync `<= 60s` + async `HostJobManager` handoff), `review-service.ts` (`parentNotifications: "off"`, immediate schema validation, cascade retry, fail-closed `incomplete`, single consolidated wakeup), `workspace-service.ts` (pre/post-merge Anti-Goodhart, multi-commit `paths[]`).
    - `agent-tools.ts`: 4 parent tools (`wh_session`, `wh_gate`, `wh_review`, `wh_workspace`) + 1 seat-only callback (`wh_submit_review`).
    - `cli-register.ts`: kebab-case top-level groups (`session`, `gate`, `review`, `workspace`, `playbook`, `skill-pack`, `profile`, `policy`, `call`).
    - `mention-provider.ts`: resolves `playbook:*`, `phase:*`, `pack:*`.
-5. **Wave 1 UI Shell (`app.tsx`, `hooks/`, `components/`)** — keeps `catalog-pickers.tsx`, `workflow-glyphs.tsx`, `row-identity.ts`, `workbench.css`, `WorkflowComposerAction.tsx`, `picker-ids.ts`, and Settings editors compiling cleanly against `lib/contracts.ts` for Wave 2 Cockpit/Studio/Composer implementation.
+5. **Layer 3b (`app.tsx`, `hooks/`, `components/`)** — `@bb-ui/*` native, mobile-first UI (lazy-loaded slots):
+   - **Pure UI logic (`hooks/`)**: `composer-picker-logic.ts` (tier grouping & mention codecs), `cockpit-logic.ts` (audit/status metadata, finding counts, subPath parsing), `studio-logic.ts` (drafts, phase reorder, validation, live `compilePlaybookToRoutingSkill` byte counter), `catalog-logic.ts` (`UI_ONLY_LOCK_LABELS`, pickers), `use-workflow-data.ts` (single typed RPC/realtime hook layer).
+   - **Composer (`components/composer/`)**: `WorkflowComposerAction.tsx` + `WorkflowComposerPopup.tsx` (cascading desktop two-column / mobile drill-down popup; blurs active input on touch devices, focuses search on fine-pointer desktop).
+   - **Shared Cockpit & Thread Sidebar (`components/cockpit/`)**: `AuditStatusBanner.tsx`, `PhasePipeline.tsx` (vertical/horizontal), `EvidenceSections.tsx` (review rounds/seats with `子线程 ↗`, host gate ledgers, P0–P3 findings, checkpoint rollback omitting `targetSha` so server resolves `checkpointSha ?? baseSha`, worktrees, commits, events), `WaiveAndSignoffDialogs.tsx` (`DialogContent` + `COMPACT_DIALOG_SHELL_CLASS`), and `SessionThreadTab.tsx` (360px sidebar).
+   - **3-Space Workbench (`components/workbench/`)**: `WorkflowWorkbenchPage.tsx` (`任务总览 | 工作室 | 配置`) + `SessionCockpitView.tsx`.
+   - **Studio (`components/studio/`)**: `StudioView.tsx`, `PlaybookEditorView.tsx` (live Routing Skill preview with exact UTF-8 byte counter vs `1400 B`), `SkillPackEditorView.tsx`.
+   - **Settings (`components/settings/`)**: `WorkflowSettingsSection.tsx`, `ProfileEditor.tsx`, `PolicyEditor.tsx` (exposing all 3 v2 `uiOnlyLocks`).
+   - **Shared UI contracts**: zero raw `<button>/<input>/<select>/<textarea>` in `components/`; zero edits to `bb-ui/**`; every `<SelectTrigger>`/`<SelectContent>` applies `SELECT_TRIGGER_CLASS`/`SELECT_CONTENT_CLASS`; every `<DialogContent>` applies `COMPACT_DIALOG_SHELL_CLASS`; every CSS grid declares `grid-cols-1`.

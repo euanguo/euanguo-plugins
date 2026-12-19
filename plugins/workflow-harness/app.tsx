@@ -1,6 +1,4 @@
 import "./components/workbench/workbench.css";
-import { Card } from "@bb-ui/card";
-import { EmptyState } from "@bb-ui/empty-state";
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import { WorkflowComposerAction } from "./components/composer/WorkflowComposerAction.tsx";
 import {
@@ -9,7 +7,7 @@ import {
 import { WORKFLOW_ICONS, WORKFLOW_MARK_ICON } from "./components/ui/workflow-glyphs.tsx";
 import { useWorkflowSessions } from "./hooks/use-workflow-data.ts";
 
-/** Wave-1 app shell: keeps Settings, Composer Action, glyphs, and lazy slots compiling for Wave 2 UI. */
+/** Thin app shell registering icons, lazy composer picker, thread cockpit, workbench, and settings. */
 
 const PANEL_PATH = "workflow-harness";
 const THREAD_TAB_REF = {
@@ -24,27 +22,23 @@ const WorkflowSettingsSection = experimental_lazy(() =>
   })),
 );
 
-function Wave1WorkbenchPlaceholder() {
-  const { data } = useWorkflowSessions({ limit: 10 });
-  return (
-    <div className="wh-root space-y-3 p-4">
-      <Card className="p-4">
-        <p className="text-sm font-medium">Workflow Harness v2（Wave 1 核心已就绪）</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          当前会话数：{data?.total ?? 0}。Cockpit / Studio / Composer UI 将在 Wave 2 基于 v2 契约接入。
-        </p>
-      </Card>
-    </div>
-  );
-}
+const WorkflowComposerPopup = experimental_lazy(() =>
+  import("./components/composer/WorkflowComposerPopup.tsx").then((m) => ({
+    default: m.WorkflowComposerPopup,
+  })),
+);
 
-function Wave1ThreadTabPlaceholder() {
-  return <EmptyState message="Workflow Harness v2 Wave 1 核心运行中（线程驾驶舱将在 Wave 2 接入）。" />;
-}
+const SessionThreadTab = experimental_lazy(() =>
+  import("./components/cockpit/SessionThreadTab.tsx").then((m) => ({
+    default: m.SessionThreadTab,
+  })),
+);
 
-function Wave1ComposerPopupPlaceholder() {
-  return <EmptyState message="Playbook / Skill Pack 选择器将在 Wave 2 接入。" />;
-}
+const WorkflowWorkbenchPage = experimental_lazy(() =>
+  import("./components/workbench/WorkflowWorkbenchPage.tsx").then((m) => ({
+    default: m.WorkflowWorkbenchPage,
+  })),
+);
 
 function useWorkflowAttentionBadge() {
   const { data } = useWorkflowSessions({ limit: 50 });
@@ -65,7 +59,7 @@ export default definePluginApp((app) => {
     experimental_popups: [{
       id: WORKFLOW_PICKER_POPUP_ID,
       label: WORKFLOW_PICKER_POPUP_LABEL,
-      component: Wave1ComposerPopupPlaceholder,
+      component: WorkflowComposerPopup,
     }],
     plusMenu: [{
       id: "open-picker",
@@ -93,7 +87,7 @@ export default definePluginApp((app) => {
     title: "Workflow Harness",
     icon: WORKFLOW_MARK_ICON,
     path: PANEL_PATH,
-    component: Wave1WorkbenchPlaceholder,
+    component: WorkflowWorkbenchPage,
     experimental_useBadge: useWorkflowAttentionBadge,
   });
 
@@ -104,7 +98,7 @@ export default definePluginApp((app) => {
     title: "Workflow Harness",
     icon: WORKFLOW_MARK_ICON,
     layout: "flush",
-    component: Wave1ThreadTabPlaceholder,
+    component: SessionThreadTab,
   });
 
   app.slots.settingsSection({

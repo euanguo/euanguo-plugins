@@ -240,7 +240,7 @@ export function PolicyEditor({
           <p className="text-[11px] text-muted-foreground">仅限界面确认的高权锁（默认仅 P0 豁免与策略放宽）</p>
           <div className="flex min-w-0 flex-wrap gap-1.5">
             {UI_LOCKS.map((kind) => (
-              <Button key={kind} type="button" size="sm"
+              <Button key={kind} type="button" size="sm" className="max-w-full whitespace-normal text-left"
                 variant={active.uiOnlyLocks.includes(kind) ? "secondary" : "outline"}
                 onClick={() => patchActive({ uiOnlyLocks: toggle(active.uiOnlyLocks, kind) })}>
                 {UI_ONLY_LOCK_LABELS[kind]}

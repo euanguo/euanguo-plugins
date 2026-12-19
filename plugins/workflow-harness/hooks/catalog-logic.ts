@@ -8,9 +8,9 @@ import type {
 /** Pure catalog vocabulary and picker logic shared by Wave-1 Settings and Wave-2 UI. */
 
 export const UI_ONLY_LOCK_LABELS: Record<UiOnlyLockKind, string> = {
-  p0_waiver: "P0 豁免",
-  policy_relaxation: "策略放宽",
-  delivery_signoff: "交付签收",
+  p0_waiver: "P0 豁免必须界面确认",
+  policy_relaxation: "策略放宽必须界面确认",
+  delivery_signoff: "交付签收需界面确认（可选）",
 };
 
 export function uiOnlyLockLabel(kind: string | null | undefined): string {
