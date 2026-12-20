@@ -259,6 +259,8 @@ export function createParentOversight(deps: ParentOversightDeps) {
   const suppressCompletedEchoRunIds = new Set<string>();
   const pendingParentNotifications = new Set<Promise<void>>();
   const activeRetryCancels = new Set<() => void>();
+  const activeRetryTimers = new Set<ReturnType<typeof setTimeout>>();
+  let flushDepth = 0;
   let disposed = false;
 
   function sleepCancellable(ms: number): Promise<boolean> {
@@ -266,12 +268,17 @@ export function createParentOversight(deps: ParentOversightDeps) {
     if (ms <= 0) return Promise.resolve(true);
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
+        activeRetryTimers.delete(timer);
         activeRetryCancels.delete(cancel);
         resolve(!disposed);
       }, ms);
-      timer.unref?.();
+      activeRetryTimers.add(timer);
+      if (flushDepth === 0) {
+        timer.unref?.();
+      }
       const cancel = () => {
         clearTimeout(timer);
+        activeRetryTimers.delete(timer);
         activeRetryCancels.delete(cancel);
         resolve(false);
       };
@@ -1048,8 +1055,17 @@ export function createParentOversight(deps: ParentOversightDeps) {
   }
 
   async function flushParentNotifications(): Promise<void> {
-    while (pendingParentNotifications.size > 0) {
-      await Promise.allSettled(Array.from(pendingParentNotifications));
+    flushDepth += 1;
+    for (const timer of activeRetryTimers) timer.ref?.();
+    try {
+      while (pendingParentNotifications.size > 0) {
+        await Promise.allSettled(Array.from(pendingParentNotifications));
+      }
+    } finally {
+      flushDepth -= 1;
+      if (flushDepth === 0) {
+        for (const timer of activeRetryTimers) timer.unref?.();
+      }
     }
   }
 
@@ -1059,6 +1075,7 @@ export function createParentOversight(deps: ParentOversightDeps) {
       cancel();
     }
     activeRetryCancels.clear();
+    activeRetryTimers.clear();
     inFlightParentNotices.clear();
     sentAdvisoryNoticeKeys.clear();
     suppressCompletedEchoRunIds.clear();

@@ -6,7 +6,55 @@ import { extname } from "node:path";
 
 const REPO_ROOT = process.cwd();
 const LOCAL_BLOCKLIST_PATH = ".sanitization-blocklist.local";
+const GITLEAKS_CONFIG_PATH = ".gitleaks.toml";
 const INLINE_EXEMPT_MARKER = "sanitization-ignore-line";
+const GITLEAKS_SAFE_STOPWORDS = /(?:config|repo|migration|example|sample|test|mock|fixture|placeholder|default|dummy|fake|stub|redacted)/iu;
+
+function shannonEntropy(value) {
+  const counts = new Map();
+  for (const ch of value) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const p = count / value.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+function loadGitleaksScopedAllowlists() {
+  const entries = [];
+  if (!existsSync(GITLEAKS_CONFIG_PATH)) return entries;
+  const raw = readFileSync(GITLEAKS_CONFIG_PATH, "utf8");
+  for (const block of raw.split(/\[\[allowlists\]\]/u).slice(1)) {
+    const paths = [];
+    const pathBlock = block.match(/paths\s*=\s*\[([\s\S]*?)\]/u);
+    if (pathBlock) {
+      for (const m of pathBlock[1].matchAll(/'''([^']+)'''/gu)) {
+        try { paths.push(new RegExp(m[1], "u")); } catch { /* ignore invalid */ }
+      }
+    }
+    const literals = new Set();
+    const regexBlock = block.match(/regexes\s*=\s*\[([\s\S]*?)\]/u);
+    if (regexBlock) {
+      for (const m of regexBlock[1].matchAll(/'''\^?([A-Za-z0-9_\-+=]+)\$?'''/gu)) {
+        if (m[1]) literals.add(m[1]);
+      }
+    }
+    if (literals.size > 0) entries.push({ paths, literals });
+  }
+  return entries;
+}
+
+const GITLEAKS_SCOPED_ALLOWLISTS = loadGitleaksScopedAllowlists();
+
+function isGitleaksAllowlisted(filePath, literal) {
+  const norm = filePath.replaceAll("\\", "/");
+  return GITLEAKS_SCOPED_ALLOWLISTS.some(
+    (entry) =>
+      entry.literals.has(literal) &&
+      (entry.paths.length === 0 || entry.paths.some((re) => re.test(norm))),
+  );
+}
 
 const SAFE_HOME_USERS = new Set([
   "example",
@@ -226,6 +274,16 @@ const STRUCTURAL_RULES = [
       return !SYNTHETIC_BB_ID_PREFIXES.some((prefix) => suffix.startsWith(prefix));
     },
   },
+  {
+    name: "gitleaks-generic-key-trap",
+    regex: /\b[A-Za-z0-9_]*(?:api_?key|kv_?key|secret|token|passwd|password|_key)\b\s*[:=]\s*["']([A-Za-z0-9_\-+=]{12,128})["']/giu,
+    check(match, filePath) {
+      const val = match[1] ?? "";
+      if (!/[0-9]/u.test(val)) return false;
+      if (isGitleaksAllowlisted(filePath, val) || GITLEAKS_SAFE_STOPWORDS.test(val)) return false;
+      return shannonEntropy(val) >= 3.5;
+    },
+  },
 ];
 
 function scanText(label, content, localRules, findings, { ignoreComments = false } = {}) {
@@ -238,12 +296,14 @@ function scanText(label, content, localRules, findings, { ignoreComments = false
       rule.regex.lastIndex = 0;
       let m;
       while ((m = rule.regex.exec(line)) !== null) {
-        if (rule.check(m)) {
+        if (rule.check(m, label)) {
           findings.push({
             file: label,
             line: i + 1,
             rule: rule.name,
-            snippet: m[0],
+            snippet: rule.name === "gitleaks-generic-key-trap"
+              ? `${m[0]} (triggers CI gitleaks generic-api-key; rename non-secret constant away from *_KEY e.g. *_STORAGE_ID)`
+              : m[0],
           });
         }
       }
