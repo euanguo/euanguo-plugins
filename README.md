@@ -22,6 +22,7 @@ Personal multi-harness collection of plugins, themes, guards, and shared UI prim
 
 | Plugin | Directory | What it does |
 | --- | --- | --- |
+| Belay | [`plugins/belay`](plugins/belay) | Deterministic verification & anti-drift harness for BB: flat `PASS`/`FAIL`/`BLOCKED` acceptance scenarios, host-verified detached gates, isolated snapshot blind review, guarded local commits, cross-session branch debt, CircuitBreaker, `agentskills.io` L1–L3 security audit, Composer `@belay` picker (`⌘⇧B`), Thread Cockpit, and 3-space Workbench. |
 | Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout, and sandboxed CodeGraph across Git worktrees without touching repo files. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, 3-tab Feature Hub (`Threads` / `Delivery` / `Brief`), decoupled projects/workspaces, and agent access control. |
 | Spec Harness | [`plugins/spec-harness`](plugins/spec-harness) | Deterministic OpenSpec delivery gate for BB: adaptive `lite`/`standard`/`strict` tracks, ordered per-stage model cascades with same-provider thread reuse and cross-provider handoff, host-run Fast/Milestone/Holdout gates, Anti-Goodhart diff guards, and Fail-Closed heterogeneous review. |
@@ -75,6 +76,7 @@ Install from the BB Plugin Marketplace (where listed) or directly from this repo
 ```sh
 bb plugin install harbor
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin antigravity-pro
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin belay
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin chatgpt-skin
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin css-snippets
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin default-full-access

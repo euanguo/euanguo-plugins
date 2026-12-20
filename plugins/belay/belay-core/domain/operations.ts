@@ -1,0 +1,248 @@
+import { z } from "zod";
+import { FindingSeveritySchema } from "./evidence.ts";
+import {
+  CommitIdSchema,
+  FindingKeySchema,
+  GateLedgerIdSchema,
+  GitCommitShaSchema,
+  GitRefSchema,
+  ReviewRoundIdSchema,
+  SessionIdSchema,
+  Sha256HexSchema,
+  WorktreeIdSchema,
+} from "./ids.ts";
+
+// ---------------------------------------------------------------------------
+// Gate Execution & Detached Job Schemas
+// ---------------------------------------------------------------------------
+
+export const GATE_TIERS = ["fast", "milestone", "holdout"] as const;
+export const GateTierSchema = z.enum(GATE_TIERS);
+export type GateTier = z.infer<typeof GateTierSchema>;
+
+export const GATE_STATUSES = ["running", "passed", "failed", "cancelled", "timed_out"] as const;
+export const GateStatusSchema = z.enum(GATE_STATUSES);
+export type GateStatus = z.infer<typeof GateStatusSchema>;
+
+export const GateCommandResultSchema = z.strictObject({
+  command: z.string().min(1).max(2000),
+  exitCode: z.number().int().nullable(),
+  durationMs: z.number().int().nonnegative(),
+  timedOut: z.boolean(),
+  failureExcerpt: z.string().max(1000).nullable().optional(),
+});
+export type GateCommandResult = z.infer<typeof GateCommandResultSchema>;
+
+export const GateLedgerRecordSchema = z.strictObject({
+  ledgerId: GateLedgerIdSchema,
+  sessionId: SessionIdSchema,
+  tier: GateTierSchema,
+  status: GateStatusSchema,
+  jobId: z.string().trim().min(1).max(128).nullable(),
+  headSha: GitCommitShaSchema.nullable(),
+  treeFingerprintDigest: Sha256HexSchema.nullable(),
+  commandResults: z.array(GateCommandResultSchema),
+  logPath: z.string().trim().min(1).max(4096).nullable(),
+  createdAt: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative().nullable(),
+});
+export type GateLedgerRecord = z.infer<typeof GateLedgerRecordSchema>;
+
+export const HostJobProgressSchema = z.strictObject({
+  jobId: z.string().trim().min(1).max(128),
+  ledgerId: GateLedgerIdSchema,
+  phase: z.enum(["started", "output", "finished"]),
+  at: z.number().int().nonnegative(),
+  progressPct: z.number().min(0).max(100).optional(),
+  status: GateStatusSchema.optional(),
+  exitCode: z.number().int().nullable().optional(),
+  timedOut: z.boolean().optional(),
+  outputTail: z.string().optional(),
+  logPath: z.string().trim().min(1).max(4096).optional(),
+  commandResults: z.array(GateCommandResultSchema).optional(),
+});
+export type HostJobProgress = z.infer<typeof HostJobProgressSchema>;
+
+// ---------------------------------------------------------------------------
+// Blind Review Round, Seat (nonceHash only — never plaintext nonce), Findings
+// ---------------------------------------------------------------------------
+
+export const CLOSURE_PROOF_MIN_LEN = 12;
+
+export const REVIEW_ROUND_STATUSES = ["running", "passed", "failed", "cancelled"] as const;
+export const ReviewRoundStatusSchema = z.enum(REVIEW_ROUND_STATUSES);
+export type ReviewRoundStatus = z.infer<typeof ReviewRoundStatusSchema>;
+
+export const REVIEW_SEAT_STATUSES = ["running", "submitted", "failed", "cancelled"] as const;
+export const ReviewSeatStatusSchema = z.enum(REVIEW_SEAT_STATUSES);
+export type ReviewSeatStatus = z.infer<typeof ReviewSeatStatusSchema>;
+
+export const REVIEW_ISOLATION_MODES = ["snapshot", "inplace"] as const;
+export const ReviewIsolationModeSchema = z.enum(REVIEW_ISOLATION_MODES);
+export type ReviewIsolationMode = z.infer<typeof ReviewIsolationModeSchema>;
+
+export const REVIEW_FINDING_STATUSES = ["open", "fixed", "disputed", "closed"] as const;
+export const ReviewFindingStatusSchema = z.enum(REVIEW_FINDING_STATUSES);
+export type ReviewFindingStatus = z.infer<typeof ReviewFindingStatusSchema>;
+
+export const ReviewSubmittedFindingSchema = z.strictObject({
+  findingKey: FindingKeySchema.optional(),
+  defectClass: z.string().trim().min(1).max(80),
+  severity: FindingSeveritySchema,
+  title: z.string().trim().min(1).max(240),
+  detail: z.string().trim().min(1).max(4000),
+  file: z.string().trim().min(1).max(4096).optional(),
+  line: z.number().int().positive().optional(),
+  symbol: z.string().trim().min(1).max(240).optional(),
+  evidence: z.string().trim().min(1).max(2000).optional(),
+});
+export type ReviewSubmittedFinding = z.infer<typeof ReviewSubmittedFindingSchema>;
+
+export const ReviewClosureSchema = z.strictObject({
+  findingKey: FindingKeySchema,
+  proof: z.string().trim().min(1).max(2000),
+});
+export type ReviewClosure = z.infer<typeof ReviewClosureSchema>;
+
+export const ReviewSubmissionSchema = z.strictObject({
+  roundId: ReviewRoundIdSchema,
+  seatKey: z.string().trim().min(1).max(120),
+  verdict: z.enum(["pass", "fail"]),
+  summary: z.string().trim().min(1).max(4000),
+  findings: z.array(ReviewSubmittedFindingSchema),
+  closures: z.array(ReviewClosureSchema).default([]),
+});
+export type ReviewSubmission = z.infer<typeof ReviewSubmissionSchema>;
+
+export const ReviewFindingRecordSchema = z.strictObject({
+  findingKey: FindingKeySchema,
+  sessionId: SessionIdSchema,
+  roundId: ReviewRoundIdSchema,
+  defectClass: z.string().trim().min(1).max(80),
+  severity: FindingSeveritySchema,
+  status: ReviewFindingStatusSchema,
+  title: z.string().trim().min(1).max(240),
+  detail: z.string().trim().min(1).max(4000),
+  file: z.string().trim().min(1).max(4096).nullable(),
+  line: z.number().int().positive().nullable(),
+  symbol: z.string().trim().min(1).max(240).nullable(),
+  evidence: z.array(z.string().min(1).max(2000)),
+  raisedBy: z.array(z.string().trim().min(1).max(120)).min(1),
+  disputeCount: z.number().int().nonnegative(),
+  disputeReason: z.string().trim().min(8).max(2000).nullable(),
+  closureProof: z.string().trim().min(1).max(2000).nullable(),
+  closedBy: z.string().trim().min(1).max(120).nullable(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type ReviewFindingRecord = z.infer<typeof ReviewFindingRecordSchema>;
+
+export const ReviewRoundRecordSchema = z.strictObject({
+  roundId: ReviewRoundIdSchema,
+  sessionId: SessionIdSchema,
+  status: ReviewRoundStatusSchema,
+  isolationMode: ReviewIsolationModeSchema,
+  snapshotPath: z.string().trim().min(1).max(4096).nullable(),
+  snapshotTreeSha: GitCommitShaSchema.nullable(),
+  headSha: GitCommitShaSchema.nullable(),
+  requiredSeats: z.array(z.string().trim().min(1).max(120)).min(1),
+  summary: z.string().trim().max(4000).nullable(),
+  createdAt: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative().nullable(),
+});
+export type ReviewRoundRecord = z.infer<typeof ReviewRoundRecordSchema>;
+
+/**
+ * Seat metadata persisted in the durable ledger.
+ * Security invariant: stores SHA-256 `nonceHash` only — NEVER a plaintext `nonce`.
+ */
+export const ReviewSeatRecordSchema = z.strictObject({
+  roundId: ReviewRoundIdSchema,
+  seatKey: z.string().trim().min(1).max(120),
+  providerId: z.string().trim().min(1).max(120),
+  model: z.string().trim().min(1).max(200),
+  status: ReviewSeatStatusSchema,
+  nonceHash: Sha256HexSchema.nullable(),
+  verdict: z.enum(["pass", "fail"]).nullable(),
+  summary: z.string().trim().max(4000).nullable(),
+  submittedAt: z.number().int().nonnegative().nullable(),
+});
+export type ReviewSeatRecord = z.infer<typeof ReviewSeatRecordSchema>;
+
+// ---------------------------------------------------------------------------
+// Worktree, Commit, Checkpoint & Diff Summary Schemas
+// ---------------------------------------------------------------------------
+
+export const WORKTREE_STATUSES = ["active", "merged", "cleaned"] as const;
+export const WorktreeStatusSchema = z.enum(WORKTREE_STATUSES);
+export type WorktreeStatus = z.infer<typeof WorktreeStatusSchema>;
+
+export const WorktreeRecordSchema = z.strictObject({
+  worktreeId: WorktreeIdSchema,
+  sessionId: SessionIdSchema,
+  repoPath: z.string().trim().min(1).max(4096),
+  worktreePath: z.string().trim().min(1).max(4096),
+  branch: GitRefSchema,
+  baseSha: GitCommitShaSchema,
+  headSha: GitCommitShaSchema.nullable(),
+  status: WorktreeStatusSchema,
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type WorktreeRecord = z.infer<typeof WorktreeRecordSchema>;
+
+export const CommitRecordSchema = z.strictObject({
+  commitId: CommitIdSchema,
+  sessionId: SessionIdSchema,
+  repoPath: z.string().trim().min(1).max(4096),
+  sha: GitCommitShaSchema,
+  parentSha: GitCommitShaSchema.nullable(),
+  message: z.string().trim().min(1).max(4000),
+  paths: z.array(z.string().trim().min(1).max(4096)),
+  gateLedgerId: GateLedgerIdSchema.nullable(),
+  createdAt: z.number().int().nonnegative(),
+});
+export type CommitRecord = z.infer<typeof CommitRecordSchema>;
+
+export const CheckpointRecordSchema = z.strictObject({
+  checkpointId: z.string().trim().min(1).max(128),
+  refName: GitRefSchema,
+  sha: GitCommitShaSchema,
+  label: z.string().trim().min(1).max(200),
+  createdAt: z.number().int().nonnegative(),
+});
+export type CheckpointRecord = z.infer<typeof CheckpointRecordSchema>;
+
+export const DIFF_FILE_STATUSES = [
+  "added",
+  "modified",
+  "deleted",
+  "renamed",
+  "copied",
+  "untracked",
+] as const;
+export const DiffFileStatusSchema = z.enum(DIFF_FILE_STATUSES);
+export type DiffFileStatus = z.infer<typeof DiffFileStatusSchema>;
+
+export const DiffFileSummarySchema = z.strictObject({
+  path: z.string().trim().min(1).max(4096),
+  status: DiffFileStatusSchema,
+  additions: z.number().int().nonnegative(),
+  deletions: z.number().int().nonnegative(),
+  renamedFrom: z.string().trim().min(1).max(4096).optional(),
+});
+export type DiffFileSummary = z.infer<typeof DiffFileSummarySchema>;
+
+export const DIFF_MODES = ["stat", "indexed", "inline"] as const;
+export const DiffModeSchema = z.enum(DIFF_MODES);
+export type DiffMode = z.infer<typeof DiffModeSchema>;
+
+export const GIT_OPERATION_KINDS = [
+  "merge",
+  "rebase",
+  "cherry_pick",
+  "revert",
+  "bisect",
+  "am",
+] as const;
+export const GitOperationKindSchema = z.enum(GIT_OPERATION_KINDS);
+export type GitOperationKind = z.infer<typeof GitOperationKindSchema>;

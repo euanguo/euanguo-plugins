@@ -1,0 +1,69 @@
+/*
+ * Workbench chrome and scoped mobile-native rules that Tailwind utilities
+ * cannot express cleanly on their own.
+ *
+ * Every rule stays strictly scoped under `.belay-root` / `.belay-workbench-drawer`,
+ * so nothing leaks into BB's global shell or third-party skins.
+ */
+
+.belay-root {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.belay-root [role="button"] {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.belay-root .belay-scroll {
+  overscroll-behavior: contain;
+}
+
+/* Prevent iOS Safari focus-zoom on compact coarse-pointer inputs without distorting desktop touch sizing. */
+@media (max-width: 767px) and (pointer: coarse) {
+  .belay-root input,
+  .belay-root textarea,
+  .belay-root select {
+    font-size: 16px;
+  }
+}
+
+.belay-workbench-drawer {
+  animation: belay-drawer-in 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (max-width: 767px) {
+  .belay-workbench-drawer {
+    animation: belay-sheet-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}
+
+@keyframes belay-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes belay-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .belay-workbench-drawer {
+    animation: none;
+  }
+}

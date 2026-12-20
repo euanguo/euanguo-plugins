@@ -1,0 +1,139 @@
+import { z } from "zod";
+import {
+  DebtKindSchema,
+  FindingKeySchema,
+  FindingSeveritySchema,
+  GateLedgerIdSchema,
+  GateTierSchema,
+  GitCommitShaSchema,
+  GitRefSchema,
+  ReviewClosureSchema,
+  ReviewFindingStatusSchema,
+  ReviewIsolationModeSchema,
+  ReviewRoundIdSchema,
+  ReviewSubmittedFindingSchema,
+  ScenarioIdSchema,
+  SessionIdSchema,
+  WorktreeIdSchema,
+} from "../belay-core/domain/index.ts";
+
+/**
+ * Pure Zod schemas for Belay's 4+1 Agent-First tools (`docs/AGENT_TOOL_DESIGN.md`).
+ * High-authority UI-only actions (`review.waive`, `debt.waive`,
+ * `session.approve_signoff`, `loop.reset_breaker`, `policy.update`) and
+ * arbitrary shell execution are structurally excluded from every tool schema.
+ */
+const FormatSchema = z.enum(["concise", "detailed"]).optional();
+
+const TargetFields = {
+  projectId: z.string().trim().min(1).max(160).optional(),
+  repoPath: z.string().trim().min(1).max(4096).optional(),
+};
+
+export const belaySessionToolSchema = z.strictObject({
+  action: z.enum(["init", "status", "list", "finish", "skills"]),
+  sessionId: SessionIdSchema.optional(),
+  title: z.string().trim().min(1).max(240).optional(),
+  targetBranch: z.string().trim().min(1).max(200).optional(),
+  baseSha: GitCommitShaSchema.optional(),
+  playbookId: z.string().trim().min(1).max(120).optional(),
+  finishStatus: z.enum(["completed", "paused", "abandoned"]).optional(),
+  summary: z.string().trim().max(4000).optional(),
+  includeGlobal: z.boolean().optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+  format: FormatSchema,
+  ...TargetFields,
+});
+
+export const belayVerifyToolSchema = z.strictObject({
+  action: z.enum([
+    "audit",
+    "gate_run",
+    "gate_status",
+    "gate_cancel",
+    "scenario_add",
+    "scenario_list",
+    "accept_run",
+    "accept_verify",
+  ]),
+  sessionId: SessionIdSchema.optional(),
+  tier: GateTierSchema.optional(),
+  ledgerId: GateLedgerIdSchema.optional(),
+  waitSec: z.number().int().min(0).max(60).optional(),
+  force: z.boolean().optional(),
+  scenarioId: ScenarioIdSchema.optional(),
+  title: z.string().trim().min(1).max(240).optional(),
+  expectedProducer: z.string().trim().min(1).max(120).optional(),
+  requiredChecks: z.array(z.string().trim().min(1).max(120)).min(1).max(64).optional(),
+  producerId: z.string().trim().min(1).max(120).optional(),
+  receiptPath: z.string().trim().min(1).max(4096).optional(),
+  artifactPath: z.string().trim().min(1).max(4096).optional(),
+  format: FormatSchema,
+  ...TargetFields,
+});
+
+const SeatSpecSchema = z.strictObject({
+  seatKey: z.string().trim().min(1).max(64),
+  providerId: z.string().trim().min(1).max(120),
+  model: z.string().trim().min(1).max(200),
+  reasoningLevel: z.string().trim().min(1).max(40).optional(),
+});
+
+export const belayReviewToolSchema = z.strictObject({
+  action: z.enum(["start", "status", "cancel", "findings", "dispute"]),
+  sessionId: SessionIdSchema.optional(),
+  roundId: ReviewRoundIdSchema.optional(),
+  seats: z.array(SeatSpecSchema).min(1).max(6).optional(),
+  profileIds: z.array(z.string().trim().min(1).max(48)).min(1).max(6).optional(),
+  isolationMode: ReviewIsolationModeSchema.optional(),
+  softTimeoutMin: z.number().int().min(1).max(240).optional(),
+  hardTimeoutMin: z.number().int().min(1).max(240).optional(),
+  findingKey: FindingKeySchema.optional(),
+  statusFilter: ReviewFindingStatusSchema.optional(),
+  severity: FindingSeveritySchema.optional(),
+  reason: z.string().trim().min(8).max(2000).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  format: FormatSchema,
+  ...TargetFields,
+});
+
+export const belayWorkspaceToolSchema = z.strictObject({
+  action: z.enum([
+    "fingerprint",
+    "checkpoint",
+    "rollback",
+    "worktree_create",
+    "worktree_list",
+    "worktree_merge",
+    "worktree_cleanup",
+    "commit",
+    "debt_add",
+    "debt_list",
+  ]),
+  sessionId: SessionIdSchema.optional(),
+  label: z.string().trim().min(1).max(200).optional(),
+  targetSha: GitCommitShaSchema.optional(),
+  worktreeId: WorktreeIdSchema.optional(),
+  baseRef: GitRefSchema.optional(),
+  deleteBranch: z.boolean().optional(),
+  force: z.boolean().optional(),
+  message: z.string().trim().min(1).max(4000).optional(),
+  paths: z.array(z.string().trim().min(1).max(512)).max(256).optional(),
+  expectedHeadSha: GitCommitShaSchema.optional(),
+  kind: DebtKindSchema.optional(),
+  scopeRef: z.string().trim().min(1).max(256).optional(),
+  reason: z.string().trim().min(8).max(2000).optional(),
+  onlyOpen: z.boolean().optional(),
+  format: FormatSchema,
+  ...TargetFields,
+});
+
+/** Mounted ONLY on active managed blind-review seat threads. */
+export const belaySubmitReviewToolSchema = z.strictObject({
+  roundId: ReviewRoundIdSchema,
+  seatKey: z.string().trim().min(1).max(64),
+  verdict: z.enum(["pass", "fail"]),
+  summary: z.string().trim().min(1).max(4000),
+  findings: z.array(ReviewSubmittedFindingSchema),
+  closures: z.array(ReviewClosureSchema).default([]),
+});

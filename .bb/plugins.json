@@ -4,6 +4,7 @@
   "name": "euanguo-plugins",
   "plugins": [
     { "name": "antigravity-pro", "source": "./plugins/antigravity-pro" },
+    { "name": "belay", "source": "./plugins/belay" },
     { "name": "chatgpt-skin", "source": "./plugins/chatgpt-skin" },
     { "name": "css-snippets", "source": "./plugins/css-snippets" },
     { "name": "default-full-access", "source": "./plugins/default-full-access" },

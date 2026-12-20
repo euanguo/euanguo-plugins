@@ -81,6 +81,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/ADDING_PACKAGES.md
 
 1. **Package Architecture Docs as Source of Truth**:
    - `plugins/antigravity-pro/`: [`plugins/antigravity-pro/docs/FEATURES.md`](plugins/antigravity-pro/docs/FEATURES.md) & [`plugins/antigravity-pro/PLUGIN_OVERVIEW.md`](plugins/antigravity-pro/PLUGIN_OVERVIEW.md)
+   - `plugins/belay/`: [`plugins/belay/docs/ARCHITECTURE.md`](plugins/belay/docs/ARCHITECTURE.md) & [`plugins/belay/PLUGIN_OVERVIEW.md`](plugins/belay/PLUGIN_OVERVIEW.md)
    - `plugins/css-snippets/`: [`plugins/css-snippets/docs/ARCHITECTURE.md`](plugins/css-snippets/docs/ARCHITECTURE.md) & [`plugins/css-snippets/PLUGIN_OVERVIEW.md`](plugins/css-snippets/PLUGIN_OVERVIEW.md)
    - `plugins/evolve/`: [`plugins/evolve/docs/ARCHITECTURE.md`](plugins/evolve/docs/ARCHITECTURE.md) & [`plugins/evolve/AGENTS.md`](plugins/evolve/AGENTS.md)
    - `plugins/harbor/`: [`plugins/harbor/docs/DESIGN.md`](plugins/harbor/docs/DESIGN.md) & [`plugins/harbor/PLUGIN_OVERVIEW.md`](plugins/harbor/PLUGIN_OVERVIEW.md)

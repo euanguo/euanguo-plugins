@@ -1,0 +1,61 @@
+import { z } from "zod";
+
+export const BASE_PROTECTED_GLOBS = [".belay/**", ".git/**"] as const;
+
+export const BelayGatesConfigSchema = z.strictObject({
+  fast: z.array(z.string().trim().min(1)).optional(),
+  milestone: z.array(z.string().trim().min(1)).optional(),
+  holdout: z.array(z.string().trim().min(1)).optional(),
+});
+export type BelayGatesConfig = z.infer<typeof BelayGatesConfigSchema>;
+
+export const BelayProducerConfigSchema = z.strictObject({
+  /** Argv array (never a shell command string). */
+  command: z.array(z.string().min(1)).min(1),
+  cwd: z.string().trim().min(1).max(4096).optional(),
+  reportPath: z.string().trim().min(1).max(4096).optional(),
+  timeoutSec: z.number().int().positive().max(3600).optional(),
+  artifactPath: z.string().trim().min(1).max(4096).optional(),
+});
+export type BelayProducerConfig = z.infer<typeof BelayProducerConfigSchema>;
+
+export const BelayVerifierTemplateSchema = z.strictObject({
+  argv: z.array(z.string().min(1)).min(1),
+  timeoutSec: z.number().int().positive().max(3600),
+});
+export type BelayVerifierTemplate = z.infer<typeof BelayVerifierTemplateSchema>;
+
+export const BelayConfigSchema = z.strictObject({
+  protectedGlobs: z.array(z.string().trim().min(1)).default([]),
+  protectedBranches: z.array(z.string().trim().min(1)).default([]),
+  maxDeferredDebtPerBranch: z.number().int().nonnegative().max(100).default(3),
+  gates: BelayGatesConfigSchema.default({}),
+  producers: z.record(z.string().trim().min(1).max(120), BelayProducerConfigSchema).default({}),
+  verifierTemplates: z
+    .record(z.string().trim().min(1).max(120), BelayVerifierTemplateSchema)
+    .optional(),
+});
+export type BelayConfig = z.infer<typeof BelayConfigSchema>;
+
+export const DEFAULT_BELAY_CONFIG: BelayConfig = {
+  protectedGlobs: [...BASE_PROTECTED_GLOBS],
+  protectedBranches: [],
+  maxDeferredDebtPerBranch: 3,
+  gates: {},
+  producers: {},
+};
+
+/** Always merges base protected globs (.belay/**, .git/**) with configured globs. */
+export function resolveEffectiveProtectedGlobs(
+  config: Pick<BelayConfig, "protectedGlobs">,
+): readonly string[] {
+  const seen = new Set<string>();
+  const merged: string[] = [];
+  for (const glob of [...BASE_PROTECTED_GLOBS, ...config.protectedGlobs]) {
+    const trimmed = glob.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    merged.push(trimmed);
+  }
+  return merged;
+}

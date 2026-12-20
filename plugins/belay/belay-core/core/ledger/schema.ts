@@ -1,0 +1,213 @@
+/** Clean greenfield v1 single-baseline DDL (5 minimal primitives; zero legacy migrations). */
+export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS belay_sessions (
+    session_id TEXT PRIMARY KEY,
+    repo_path TEXT NOT NULL,
+    target_branch TEXT NOT NULL,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL,
+    base_sha TEXT,
+    checkpoint_sha TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_sessions_repo_branch
+   ON belay_sessions(repo_path, target_branch, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS belay_acceptance_scenarios (
+    session_id TEXT NOT NULL,
+    scenario_id TEXT NOT NULL,
+    repo_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    expected_producer TEXT NOT NULL,
+    required_checks_json TEXT NOT NULL,
+    verdict TEXT NOT NULL DEFAULT 'BLOCKED',
+    last_receipt_digest TEXT,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(session_id, scenario_id),
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_scenarios_session
+   ON belay_acceptance_scenarios(session_id)`,
+  `CREATE TABLE IF NOT EXISTS belay_evidence_receipts (
+    receipt_digest TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    scenario_id TEXT NOT NULL,
+    producer TEXT NOT NULL,
+    candidate_sha TEXT NOT NULL,
+    tree_fingerprint_digest TEXT NOT NULL,
+    artifact_digest TEXT NOT NULL,
+    control_passed INTEGER NOT NULL,
+    verdict TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_receipts_scenario
+   ON belay_evidence_receipts(session_id, scenario_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS belay_debt_ledger (
+    debt_id TEXT PRIMARY KEY,
+    repo_path TEXT NOT NULL,
+    target_branch TEXT NOT NULL,
+    origin_session_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    scope_ref TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    resolved_by TEXT,
+    resolved_at INTEGER
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_debt_repo_branch
+   ON belay_debt_ledger(repo_path, target_branch, resolved_at)`,
+  `CREATE TABLE IF NOT EXISTS belay_events (
+    event_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_events_session
+   ON belay_events(session_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS belay_gate_ledgers (
+    ledger_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    repo_path TEXT NOT NULL,
+    tier TEXT NOT NULL,
+    status TEXT NOT NULL,
+    head_sha TEXT,
+    tree_fingerprint_digest TEXT,
+    commands_json TEXT NOT NULL,
+    commands_digest TEXT NOT NULL,
+    results_json TEXT NOT NULL,
+    job_id TEXT,
+    log_path TEXT,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_gate_ledgers_session
+   ON belay_gate_ledgers(session_id, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_gate_ledgers_fresh
+   ON belay_gate_ledgers(repo_path, tier, head_sha, tree_fingerprint_digest, commands_digest, status)`,
+  `CREATE TABLE IF NOT EXISTS belay_review_rounds (
+    round_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    repo_path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    isolation_mode TEXT NOT NULL,
+    snapshot_path TEXT,
+    snapshot_tree_sha TEXT,
+    head_sha TEXT,
+    tree_fingerprint_digest TEXT,
+    required_seats_json TEXT NOT NULL,
+    rubric_version TEXT NOT NULL,
+    soft_timeout_min INTEGER NOT NULL,
+    hard_timeout_min INTEGER NOT NULL,
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    settled_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_review_rounds_session
+   ON belay_review_rounds(session_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS belay_review_seats (
+    round_id TEXT NOT NULL,
+    seat_key TEXT NOT NULL,
+    status TEXT NOT NULL,
+    actor_id TEXT,
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    nonce_hash TEXT CHECK(nonce_hash IS NULL OR length(nonce_hash) = 64),
+    verdict TEXT,
+    summary TEXT,
+    findings_json TEXT,
+    closures_json TEXT,
+    submitted_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(round_id, seat_key),
+    FOREIGN KEY(round_id) REFERENCES belay_review_rounds(round_id) ON DELETE CASCADE
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_belay_review_seats_nonce_hash
+   ON belay_review_seats(nonce_hash) WHERE nonce_hash IS NOT NULL`,
+  `CREATE TABLE IF NOT EXISTS belay_findings (
+    finding_key TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    round_id TEXT NOT NULL,
+    defect_class TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    status TEXT NOT NULL,
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    file TEXT,
+    line INTEGER,
+    symbol TEXT,
+    summary TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    reported_by_json TEXT NOT NULL,
+    dispute_count INTEGER NOT NULL DEFAULT 0,
+    dispute_reason TEXT,
+    disputed_at INTEGER,
+    closure_proof TEXT,
+    closed_by TEXT,
+    closed_in_round_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(session_id, finding_key),
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_findings_session_status
+   ON belay_findings(session_id, status, severity)`,
+  `CREATE TABLE IF NOT EXISTS belay_commits (
+    commit_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    repo_path TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    commit_sha TEXT NOT NULL,
+    parent_sha TEXT,
+    message TEXT NOT NULL,
+    paths_json TEXT NOT NULL,
+    gate_ledger_id TEXT,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_commits_session
+   ON belay_commits(session_id, created_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS belay_worktrees (
+    worktree_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    repo_path TEXT NOT NULL,
+    label TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    worktree_path TEXT NOT NULL,
+    base_sha TEXT NOT NULL,
+    head_sha TEXT,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_worktrees_session_status
+   ON belay_worktrees(session_id, status)`,
+  `CREATE TABLE IF NOT EXISTS belay_loop_state (
+    session_id TEXT PRIMARY KEY,
+    state_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS belay_repo_leases (
+    canonical_repo_path TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    owner_pid INTEGER NOT NULL,
+    process_start_time TEXT,
+    delegation_token_hash TEXT,
+    delegated_worktree_path TEXT,
+    heartbeat_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`,
+];
+
+export function applyBelaySchema(exec: (sql: string) => void): void {
+  for (const statement of BELAY_SCHEMA_V1_STATEMENTS) {
+    exec(statement);
+  }
+}

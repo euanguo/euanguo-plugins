@@ -1,0 +1,108 @@
+import { z } from "zod";
+import {
+  DebtIdSchema,
+  GitCommitShaSchema,
+  ScenarioIdSchema,
+  SessionIdSchema,
+  Sha256HexSchema,
+} from "./ids.ts";
+
+/** Strictly three-state acceptance verdict: silent SKIP is impossible. */
+export const ACCEPTANCE_VERDICTS = ["PASS", "FAIL", "BLOCKED"] as const;
+export const AcceptanceVerdictSchema = z.enum(ACCEPTANCE_VERDICTS);
+export type AcceptanceVerdict = z.infer<typeof AcceptanceVerdictSchema>;
+
+export const AUDIT_STATUSES = [
+  "verified",
+  "verified_with_debt",
+  "gate_failed",
+  "stale_gate",
+  "unverified_commit",
+  "open_blocking_findings",
+  "protected_violation",
+] as const;
+export const AuditStatusSchema = z.enum(AUDIT_STATUSES);
+export type AuditStatus = z.infer<typeof AuditStatusSchema>;
+
+export const FINDING_SEVERITIES = ["P0", "P1", "P2", "P3"] as const;
+export const FindingSeveritySchema = z.enum(FINDING_SEVERITIES);
+export type FindingSeverity = z.infer<typeof FindingSeveritySchema>;
+
+export const ArtifactFingerprintSchema = z.strictObject({
+  headSha: GitCommitShaSchema.nullable(),
+  treeSha: GitCommitShaSchema.nullable(),
+  statusDigest: Sha256HexSchema,
+  untrackedDigest: Sha256HexSchema,
+  ignoredDigest: Sha256HexSchema,
+  gitMetaDigest: Sha256HexSchema,
+  dirty: z.boolean(),
+});
+export type ArtifactFingerprint = z.infer<typeof ArtifactFingerprintSchema>;
+
+export const AcceptanceScenarioSchema = z.strictObject({
+  scenarioId: ScenarioIdSchema,
+  sessionId: SessionIdSchema,
+  repoPath: z.string().trim().min(1).max(4096),
+  title: z.string().trim().min(1).max(240),
+  expectedProducer: z.string().trim().min(1).max(120),
+  requiredChecks: z.array(z.string().trim().min(1).max(120)).min(1).max(64),
+  verdict: AcceptanceVerdictSchema,
+  lastReceiptDigest: Sha256HexSchema.nullable(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type AcceptanceScenario = z.infer<typeof AcceptanceScenarioSchema>;
+
+export const ReceiptSignatureSchema = z.strictObject({
+  keyId: z.string().trim().min(1).max(120),
+  value: z.string().trim().min(1).max(4096),
+});
+export type ReceiptSignature = z.infer<typeof ReceiptSignatureSchema>;
+
+export const ExternalEvidenceReceiptSchema = z.strictObject({
+  scenarioId: ScenarioIdSchema,
+  producer: z.string().trim().min(1).max(120),
+  candidateSha: GitCommitShaSchema,
+  treeFingerprintDigest: Sha256HexSchema,
+  artifactDigest: Sha256HexSchema,
+  controlPassed: z.boolean(),
+  checks: z.record(z.string().trim().min(1).max(120), z.boolean()),
+  durationMs: z.number().int().nonnegative(),
+  logPath: z.string().trim().min(1).max(4096).optional(),
+  signature: ReceiptSignatureSchema.optional(),
+});
+export type ExternalEvidenceReceipt = z.infer<typeof ExternalEvidenceReceiptSchema>;
+
+export const DEBT_KINDS = ["deferred_review", "deferred_gate", "deferred_scenario"] as const;
+export const DebtKindSchema = z.enum(DEBT_KINDS);
+export type DebtKind = z.infer<typeof DebtKindSchema>;
+
+/** Cross-session debt indexed by `(repoPath, targetBranch)` to block merge wash-laundering. */
+export const DebtRecordSchema = z.strictObject({
+  debtId: DebtIdSchema,
+  repoPath: z.string().trim().min(1).max(4096),
+  targetBranch: z.string().trim().min(1).max(200),
+  originSessionId: SessionIdSchema,
+  kind: DebtKindSchema,
+  scopeRef: z.string().trim().min(1).max(256),
+  reason: z.string().trim().min(8).max(2000),
+  createdAt: z.number().int().nonnegative(),
+  resolvedBy: z.string().trim().min(1).max(256).nullable(),
+  resolvedAt: z.number().int().nonnegative().nullable(),
+});
+export type DebtRecord = z.infer<typeof DebtRecordSchema>;
+
+export const SessionStatusSchema = z.enum(["active", "paused", "completed", "abandoned"]);
+export type SessionStatus = z.infer<typeof SessionStatusSchema>;
+
+export const SessionRecordSchema = z.strictObject({
+  sessionId: SessionIdSchema,
+  repoPath: z.string().trim().min(1).max(4096),
+  targetBranch: z.string().trim().min(1).max(200),
+  title: z.string().trim().min(1).max(240),
+  status: SessionStatusSchema,
+  baseSha: GitCommitShaSchema.nullable(),
+  checkpointSha: GitCommitShaSchema.nullable(),
+  createdAt: z.number().int().nonnegative(),
+  updatedAt: z.number().int().nonnegative(),
+});
+export type SessionRecord = z.infer<typeof SessionRecordSchema>;
