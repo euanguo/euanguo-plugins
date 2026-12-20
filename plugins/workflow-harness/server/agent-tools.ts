@@ -124,8 +124,15 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               const res = await executeAction(runtime, "session.finish", {
                 sessionId: input.sessionId, status: input.finishStatus,
                 ...(input.note ? { summary: input.note } : {}),
-              }, caller) as { session: { sessionId: string; status: string }; audit: { auditStatus: string } };
-              return `session: ${res.session.sessionId} [${res.session.status}] audit=${res.audit.auditStatus}`;
+              }, caller) as {
+                session: { sessionId: string; status: string }; audit: { auditStatus: string };
+                cancelledReviewRoundIds?: string[]; warnings?: string[];
+              };
+              return [
+                `session: ${res.session.sessionId} [${res.session.status}] audit=${res.audit.auditStatus}`,
+                ...(res.cancelledReviewRoundIds?.length ? [`cancelled_reviews: ${res.cancelledReviewRoundIds.join(", ")}`] : []),
+                ...(res.warnings?.length ? res.warnings.map((w) => `warn: ${w}`) : []),
+              ].join("\n");
             }
             case "playbooks":
             case "packs":
@@ -384,7 +391,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.seedMode ? { seedMode: input.seedMode } : {}),
                 ...target,
               }, caller) as { sessionId: string; worktree: { id: string; branch: string; path: string } };
-              return out(`worktree: ${res.worktree.id} session=${res.sessionId} branch=${res.worktree.branch}\npath: ${res.worktree.path}\nhint: plugin-managed worktree lives outside BB environments; run commands with absolute paths`, res);
+              return out(`worktree: ${res.worktree.id} session=${res.sessionId} branch=${res.worktree.branch}\npath: ${res.worktree.path}\nhint: snapshot sandbox outside BB environments (prefer BB --new-environment worktree for parallel lanes); run wh_workspace(action="worktree_cleanup") after merge`, res);
             }
             case "worktree_list": {
               const res = await executeAction(runtime, "workspace.worktree_list", {

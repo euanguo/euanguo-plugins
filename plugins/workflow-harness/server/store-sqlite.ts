@@ -108,6 +108,16 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
       ).get(repoPath) as Row | undefined;
       return row ? mapSession(row) : null;
     },
+    listActiveSessionsByThread(threadId: string, excludeSessionId?: string): SessionRecord[] {
+      const rows = excludeSessionId
+        ? db.prepare(
+            `SELECT * FROM wh_sessions WHERE origin_thread_id = ? AND id != ? AND status IN ('active', 'awaiting_signoff') ORDER BY updated_at DESC LIMIT 16`,
+          ).all(threadId, excludeSessionId) as Row[]
+        : db.prepare(
+            `SELECT * FROM wh_sessions WHERE origin_thread_id = ? AND status IN ('active', 'awaiting_signoff') ORDER BY updated_at DESC LIMIT 16`,
+          ).all(threadId) as Row[];
+      return rows.map(mapSession);
+    },
     listSessions(filter?: { readonly projectId?: string; readonly status?: SessionStatus; readonly limit?: number }): SessionRecord[] {
       const clauses: string[] = [];
       const params: unknown[] = [];

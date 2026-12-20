@@ -4,6 +4,8 @@ import {
 import {
   assignHeterogeneousSeats, FAILURE_COOLDOWN_MS, selectSeatModel, type HeterogeneityMode,
 } from "../kernel/model-cascade.ts";
+import { MAX_DIFF_CHARS } from "../kernel/review-prompt.ts";
+import { writeSpillFile } from "./agent-format.ts";
 import {
   CapabilityProfileSchema, ReviewVerdictOutputSchema,
   type BlockingSeverity, type FindingSeverity, type FindingState, type ModelCandidate,
@@ -60,6 +62,11 @@ export function createReviewService(deps: ReviewServiceDeps) {
     reviewRepoPath === sessionRepoPath
       ? sessionEnvId
       : ((await deps.threads.resolveEnvironmentId?.(projectId, reviewRepoPath).catch(() => "")) ?? "");
+  const maybeSpillDiff = (roundId: string, diff: { readonly stat: string; readonly patch: string; readonly truncated: boolean }): string | null => {
+    const raw = `${diff.stat}\n\n${diff.patch}`.trim();
+    if (!diff.truncated && raw.length <= MAX_DIFF_CHARS) return null;
+    try { return writeSpillFile(raw, deps.getDataDir(), `review-diff-${roundId}`); } catch { return null; }
+  };
   const spawnOneSeat = createReviewSeatSpawner({
     store: deps.store,
     threads: deps.threads,
@@ -152,13 +159,14 @@ export function createReviewService(deps: ReviewServiceDeps) {
     const reviewEnvironmentId = await resolveReviewEnvId(
       session.projectId, session.repoPath, session.environmentId, reviewRepoPath,
     );
+    const diffSpillPath = maybeSpillDiff(roundId, diff);
     for (let i = 0; i < assignments.seats.length; i += 1) {
       const a = assignments.seats[i]!;
       await spawnOneSeat({
         session, roundId, seatKey: a.seatKey, angle: requestedSeats[i] ?? a.seatKey, fence: 1,
         candidate: a.candidate, vendorFamily: a.vendorFamily, degraded: a.degraded,
         repoPath: reviewRepoPath, environmentId: reviewEnvironmentId, diffBaseRef,
-        diffStat: diff.stat, diffPatch: diff.patch, openFindings, skillNames,
+        diffStat: diff.stat, diffPatch: diff.patch, diffSpillPath, openFindings, skillNames,
         ...(input.instructions ? { extraInstructions: input.instructions } : {}),
       });
     }
@@ -340,11 +348,12 @@ export function createReviewService(deps: ReviewServiceDeps) {
           session.projectId, session.repoPath, session.environmentId, reviewRepoPath,
         );
         const diff = await readRoundDiff(deps.host, session, round.diffBaseRef, reviewRepoPath);
+        const diffSpillPath = maybeSpillDiff(round.id, diff);
         await spawnOneSeat({
           session, roundId: round.id, seatKey: seat.seatKey, angle: seat.angle, fence: seat.fence + 1,
           candidate: next.candidate, vendorFamily: next.vendorFamily, degraded: next.degraded,
           repoPath: reviewRepoPath, environmentId: reviewEnvironmentId, diffBaseRef: round.diffBaseRef,
-          diffStat: diff.stat, diffPatch: diff.patch,
+          diffStat: diff.stat, diffPatch: diff.patch, diffSpillPath,
           openFindings: deps.store.listFindings(session.sessionId),
           skillNames: round.skillNames ?? profile.data.skills,
         });

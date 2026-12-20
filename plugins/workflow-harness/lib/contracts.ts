@@ -39,6 +39,7 @@ export const SessionDetailSchema = z.strictObject({
   commits: z.array(SessionCommitRecordSchema).max(128),
   events: z.array(SessionEventRecordSchema).max(200),
   audit: SessionAuditSchema,
+  siblingActiveSessions: z.array(SessionSummarySchema).max(16).optional(),
 });
 
 export const WORKFLOW_ACTIONS = {
@@ -129,7 +130,13 @@ export const WORKFLOW_ACTIONS = {
       status: z.enum(["completed", "abandoned", "paused"]),
       summary: z.string().trim().max(4000).optional(),
     }),
-    output: z.strictObject({ session: SessionSummarySchema, audit: SessionAuditSchema }),
+    output: z.strictObject({
+      session: SessionSummarySchema,
+      audit: SessionAuditSchema,
+      uncleanedWorktrees: z.array(SessionWorktreeRecordSchema).max(64).optional(),
+      cancelledReviewRoundIds: z.array(z.string().max(96)).max(64).optional(),
+      warnings: z.array(z.string().max(512)).max(32).optional(),
+    }),
     access: "agent",
     retryable: false,
     summary: "Complete, pause, or abandon a session",

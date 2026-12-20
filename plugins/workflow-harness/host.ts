@@ -32,8 +32,6 @@ export default experimental_defineHostEntry({
   contract: workflowHarnessHostContract,
   experimental_signals: workflowHarnessHostSignals,
   handlers: {
-    readDataDirectory: (_input, context) => ({
-      dataDir: context.experimental_paths.dataDir }),
     inspectWorkspace: (input) => inspectWorkspace(input),
     captureWorkspaceFingerprint: (input) =>
       captureWorkspaceFingerprint({

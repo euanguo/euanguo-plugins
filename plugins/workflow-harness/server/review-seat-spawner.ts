@@ -19,6 +19,7 @@ export interface SpawnSeatParams {
   readonly diffBaseRef: string;
   readonly diffStat: string;
   readonly diffPatch: string;
+  readonly diffSpillPath?: string | null;
   readonly openFindings: readonly FindingState[];
   readonly skillNames: readonly string[];
   readonly extraInstructions?: string | undefined;
@@ -54,6 +55,7 @@ export function createReviewSeatSpawner(deps: {
       diffBaseRef: params.diffBaseRef,
       diffStat: params.diffStat,
       diffPatch: params.diffPatch,
+      ...(params.diffSpillPath ? { diffSpillPath: params.diffSpillPath } : {}),
       openFindings: params.openFindings,
       skills: resolvedSkills,
       ...(params.extraInstructions ? { extraInstructions: params.extraInstructions } : {}),

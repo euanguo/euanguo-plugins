@@ -163,8 +163,10 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     try { bb.realtime?.publish("workflow-harness", { kind: "state_changed", sessionId: sessionId ?? null, at: clock.nowMs() }); } catch { /* ephemeral */ }
   }
 
+  let cancelReviews: ((sessionId: string, reason: string) => Promise<readonly string[]>) | null = null;
   const sessions = createSessionService({
     bb, store, host, playbookStore, skillPackStore, clock, hash, getEffectivePolicy, resolveHostId, notify,
+    cancelRunningReviews: (sessionId, reason) => cancelReviews ? cancelReviews(sessionId, reason) : Promise.resolve([]),
   });
   const gates = createGateService({
     store, host, threads, sessions, clock, hash, logger, getEffectivePolicy, getDataDir: () => dataDir, notify,
@@ -173,6 +175,15 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     store, host, threads, skills, spawnNonces, clock, hash, logger, sessions, skillPackStore, getEffectivePolicy, getDataDir: () => dataDir, notify,
     ...(options.softTimeoutMsFor ? { softTimeoutMsFor: options.softTimeoutMsFor } : {}),
   });
+  cancelReviews = async (sessionId, reason) => {
+    const running = store.listReviewRounds(sessionId).filter((r) => r.status === "running");
+    const cancelled: string[] = [];
+    for (const round of running) {
+      const ok = await reviews.cancel({ sessionId, roundId: round.id, reason }).then(() => true, () => false);
+      if (ok) cancelled.push(round.id);
+    }
+    return cancelled;
+  };
   const workspace = createWorkspaceService({
     store, host, sessions, clock, hash, getEffectivePolicy, notify,
   });

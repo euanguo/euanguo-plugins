@@ -1,10 +1,4 @@
-/** Repository-relative glob reasoning: protected-path coverage and conservative overlap checks. */
-
-const UNIVERSAL_PATTERNS: ReadonlySet<string> = new Set([
-  "*",
-  "**",
-  "**/*",
-  ""]);
+/** Repository-relative glob matching for protected paths and commit allowlists. */
 
 export function normalizeScopePattern(pattern: string): string {
   let value = pattern.trim().replace(/\\/gu, "/");
@@ -35,10 +29,10 @@ function globToRegExpSource(glob: string): string {
       if (glob[index + 1] === "*") {
         index += 1;
         if (glob[index + 1] === "/") {
-        index += 1;
-        source += "(?:.*/)?";
+          index += 1;
+          source += "(?:.*/)?";
         } else {
-        source += ".*";
+          source += ".*";
         }
       } else {
         source += "[^/]*";
@@ -63,105 +57,4 @@ export function globMatches(glob: string, path: string): boolean {
   } catch {
     return true;
   }
-}
-
-interface PatternIntro {
-  readonly exact: boolean;
-  /** Static directory prefix before the first wildcard; `""` is the repo root. */
-  readonly prefix: string;
-}
-
-function introspectPattern(pattern: string): PatternIntro {
-  const wildcard = pattern.search(/[*?]/u);
-  if (wildcard === -1) return { exact: true, prefix: pattern };
-  const head = pattern.slice(0, wildcard);
-  const slash = head.lastIndexOf("/");
-  return { exact: false, prefix: slash === -1 ? "" : head.slice(0, slash) };
-}
-
-/**
- * Conservative overlap test for two repository-relative patterns.
- *
- * Exact paths are checked with the real glob matcher; two globs overlap when
- * their static prefixes are equal, nested, or rooted at the repository root.
- */
-export function scopesPotentiallyOverlap(
-  left: string,
-  right: string,
-): boolean {
-  const a = normalizeScopePattern(left);
-  const b = normalizeScopePattern(right);
-  if (UNIVERSAL_PATTERNS.has(a) || UNIVERSAL_PATTERNS.has(b)) return true;
-
-  const introA = introspectPattern(a);
-  const introB = introspectPattern(b);
-
-  if (introA.exact && introB.exact) return a === b;
-  if (introA.exact) return globMatches(b, a);
-  if (introB.exact) return globMatches(a, b);
-
-  if (introA.prefix.length === 0 || introB.prefix.length === 0) return true;
-  if (introA.prefix === introB.prefix) return true;
-  return (
-    introA.prefix.startsWith(`${introB.prefix}/`) ||
-    introB.prefix.startsWith(`${introA.prefix}/`)
-  );
-}
-
-/** A declared scope may not touch any protected path. */
-export function scopeOverlapsProtectedGlob(
-  scope: string,
-  protectedGlob: string,
-): boolean {
-  return scopesPotentiallyOverlap(scope, protectedGlob);
-}
-
-export function scopeOverlapsAny(
-  scope: string,
-  others: readonly string[],
-): boolean {
-  return others.some((other) => scopesPotentiallyOverlap(scope, other));
-}
-
-/** First protected glob a scope touches, or `null` when the scope is clean. */
-export function firstProtectedGlobOverlap(
-  scopes: readonly string[],
-  protectedGlobs: readonly string[],
-): { readonly scope: string; readonly protectedGlob: string } | null {
-  for (const scope of scopes) {
-    for (const protectedGlob of protectedGlobs) {
-      if (scopeOverlapsProtectedGlob(scope, protectedGlob)) {
-        return { scope, protectedGlob };
-      }
-    }
-  }
-  return null;
-}
-
-/** First overlapping pair across two scope lists, or `null` when disjoint. */
-export function firstScopeOverlap(
-  left: readonly string[],
-  right: readonly string[],
-): { readonly left: string; readonly right: string } | null {
-  for (const a of left) {
-    for (const b of right) {
-      if (scopesPotentiallyOverlap(a, b)) return { left: a, right: b };
-    }
-  }
-  return null;
-}
-
-/** First overlapping pair inside one scope list (fan-out sibling items). */
-export function firstInternalScopeOverlap(
-  scopes: readonly string[],
-): { readonly left: string; readonly right: string } | null {
-  for (let i = 0; i < scopes.length; i += 1) {
-    for (let j = i + 1; j < scopes.length; j += 1) {
-      const a = scopes[i];
-      const b = scopes[j];
-      if (a === undefined || b === undefined) continue;
-      if (scopesPotentiallyOverlap(a, b)) return { left: a, right: b };
-    }
-  }
-  return null;
 }

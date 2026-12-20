@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 import { evaluateAntiGoodhart } from "../host/gates/anti-goodhart.ts";
+import { executeOpenSpecOp } from "../host/openspec/index.ts";
 import { detectProjectGates } from "../host/gates/gate-runner.ts";
 import { hostJobCancel, hostJobPoll, hostJobStart } from "../host/gates/host-job-manager.ts";
 import { createCheckpoint, localCommitOnly, rollbackCheckpoint } from "../host/git/commit-checkpoint.ts";
@@ -933,6 +934,64 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       const cliRes = await cliRef.run!(["review", "cancel", cliRoundId], { threadId: "thr_a" });
       assert.equal(cliRes.exitCode, 0);
       assert.ok(cliRes.stdout?.includes('"status": "cancelled"'));
+
+      // 9. P1 regressions: handoff status (decisions + sibling_active), large-diff spill, terminal finish cleanup guard, and slimmed openspec list.
+      await tools.get("wh_session")!.execute(
+        { action: "decision", sessionId: sesA, decisionKey: "isolation", decisionValue: "bb-native-worktree" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const siblingStart = await tools.get("wh_session")!.execute(
+        { action: "start", task: "sibling wave lane", repoPath: repoB },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const siblingSesId = /session:\s+(ses_[a-z0-9]+)/u.exec(siblingStart)?.[1] ?? "";
+      assert.ok(siblingSesId.startsWith("ses_"));
+      const handoffStatus = await tools.get("wh_session")!.execute(
+        { action: "status", sessionId: sesA },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(handoffStatus.includes("decisions(1): isolation=bb-native-worktree"));
+      assert.ok(/sibling_active\[\d+\]:/u.test(handoffStatus) && handoffStatus.includes(siblingSesId));
+      assert.ok(Buffer.byteLength(handoffStatus, "utf8") <= 1_500);
+
+      // Large diff (> 16 KB) spills full patch to <dataDir>/spills and passes path in seat prompt.
+      writeFileSync(path.join(repoA, "src.txt"), `${"line-of-code-for-large-diff-spill\n".repeat(700)}`);
+      const bigRevStart = await tools.get("wh_review")!.execute(
+        { action: "start", sessionId: sesA, seats: ["big-diff"], heterogeneity: "none" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const bigRoundId = /round:\s+(rev_[a-z0-9]+)/u.exec(bigRevStart)?.[1] ?? "";
+      const bigSeat = spawned.find((s) => s.roundId === bigRoundId);
+      assert.ok(bigSeat?.prompt.includes("Full untruncated diff:"), "large diff should include spill pointer");
+
+      // Terminal finish auto-cancels running review round and flags uncleaned managed worktrees.
+      await tools.get("wh_workspace")!.execute(
+        { action: "worktree_create", sessionId: sesA, label: "forgot-clean" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const finishText = await tools.get("wh_session")!.execute(
+        { action: "finish", sessionId: sesA, finishStatus: "completed", note: "done" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(finishText.includes(`cancelled_reviews: ${bigRoundId}`));
+      assert.ok(finishText.includes("warn: uncleaned worktree") && finishText.includes("forgot-clean"));
+      const postFinishStatus = await tools.get("wh_session")!.execute(
+        { action: "status", sessionId: sesA },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(postFinishStatus.includes("[NEEDS CLEANUP: 1]"));
+
+      // Slimmed read-only host/openspec list still enumerates in-repo changes & task counts.
+      const osChangeDir = path.join(repoA, "openspec", "changes", "sample-change");
+      mkdirSync(path.join(osChangeDir, "specs"), { recursive: true });
+      writeFileSync(path.join(osChangeDir, "proposal.md"), "# Proposal\n");
+      writeFileSync(path.join(osChangeDir, "tasks.md"), "- [x] done\n- [ ] todo\n");
+      writeFileSync(path.join(osChangeDir, "specs", "core.md"), "# Spec\n");
+      const osList = await executeOpenSpecOp({ op: "list", repoPath: repoA }, { hostDataDir: dataDir });
+      assert.equal(osList.ok, true);
+      assert.equal(osList.changes?.length, 1);
+      assert.equal(osList.changes?.[0]?.id, "sample-change");
+      assert.deepEqual(osList.changes?.[0]?.tasks, { total: 2, completed: 1, open: 1 });
     } finally {
       runtime.dispose();
       db.close();

@@ -26,6 +26,7 @@ export interface SessionServiceDeps {
   readonly getEffectivePolicy: (projectId?: string | null) => EffectivePolicy;
   readonly resolveHostId: (preferred?: string | null) => Promise<string>;
   readonly notify: (sessionId?: string | null) => void;
+  readonly cancelRunningReviews?: (sessionId: string, reason: string) => Promise<readonly string[]>;
 }
 
 export interface TargetInput {
@@ -319,7 +320,10 @@ export function createSessionService(deps: SessionServiceDeps) {
     const commits = deps.store.listCommits(session.sessionId);
     const events = deps.store.listEvents(session.sessionId, 100);
     const audit = await computeLiveAudit(session, phases, playbook);
-    return { session: toSummary(session), phases, playbook, gateLedgers, reviewRounds, findings, worktrees, commits, events, audit };
+    const siblingActiveSessions = session.originThreadId
+      ? deps.store.listActiveSessionsByThread(session.originThreadId, session.sessionId).map(toSummary)
+      : [];
+    return { session: toSummary(session), phases, playbook, gateLedgers, reviewRounds, findings, worktrees, commits, events, audit, siblingActiveSessions };
   }
 
   function list(filter?: { readonly projectId?: string | undefined; readonly status?: SessionStatus | undefined; readonly limit?: number | undefined }) {
@@ -394,14 +398,32 @@ export function createSessionService(deps: SessionServiceDeps) {
 
   async function finish(input: { readonly sessionId: string; readonly status: "completed" | "abandoned" | "paused"; readonly summary?: string | undefined }, actor = "agent") {
     const session = getOrThrow(input.sessionId);
+    const isTerminal = input.status === "completed" || input.status === "abandoned";
+    const cancelledReviewRoundIds = isTerminal && deps.cancelRunningReviews
+      ? [...await deps.cancelRunningReviews(session.sessionId, `Session finished (${input.status})`)]
+      : [];
     const updated: SessionRecord = { ...session, status: input.status, updatedAt: deps.clock.nowMs() };
     deps.store.putSession(updated);
-    recordEvent(session.sessionId, "session_finished", actor, { status: input.status, summary: input.summary ?? null });
+    recordEvent(session.sessionId, "session_finished", actor, {
+      status: input.status, summary: input.summary ?? null,
+      ...(cancelledReviewRoundIds.length > 0 ? { cancelledReviewRoundIds } : {}),
+    });
+    const uncleanedWorktrees = isTerminal
+      ? deps.store.listWorktrees(session.sessionId).filter((w) => w.state !== "cleaned")
+      : [];
+    const runningGates = isTerminal
+      ? deps.store.listGateLedgers(session.sessionId).filter((g) => g.status === "running")
+      : [];
+    const warnings = [
+      ...uncleanedWorktrees.map((w) =>
+        `uncleaned worktree ${w.id} (${w.label}, ${w.state}): run wh_workspace(action="worktree_cleanup", sessionId="${session.sessionId}", worktreeId="${w.id}")`),
+      ...runningGates.map((g) => `running gate ${g.id} (${g.tier}) is still executing in the background`),
+    ];
     const phases = deps.store.listPhases(session.sessionId);
     const playbook = await loadPlaybookFor(updated);
     const audit = await computeLiveAudit(updated, phases, playbook);
     deps.notify(session.sessionId);
-    return { session: toSummary(updated), audit };
+    return { session: toSummary(updated), audit, uncleanedWorktrees, cancelledReviewRoundIds, warnings };
   }
 
   async function approveSignoff(input: { readonly sessionId: string; readonly note?: string | undefined }, callerVerifiedUi: boolean) {

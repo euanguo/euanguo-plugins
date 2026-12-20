@@ -7,10 +7,10 @@ description: "Operate BB Workflow Harness v2 sessions using Routing Playbooks an
 
 ## 4+1 Tools
 
-- `wh_session`: `start | status | list | advance | decision | finish | catalog | playbooks | packs`. Call `status` first after `/compact` or restart.
-- `wh_gate`: `run | status | detect | set_project_gates`. Inline wait (`fast` 45s, `milestone`/`holdout` 5s, max 60s), then background job with full `logPath` and one wakeup to the caller thread.
-- `wh_review`: `start | status | cancel | findings | dispute`. Heterogeneous read-only seats, `softTimeoutMin` (12m default) steer nudge, one wakeup. Use `repoPath` for worktrees; `findings` accepts `findingKey`, `statusFilter`, `severity`, `limit`, `offset`.
-- `wh_workspace`: `checkpoint | rollback | worktree_create | worktree_list | worktree_merge | worktree_cleanup | commit`. Merge/cleanup match `id | label | branch`; accepts `format`. Never `git push`.
+- `wh_session`: `start | status | list | advance | decision | finish | catalog | playbooks | packs`. Call `status` first after `/compact` (shows decisions, commit, sibling slices); terminal `finish` cancels running reviews and warns on uncleaned worktrees.
+- `wh_gate`: `run | status | detect | set_project_gates`. Inline wait (`fast` 45s, `milestone`/`holdout` 5s, max 60s), then background job with full `logPath` and caller wakeup.
+- `wh_review`: `start | status | cancel | findings | dispute`. Heterogeneous read-only seats, large-diff spill, `softTimeoutMin` (12m) steer, one wakeup. Use `repoPath` for worktrees; `findings` supports `findingKey`/`statusFilter`/`severity`/`limit`/`offset`.
+- `wh_workspace`: `checkpoint | rollback | worktree_create | worktree_list | worktree_merge | worktree_cleanup | commit`. Prefer BB `--new-environment worktree` for parallel lanes; always `worktree_cleanup` after merge. Never `git push`.
 - `wh_submit_review` *(seats only)*: fenced `ReviewVerdictOutput` (object or JSON string); bad schema returns hints without closing the seat.
 
 Project, workspace, and thread bind automatically — never ask for `proj_*`/`env_*` IDs.

@@ -49,8 +49,6 @@ export const WorktreePathSchema = z.string().trim().min(1).max(4096);
 export const JobIdSchema = z.string().min(1).max(120);
 export const OutputTailSchema = z.string().max(200_000);
 export const JobStatusSchema = z.enum(["running", "succeeded", "failed", "cancelled"]);
-export const readDataDirectoryInputSchema = z.strictObject({});
-export const readDataDirectoryOutputSchema = z.strictObject({ dataDir: z.string().min(1) });
 export const inspectWorkspaceInputSchema = z.strictObject({
   repoPath: RepoPathSchema,
   diffBaseRef: GitRefSchema.optional(),
@@ -149,7 +147,7 @@ export const hostJobStartInputSchema = z.strictObject({
   repoPath: RepoPathSchema,
   runId: RunIdSchema,
   nodeExecId: OpaqueIdSchema,
-  kind: z.enum(["project_gates", "openspec", "custom"]),
+  kind: z.enum(["project_gates", "custom"]),
   payload: z.record(z.string(), z.unknown()),
 });
         export const hostJobStartOutputSchema = z.strictObject({ jobId: JobIdSchema });
@@ -166,20 +164,10 @@ export const hostJobStartInputSchema = z.strictObject({
         export const writeRepoPresetOutputSchema = z.strictObject({ path: z.string().min(1).max(4096), created: z.boolean() });
         export const deleteRepoPresetInputSchema = z.strictObject({ repoPath: RepoPathSchema, id: PresetIdSchema, subdir: repoPresetSubdirSchema.optional() });
         export const deleteRepoPresetOutputSchema = z.strictObject({ deleted: z.boolean() });
-const OpenSpecChangeId = z.string().trim().min(1).max(200);
-export const openspecOpInputSchema = z.discriminatedUnion("op", [
-  z.strictObject({ repoPath: RepoPathSchema, op: z.literal("validate"), changeId: OpenSpecChangeId }),
-  z.strictObject({ repoPath: RepoPathSchema, op: z.literal("archive"), changeId: OpenSpecChangeId }),
-  z.strictObject({ repoPath: RepoPathSchema, op: z.literal("list") }),
-  z.strictObject({ repoPath: RepoPathSchema, op: z.literal("read"), changeId: OpenSpecChangeId }),
-  z.strictObject({
-    repoPath: RepoPathSchema, op: z.literal("create"), changeId: OpenSpecChangeId,
-    title: z.string().trim().min(1).max(240).optional(),
-    files: z.record(z.string().max(256), z.string().max(512 * 1024)).optional(),
-    overwrite: z.boolean().optional() }),
-  z.strictObject({
-    repoPath: RepoPathSchema, op: z.literal("update"), changeId: OpenSpecChangeId,
-    relativePath: z.string().trim().min(1).max(256), content: z.string().max(512 * 1024) })]);
+export const openspecOpInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  op: z.literal("list"),
+});
 export const openspecTaskProgressSchema = z.strictObject({
   total: z.number().int().nonnegative(), completed: z.number().int().nonnegative(), open: z.number().int().nonnegative(),
 });
@@ -188,28 +176,12 @@ export const openspecChangeSummarySchema = z.strictObject({
   hasProposal: z.boolean(), hasDesign: z.boolean(), hasTasks: z.boolean(),
   specFiles: z.array(z.string().min(1).max(512)).max(256), tasks: openspecTaskProgressSchema,
 });
-const OpenspecText = z.string().max(512 * 1024);
-export const openspecChangeReadSchema = z.strictObject({
-  changeId: z.string().min(1).max(200), changePath: z.string().min(1).max(4096), exists: z.boolean(),
-  files: z.strictObject({
-    proposal: OpenspecText.nullable(), design: OpenspecText.nullable(), tasks: OpenspecText.nullable(),
-    specs: z.record(z.string().max(512), OpenspecText) }),
-  truncated: z.boolean(),
-});
 export const openspecOpOutputSchema = z.strictObject({
-  ok: z.boolean(), op: z.enum(["validate", "archive", "list", "read", "create", "update"]),
-  outputDigest: Sha256HexSchema.optional(), archivedPath: z.string().min(1).max(4096).nullable(),
-  /** The external spec root this operation resolved, so a caller can display it. */
+  ok: z.boolean(), op: z.literal("list"),
+  archivedPath: z.string().min(1).max(4096).nullable(),
   openspecRoot: z.string().min(1).max(4096).optional(),
   changes: z.array(openspecChangeSummarySchema).max(256).optional(),
-  change: openspecChangeReadSchema.optional(),
-  create: z.strictObject({
-    changePath: z.string().min(1).max(4096), created: z.boolean(),
-    written: z.array(z.string().min(1).max(512)).max(256) }).optional(),
-  update: z.strictObject({
-    filePath: z.string().min(1).max(4096), relativePath: z.string().min(1).max(512),
-    bytesWritten: z.number().int().nonnegative(), created: z.boolean() }).optional(),
-  });
+});
 /** Progress signals emitted by long host jobs and gate command runs. */
 export const jobProgressSignalSchema = z.strictObject({
   jobId: JobIdSchema,

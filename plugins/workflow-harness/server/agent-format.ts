@@ -114,7 +114,7 @@ export function spillPayload(value: unknown, dataDir: string | undefined, label 
 }
 
 export function formatSessionDetail(detail: Out<"session.status">, format: OutputFormat = "concise", dataDir?: string): string {
-  const { session, audit, phases, gateLedgers, reviewRounds, worktrees } = detail;
+  const { session, audit, phases, gateLedgers, reviewRounds, worktrees, commits, siblingActiveSessions } = detail;
   const header = [
     `session: ${session.sessionId} [${session.status}] audit=${audit.auditStatus} review=${audit.reviewCoverage} ${cell(session.title, 70)}`,
     `git: ${session.baseBranch} @ ${shortSha(audit.headSha)} (base ${shortSha(audit.baseSha)}, green ${shortSha(audit.latestGreenGateSha)}, treeMatch=${audit.verifiedTreeMatches})`,
@@ -138,9 +138,21 @@ export function formatSessionDetail(detail: Out<"session.status">, format: Outpu
   if (latestRound) {
     lines.push(`latest_review: ${latestRound.id} status=${latestRound.status} seats=${latestRound.seats.length}`);
   }
-  const latestWorktree = worktrees.find((w) => w.state !== "cleaned");
+  const uncleaned = worktrees.filter((w) => w.state !== "cleaned");
+  const latestWorktree = uncleaned[0];
   if (latestWorktree) {
-    lines.push(`latest_worktree: ${latestWorktree.id} ${latestWorktree.state} ${latestWorktree.branch} ${cell(latestWorktree.path, 80)}`);
+    const warn = session.status === "completed" || session.status === "abandoned" ? ` [NEEDS CLEANUP: ${uncleaned.length}]` : "";
+    lines.push(`latest_worktree: ${latestWorktree.id} ${latestWorktree.state} ${latestWorktree.branch} ${cell(latestWorktree.path, 72)}${warn}`);
+  }
+  if (siblingActiveSessions && siblingActiveSessions.length > 0) {
+    lines.push(`sibling_active[${siblingActiveSessions.length}]: ${siblingActiveSessions.slice(0, 4).map((s) => `${s.sessionId}(${s.activePhaseId ?? "-"}, ${cell(s.title, 26)})`).join(" | ")}`);
+  }
+  if (session.decisions.length > 0) {
+    lines.push(`decisions(${session.decisions.length}): ${session.decisions.slice(-3).map((d) => `${cell(d.key, 24)}=${cell(d.value, 42)}`).join(" | ")}`);
+  }
+  const latestCommit = commits[0];
+  if (latestCommit) {
+    lines.push(`latest_commit: ${shortSha(latestCommit.sha)} ${cell(latestCommit.message, 56)} (total=${commits.length})`);
   }
   lines.push('next: format="detailed" for full history/events');
   return capText(lines.join("\n"), 1_500);

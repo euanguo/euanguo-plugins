@@ -16,12 +16,6 @@ export { workflowHarnessHostSignals } from "./host-schemas.ts";
 export type { HostMethodContract } from "./host-schemas.ts";
 
 export const workflowHarnessHostContract = {
-  readDataDirectory: {
-    input: hostSchemas.readDataDirectoryInputSchema,
-    output: hostSchemas.readDataDirectoryOutputSchema,
-    experimental_retryable: true,
-    experimental_description:
-      "Return the BB data directory owned by the host that runs this workspace." },
   inspectWorkspace: {
     input: hostSchemas.inspectWorkspaceInputSchema,
     output: hostSchemas.inspectWorkspaceOutputSchema,
@@ -138,12 +132,6 @@ export const workflowHarnessHostContract = {
 
 export type WorkflowHarnessHostContract = typeof workflowHarnessHostContract;
 
-export type ReadDataDirectoryInput = z.infer<
-  typeof hostSchemas.readDataDirectoryInputSchema
->;
-export type ReadDataDirectoryOutput = z.infer<
-  typeof hostSchemas.readDataDirectoryOutputSchema
->;
 export type InspectWorkspaceOutput = z.infer<
   typeof hostSchemas.inspectWorkspaceOutputSchema
 >;

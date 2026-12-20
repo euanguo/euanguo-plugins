@@ -2,7 +2,6 @@ import { closeSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync, writ
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../support/hash.ts";
-import { executeOpenSpecOp } from "../openspec/index.ts";
 import { appendBounded, runShellCommand } from "./shell-run.ts";
 
 /**
@@ -42,7 +41,7 @@ export interface HostJobStartInput {
   readonly repoPath: string;
   readonly runId: string;
   readonly nodeExecId: string;
-  readonly kind: "project_gates" | "openspec" | "custom";
+  readonly kind: "project_gates" | "custom";
   readonly payload: Readonly<Record<string, unknown>>;
 }
 
@@ -70,11 +69,6 @@ interface JobState {
   readonly repoPath: string;
   readonly commands: readonly string[];
   readonly timeoutSec: number;
-  readonly openspec?: {
-    readonly op: "validate" | "archive";
-    readonly changeId: string;
-    readonly hostDataDir: string;
-  };
   readonly controller: AbortController;
   readonly startedAt: number;
   status: HostJobStatusValue;
@@ -225,38 +219,6 @@ async function executeJob(
   let exitCode: number | null = 0;
   let aborted = false;
 
-  if (job.openspec !== undefined) {
-    try {
-      const result = await executeOpenSpecOp(
-        {
-          repoPath: job.repoPath,
-          op: job.openspec.op,
-          changeId: job.openspec.changeId,
-        } as never,
-        { hostDataDir: job.openspec.hostDataDir },
-      );
-      job.outputTail = JSON.stringify(result).slice(0, MAX_OUTPUT_TAIL);
-      job.status = result.ok ? "succeeded" : "failed";
-      job.exitCode = result.ok ? 0 : 1;
-    } catch (error) {
-      job.outputTail = `openspec job failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, MAX_OUTPUT_TAIL);
-      job.status = "failed";
-      job.exitCode = 1;
-    }
-    job.progressPct = 100;
-    job.finishedAt = clock();
-    emit({
-      jobId: job.jobId,
-      runId: job.runId,
-      nodeExecId: job.nodeExecId,
-      phase: "finished",
-      at: job.finishedAt,
-      outputTail: job.outputTail,
-      exitCode: job.exitCode,
-    });
-    return;
-  }
-
   const logWriter = job.logWriter;
   try {
     for (const [index, command] of job.commands.entries()) {
@@ -314,36 +276,15 @@ export function hostJobStart(
     throw new Error(`INVALID_REPO_PATH: ${input.repoPath}`);
   }
 
-  let openspec: JobState["openspec"];
-  if (input.kind === "openspec") {
-    const op = Reflect.get(input.payload, "op");
-    const changeId = Reflect.get(input.payload, "changeId");
-    if (op !== "validate" && op !== "archive") {
-      throw new Error("INVALID_JOB_PAYLOAD: openspec job op must be validate or archive");
-    }
-    if (typeof changeId !== "string" || changeId.trim().length === 0) {
-      throw new Error("INVALID_JOB_PAYLOAD: openspec job needs a changeId");
-    }
-    if (options.hostDataDir === undefined) {
-      throw new Error("OPENSPEC_HOST_DATA_MISSING: openspec jobs need a host data directory");
-    }
-    openspec = { op, changeId: changeId.trim(), hostDataDir: options.hostDataDir };
-  }
-  const commands =
-    input.kind === "project_gates"
-      ? parseCommands(input.payload)
-      : input.kind === "openspec"
-        ? []
-        : [parseCustomCommand(input.payload)];
+  const commands = input.kind === "project_gates" ? parseCommands(input.payload) : [parseCustomCommand(input.payload)];
   const now = clock();
   pruneJobs(now);
   const jobId = internalJobId(input, now);
-  const logWriter = openJobLog(input.kind === "project_gates" || input.kind === "custom" ? options.hostDataDir : undefined, jobId);
+  const logWriter = openJobLog(options.hostDataDir, jobId);
 
   const job: JobState = {
     jobId, runId: input.runId, nodeExecId: input.nodeExecId, repoPath: input.repoPath,
     commands, timeoutSec: parseTimeoutSec(input.payload),
-    ...(openspec === undefined ? {} : { openspec }),
     controller: new AbortController(), startedAt: now, status: "running",
     finishedAt: null, exitCode: null, progressPct: 0, outputTail: "",
     logPath: logWriter.logPath, logWriter,

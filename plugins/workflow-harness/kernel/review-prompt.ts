@@ -25,7 +25,7 @@ export const REVIEW_PROVENANCE_KEYS: ReadonlySet<string> = new Set([
   "closedBy",
 ]);
 
-const MAX_DIFF_CHARS = 16_000;
+export const MAX_DIFF_CHARS = 16_000;
 const MAX_SKILL_CHARS = 2_000;
 const MAX_OPEN_FINDINGS_CHARS = 12_000;
 const MAX_FINDING_DETAIL_CHARS = 700;
@@ -99,6 +99,7 @@ export interface CompileReviewSeatPromptInput {
   readonly diffBaseRef: string;
   readonly diffStat: string;
   readonly diffPatch: string;
+  readonly diffSpillPath?: string | null;
   readonly openFindings: readonly FindingState[];
   readonly skills: readonly ResolvedSkillText[];
   readonly extraInstructions?: string;
@@ -161,7 +162,11 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
     ? "(no extra skills mounted)"
     : input.skills.map((skill) => `- ${skill.name} @ ${skill.path}\n${clip(skill.body.trim(), MAX_SKILL_CHARS)}`).join("\n\n");
 
-  const diffSection = clip(`${input.diffStat}\n\n${input.diffPatch}`.trim(), MAX_DIFF_CHARS);
+  const rawDiff = `${input.diffStat}\n\n${input.diffPatch}`.trim();
+  const clippedDiff = clip(rawDiff, MAX_DIFF_CHARS);
+  const diffSection = input.diffSpillPath
+    ? `${clippedDiff}\n\nFull untruncated diff: ${input.diffSpillPath} (inspect selectively with read_file if truncated above).`
+    : clippedDiff;
   const openFindingsBlock = formatOpenFindingsBlock(blindFindings);
 
   return [

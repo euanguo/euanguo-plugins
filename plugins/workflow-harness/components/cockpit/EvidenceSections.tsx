@@ -18,8 +18,14 @@ import { ConfirmActionDialog } from "./WaiveAndSignoffDialogs.tsx";
 
 export type EvidenceScope = "all" | "gates" | "reviews" | "git" | "events";
 
-function ReviewsBlock({ detail }: { readonly detail: SessionDetailView }) {
+function ReviewsBlock({
+  detail, actions,
+}: {
+  readonly detail: SessionDetailView;
+  readonly actions: WorkflowActionState;
+}) {
   const navigate = useBbNavigate();
+  const [cancelRoundId, setCancelRoundId] = useState<string | null>(null);
   if (detail.reviewRounds.length === 0) return <EmptyState message="暂无盲审轮次。" />;
   return (
     <div className="min-w-0 space-y-2">
@@ -32,7 +38,16 @@ function ReviewsBlock({ detail }: { readonly detail: SessionDetailView }) {
                 <Badge variant={meta.variant}>{meta.label}</Badge>
                 <span className="truncate font-mono text-[11px] text-muted-foreground">{round.diffBaseRef}</span>
               </div>
-              <span className="shrink-0 text-[11px] text-muted-foreground">{formatTimeShort(round.createdAt)}</span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {round.status === "running" ? (
+                  <Button type="button" size="sm" variant="destructive"
+                    disabled={actions.pending !== null}
+                    onClick={() => setCancelRoundId(round.id)}>
+                    取消轮次
+                  </Button>
+                ) : null}
+                <span className="text-[11px] text-muted-foreground">{formatTimeShort(round.createdAt)}</span>
+              </div>
             </div>
             {round.summary ? <p className="break-words text-xs text-muted-foreground">{round.summary}</p> : null}
             <div className="space-y-1.5">
@@ -65,6 +80,22 @@ function ReviewsBlock({ detail }: { readonly detail: SessionDetailView }) {
           </Card>
         );
       })}
+      <ConfirmActionDialog
+        open={cancelRoundId !== null}
+        title="取消盲审轮次"
+        description="立即中止当前运行中的盲审席位线程并将该轮次标记为已取消。"
+        confirmLabel="确认取消"
+        pending={actions.pending === "review.cancel"}
+        onOpenChange={(open) => { if (!open) setCancelRoundId(null); }}
+        onConfirm={() => {
+          if (!cancelRoundId) return;
+          void actions.call("review.cancel", {
+            sessionId: detail.session.sessionId,
+            roundId: cancelRoundId,
+            reason: "Cancelled from BB UI",
+          }).then((ok) => { if (ok) setCancelRoundId(null); });
+        }}
+      />
     </div>
   );
 }
@@ -192,6 +223,7 @@ function GitLedgerBlock({
   const [cleanupTarget, setCleanupTarget] = useState<SessionWorktreeRecord | null>(null);
   const hasRollback = Boolean(detail.session.baseSha || detail.audit.headSha);
   const activeWorktrees = detail.worktrees.filter((w) => w.state !== "cleaned");
+  const isTerminal = detail.session.status === "completed" || detail.session.status === "abandoned";
 
   return (
     <div className="min-w-0 space-y-2.5">
@@ -218,6 +250,7 @@ function GitLedgerBlock({
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <span className="truncate text-xs font-medium">{wt.label}</span>
                 <Pill variant="outline" size="sm">{WORKTREE_STATE_LABELS[wt.state]}</Pill>
+                {isTerminal ? <Badge variant="destructive">会话已结束 · 待清理</Badge> : null}
               </div>
               <p className="truncate font-mono text-[11px] text-muted-foreground">{wt.branch}</p>
             </div>
@@ -309,7 +342,7 @@ export function EvidenceSections({
       {scope === "all" || scope === "reviews" ? (
         <section className="space-y-1.5">
           <h3 className="text-xs font-semibold text-foreground">盲审轮次与席位</h3>
-          <ReviewsBlock detail={detail} />
+          <ReviewsBlock detail={detail} actions={actions} />
         </section>
       ) : null}
       {scope === "all" || scope === "reviews" ? (
