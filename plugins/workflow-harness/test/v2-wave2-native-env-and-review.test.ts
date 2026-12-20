@@ -478,25 +478,35 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
       await runtime.executeAction("session.finish", { sessionId, status: "completed" }, agent);
       assert.equal(gitOk(repo, "show-ref", "--verify", `refs/wh-review/${sessionId}/${r1.round.id}`), false);
 
-      // Direct host snapshot: binary dirty fallback, symlink outside not chmodded, 0o444 files, prune.
+      // Direct host snapshot: binary dirty fallback, symlink outside not chmodded, exec-bit preservation, prune.
+      mkdirSync(path.join(repo, "scripts"), { recursive: true });
+      const trackedExec = path.join(repo, "scripts", "run-tool.sh");
+      writeFileSync(trackedExec, "#!/bin/sh\necho ok\n");
+      chmodSync(trackedExec, 0o755);
       writeFileSync(path.join(repo, "bin.dat"), Buffer.from([0, 1, 2, 3]));
-      git(repo, "add", "bin.dat");
-      git(repo, "commit", "-qm", "binary file");
+      git(repo, "add", "bin.dat", "scripts/run-tool.sh");
+      git(repo, "commit", "-qm", "binary file and executable script");
       writeFileSync(path.join(repo, "bin.dat"), Buffer.from([0, 255, 254, 3, 4]));
+      const untrackedExec = path.join(repo, "scripts", "untracked-tool.sh");
+      writeFileSync(untrackedExec, "#!/bin/sh\necho u\n");
+      chmodSync(untrackedExec, 0o755);
       const outsideDir = tempDir("wh-wave2-outside-");
       const outsideFile = path.join(outsideDir, "secret.txt");
       writeFileSync(outsideFile, "outside\n");
       chmodSync(outsideFile, 0o600);
       symlinkSync(outsideFile, path.join(repo, "escape-link.txt"));
-      writeFileSync(path.join(repo, "huge-untracked.txt"), "0123456789");
+      writeFileSync(path.join(repo, "huge-untracked.txt"), "x".repeat(128));
       const snap = await createReviewSnapshot({
-        repoPath: repo, roundId: "rev_direct", sessionId: "ses_sample0001", maxUntrackedFileBytes: 5,
+        repoPath: repo, roundId: "rev_direct", sessionId: "ses_sample0001", maxUntrackedFileBytes: 64,
       }, { hostDataDir: dataDir });
       assert.equal(snap.skippedUntrackedCount, 2);
       assert.deepEqual(readFileSync(path.join(snap.snapshotPath, "bin.dat")), Buffer.from([0, 255, 254, 3, 4]));
       assert.equal(existsSync(path.join(snap.snapshotPath, "escape-link.txt")), false);
       assert.equal(statSync(outsideFile).mode & 0o777, 0o600);
       assert.equal(statSync(path.join(snap.snapshotPath, "src.txt")).mode & 0o777, 0o444);
+      assert.equal(statSync(path.join(snap.snapshotPath, "scripts", "run-tool.sh")).mode & 0o777, 0o555);
+      assert.equal(statSync(path.join(snap.snapshotPath, "scripts", "untracked-tool.sh")).mode & 0o777, 0o555);
+      assert.equal(git(snap.snapshotPath, "diff", "--summary").trim(), "");
       assert.match(snap.snapshotTreeSha, /^[0-9a-f]{40}$/u);
       assert.equal((await cleanupReviewSnapshot({ repoPath: repo, snapshotPath: snap.snapshotPath }, { hostDataDir: dataDir })).cleaned, true);
 

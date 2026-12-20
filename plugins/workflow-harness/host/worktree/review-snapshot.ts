@@ -13,13 +13,13 @@ import { isInsideRoot, resolveRealPathWithAncestor, safeRelativePath } from "../
 import { knownWorkspaceRoots, registerWorkspaceRoot, resolveWorkspaceRootForRepo, sanitizeSegment, type WorkspaceRootPreference } from "./paths.ts";
 
 /** Hard read-only blind-review snapshots: detached worktree + seeded tracked/untracked
- * content, pinned content-tree ref, and symlink-safe `0o444` read-only hints. */
+ * content, pinned content-tree ref, and symlink-safe mode-preserving read-only hints. */
 const DEFAULT_MAX_UNTRACKED_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_UNTRACKED_TOTAL_BYTES = 32 * 1024 * 1024;
 const reviewRefName = (sessionId: string, roundId: string): string =>
   `refs/wh-review/${sanitizeSegment(sessionId)}/${sanitizeSegment(roundId)}`;
 
-function walkFiles(rootPath: string, onFile: (absolute: string) => void): void {
+function walkFiles(rootPath: string, onFile: (absolute: string, stats: Stats) => void): void {
   let entries: Dirent[];
   try { entries = readdirSync(rootPath, { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
@@ -29,17 +29,17 @@ function walkFiles(rootPath: string, onFile: (absolute: string) => void): void {
     try { stats = lstatSync(absolute); } catch { continue; }
     if (stats.isSymbolicLink()) continue;
     if (stats.isDirectory()) walkFiles(absolute, onFile);
-    else if (stats.isFile()) onFile(absolute);
+    else if (stats.isFile()) onFile(absolute, stats);
   }
 }
 function setReadonlyHint(snapshotPath: string): void {
-  walkFiles(snapshotPath, (absolute) => {
-    try { if (lstatSync(absolute).isFile()) chmodSync(absolute, 0o444); } catch { /* best effort */ }
+  walkFiles(snapshotPath, (absolute, stats) => {
+    try { chmodSync(absolute, (stats.mode & 0o555) | 0o400); } catch { /* best effort */ }
   });
 }
 function restoreWritableModes(snapshotPath: string): void {
-  walkFiles(snapshotPath, (absolute) => {
-    try { if (lstatSync(absolute).isFile()) chmodSync(absolute, 0o644); } catch { /* best effort */ }
+  walkFiles(snapshotPath, (absolute, stats) => {
+    try { chmodSync(absolute, (stats.mode & 0o777) | 0o600); } catch { /* best effort */ }
   });
 }
 
