@@ -593,6 +593,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
         },
       },
       startupReconcileDelayMs: 0,
+      seatSpawnStaggerMs: 0,
     });
     const agent = agentCallerContext({ threadId: "thr_parent01" });
     try {
@@ -741,6 +742,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       bb: bb as never, db, dataDir, host: makeHostPort(dataDir), threads,
       skills: { resolveSkills: async () => [] },
       startupReconcileDelayMs: 0,
+      seatSpawnStaggerMs: 0,
       softTimeoutMsFor: () => 40,
     });
     try {

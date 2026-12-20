@@ -6,8 +6,7 @@ export const DEFAULT_SEAT_SPAWN_STAGGER_MS = 1_500;
 export function delayMs(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    (timer as { unref?: () => void }).unref?.();
+    setTimeout(resolve, ms);
   });
 }
 export interface KeyedSerialQueue {
