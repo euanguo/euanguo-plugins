@@ -94,6 +94,7 @@ export async function readBbCatalog(bb: BbPluginApi, ports: { readonly host: Wor
   const hosts = wantsProviders && !input.hostId ? await attempt(() => sdk.hosts?.list?.(), []) : [];
   const hostId = input.hostId ?? hosts.find((entry) => entry.lifecycle?.phase === "active")?.id ?? hosts[0]?.id ?? null;
   const providers = wantsProviders ? await attempt(() => sdk.providers?.list?.(hostId === null ? undefined : { hostId }), []) : [];
+  const needle = input.skillQuery?.toLowerCase();
   const providerEntries = [] as {
     id: string; name: string; available: boolean;
     models: { model: string; displayName: string; isDefault: boolean; reasoningLevels: string[]; defaultReasoningLevel: string | null }[];
@@ -102,20 +103,23 @@ export async function readBbCatalog(bb: BbPluginApi, ports: { readonly host: Wor
     const models = provider.available
       ? await attempt(async () => {
         const result = await sdk.providers?.models?.({ providerId: provider.id, ...(hostId === null ? {} : { hostId }), preferCached: true });
-        return (result?.models ?? []).slice(0, 500).map((model) => ({
-          model: model.model,
-          displayName: compact ? model.model : model.displayName || model.model,
-          isDefault: model.isDefault === true,
-          reasoningLevels: compact ? [] : reasoningLevelsOf(model.supportedReasoningEfforts),
-          defaultReasoningLevel: compact ? null : model.defaultReasoningEffort || null }));
+        return (result?.models ?? [])
+          .filter((model) => !needle || model.model.toLowerCase().includes(needle) || (model.displayName ?? "").toLowerCase().includes(needle))
+          .slice(0, 500)
+          .map((model) => ({
+            model: model.model,
+            displayName: compact ? model.model : model.displayName || model.model,
+            isDefault: model.isDefault === true,
+            reasoningLevels: compact ? [] : reasoningLevelsOf(model.supportedReasoningEfforts),
+            defaultReasoningLevel: compact ? null : model.defaultReasoningEffort || null }));
       }, [])
       : [];
+    if (needle && models.length === 0) continue;
     providerEntries.push({ id: provider.id, name: provider.displayName || provider.id, available: provider.available === true, models });
   }
 
   const skillProjectId = input.projectId ?? listedProjects[0]?.id ?? null;
   const skillEnvironmentId = usable.find((env) => env.projectId === skillProjectId && env.id)?.id ?? null;
-  const needle = input.skillQuery?.toLowerCase();
   const skills = wantsSkills && skillProjectId !== null
     ? await attempt(async () => {
       const listed = await sdk.skills?.list?.({ projectId: skillProjectId, environmentId: skillEnvironmentId });

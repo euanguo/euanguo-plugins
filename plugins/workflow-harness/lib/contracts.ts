@@ -66,6 +66,7 @@ export const WORKFLOW_ACTIONS = {
     input: z.strictObject({
       sessionId: SessionIdSchema.optional(),
       threadId: z.string().trim().min(1).max(160).optional(),
+      repoPath: z.string().trim().min(1).max(4096).optional(),
     }),
     output: SessionDetailSchema,
     access: "agent",
@@ -167,7 +168,7 @@ export const WORKFLOW_ACTIONS = {
   }),
   "gate.status": defineAction({
     input: z.strictObject({
-      sessionId: SessionIdSchema,
+      sessionId: SessionIdSchema.optional(),
       ledgerId: z.string().trim().min(1).max(96).optional(),
       tier: GateTierSchema.optional(),
     }),
@@ -184,6 +185,7 @@ export const WORKFLOW_ACTIONS = {
   "gate.detect": defineAction({
     input: z.strictObject({
       repoPath: z.string().trim().min(1).max(4096),
+      projectId: z.string().trim().min(1).max(160).optional(),
       hostId: z.string().trim().min(1).max(160).optional(),
     }),
     output: DetectedGatesSummarySchema,
@@ -206,6 +208,7 @@ export const WORKFLOW_ACTIONS = {
       heterogeneity: z.enum(["prefer", "require", "none"]).optional(),
       skills: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
       instructions: z.string().trim().max(4000).optional(),
+      softTimeoutMin: z.number().int().min(1).max(240).optional(),
       ...TargetOverrideFields,
     }),
     output: z.strictObject({
@@ -220,7 +223,7 @@ export const WORKFLOW_ACTIONS = {
   }),
   "review.status": defineAction({
     input: z.strictObject({
-      sessionId: SessionIdSchema,
+      sessionId: SessionIdSchema.optional(),
       roundId: z.string().trim().min(1).max(96).optional(),
     }),
     output: z.strictObject({
@@ -233,9 +236,23 @@ export const WORKFLOW_ACTIONS = {
     cliPath: "workflow-harness review status",
     agentTool: "wh_review",
   }),
+  "review.cancel": defineAction({
+    input: z.strictObject({
+      sessionId: SessionIdSchema.optional(),
+      roundId: z.string().trim().min(1).max(96),
+      reason: z.string().trim().max(2000).optional(),
+    }),
+    output: z.strictObject({ round: ReviewRoundRecordSchema }),
+    access: "agent",
+    retryable: false,
+    summary: "Cancel a running blind-review round and stop active seats",
+    cliPath: "workflow-harness review cancel",
+    agentTool: "wh_review",
+  }),
   "review.findings": defineAction({
     input: z.strictObject({
       sessionId: SessionIdSchema,
+      findingKey: z.string().trim().min(1).max(128).optional(),
       status: z.enum(["open", "waived", "closed", "all"]).optional(),
       severity: FindingSeveritySchema.optional(),
       limit: z.number().int().min(1).max(200).optional(),
@@ -350,6 +367,21 @@ export const WORKFLOW_ACTIONS = {
     retryable: false,
     summary: "Remove a managed worktree and optionally its branch",
     cliPath: "workflow-harness workspace worktree-cleanup",
+    agentTool: "wh_workspace",
+  }),
+  "workspace.worktree_list": defineAction({
+    input: z.strictObject({
+      sessionId: SessionIdSchema.optional(),
+      ...TargetOverrideFields,
+    }),
+    output: z.strictObject({
+      sessionId: SessionIdSchema,
+      worktrees: z.array(SessionWorktreeRecordSchema).max(64),
+    }),
+    access: "agent",
+    retryable: true,
+    summary: "List managed worktrees for a session",
+    cliPath: "workflow-harness workspace worktree-list",
     agentTool: "wh_workspace",
   }),
   "workspace.commit": defineAction({

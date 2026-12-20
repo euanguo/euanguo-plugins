@@ -137,7 +137,7 @@ function formatOpenFindingsBlock(blindFindings: readonly Record<string, unknown>
     used += text.length + 2;
   }
   if (omitted > 0) {
-    blocks.push(`... (${omitted} more open findings omitted; call wh_review(action="findings") with statusFilter/severity/limit/offset for the full list)`);
+    blocks.push(`... (${omitted} more open findings omitted; focus on the high-priority findings listed above and real defects in the current diff)`);
   }
   return blocks.join("\n");
 }
@@ -174,6 +174,6 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
     `# Open Findings (blind, provenance stripped)\n${openFindingsBlock}`,
     `# Skills\n${skillsBlock}`,
     `# Output Contract\n${buildReviewVerdictContractText()}`,
-    `# Submit\nCall wh_submit_review({"roundId":${JSON.stringify(input.roundId)},"seatKey":${JSON.stringify(input.seatKey)},"fence":${input.fence},"output":<ReviewVerdictOutput>}).\nIf validation fails, fix the reported field path and resubmit in the same turn.`,
+    `# Submit\nStay focused on the diff and listed findings—avoid reading unrelated files—and call wh_submit_review promptly.\nCall wh_submit_review({"roundId":${JSON.stringify(input.roundId)},"seatKey":${JSON.stringify(input.seatKey)},"fence":${input.fence},"output":<ReviewVerdictOutput>}).\nIf validation fails, fix the reported field path and resubmit in the same turn.`,
   ].join("\n\n");
 }

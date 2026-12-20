@@ -174,4 +174,7 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
   // HEAD/index changes such as a concurrent commit of identical bytes).
   `CREATE TABLE IF NOT EXISTS wh_review_round_meta (
      round_id TEXT PRIMARY KEY, repo_path TEXT, readonly_digest TEXT,
-     profile_id TEXT, heterogeneity TEXT, skill_names_json TEXT)` ];
+     profile_id TEXT, heterogeneity TEXT, skill_names_json TEXT)`,
+  // Sidecar metadata for gate ledgers (append-only, avoids ALTER TABLE).
+  `CREATE TABLE IF NOT EXISTS wh_gate_ledger_meta (
+     ledger_id TEXT PRIMARY KEY, caller_thread_id TEXT, log_path TEXT)` ];

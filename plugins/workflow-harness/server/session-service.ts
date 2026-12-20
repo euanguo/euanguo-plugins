@@ -57,6 +57,7 @@ export function createSessionService(deps: SessionServiceDeps) {
   async function computeLiveAudit(session: SessionRecord, phases: readonly SessionPhaseView[], playbook: PlaybookSpec | null): Promise<SessionAudit> {
     const policy = deps.getEffectivePolicy(session.projectId);
     const gateLedgers = deps.store.listGateLedgers(session.sessionId);
+    const reviewRounds = deps.store.listReviewRounds(session.sessionId);
     const findings = deps.store.listFindings(session.sessionId);
     const activePhase = phases.find((p) => p.phaseId === session.activePhaseId) ?? null;
     const activeDef = playbook?.phases.find((p) => p.id === session.activePhaseId) ?? null;
@@ -112,6 +113,7 @@ export function createSessionService(deps: SessionServiceDeps) {
       signoffApproved: session.signoffApprovedAt !== null,
       verifiedCommitShas,
       workingTreeClean,
+      reviewRounds,
     });
   }
 
@@ -271,7 +273,9 @@ export function createSessionService(deps: SessionServiceDeps) {
       return found;
     }
     if (input.threadId) {
-      const existing = deps.store.findLatestSessionByThread(input.threadId);
+      const existing = input.repoPath
+        ? deps.store.findLatestSessionByThreadAndRepo(input.threadId, input.repoPath)
+        : deps.store.findLatestSessionByThread(input.threadId);
       if (existing && (existing.status === "active" || existing.status === "paused" || existing.status === "awaiting_signoff")) {
         return existing;
       }
@@ -286,12 +290,25 @@ export function createSessionService(deps: SessionServiceDeps) {
     return found;
   }
 
-  async function status(input: { readonly sessionId?: string | undefined; readonly threadId?: string | undefined }) {
-    const session = input.sessionId
-      ? getOrThrow(input.sessionId)
-      : input.threadId
+  async function status(input: { readonly sessionId?: string | undefined; readonly threadId?: string | undefined; readonly repoPath?: string | undefined }) {
+    let session: SessionRecord | null;
+    if (input.sessionId) {
+      session = getOrThrow(input.sessionId);
+    } else if (input.repoPath) {
+      session = input.threadId
+        ? deps.store.findLatestSessionByThreadAndRepo(input.threadId, input.repoPath)
+        : deps.store.findLatestSessionByRepo(input.repoPath);
+      if (!session) {
+        throw new WorkflowActionError(
+          "SESSION_NOT_FOUND",
+          `no session found for repoPath "${input.repoPath}"; start one with wh_session(action="start"), pass sessionId, or inspect wh_session(action="list")`,
+        );
+      }
+    } else {
+      session = input.threadId
         ? deps.store.findLatestSessionByThread(input.threadId)
         : deps.store.listSessions({ limit: 1 })[0] ?? null;
+    }
     if (!session) throw new WorkflowActionError("SESSION_NOT_FOUND", "no session found; start one with wh_session(action=\"start\")");
     const phases = deps.store.listPhases(session.sessionId);
     const playbook = await loadPlaybookFor(session);

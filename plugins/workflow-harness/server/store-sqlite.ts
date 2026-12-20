@@ -1,12 +1,16 @@
 import type {
-  BlockingSeverity, FindingSeverity, FindingState, FindingStatus, GateLedgerRecord,
-  GateLedgerStatus, GateTier, PhaseKind, PhaseStatus, ReviewRoundRecord,
-  ReviewRoundStatus, ReviewSeatRecord, ReviewSeatStatus, ReviewVerdictOutput,
-  SessionCommitRecord, SessionEventRecord, SessionPhaseView, SessionStatus,
-  SessionSummary, SessionWorktreeRecord, TierScope, TreeFingerprint, WorktreeState,
+  BlockingSeverity, FindingState, GateLedgerRecord, GateTier, ReviewRoundRecord,
+  ReviewRoundStatus, ReviewSeatRecord, SessionCommitRecord, SessionEventRecord,
+  SessionPhaseView, SessionStatus, SessionWorktreeRecord, TreeFingerprint,
 } from "../lib/domain-types.ts";
+import {
+  bool, mapCommit, mapEvent, mapFinding, mapGate, mapPhase, mapSeat, mapSession,
+  mapWorktree, num, nnum, nstr, parseJson, str, type SessionRecord, type SqlRow as Row,
+} from "./store-mappers.ts";
 
 /** Typed SQLite repository for v2 session, gate, review, finding, commit, and worktree tables. */
+
+export type { SessionRecord } from "./store-mappers.ts";
 
 export interface SqlStatementLike {
   get(...params: unknown[]): unknown;
@@ -19,154 +23,8 @@ export interface SqlDatabaseLike {
   exec(sql: string): void;
 }
 
-type Row = Readonly<Record<string, unknown>>;
-
-const str = (r: Row, k: string): string => String(r[k] ?? "");
-const nstr = (r: Row, k: string): string | null => (r[k] === null || r[k] === undefined ? null : String(r[k]));
-const num = (r: Row, k: string): number => Number(r[k] ?? 0);
-const nnum = (r: Row, k: string): number | null => (r[k] === null || r[k] === undefined ? null : Number(r[k]));
-const bool = (r: Row, k: string): boolean => Number(r[k] ?? 0) !== 0;
-
-function parseJson<T>(raw: unknown, fallback: T): T {
-  if (typeof raw !== "string" || raw.length === 0) return fallback;
-  try { return JSON.parse(raw) as T; } catch { return fallback; }
-}
-
-export interface SessionRecord extends SessionSummary {
-  readonly checkpointSha: string | null;
-}
-
-function mapSession(r: Row): SessionRecord {
-  return {
-    sessionId: str(r, "id"),
-    projectId: str(r, "project_id"),
-    projectKey: str(r, "project_key"),
-    hostId: str(r, "host_id"),
-    environmentId: str(r, "environment_id"),
-    repoPath: str(r, "repo_path"),
-    baseBranch: str(r, "base_branch"),
-    baseSha: nstr(r, "base_sha"),
-    originThreadId: nstr(r, "origin_thread_id"),
-    title: str(r, "title"),
-    task: str(r, "task"),
-    playbookId: nstr(r, "playbook_id"),
-    playbookScope: nstr(r, "playbook_scope") as TierScope | null,
-    activePhaseId: nstr(r, "active_phase_id"),
-    status: str(r, "status") as SessionStatus,
-    checkpointSha: nstr(r, "checkpoint_sha"),
-    signoffApprovedAt: nnum(r, "signoff_approved_at"),
-    signoffNote: nstr(r, "signoff_note"),
-    decisions: parseJson<SessionSummary["decisions"]>(r["decisions_json"], []),
-    createdAt: num(r, "created_at"),
-    updatedAt: num(r, "updated_at"),
-  };
-}
-
-function mapPhase(r: Row): SessionPhaseView {
-  return {
-    phaseId: str(r, "phase_id"),
-    title: str(r, "title"),
-    kind: str(r, "kind") as PhaseKind,
-    status: str(r, "status") as PhaseStatus,
-    visitCount: num(r, "visit_count"),
-    note: nstr(r, "note"),
-    optional: bool(r, "optional"),
-    skillPackId: nstr(r, "skill_pack_id"),
-    requireGateTier: nstr(r, "require_gate_tier") as GateTier | null,
-    requireZeroBlockingFindings: bool(r, "require_zero_blocking"),
-    requireHumanSignoff: bool(r, "require_human_signoff"),
-    allowMultiCommit: bool(r, "allow_multi_commit"),
-    updatedAt: num(r, "updated_at"),
-  };
-}
-
-function mapGate(r: Row): GateLedgerRecord {
-  return {
-    id: str(r, "id"),
-    sessionId: str(r, "session_id"),
-    tier: str(r, "tier") as GateTier,
-    status: str(r, "status") as GateLedgerStatus,
-    commands: parseJson<string[]>(r["commands_json"], []),
-    commandSetHash: nstr(r, "command_set_hash"),
-    treeFingerprint: parseJson<TreeFingerprint | null>(r["tree_fingerprint_json"], null),
-    headSha: nstr(r, "head_sha"),
-    exitCode: nnum(r, "exit_code"),
-    timedOut: bool(r, "timed_out"),
-    durationMs: num(r, "duration_ms"),
-    outputTail: str(r, "output_tail"),
-    spillPath: nstr(r, "spill_path"),
-    jobId: nstr(r, "job_id"),
-    createdAt: num(r, "created_at"),
-    finishedAt: nnum(r, "finished_at"),
-  };
-}
-
-function mapSeat(r: Row): ReviewSeatRecord {
-  return {
-    id: str(r, "id"),
-    roundId: str(r, "round_id"),
-    sessionId: str(r, "session_id"),
-    seatKey: str(r, "seat_key"),
-    angle: str(r, "angle"),
-    fence: num(r, "fence"),
-    status: str(r, "status") as ReviewSeatStatus,
-    threadId: nstr(r, "thread_id"),
-    providerId: nstr(r, "provider_id"),
-    model: nstr(r, "model"),
-    vendorFamily: nstr(r, "vendor_family"),
-    degraded: bool(r, "degraded"),
-    verdict: parseJson<ReviewVerdictOutput | null>(r["verdict_json"], null),
-    error: nstr(r, "error"),
-    startedAt: num(r, "started_at"),
-    finishedAt: nnum(r, "finished_at"),
-  };
-}
-
-function mapFinding(r: Row): FindingState {
-  return {
-    findingKey: str(r, "finding_key"),
-    chainKey: str(r, "chain_key"),
-    severity: str(r, "severity") as FindingSeverity,
-    status: str(r, "status") as FindingStatus,
-    title: str(r, "title"),
-    detail: str(r, "detail"),
-    file: nstr(r, "file"),
-    line: nnum(r, "line"),
-    proof: nstr(r, "proof"),
-    raisedBy: parseJson<string[]>(r["raised_by_json"], []),
-    disputeCount: num(r, "dispute_count"),
-    disputeReason: nstr(r, "dispute_reason"),
-    waiveReason: nstr(r, "waive_reason"),
-    closedBy: nstr(r, "closed_by"),
-    updatedAt: num(r, "updated_at"),
-  };
-}
-
-function mapWorktree(r: Row): SessionWorktreeRecord {
-  return {
-    id: str(r, "id"),
-    sessionId: str(r, "session_id"),
-    label: str(r, "label"),
-    path: str(r, "path"),
-    branch: str(r, "branch"),
-    state: str(r, "state") as WorktreeState,
-    headSha: nstr(r, "head_sha"),
-    createdAt: num(r, "created_at"),
-    updatedAt: num(r, "updated_at"),
-  };
-}
-
-function mapCommit(r: Row): SessionCommitRecord {
-  return {
-    id: str(r, "id"),
-    sessionId: str(r, "session_id"),
-    sha: str(r, "sha"),
-    message: str(r, "message"),
-    paths: parseJson<string[]>(r["paths_json"], []),
-    gateLedgerId: nstr(r, "gate_ledger_id"),
-    createdAt: num(r, "created_at"),
-  };
-}
+const GATE_SELECT = `SELECT g.*, m.caller_thread_id AS meta_caller_thread_id, m.log_path AS meta_log_path FROM wh_gate_ledgers g LEFT JOIN wh_gate_ledger_meta m ON m.ledger_id = g.id`;
+const ROUND_SELECT = `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id`;
 
 export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
   function listSeatsForRound(roundId: string): ReviewSeatRecord[] {
@@ -238,6 +96,18 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
       ).get(threadId) as Row | undefined;
       return row ? mapSession(row) : null;
     },
+    findLatestSessionByThreadAndRepo(threadId: string, repoPath: string): SessionRecord | null {
+      const row = db.prepare(
+        `SELECT * FROM wh_sessions WHERE origin_thread_id = ? AND repo_path = ? ORDER BY updated_at DESC LIMIT 1`,
+      ).get(threadId, repoPath) as Row | undefined;
+      return row ? mapSession(row) : null;
+    },
+    findLatestSessionByRepo(repoPath: string): SessionRecord | null {
+      const row = db.prepare(
+        `SELECT * FROM wh_sessions WHERE repo_path = ? ORDER BY updated_at DESC LIMIT 1`,
+      ).get(repoPath) as Row | undefined;
+      return row ? mapSession(row) : null;
+    },
     listSessions(filter?: { readonly projectId?: string; readonly status?: SessionStatus; readonly limit?: number }): SessionRecord[] {
       const clauses: string[] = [];
       const params: unknown[] = [];
@@ -295,19 +165,26 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
         entry.headSha, entry.exitCode, entry.timedOut ? 1 : 0, entry.durationMs,
         entry.outputTail, entry.spillPath, entry.jobId, entry.createdAt, entry.finishedAt,
       );
+      db.prepare(
+        `INSERT INTO wh_gate_ledger_meta (ledger_id, caller_thread_id, log_path)
+         VALUES (?, ?, ?)
+         ON CONFLICT(ledger_id) DO UPDATE SET
+           caller_thread_id = COALESCE(excluded.caller_thread_id, wh_gate_ledger_meta.caller_thread_id),
+           log_path = COALESCE(excluded.log_path, wh_gate_ledger_meta.log_path)`,
+      ).run(entry.id, entry.callerThreadId ?? null, entry.spillPath ?? null);
     },
     getGateLedger(id: string): GateLedgerRecord | null {
-      const row = db.prepare(`SELECT * FROM wh_gate_ledgers WHERE id = ?`).get(id) as Row | undefined;
+      const row = db.prepare(`${GATE_SELECT} WHERE g.id = ?`).get(id) as Row | undefined;
       return row ? mapGate(row) : null;
     },
     listGateLedgers(sessionId: string, tier?: GateTier): GateLedgerRecord[] {
       const rows = tier
-        ? db.prepare(`SELECT * FROM wh_gate_ledgers WHERE session_id = ? AND tier = ? ORDER BY created_at DESC LIMIT 100`).all(sessionId, tier) as Row[]
-        : db.prepare(`SELECT * FROM wh_gate_ledgers WHERE session_id = ? ORDER BY created_at DESC LIMIT 100`).all(sessionId) as Row[];
+        ? db.prepare(`${GATE_SELECT} WHERE g.session_id = ? AND g.tier = ? ORDER BY g.created_at DESC LIMIT 100`).all(sessionId, tier) as Row[]
+        : db.prepare(`${GATE_SELECT} WHERE g.session_id = ? ORDER BY g.created_at DESC LIMIT 100`).all(sessionId) as Row[];
       return rows.map(mapGate);
     },
     listRunningGateLedgers(): GateLedgerRecord[] {
-      const rows = db.prepare(`SELECT * FROM wh_gate_ledgers WHERE status = 'running'`).all() as Row[];
+      const rows = db.prepare(`${GATE_SELECT} WHERE g.status = 'running'`).all() as Row[];
       return rows.map(mapGate);
     },
     putReviewRound(round: Omit<ReviewRoundRecord, "seats">): void {
@@ -338,27 +215,15 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
       );
     },
     getReviewRound(roundId: string): ReviewRoundRecord | null {
-      const row = db.prepare(
-        `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json
-         FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id
-         WHERE r.id = ?`,
-      ).get(roundId) as Row | undefined;
+      const row = db.prepare(`${ROUND_SELECT} WHERE r.id = ?`).get(roundId) as Row | undefined;
       return row ? mapRound(row) : null;
     },
     listReviewRounds(sessionId: string): ReviewRoundRecord[] {
-      const rows = db.prepare(
-        `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json
-         FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id
-         WHERE r.session_id = ? ORDER BY r.created_at DESC LIMIT 64`,
-      ).all(sessionId) as Row[];
+      const rows = db.prepare(`${ROUND_SELECT} WHERE r.session_id = ? ORDER BY r.created_at DESC LIMIT 64`).all(sessionId) as Row[];
       return rows.map(mapRound);
     },
     listRunningReviewRounds(): ReviewRoundRecord[] {
-      const rows = db.prepare(
-        `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json
-         FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id
-         WHERE r.status = 'running'`,
-      ).all() as Row[];
+      const rows = db.prepare(`${ROUND_SELECT} WHERE r.status = 'running'`).all() as Row[];
       return rows.map(mapRound);
     },
     putReviewSeat(seat: ReviewSeatRecord): void {
@@ -448,14 +313,7 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
       const rows = db.prepare(
         `SELECT * FROM (SELECT * FROM wh_session_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`,
       ).all(sessionId, limit) as Row[];
-      return rows.map((r) => ({
-        seq: num(r, "seq"),
-        sessionId: str(r, "session_id"),
-        eventType: str(r, "event_type"),
-        actor: str(r, "actor"),
-        payload: parseJson<Record<string, unknown>>(r["payload_json"], {}),
-        createdAt: num(r, "created_at"),
-      }));
+      return rows.map(mapEvent);
     },
   };
 }

@@ -42,6 +42,7 @@ export interface CreateWorkflowServerRuntimeOptions {
   readonly hash?: HashPort;
   readonly logger?: LoggerPort;
   readonly startupReconcileDelayMs?: number;
+  readonly softTimeoutMsFor?: (minutes: number) => number;
   readonly defaultHostId?: string;
   readonly registerSurfaces?: boolean;
 }
@@ -118,7 +119,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   let hostId = options.defaultHostId ?? "host_unresolved";
   let hostResolved = options.defaultHostId !== undefined;
   let lastProjectKey: string | null = null;
-  let lastRepoPath: string | null = null;
 
   const spawnNonces = createSpawnNonceRegistry();
   const host = options.host ?? createHostPort(bb, { getHostId: () => hostId });
@@ -158,7 +158,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   function notify(sessionId?: string | null): void {
     if (sessionId) {
       const session = store.getSession(sessionId);
-      if (session) { lastProjectKey = session.projectKey; lastRepoPath = session.repoPath; }
+      if (session) lastProjectKey = session.projectKey;
     }
     try { bb.realtime?.publish("workflow-harness", { kind: "state_changed", sessionId: sessionId ?? null, at: clock.nowMs() }); } catch { /* ephemeral */ }
   }
@@ -171,6 +171,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   });
   const reviews = createReviewService({
     store, host, threads, skills, spawnNonces, clock, hash, logger, sessions, skillPackStore, getEffectivePolicy, getDataDir: () => dataDir, notify,
+    ...(options.softTimeoutMsFor ? { softTimeoutMsFor: options.softTimeoutMsFor } : {}),
   });
   const workspace = createWorkspaceService({
     store, host, sessions, clock, hash, getEffectivePolicy, notify,
@@ -216,7 +217,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     readCatalog: (input: BbCatalogInput) => readBbCatalog(bb, { host }, input),
     getDataDir: () => dataDir,
     getDefaultProjectKey: () => lastProjectKey,
-    getDefaultRepoPath: () => lastRepoPath,
     notify,
   };
   const executor = createWorkflowActionExecutor(baseRuntime);
@@ -232,6 +232,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     issueSpawnNonce: (binding, nonce) => spawnNonces.issue(binding, nonce),
     dispose() {
       gates.dispose();
+      reviews.dispose();
       if (reconcileTimer !== null) { clearTimeout(reconcileTimer); reconcileTimer = null; }
     },
   };
@@ -275,6 +276,9 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
                 await reviews.handleThreadIdle({ threadId: seat.threadId });
               }
             }
+          }
+          if (store.getReviewRound(round.id)?.status === "running") {
+            reviews.rearmTimer(round.id);
           }
         }
         notify();

@@ -52,7 +52,6 @@ export interface WorkflowActionRuntime {
   readonly readCatalog: (input: BbCatalogInput) => Promise<BbCatalogResult>;
   readonly getDataDir: () => string;
   readonly getDefaultProjectKey: () => string | null;
-  readonly getDefaultRepoPath: () => string | null;
   readonly notify: (sessionId?: string | null) => void;
 }
 
@@ -85,7 +84,7 @@ export async function executeAction(
   }
   const input = parsed.data as Record<string, unknown>;
   const projectKey = (input["projectKey"] as string | undefined) ?? runtime.getDefaultProjectKey() ?? undefined;
-  const repoPath = (input["repoPath"] as string | undefined) ?? runtime.getDefaultRepoPath() ?? undefined;
+  const repoPath = input["repoPath"] as string | undefined;
   const callerTarget = {
     ...(input["projectId"] ? { projectId: String(input["projectId"]) } : caller.projectId ? { projectId: caller.projectId } : {}),
     ...(input["threadId"] ? { threadId: String(input["threadId"]) } : caller.threadId ? { threadId: caller.threadId } : {}),
@@ -99,6 +98,7 @@ export async function executeAction(
         return await runtime.sessions.status({
           ...(input["sessionId"] ? { sessionId: String(input["sessionId"]) } : {}),
           ...(input["threadId"] ? { threadId: String(input["threadId"]) } : caller.threadId ? { threadId: caller.threadId } : {}),
+          ...(input["repoPath"] ? { repoPath: String(input["repoPath"]) } : {}),
         });
       case "session.list":
         return runtime.sessions.list(input as never);
@@ -120,6 +120,8 @@ export async function executeAction(
         return await runtime.reviews.start({ ...input, ...callerTarget } as never);
       case "review.status":
         return runtime.reviews.status(input as never);
+      case "review.cancel":
+        return await runtime.reviews.cancel(input as never);
       case "review.findings":
         return runtime.reviews.findings(input as never);
       case "review.dispute":
@@ -136,6 +138,8 @@ export async function executeAction(
         return await runtime.workspace.worktreeMerge(input as never);
       case "workspace.worktree_cleanup":
         return await runtime.workspace.worktreeCleanup(input as never);
+      case "workspace.worktree_list":
+        return runtime.workspace.worktreeList({ ...input, ...callerTarget } as never);
       case "workspace.commit":
         return await runtime.workspace.commit({ ...input, ...callerTarget } as never);
       case "playbook.list": {

@@ -1,7 +1,7 @@
 import type { GateLedgerRecord, GateTier } from "../lib/domain-types.ts";
 import type { EffectivePolicy } from "../lib/policy-schema.ts";
 import { WorkflowActionError } from "./action-errors.ts";
-import { MAX_INLINE_CHARS, writeSpillFile } from "./agent-format.ts";
+import { extractGateFailureSummary, MAX_INLINE_CHARS, writeSpillFile } from "./agent-format.ts";
 import type { ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostPort } from "./ports.ts";
 import type { SessionService, TargetInput } from "./session-service.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
@@ -34,7 +34,7 @@ const POLL_INTERVAL_MS = 250;
 export function createGateService(deps: GateServiceDeps) {
   const activePollers = new Map<string, ReturnType<typeof setInterval>>();
 
-  async function detect(input: { readonly repoPath: string }) {
+  async function detect(input: { readonly repoPath: string; readonly projectId?: string | undefined }) {
     const result = await deps.host.detectProjectGates({ repoPath: input.repoPath });
     const byTier: Record<GateTier, string[]> = { fast: [], milestone: [], holdout: [] };
     const sources = new Set<string>();
@@ -42,11 +42,17 @@ export function createGateService(deps: GateServiceDeps) {
       byTier[gate.tier].push(...gate.commands);
       sources.add(gate.source);
     }
+    const policy = deps.getEffectivePolicy(input.projectId);
     return {
       fast: [...new Set(byTier.fast)].slice(0, 32),
       milestone: [...new Set(byTier.milestone)].slice(0, 32),
       holdout: [...new Set(byTier.holdout)].slice(0, 32),
       detectedFrom: [...sources],
+      configured: {
+        fast: [...(policy.gates.fast ?? [])],
+        milestone: [...(policy.gates.milestone ?? [])],
+        holdout: [...(policy.gates.holdout ?? [])],
+      },
     };
   }
 
@@ -63,7 +69,7 @@ export function createGateService(deps: GateServiceDeps) {
     const now = deps.clock.nowMs();
     const passed = job.status === "succeeded" && job.exitCode === 0;
     const status = job.status === "cancelled" ? "cancelled" : passed ? "passed" : "failed";
-    const spillPath = maybeSpillOutput(ledger.id, job.outputTail);
+    const spillPath = job.logPath ?? maybeSpillOutput(ledger.id, job.outputTail);
     const updated: GateLedgerRecord = {
       ...ledger,
       status,
@@ -88,16 +94,31 @@ export function createGateService(deps: GateServiceDeps) {
 
     if (wakeup) {
       const session = deps.store.getSession(ledger.sessionId);
-      if (session?.originThreadId) {
+      const primary = updated.callerThreadId ?? session?.originThreadId ?? null;
+      const fallback = session?.originThreadId && session.originThreadId !== primary ? session.originThreadId : null;
+      if (primary) {
+        const excerpt = updated.status === "failed"
+          ? extractGateFailureSummary(job.outputTail, spillPath)
+          : updated.outputTail.trim().slice(-400);
         const msg = [
           `[wh_gate] ${updated.id} tier=${updated.tier} status=${updated.status} exit=${updated.exitCode ?? "-"} dur=${updated.durationMs}ms`,
           ...(updated.spillPath ? [`log: ${updated.spillPath}`] : []),
-          ...(updated.outputTail.trim() ? [`tail: ${updated.outputTail.trim().slice(-400)}`] : []),
-          `next: wh_session(action="status", sessionId="${session.sessionId}")`,
+          ...(excerpt ? [`${updated.status === "failed" ? "summary" : "tail"}: ${excerpt}`] : []),
+          `next: wh_session(action="status", sessionId="${ledger.sessionId}")`,
         ].join("\n");
-        await deps.threads.send(session.originThreadId, msg).catch((error) => {
-          deps.logger.warn("failed to send gate wakeup", { ledgerId: ledger.id, error: String(error) });
-        });
+        let delivered = false;
+        const snap = fallback ? await deps.threads.get(primary).catch(() => null) : null;
+        if (snap?.status !== "missing") {
+          delivered = await deps.threads.send(primary, msg).then(() => true, (error) => {
+            deps.logger.warn("failed to send gate wakeup", { ledgerId: ledger.id, target: primary, error: String(error) });
+            return false;
+          });
+        }
+        if (!delivered && fallback) {
+          await deps.threads.send(fallback, msg).catch((error) => {
+            deps.logger.warn("failed to send fallback gate wakeup", { ledgerId: ledger.id, target: fallback, error: String(error) });
+          });
+        }
       }
     }
     return updated;
@@ -178,6 +199,7 @@ export function createGateService(deps: GateServiceDeps) {
       outputTail: "",
       spillPath: null,
       jobId: started.jobId,
+      callerThreadId: input.threadId ?? null,
       createdAt: now,
       finishedAt: null,
     };
@@ -187,7 +209,8 @@ export function createGateService(deps: GateServiceDeps) {
     });
     deps.notify(session.sessionId);
 
-    const waitMs = Math.min(MAX_WAIT_SEC, Math.max(1, input.waitSec ?? DEFAULT_WAIT_SEC)) * 1000;
+    const defaultWait = input.tier === "fast" ? DEFAULT_WAIT_SEC : 5;
+    const waitMs = Math.min(MAX_WAIT_SEC, Math.max(1, input.waitSec ?? defaultWait)) * 1000;
     const deadline = deps.clock.nowMs() + waitMs;
     while (deps.clock.nowMs() <= deadline) {
       const poll = await deps.host.hostJobPoll({ jobId: started.jobId });
@@ -203,25 +226,37 @@ export function createGateService(deps: GateServiceDeps) {
     return { sessionId: session.sessionId, ledger: initial, waited: false };
   }
 
-  async function status(input: { readonly sessionId: string; readonly ledgerId?: string | undefined; readonly tier?: GateTier | undefined }) {
-    deps.sessions.getOrThrow(input.sessionId);
-    const ledgers = deps.store.listGateLedgers(input.sessionId, input.tier);
-    const refreshed: GateLedgerRecord[] = [];
-    for (const ledger of ledgers) {
+  async function status(input: { readonly sessionId?: string | undefined; readonly ledgerId?: string | undefined; readonly tier?: GateTier | undefined }) {
+    const resolvedSessionId = input.sessionId
+      ?? (input.ledgerId ? deps.store.getGateLedger(input.ledgerId)?.sessionId : undefined);
+    if (!resolvedSessionId) {
+      throw new WorkflowActionError(
+        input.ledgerId ? "GATE_LEDGER_NOT_FOUND" : "MISSING_SESSION",
+        input.ledgerId ? `gate ledger "${input.ledgerId}" not found` : "pass sessionId or ledgerId",
+      );
+    }
+    deps.sessions.getOrThrow(resolvedSessionId);
+    async function refreshOne(ledger: GateLedgerRecord): Promise<GateLedgerRecord> {
       if (ledger.status === "running" && ledger.jobId) {
         try {
           const poll = await deps.host.hostJobPoll({ jobId: ledger.jobId });
-          if (poll.status !== "running") {
-            refreshed.push(await finalizeFromJob(ledger, poll, false));
-            continue;
-          }
+          if (poll.status !== "running") return await finalizeFromJob(ledger, poll, false);
         } catch { /* keep stored running row */ }
       }
-      refreshed.push(ledger);
+      return ledger;
     }
-    const picked = input.ledgerId
+    const ledgers = deps.store.listGateLedgers(resolvedSessionId, input.tier);
+    const refreshed: GateLedgerRecord[] = [];
+    for (const ledger of ledgers) refreshed.push(await refreshOne(ledger));
+    let picked = input.ledgerId
       ? refreshed.find((entry) => entry.id === input.ledgerId) ?? null
       : refreshed[0] ?? null;
+    if (!picked && input.ledgerId) {
+      const direct = deps.store.getGateLedger(input.ledgerId);
+      if (direct && direct.sessionId === resolvedSessionId && (!input.tier || direct.tier === input.tier)) {
+        picked = await refreshOne(direct);
+      }
+    }
     return { ledgers: refreshed, latest: picked };
   }
 

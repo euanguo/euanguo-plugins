@@ -15,9 +15,10 @@ import { readDiff } from "../host/git/read-diff.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "../host/presets/repo-presets.ts";
 import { cleanupWorktree, createWorktree, listPluginWorktrees } from "../host/worktree/lifecycle.ts";
 import { mergeWorktree, prepareAndReverseMerge } from "../host/worktree/seed-and-merge.ts";
+import { z } from "zod";
 import { createWorkflowServerRuntime } from "../server.ts";
 import { agentCallerContext, cliCallerContext, rpcCallerContext } from "../server/action-router.ts";
-import { spillPayload } from "../server/agent-format.ts";
+import { extractGateFailureSummary, formatGateLedger, spillPayload } from "../server/agent-format.ts";
 import { createWorkflowMentionProvider } from "../server/mention-provider.ts";
 import { WORKFLOW_HARNESS_MIGRATIONS } from "../server/migrations.ts";
 import type { ReviewSeatSpawnRequest, ReviewThreadPort, WorkflowHostPort } from "../server/ports.ts";
@@ -75,7 +76,7 @@ function makeFakeBb(
   db: DatabaseSync,
   dataDir: string,
   registeredTools: Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>,
-  cliRef: { commands: { name: string }[] },
+  cliRef: { commands: { name: string }[]; run?: (argv: string[], ctx: { threadId?: string }) => Promise<{ exitCode: number; stdout?: string; stderr?: string }> },
   rpcRef?: { handlers: Record<string, (input: unknown, ctx: { experimental_caller?: unknown }) => Promise<unknown>> },
 ) {
   return {
@@ -100,7 +101,10 @@ function makeFakeBb(
       },
     },
     cli: {
-      register: (def: { commands: { name: string }[] }) => { cliRef.commands = def.commands; },
+      register: (def: { commands: { name: string }[]; run: (argv: string[], ctx: { threadId?: string }) => Promise<{ exitCode: number; stdout?: string; stderr?: string }> }) => {
+        cliRef.commands = def.commands;
+        cliRef.run = def.run;
+      },
     },
     events: { on: () => undefined },
     ui: { registerMentionProvider: () => undefined },
@@ -151,7 +155,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
     const dataDir = makeTempDir("wh-v2-data-");
     const db = new DatabaseSync(":memory:");
     const tools = new Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>();
-    const cliRef = { commands: [] as { name: string }[] };
+    const cliRef: { commands: { name: string }[]; run?: (argv: string[], ctx: { threadId?: string }) => Promise<{ exitCode: number; stdout?: string; stderr?: string }> } = { commands: [] };
     const rpcRef = { handlers: {} as Record<string, (input: unknown, ctx: { experimental_caller?: unknown }) => Promise<unknown>> };
     const sent: { threadId: string; prompt: string }[] = [];
     const threads: ReviewThreadPort = {
@@ -319,7 +323,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
     const dataDir = makeTempDir("wh-v2-rev-");
     const db = new DatabaseSync(":memory:");
     const tools = new Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>();
-    const cliRef = { commands: [] as { name: string }[] };
+    const cliRef: { commands: { name: string }[]; run?: (argv: string[], ctx: { threadId?: string }) => Promise<{ exitCode: number; stdout?: string; stderr?: string }> } = { commands: [] };
     const spawned: ReviewSeatSpawnRequest[] = [];
     const wakeups: { threadId: string; prompt: string }[] = [];
     const threads: ReviewThreadPort = {
@@ -473,7 +477,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       100,
     );
     const tools = new Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>();
-    const cliRef = { commands: [] as { name: string }[] };
+    const cliRef: { commands: { name: string }[]; run?: (argv: string[], ctx: { threadId?: string }) => Promise<{ exitCode: number; stdout?: string; stderr?: string }> } = { commands: [] };
     const spawned: ReviewSeatSpawnRequest[] = [];
     const threads: ReviewThreadPort = {
       spawnSeat: async (req) => {
@@ -551,7 +555,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
     const dataDir = makeTempDir("wh-v2-review-pin-");
     const db = new DatabaseSync(":memory:");
     const tools = new Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>();
-    const cliRef = { commands: [] as { name: string }[] };
+    const cliRef: { commands: { name: string }[]; run?: (argv: string[], ctx: { threadId?: string }) => Promise<{ exitCode: number; stdout?: string; stderr?: string }> } = { commands: [] };
     const spawned: ReviewSeatSpawnRequest[] = [];
     const skillRequests: string[][] = [];
     const threads: ReviewThreadPort = {
@@ -662,6 +666,273 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       const diffEnd = headSeat?.prompt.indexOf("# Open Findings") ?? -1;
       const diffBlock = headSeat?.prompt.slice(diffStart, diffEnd) ?? "";
       assert.ok(!diffBlock.includes("concurrent commit") && !diffBlock.includes("src.txt"));
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
+  });
+
+  it("binds real thread environments without lastRepoPath leak, resolves review envId, wakes child gate caller with fallback, and covers Phase 3/4 ACI", async () => {
+    const repoA = makeRepo();
+    const repoB = makeRepo();
+    const dataDir = makeTempDir("wh-v2-p14-");
+    const db = new DatabaseSync(":memory:");
+    const tools = new Map<string, { execute: (input: unknown, ctx: { threadId?: string; projectId?: string }) => Promise<string> }>();
+    const cliRef: { commands: { name: string }[]; run?: (argv: string[], ctx: { threadId?: string }) => Promise<{ exitCode: number; stdout?: string; stderr?: string }> } = { commands: [] };
+    const spawned: ReviewSeatSpawnRequest[] = [];
+    const sent: { threadId: string; prompt: string }[] = [];
+    const stopped: string[] = [];
+    const missingThreads = new Set<string>();
+    const threadEnvMap = new Map<string, { projectId: string; environmentId: string; path: string }>([
+      ["thr_a", { projectId: "proj_sample0001", environmentId: "env_a", path: repoA }],
+      ["thr_b", { projectId: "proj_sample0001", environmentId: "env_b", path: repoB }],
+      ["thr_child", { projectId: "proj_sample0001", environmentId: "env_a", path: repoA }],
+    ]);
+    const bb = makeFakeBb(db, dataDir, tools, cliRef);
+    (bb.sdk as Record<string, unknown>)["threads"] = {
+      get: async ({ threadId }: { threadId: string }) => {
+        const hit = threadEnvMap.get(threadId);
+        return hit ? { projectId: hit.projectId, environmentId: hit.environmentId } : {};
+      },
+    };
+    (bb.sdk as Record<string, unknown>)["environments"] = {
+      get: async ({ environmentId }: { environmentId: string }) => {
+        const found = [...threadEnvMap.values()].find((e) => e.environmentId === environmentId);
+        return found ? { id: found.environmentId, hostId: "host_local", path: found.path, baseBranch: "main", status: "ready" } : undefined;
+      },
+      list: async () => [
+        { id: "env_a", hostId: "host_local", path: repoA, baseBranch: "main", status: "ready" },
+      ],
+    };
+    (bb.sdk as Record<string, unknown>)["providers"] = {
+      list: async () => [{ id: "pi", displayName: "Pi", available: true }],
+      models: async () => ({
+        models: [
+          { model: "m1", displayName: "Model 1" }, { model: "m2", displayName: "Model 2" },
+          { model: "m3", displayName: "Model 3" }, { model: "m4", displayName: "Model 4" },
+          { model: "m5", displayName: "Model 5" }, { model: "deepseek-target", displayName: "DeepSeek Target" },
+        ],
+      }),
+    };
+    const threads: ReviewThreadPort = {
+      spawnSeat: async (req) => {
+        spawned.push(req);
+        return { threadId: `thr_${req.seatKey}_f${req.fence}`, providerId: req.providerId, model: req.model };
+      },
+      send: async (threadId, prompt) => { sent.push({ threadId, prompt }); },
+      get: async (threadId) => ({ threadId, status: missingThreads.has(threadId) ? "missing" : "running", output: null }),
+      stop: async (threadId) => { stopped.push(threadId); },
+      resolveEnvironmentId: async (_projectId, repoPath) => (repoPath === repoA ? "env_a" : ""),
+    };
+    const runtime = createWorkflowServerRuntime({
+      bb: bb as never, db, dataDir, host: makeHostPort(dataDir), threads,
+      skills: { resolveSkills: async () => [] },
+      startupReconcileDelayMs: 0,
+      softTimeoutMsFor: () => 40,
+    });
+    try {
+      // 1. Thread A binds repoA; switching to Thread B must NOT inherit repoA (lastRepoPath removed).
+      const startA = await tools.get("wh_session")!.execute(
+        { action: "start", task: "session on A" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const sesA = /session:\s+(ses_[a-z0-9]+)/u.exec(startA)?.[1] ?? "";
+      assert.equal(runtime.store.getSession(sesA)?.repoPath, repoA);
+      assert.equal(runtime.store.getSession(sesA)?.environmentId, "env_a");
+
+      const statusB = await tools.get("wh_session")!.execute(
+        { action: "status" },
+        { threadId: "thr_b", projectId: "proj_sample0001" },
+      );
+      assert.ok(statusB.includes("SESSION_NOT_FOUND") && statusB.includes(repoB));
+
+      // 1b. Explicit unmanaged repoPath not in environments.list must NOT borrow unrelated env_a.
+      const startUnmanaged = await tools.get("wh_session")!.execute(
+        { action: "start", task: "unmanaged worktree session", repoPath: repoB },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const sesUnmanaged = /session:\s+(ses_[a-z0-9]+)/u.exec(startUnmanaged)?.[1] ?? "";
+      assert.equal(runtime.store.getSession(sesUnmanaged)?.repoPath, repoB);
+      assert.equal(runtime.store.getSession(sesUnmanaged)?.environmentId, "");
+
+      // 2. wh_review(start, repoPath=repoB) must NOT reuse env_a.
+      await tools.get("wh_review")!.execute(
+        { action: "start", sessionId: sesA, repoPath: repoB, seats: ["wt-check"], heterogeneity: "none" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.equal(spawned[0]?.environmentId, "");
+      assert.equal(spawned[0]?.repoPath, repoB);
+
+      // 3. wh_submit_review rejects invalid JSON string without closing seat, then accepts valid JSON string.
+      const roundId = spawned[0]!.roundId;
+      const badJson = JSON.parse(await tools.get("wh_submit_review")!.execute(
+        { roundId, seatKey: "wt-check", fence: 1, output: "{not-json" },
+        { threadId: "thr_wt-check_f1" },
+      )) as { accepted: boolean; error: string };
+      assert.equal(badJson.accepted, false);
+      assert.equal(badJson.error, "INVALID_REVIEW_VERDICT");
+      const validJson = JSON.parse(await tools.get("wh_submit_review")!.execute(
+        {
+          roundId, seatKey: "wt-check", fence: 1,
+          output: JSON.stringify({
+            verdict: "fail", summary: "one finding",
+            findings: [{ findingKey: "src.txt:1-str", severity: "P1", status: "open", title: "String submit issue", detail: "Detailed defect explanation.", proof: "Repro proof text" }],
+            closures: [],
+          }),
+        },
+        { threadId: "thr_wt-check_f1" },
+      )) as { accepted: boolean };
+      assert.equal(validJson.accepted, true);
+
+      // 4. review.status works with roundId only; findings supports findingKey and <=5 inline excerpts.
+      const revStatus = await tools.get("wh_review")!.execute({ action: "status", roundId }, { threadId: "thr_a" });
+      assert.ok(revStatus.includes(roundId) && revStatus.includes("status=failed"));
+      const excerpt = await tools.get("wh_review")!.execute(
+        { action: "findings", sessionId: sesA, findingKey: "src.txt:1-str" },
+        { threadId: "thr_a" },
+      );
+      assert.ok(excerpt.includes("Detailed defect explanation.") && excerpt.includes("Repro proof text"));
+
+      // 5. Soft timeout triggers one steer nudge; wh_review(cancel) stops seat and marks cancelled.
+      const cancelStart = await tools.get("wh_review")!.execute(
+        { action: "start", sessionId: sesA, seats: ["slow-seat"], heterogeneity: "none", softTimeoutMin: 1 },
+        { threadId: "thr_a" },
+      );
+      const cancelRoundId = /round:\s+(rev_[a-z0-9]+)/u.exec(cancelStart)?.[1] ?? "";
+      const nudgeDeadline = Date.now() + 2_000;
+      while (!sent.some((m) => m.threadId === "thr_slow-seat_f1" && m.prompt.includes("Time budget notice")) && Date.now() < nudgeDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(sent.some((m) => m.threadId === "thr_slow-seat_f1" && m.prompt.includes("Time budget notice")));
+      const cancelledText = await tools.get("wh_review")!.execute(
+        { action: "cancel", roundId: cancelRoundId, reason: "operator aborted" },
+        { threadId: "thr_a" },
+      );
+      assert.ok(cancelledText.includes("status=cancelled"));
+      assert.ok(stopped.includes("thr_slow-seat_f1"));
+
+      // 6. Async gate wakeup targets child caller thread (plus fallback to originThreadId when missing) and includes failure summary.
+      await tools.get("wh_gate")!.execute(
+        {
+          action: "set_project_gates", projectId: "proj_sample0001", repoPath: repoA,
+          gates: {
+            fast: ["node -e \"setTimeout(() => { process.stdout.write('FAIL src/child.test.ts\\n'); process.exit(1); }, 1200)\""],
+            milestone: ["node -e 'process.exit(0)'"],
+          },
+        },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const detectText = await tools.get("wh_gate")!.execute({ action: "detect" }, { threadId: "thr_a", projectId: "proj_sample0001" });
+      assert.ok(detectText.includes("configured:") && detectText.includes("detected("));
+
+      const childRun = await tools.get("wh_gate")!.execute(
+        { action: "run", sessionId: sesA, tier: "fast", waitSec: 1 },
+        { threadId: "thr_child", projectId: "proj_sample0001" },
+      );
+      assert.ok(childRun.includes("waited=false") && childRun.includes("end turn and wait for [wh_gate] wakeup"));
+      const childLedgerId = /gate:\s+(gate_[a-z0-9]+)/u.exec(childRun)?.[1] ?? "";
+      const gateStatusText = await tools.get("wh_gate")!.execute({ action: "status", ledgerId: childLedgerId }, { threadId: "thr_child" });
+      assert.ok(gateStatusText.includes(childLedgerId));
+      const childWakeDeadline = Date.now() + 5_000;
+      while (!sent.some((m) => m.threadId === "thr_child" && m.prompt.includes("[wh_gate]")) && Date.now() < childWakeDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const childWake = sent.find((m) => m.threadId === "thr_child" && m.prompt.includes("[wh_gate]"));
+      assert.ok(childWake?.prompt.includes("FAIL src/child.test.ts"));
+
+      // Fallback to originThreadId (thr_a) when child caller thread is missing.
+      missingThreads.add("thr_child");
+      await tools.get("wh_gate")!.execute(
+        { action: "run", sessionId: sesA, tier: "fast", waitSec: 1 },
+        { threadId: "thr_child", projectId: "proj_sample0001" },
+      );
+      const fbDeadline = Date.now() + 5_000;
+      while (!sent.some((m) => m.threadId === "thr_a" && m.prompt.includes("[wh_gate]")) && Date.now() < fbDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.ok(sent.some((m) => m.threadId === "thr_a" && m.prompt.includes("[wh_gate]")));
+
+      // 7. Catalog/playbooks/packs query + detailed; wh_workspace format, worktree_list, and cleanup by label.
+      const catText = await tools.get("wh_session")!.execute(
+        { action: "catalog", sections: ["providers"], query: "deepseek" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(catText.includes("deepseek-target") && !catText.includes("m1"));
+      const pbDetailed = await tools.get("wh_session")!.execute(
+        { action: "playbooks", query: "tdd-bugfix", format: "detailed" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(pbDetailed.includes("tdd-bugfix"));
+      const packDetailed = await tools.get("wh_session")!.execute(
+        { action: "packs", query: "code-review", format: "detailed" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(packDetailed.includes("code-review"));
+
+      const wtCreated = await tools.get("wh_workspace")!.execute(
+        { action: "worktree_create", sessionId: sesA, label: "slice-label", format: "detailed" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(wtCreated.includes('"worktree"') || wtCreated.includes("full_payload:"));
+      const wtListed = await tools.get("wh_workspace")!.execute(
+        { action: "worktree_list", sessionId: sesA },
+        { threadId: "thr_a" },
+      );
+      assert.ok(wtListed.includes("slice-label"));
+      const wtCleaned = await tools.get("wh_workspace")!.execute(
+        { action: "worktree_cleanup", sessionId: sesA, worktreeId: "slice-label" },
+        { threadId: "thr_a" },
+      );
+      assert.ok(wtCleaned.includes("cleaned=true"));
+
+      // 8. Review-fix regressions:
+      // (a) wh_submit_review schema avoids JSON Schema propertyNames and accepts ```json fenced strings.
+      const submitDef = tools.get("wh_submit_review") as unknown as { parameters: z.ZodType; execute: (input: unknown, ctx: { threadId?: string }) => Promise<string> };
+      const submitJsonSchema = JSON.stringify(z.toJSONSchema(submitDef.parameters));
+      assert.ok(!submitJsonSchema.includes('"propertyNames"'), "wh_submit_review schema must not emit propertyNames");
+      const fenceStart = await tools.get("wh_review")!.execute(
+        { action: "start", sessionId: sesA, seats: ["fence-check"], heterogeneity: "none" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const fenceRoundId = /round:\s+(rev_[a-z0-9]+)/u.exec(fenceStart)?.[1] ?? "";
+      const fencedSubmit = JSON.parse(await submitDef.execute(
+        {
+          roundId: fenceRoundId, seatKey: "fence-check", fence: 1,
+          output: `\`\`\`json\n${JSON.stringify({ verdict: "pass", summary: "fenced ok", findings: [], closures: [] })}\n\`\`\``,
+        },
+        { threadId: "thr_fence-check_f1" },
+      )) as { accepted: boolean };
+      assert.equal(fencedSubmit.accepted, true);
+
+      // (b) extractGateFailureSummary & formatGateLedger merge logPath head + outputTail without masking.
+      const mixedLog = path.join(dataDir, "mixed-gate.log");
+      writeFileSync(mixedLog, "  error: expected negative test log\nFAIL src/early-shard.test.ts\n" + "ok\n".repeat(400), "utf8");
+      const mergedSummary = extractGateFailureSummary("all done\nFAIL src/late-shard.test.ts\nAssertionError: boom\n", mixedLog);
+      assert.ok(mergedSummary.includes("src/late-shard.test.ts"), "tail failure must not be masked by head error:");
+      const ledgerView = formatGateLedger({
+        id: "gate_mixed001", sessionId: sesA, tier: "milestone", status: "failed",
+        commands: ["npm test"], commandSetHash: null, treeFingerprint: null, headSha: null,
+        exitCode: 1, timedOut: false, durationMs: 1200, outputTail: "Summary: 1 failed\n",
+        spillPath: mixedLog, jobId: null, createdAt: Date.now(), finishedAt: Date.now(),
+      });
+      assert.ok(ledgerView.includes("FAIL src/early-shard.test.ts"), "formatGateLedger must read spillPath/logPath for early failures");
+
+      // (c) playbooks(format="detailed") without query returns spilled/detailed specs even when >3 items exist.
+      const allPbDetailed = await tools.get("wh_session")!.execute(
+        { action: "playbooks", format: "detailed" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      assert.ok(allPbDetailed.includes("full_payload:") || allPbDetailed.includes('"phases"'));
+
+      // (d) CLI positional mapping for `review cancel <roundId>`.
+      const cliCancelStart = await tools.get("wh_review")!.execute(
+        { action: "start", sessionId: sesA, seats: ["cli-cancel"], heterogeneity: "none" },
+        { threadId: "thr_a", projectId: "proj_sample0001" },
+      );
+      const cliRoundId = /round:\s+(rev_[a-z0-9]+)/u.exec(cliCancelStart)?.[1] ?? "";
+      const cliRes = await cliRef.run!(["review", "cancel", cliRoundId], { threadId: "thr_a" });
+      assert.equal(cliRes.exitCode, 0);
+      assert.ok(cliRes.stdout?.includes('"status": "cancelled"'));
     } finally {
       runtime.dispose();
       db.close();

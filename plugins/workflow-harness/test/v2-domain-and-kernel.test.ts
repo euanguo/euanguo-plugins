@@ -170,6 +170,8 @@ describe("v2 domain assets and prompt anti-drift", () => {
     assert.ok(block.length < 14_000, `open findings block too large: ${block.length}`);
     assert.ok(block.includes("plan:159-item-59"), "P0 finding should survive the cap");
     assert.ok(block.includes("more open findings omitted"));
+    assert.ok(!block.includes('wh_review(action="findings")'), "seat prompt must not reference unavailable wh_review tool");
+    assert.ok(prompt.includes("Stay focused on the diff"));
     assert.ok(block.length < JSON.stringify(openFindings).length);
   });
 
@@ -574,5 +576,48 @@ describe("finding reducer, heterogeneous cascade, and honest audit guard", () =>
     });
     assert.equal(needSignoff.ok, false);
     if (!needSignoff.ok) assert.equal(needSignoff.code, "SIGNOFF_REQUIRED");
+  });
+
+  it("reports gate_failed on newer tier failure over same fingerprint, recovers on green, and tracks reviewCoverage", () => {
+    const f1 = fp("c");
+    const policy = { gates: { fast: ["npm test"] }, uiOnlyLocks: DEFAULT_GLOBAL_POLICY.uiOnlyLocks };
+    const fastPass: GateLedgerRecord = { ...greenGate(f1, "aaaaaaa"), id: "g_fast", tier: "fast", createdAt: 1_000, finishedAt: 1_100 };
+    const milestoneFail: GateLedgerRecord = {
+      ...greenGate(f1, "aaaaaaa"), id: "g_ms_fail", tier: "milestone", status: "failed", exitCode: 1, createdAt: 2_000, finishedAt: 2_100,
+    };
+    const milestonePass: GateLedgerRecord = {
+      ...greenGate(f1, "aaaaaaa"), id: "g_ms_pass", tier: "milestone", status: "passed", exitCode: 0, createdAt: 3_000, finishedAt: 3_100,
+    };
+
+    const failedAudit = evaluateSessionAudit({
+      baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f1,
+      gateLedgers: [fastPass, milestoneFail], findings: [], protectedViolations: [], policy,
+    });
+    assert.equal(failedAudit.auditStatus, "gate_failed");
+    assert.deepEqual(failedAudit.failedGateTiers, ["milestone"]);
+    assert.equal(failedAudit.reviewCoverage, "none");
+
+    const blockedCommit = evaluateCommitEligibility({
+      baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f1,
+      gateLedgers: [fastPass, milestoneFail], findings: [], protectedViolations: [], policy,
+    });
+    assert.equal(blockedCommit.ok, false);
+    if (!blockedCommit.ok) assert.equal(blockedCommit.code, "GATE_FAILED");
+
+    const recovered = evaluateSessionAudit({
+      baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f1,
+      gateLedgers: [fastPass, milestoneFail, milestonePass], findings: [], protectedViolations: [], policy,
+    });
+    assert.equal(recovered.auditStatus, "verified");
+    assert.deepEqual(recovered.failedGateTiers, []);
+
+    for (const status of ["running", "incomplete", "failed", "passed", "cancelled"] as const) {
+      const withRound = evaluateSessionAudit({
+        baseSha: "aaaaaaa", headSha: "aaaaaaa", currentFingerprint: f1,
+        gateLedgers: [fastPass], findings: [], protectedViolations: [], policy,
+        reviewRounds: [{ status: "passed", createdAt: 10 }, { status, createdAt: 20 }],
+      });
+      assert.equal(withRound.reviewCoverage, status);
+    }
   });
 });

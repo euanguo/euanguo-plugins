@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineAction } from "./action-types.ts";
 import {
-  CapabilityProfileSchema, GateTierSchema, GitObjectIdSchema, TierScopeSchema, WritableScopeSchema,
+  AuditStatusSchema, CapabilityProfileSchema, GateTierSchema, GitObjectIdSchema, TierScopeSchema, WritableScopeSchema,
 } from "./domain-types.ts";
 import { CapabilityProfileIdSchema, PlaybookIdSchema, SkillPackIdSchema } from "./ids.ts";
 import { PlaybookSpecSchema, PlaybookSummarySchema } from "./playbook.ts";
@@ -236,13 +236,18 @@ export const DetectedGatesSummarySchema = z.strictObject({
   milestone: z.array(z.string().max(1000)).max(32),
   holdout: z.array(z.string().max(1000)).max(32),
   detectedFrom: z.array(z.string().max(120)).max(32),
+  configured: z.strictObject({
+    fast: z.array(z.string().max(1000)).max(32),
+    milestone: z.array(z.string().max(1000)).max(32),
+    holdout: z.array(z.string().max(1000)).max(32),
+  }).optional(),
 });
 
 export const CommitOutputSchema = z.strictObject({
   sha: GitObjectIdSchema,
   gateLedgerId: z.string().min(1).max(96),
   paths: z.array(z.string().max(512)).max(256),
-  auditStatus: z.enum(["verified", "stale_gate", "unverified_commit", "open_blocking_findings", "protected_violation"]),
+  auditStatus: AuditStatusSchema,
   message: z.string().max(4000),
 });
 

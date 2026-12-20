@@ -16,9 +16,10 @@ import type {
   ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostPort, WorkflowSkillPort,
 } from "./ports.ts";
 import {
-  captureReadonlyDigest, formatZodIssue, liveSeatsOf, loadActiveCooldowns,
-  loadReviewProfile, maybeSpillReviewReport, persistFailureCooldown, queryFindings,
-  readRoundDiff, resolveProfileCandidates, seatSlug,
+  cancelReviewRound, captureReadonlyDigest, createReviewTimers, formatZodIssue,
+  liveSeatsOf, loadActiveCooldowns, loadReviewProfile, maybeSpillReviewReport,
+  parseRawVerdictOutput, persistFailureCooldown, queryFindings, readRoundDiff,
+  resolveProfileCandidates, seatSlug,
 } from "./review-helpers.ts";
 import { resolveReviewSkillNames, resolveReviewStartOptions } from "./review-defaults.ts";
 import { createReviewSeatSpawner } from "./review-seat-spawner.ts";
@@ -47,9 +48,18 @@ export interface ReviewServiceDeps {
   readonly getEffectivePolicy: (projectId?: string | null) => EffectivePolicy;
   readonly getDataDir: () => string;
   readonly notify: (sessionId?: string | null) => void;
+  readonly softTimeoutMsFor?: (minutes: number) => number;
 }
 
 export function createReviewService(deps: ReviewServiceDeps) {
+  const timers = createReviewTimers({
+    store: deps.store, threads: deps.threads, sessions: deps.sessions, logger: deps.logger,
+    ...(deps.softTimeoutMsFor ? { softTimeoutMsFor: deps.softTimeoutMsFor } : {}),
+  });
+  const resolveReviewEnvId = async (projectId: string, sessionRepoPath: string, sessionEnvId: string, reviewRepoPath: string) =>
+    reviewRepoPath === sessionRepoPath
+      ? sessionEnvId
+      : ((await deps.threads.resolveEnvironmentId?.(projectId, reviewRepoPath).catch(() => "")) ?? "");
   const spawnOneSeat = createReviewSeatSpawner({
     store: deps.store,
     threads: deps.threads,
@@ -70,6 +80,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
     readonly heterogeneity?: HeterogeneityMode | undefined;
     readonly skills?: readonly string[] | undefined;
     readonly instructions?: string | undefined;
+    readonly softTimeoutMin?: number | undefined;
   }) {
     const session = await deps.sessions.ensureForCall(input, "Blind review");
     const policy = deps.getEffectivePolicy(session.projectId);
@@ -133,46 +144,26 @@ export function createReviewService(deps: ReviewServiceDeps) {
     });
 
     deps.store.putReviewRound({
-      id: roundId,
-      sessionId: session.sessionId,
-      status: "running",
-      diffBaseRef,
-      repoPath: reviewRepoPath,
-      profileId,
-      heterogeneity,
-      skillNames: [...skillNames],
-      minBlockingSeverity,
-      beforeFingerprint: null,
-      readonlyDigest,
-      summary: null,
-      spillPath: null,
-      notified: false,
-      createdAt: now,
-      finishedAt: null,
+      id: roundId, sessionId: session.sessionId, status: "running", diffBaseRef,
+      repoPath: reviewRepoPath, profileId, heterogeneity, skillNames: [...skillNames],
+      minBlockingSeverity, beforeFingerprint: null, readonlyDigest,
+      summary: null, spillPath: null, notified: false, createdAt: now, finishedAt: null,
     });
-
+    const reviewEnvironmentId = await resolveReviewEnvId(
+      session.projectId, session.repoPath, session.environmentId, reviewRepoPath,
+    );
     for (let i = 0; i < assignments.seats.length; i += 1) {
-      const assignment = assignments.seats[i]!;
-      const angle = requestedSeats[i] ?? assignment.seatKey;
+      const a = assignments.seats[i]!;
       await spawnOneSeat({
-        session,
-        roundId,
-        seatKey: assignment.seatKey,
-        angle,
-        fence: 1,
-        candidate: assignment.candidate,
-        vendorFamily: assignment.vendorFamily,
-        degraded: assignment.degraded,
-        repoPath: reviewRepoPath,
-        diffBaseRef,
-        diffStat: diff.stat,
-        diffPatch: diff.patch,
-        openFindings,
-        skillNames,
+        session, roundId, seatKey: a.seatKey, angle: requestedSeats[i] ?? a.seatKey, fence: 1,
+        candidate: a.candidate, vendorFamily: a.vendorFamily, degraded: a.degraded,
+        repoPath: reviewRepoPath, environmentId: reviewEnvironmentId, diffBaseRef,
+        diffStat: diff.stat, diffPatch: diff.patch, openFindings, skillNames,
         ...(input.instructions ? { extraInstructions: input.instructions } : {}),
       });
     }
 
+    timers.schedule(roundId, input.softTimeoutMin, policy.maxActiveDurationMin);
     deps.sessions.recordEvent(session.sessionId, "review_started", "agent", {
       roundId, seats: seatKeys, diffBaseRef, repoPath: reviewRepoPath,
     });
@@ -187,6 +178,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
     if (live.some((seat) => seat.status === "pending" || seat.status === "running")) {
       return round;
     }
+    timers.clear(roundId);
 
     const now = deps.clock.nowMs();
     const allSubmitted = live.length > 0 && live.every((seat) => seat.status === "submitted" && seat.verdict !== null);
@@ -224,22 +216,11 @@ export function createReviewService(deps: ReviewServiceDeps) {
     const spillPath = maybeSpillReviewReport(reportPayload, deps.getDataDir(), roundId);
 
     deps.store.putReviewRound({
-      id: round.id,
-      sessionId: round.sessionId,
-      status: finalStatus,
-      diffBaseRef: round.diffBaseRef,
-      repoPath: round.repoPath,
-      profileId: round.profileId,
-      heterogeneity: round.heterogeneity,
-      skillNames: round.skillNames,
-      minBlockingSeverity: round.minBlockingSeverity,
-      beforeFingerprint: round.beforeFingerprint,
-      readonlyDigest: round.readonlyDigest,
-      summary,
-      spillPath,
-      notified: true,
-      createdAt: round.createdAt,
-      finishedAt: now,
+      id: round.id, sessionId: round.sessionId, status: finalStatus, diffBaseRef: round.diffBaseRef,
+      repoPath: round.repoPath, profileId: round.profileId, heterogeneity: round.heterogeneity,
+      skillNames: round.skillNames, minBlockingSeverity: round.minBlockingSeverity,
+      beforeFingerprint: round.beforeFingerprint, readonlyDigest: round.readonlyDigest,
+      summary, spillPath, notified: true, createdAt: round.createdAt, finishedAt: now,
     });
     deps.sessions.recordEvent(round.sessionId, "review_settled", "host", {
       roundId: round.id, status: finalStatus, summary,
@@ -279,8 +260,11 @@ export function createReviewService(deps: ReviewServiceDeps) {
       return { accepted: false, error: "THREAD_MISMATCH", hint: "only the assigned review seat thread may submit this seat" };
     }
 
-    // Immediate schema validation: return actionable hint WITHOUT closing seat so reviewer fixes in-turn.
-    const parsed = ReviewVerdictOutputSchema.safeParse(input.output);
+    const normalized = parseRawVerdictOutput(input.output);
+    if (!normalized.ok) {
+      return { accepted: false, error: normalized.error, hint: normalized.hint };
+    }
+    const parsed = ReviewVerdictOutputSchema.safeParse(normalized.value);
     if (!parsed.success) {
       return {
         accepted: false,
@@ -352,20 +336,15 @@ export function createReviewService(deps: ReviewServiceDeps) {
         // Keep failed seat as `stale` audit history and spawn a fenced replacement.
         deps.store.putReviewSeat({ ...seat, status: "stale", error: failedReason, finishedAt: deps.clock.nowMs() });
         const reviewRepoPath = round.repoPath ?? session.repoPath;
+        const reviewEnvironmentId = await resolveReviewEnvId(
+          session.projectId, session.repoPath, session.environmentId, reviewRepoPath,
+        );
         const diff = await readRoundDiff(deps.host, session, round.diffBaseRef, reviewRepoPath);
         await spawnOneSeat({
-          session,
-          roundId: round.id,
-          seatKey: seat.seatKey,
-          angle: seat.angle,
-          fence: seat.fence + 1,
-          candidate: next.candidate,
-          vendorFamily: next.vendorFamily,
-          degraded: next.degraded,
-          repoPath: reviewRepoPath,
-          diffBaseRef: round.diffBaseRef,
-          diffStat: diff.stat,
-          diffPatch: diff.patch,
+          session, roundId: round.id, seatKey: seat.seatKey, angle: seat.angle, fence: seat.fence + 1,
+          candidate: next.candidate, vendorFamily: next.vendorFamily, degraded: next.degraded,
+          repoPath: reviewRepoPath, environmentId: reviewEnvironmentId, diffBaseRef: round.diffBaseRef,
+          diffStat: diff.stat, diffPatch: diff.patch,
           openFindings: deps.store.listFindings(session.sessionId),
           skillNames: round.skillNames ?? profile.data.skills,
         });
@@ -393,15 +372,34 @@ export function createReviewService(deps: ReviewServiceDeps) {
     await trySettleRound(seat.roundId);
   }
 
-  function status(input: { readonly sessionId: string; readonly roundId?: string | undefined }) {
-    deps.sessions.getOrThrow(input.sessionId);
-    const rounds = deps.store.listReviewRounds(input.sessionId);
-    const latest = input.roundId ? rounds.find((r) => r.id === input.roundId) ?? null : rounds[0] ?? null;
+  const cancel = (input: { readonly sessionId?: string | undefined; readonly roundId: string; readonly reason?: string | undefined }) =>
+    cancelReviewRound({
+      store: deps.store, threads: deps.threads, sessions: deps.sessions,
+      nowMs: () => deps.clock.nowMs(), notify: deps.notify, clearTimer: timers.clear,
+    }, input);
+
+  function status(input: { readonly sessionId?: string | undefined; readonly roundId?: string | undefined }) {
+    const resolvedSessionId = input.sessionId
+      ?? (input.roundId ? deps.store.getReviewRound(input.roundId)?.sessionId : undefined);
+    if (!resolvedSessionId) {
+      throw new WorkflowActionError(
+        input.roundId ? "ROUND_NOT_FOUND" : "MISSING_SESSION",
+        input.roundId ? `review round "${input.roundId}" not found` : "pass sessionId or roundId",
+      );
+    }
+    deps.sessions.getOrThrow(resolvedSessionId);
+    const rounds = deps.store.listReviewRounds(resolvedSessionId);
+    let latest = input.roundId ? rounds.find((r) => r.id === input.roundId) ?? null : rounds[0] ?? null;
+    if (!latest && input.roundId) {
+      const direct = deps.store.getReviewRound(input.roundId);
+      if (direct && direct.sessionId === resolvedSessionId) latest = direct;
+    }
     return { rounds, latest };
   }
 
   function findings(input: {
     readonly sessionId: string;
+    readonly findingKey?: string | undefined;
     readonly status?: "open" | "waived" | "closed" | "all" | undefined;
     readonly severity?: FindingSeverity | undefined;
     readonly limit?: number | undefined;
@@ -455,7 +453,14 @@ export function createReviewService(deps: ReviewServiceDeps) {
     return { finding: updated };
   }
 
-  return { start, submitReview, handleThreadFailed, handleThreadIdle, status, findings, dispute, waive, trySettleRound };
+  function rearmTimer(roundId: string): void {
+    const round = deps.store.getReviewRound(roundId);
+    if (!round || round.status !== "running") return;
+    const session = deps.store.getSession(round.sessionId);
+    timers.schedule(round.id, undefined, deps.getEffectivePolicy(session?.projectId).maxActiveDurationMin);
+  }
+
+  return { start, cancel, submitReview, handleThreadFailed, handleThreadIdle, status, findings, dispute, waive, trySettleRound, rearmTimer, dispose: timers.dispose };
 }
 
 export type ReviewService = ReturnType<typeof createReviewService>;

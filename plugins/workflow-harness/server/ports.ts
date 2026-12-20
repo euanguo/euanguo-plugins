@@ -94,6 +94,7 @@ export interface ReviewThreadPort {
   get(threadId: string): Promise<ThreadSnapshot>;
   stop(threadId: string): Promise<void>;
   resolveCandidate?(candidate: ModelCandidate, hostId?: string): Promise<ModelCandidate | null>;
+  resolveEnvironmentId?(projectId: string, repoPath: string): Promise<string>;
 }
 
 export interface SkillResolutionRequest {

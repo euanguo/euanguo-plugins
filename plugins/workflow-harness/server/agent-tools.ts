@@ -3,16 +3,16 @@ import { z } from "zod";
 import { WORKFLOW_ACTION_NAMES, workflowHarnessRpcContract, type WorkflowActionName } from "../lib/contracts.ts";
 import {
   BlockingSeveritySchema, FindingSeveritySchema, GateTierSchema, PhaseStatusSchema,
-  ReasoningLevelSchema, SessionStatusSchema, TierScopeSchema,
+  ReasoningLevelSchema, ReviewVerdictOutputSchema, SessionStatusSchema, TierScopeSchema,
 } from "../lib/domain-types.ts";
 import { GateCommandsSchema } from "../lib/policy-schema.ts";
-import { agentCallerContext, executeAction, rpcCallerContext, WorkflowActionError, type WorkflowActionRuntime } from "./action-router.ts";
+import { agentCallerContext, executeAction, rpcCallerContext, type WorkflowActionRuntime } from "./action-router.ts";
 import {
-  formatCatalog, formatFindings, formatGateLedger, formatPlaybooks,
-  formatReviewRound, formatSessionDetail, formatSessionList, formatSkillPacks,
+  formatCatalog, formatFindings, formatGateLedger, formatReviewRound,
+  formatSessionDetail, formatSessionList, spillPayload,
   type CatalogSection, type OutputFormat,
 } from "./agent-format.ts";
-import { resolveRunTarget } from "./run-target.ts";
+import { formatResourceCatalog, resolveImplicitTarget, toolErrorText } from "./tool-target.ts";
 
 /**
  * 4+1 Agent-First Tools following `docs/AGENT_TOOL_DESIGN.md`:
@@ -25,31 +25,6 @@ const TargetFields = {
   projectId: z.string().trim().min(1).max(160).optional(),
   repoPath: z.string().trim().min(1).max(4096).optional(),
 };
-
-function toolErrorText(error: unknown): string {
-  if (error instanceof WorkflowActionError) return `Error (${error.code}): ${error.message}`;
-  return `Error: ${error instanceof Error ? error.message : String(error)}`;
-}
-
-async function resolveImplicitTarget(bb: BbPluginApi, runtime: WorkflowActionRuntime, ctx: { readonly projectId?: string | null }, override: { readonly projectId?: string | undefined; readonly repoPath?: string | undefined; readonly sessionId?: string | undefined }) {
-  const projectId = override.projectId ?? ctx.projectId ?? runtime.getDefaultProjectKey() ?? undefined;
-  // A bound session already owns its repoPath. Never let another thread's last
-  // repo silently override it unless the caller named one explicitly.
-  if (override.sessionId && !override.repoPath) {
-    return projectId ? { projectId, projectKey: projectId } : {};
-  }
-  let repoPath = override.repoPath ?? runtime.getDefaultRepoPath() ?? undefined;
-  if (!repoPath && projectId) {
-    try {
-      const target = await resolveRunTarget(bb, { projectId }, async () => "host_unresolved");
-      if (target.environmentPath) repoPath = target.environmentPath;
-    } catch { /* let service return a clean hint */ }
-  }
-  return {
-    ...(projectId ? { projectId, projectKey: projectId } : {}),
-    ...(repoPath ? { repoPath } : {}),
-  };
-}
 
 export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
   function registerRpc(bb: BbPluginApi): void {
@@ -114,6 +89,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
             case "status": {
               const res = await executeAction(runtime, "session.status", {
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...(!input.sessionId && (input.repoPath ?? target.repoPath) ? { repoPath: input.repoPath ?? target.repoPath } : {}),
               }, caller);
               return formatSessionDetail(res as never, format, dataDir());
             }
@@ -151,20 +127,9 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               }, caller) as { session: { sessionId: string; status: string }; audit: { auditStatus: string } };
               return `session: ${res.session.sessionId} [${res.session.status}] audit=${res.audit.auditStatus}`;
             }
-            case "playbooks": {
-              const res = await executeAction(runtime, "playbook.list", {
-                ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-                ...(target.repoPath ? { repoPath: target.repoPath } : {}),
-              }, caller);
-              return formatPlaybooks(res as never);
-            }
-            case "packs": {
-              const res = await executeAction(runtime, "skill_pack.list", {
-                ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-                ...(target.repoPath ? { repoPath: target.repoPath } : {}),
-              }, caller);
-              return formatSkillPacks(res as never);
-            }
+            case "playbooks":
+            case "packs":
+              return await formatResourceCatalog(runtime, input.action, target, input.query, format, caller, dataDir());
             case "catalog": {
               const res = await executeAction(runtime, "catalog.list", {
                 ...(target.projectId ? { projectId: target.projectId } : {}),
@@ -177,6 +142,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.sections ? { sections: input.sections as CatalogSection[] } : {}),
                 format,
                 ...(target.projectId ? { projectId: target.projectId } : {}),
+                ...(input.query ? { query: input.query } : {}),
                 dataDir: dataDir(),
               });
             }
@@ -210,10 +176,16 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
           switch (input.action) {
             case "detect": {
               if (!target.repoPath) return "Error (REPO_PATH_REQUIRED): run inside a project thread or pass repoPath.";
-              const res = await executeAction(runtime, "gate.detect", { repoPath: target.repoPath }, caller) as {
+              const res = await executeAction(runtime, "gate.detect", {
+                repoPath: target.repoPath,
+                ...(target.projectId ? { projectId: target.projectId } : {}),
+              }, caller) as {
                 fast: string[]; milestone: string[]; holdout: string[]; detectedFrom: string[];
+                configured?: { fast: string[]; milestone: string[]; holdout: string[] };
               };
+              const cfg = res.configured;
               return [
+                ...(cfg ? [`configured: fast=${cfg.fast.join(" && ") || "-"} | milestone=${cfg.milestone.join(" && ") || "-"} | holdout=${cfg.holdout.join(" && ") || "-"}`] : []),
                 `detected(${res.detectedFrom.join(",") || "none"}):`,
                 `fast: ${res.fast.join(" && ") || "-"}`,
                 `milestone: ${res.milestone.join(" && ") || "-"}`,
@@ -239,16 +211,16 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.timeoutSec ? { timeoutSec: input.timeoutSec } : {}),
                 ...target,
               }, caller) as { sessionId: string; ledger: Parameters<typeof formatGateLedger>[0]; waited: boolean };
-              return `session: ${res.sessionId} waited=${res.waited}\n${formatGateLedger(res.ledger, format, dataDir())}`;
+              return `session: ${res.sessionId} waited=${res.waited}\n${formatGateLedger(res.ledger, format, dataDir())}${!res.waited ? "\nhint: background gate running; end turn and wait for [wh_gate] wakeup (no need to poll)" : ""}`;
             }
             case "status": {
-              if (!input.sessionId) return "Error (MISSING_SESSION): pass sessionId.";
+              if (!input.sessionId && !input.ledgerId) return "Error (MISSING_ARGS): pass sessionId or ledgerId.";
               const res = await executeAction(runtime, "gate.status", {
-                sessionId: input.sessionId,
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 ...(input.ledgerId ? { ledgerId: input.ledgerId } : {}),
                 ...(input.tier ? { tier: input.tier } : {}),
               }, caller) as { latest: Parameters<typeof formatGateLedger>[0] | null; ledgers: unknown[] };
-              if (!res.latest) return `gates(0): none recorded for ${input.sessionId}`;
+              if (!res.latest) return `gates(0): none recorded for ${input.sessionId ?? input.ledgerId}`;
               return formatGateLedger(res.latest, format, dataDir());
             }
           }
@@ -263,7 +235,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
       name: "wh_review",
       description: "Launch heterogeneous read-only blind reviews, inspect rounds/findings, or open one evidence-backed dispute. Waiving P0 is UI-only.",
       parameters: z.strictObject({
-        action: z.enum(["start", "status", "findings", "dispute"]),
+        action: z.enum(["start", "status", "cancel", "findings", "dispute"]),
         sessionId: z.string().trim().min(1).max(64).optional(),
         roundId: z.string().trim().min(1).max(96).optional(),
         seats: z.array(z.string().trim().min(1).max(120)).min(1).max(6).optional(),
@@ -276,6 +248,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         heterogeneity: z.enum(["prefer", "require", "none"]).optional(),
         skills: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
         instructions: z.string().trim().max(4000).optional(),
+        softTimeoutMin: z.number().int().min(1).max(240).optional(),
         statusFilter: z.enum(["open", "waived", "closed", "all"]).optional(),
         severity: FindingSeveritySchema.optional(),
         limit: z.number().int().min(1).max(200).optional(),
@@ -304,23 +277,34 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.heterogeneity ? { heterogeneity: input.heterogeneity } : {}),
                 ...(input.skills ? { skills: input.skills } : {}),
                 ...(input.instructions ? { instructions: input.instructions } : {}),
+                ...(input.softTimeoutMin !== undefined ? { softTimeoutMin: input.softTimeoutMin } : {}),
                 ...target,
               }, caller) as { sessionId: string; round: Parameters<typeof formatReviewRound>[0] };
               return `session: ${res.sessionId}\n${formatReviewRound(res.round, format, dataDir())}`;
             }
             case "status": {
-              if (!input.sessionId) return "Error (MISSING_SESSION): pass sessionId.";
+              if (!input.sessionId && !input.roundId) return "Error (MISSING_ARGS): pass sessionId or roundId.";
               const res = await executeAction(runtime, "review.status", {
-                sessionId: input.sessionId,
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 ...(input.roundId ? { roundId: input.roundId } : {}),
               }, caller) as { latest: Parameters<typeof formatReviewRound>[0] | null };
-              if (!res.latest) return `reviews(0): none started for ${input.sessionId}`;
+              if (!res.latest) return `reviews(0): none started for ${input.sessionId ?? input.roundId}`;
               return formatReviewRound(res.latest, format, dataDir());
+            }
+            case "cancel": {
+              if (!input.roundId) return "Error (MISSING_ROUND): cancel requires roundId.";
+              const res = await executeAction(runtime, "review.cancel", {
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                roundId: input.roundId,
+                ...(input.reason ? { reason: input.reason } : {}),
+              }, caller) as { round: Parameters<typeof formatReviewRound>[0] };
+              return formatReviewRound(res.round, format, dataDir());
             }
             case "findings": {
               if (!input.sessionId) return "Error (MISSING_SESSION): pass sessionId.";
               const res = await executeAction(runtime, "review.findings", {
                 sessionId: input.sessionId,
+                ...(input.findingKey ? { findingKey: input.findingKey } : {}),
                 ...(input.statusFilter ? { status: input.statusFilter } : {}),
                 ...(input.severity ? { severity: input.severity } : {}),
                 ...(input.limit ? { limit: input.limit } : {}),
@@ -329,7 +313,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 findings: Parameters<typeof formatFindings>[0]; total: number;
                 openP0: number; openP1: number; openP2: number; openP3: number;
               };
-              return formatFindings(res.findings, { ...res, total: res.total }, format, dataDir());
+              return formatFindings(res.findings, { ...res, total: res.total }, format, dataDir(), { findingKey: input.findingKey });
             }
             case "dispute": {
               if (!input.sessionId || !input.findingKey || !input.reason) {
@@ -352,7 +336,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
       name: "wh_workspace",
       description: "Manage checkpoints, rollback, isolated worktrees, and guarded local-only commits (never git push).",
       parameters: z.strictObject({
-        action: z.enum(["checkpoint", "rollback", "worktree_create", "worktree_merge", "worktree_cleanup", "commit"]),
+        action: z.enum(["checkpoint", "rollback", "worktree_create", "worktree_list", "worktree_merge", "worktree_cleanup", "commit"]),
         sessionId: z.string().trim().min(1).max(64).optional(),
         label: z.string().trim().min(1).max(120).optional(),
         targetSha: z.string().trim().min(7).max(64).optional(),
@@ -365,12 +349,15 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         paths: z.array(z.string().trim().min(1).max(512)).max(256).optional(),
         requireGateTier: GateTierSchema.optional(),
         requireZeroBlockingFindings: z.boolean().optional(),
+        format: FormatSchema,
         ...TargetFields,
       }),
       execute: async (input, ctx) => {
         try {
           const caller = agentCallerContext({ threadId: ctx.threadId, projectId: ctx.projectId });
           const target = await resolveImplicitTarget(bb, runtime, ctx, input);
+          const format: OutputFormat = input.format ?? "concise";
+          const out = (text: string, data: unknown) => format === "detailed" ? `${text}\n${spillPayload(data, dataDir(), `workspace-${input.action}`)}` : text;
           switch (input.action) {
             case "checkpoint": {
               const res = await executeAction(runtime, "workspace.checkpoint", {
@@ -378,7 +365,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.label ? { label: input.label } : {}),
                 ...target,
               }, caller) as { sessionId: string; sha: string };
-              return `checkpoint: session=${res.sessionId} sha=${res.sha.slice(0, 8)}`;
+              return out(`checkpoint: session=${res.sessionId} sha=${res.sha.slice(0, 8)}`, res);
             }
             case "rollback": {
               if (!input.sessionId) return "Error (MISSING_SESSION): rollback requires sessionId.";
@@ -386,7 +373,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 sessionId: input.sessionId,
                 ...(input.targetSha ? { targetSha: input.targetSha } : {}),
               }, caller) as { headSha: string };
-              return `rollback: head=${res.headSha.slice(0, 8)}`;
+              return out(`rollback: head=${res.headSha.slice(0, 8)}`, res);
             }
             case "worktree_create": {
               if (!input.label) return "Error (MISSING_LABEL): worktree_create requires label.";
@@ -397,7 +384,17 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.seedMode ? { seedMode: input.seedMode } : {}),
                 ...target,
               }, caller) as { sessionId: string; worktree: { id: string; branch: string; path: string } };
-              return `worktree: ${res.worktree.id} session=${res.sessionId} branch=${res.worktree.branch}\npath: ${res.worktree.path}\nhint: plugin-managed worktree lives outside BB environments; run commands with absolute paths`;
+              return out(`worktree: ${res.worktree.id} session=${res.sessionId} branch=${res.worktree.branch}\npath: ${res.worktree.path}\nhint: plugin-managed worktree lives outside BB environments; run commands with absolute paths`, res);
+            }
+            case "worktree_list": {
+              const res = await executeAction(runtime, "workspace.worktree_list", {
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...target,
+              }, caller) as { sessionId: string; worktrees: { id: string; label: string; state: string; branch: string; path: string }[] };
+              return out([
+                `worktrees[${res.worktrees.length}]{id,label,state,branch,path}:`,
+                ...res.worktrees.map((w) => `  ${w.id} | ${w.label} | ${w.state} | ${w.branch} | ${w.path}`),
+              ].join("\n"), res);
             }
             case "worktree_merge": {
               if (!input.sessionId || !input.worktreeId) return "Error (MISSING_ARGS): worktree_merge requires sessionId and worktreeId.";
@@ -407,7 +404,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.message ? { message: input.message } : {}),
                 ...(input.strategy ? { strategy: input.strategy } : {}),
               }, caller) as { merged: boolean; headSha: string | null; conflicts: string[] };
-              return `merge: merged=${res.merged} head=${res.headSha?.slice(0, 8) ?? "-"}${res.conflicts.length ? ` conflicts=${res.conflicts.join(",")}` : ""}`;
+              return out(`merge: merged=${res.merged} head=${res.headSha?.slice(0, 8) ?? "-"}${res.conflicts.length ? ` conflicts=${res.conflicts.join(",")}` : ""}`, res);
             }
             case "worktree_cleanup": {
               if (!input.sessionId || !input.worktreeId) return "Error (MISSING_ARGS): worktree_cleanup requires sessionId and worktreeId.";
@@ -415,7 +412,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 sessionId: input.sessionId, worktreeId: input.worktreeId,
                 ...(input.deleteBranch !== undefined ? { deleteBranch: input.deleteBranch } : {}),
               }, caller) as { cleaned: boolean; branchDeleted: boolean };
-              return `cleanup: cleaned=${res.cleaned} branchDeleted=${res.branchDeleted}`;
+              return out(`cleanup: cleaned=${res.cleaned} branchDeleted=${res.branchDeleted}`, res);
             }
             case "commit": {
               if (!input.message) return "Error (MISSING_MESSAGE): commit requires message.";
@@ -427,7 +424,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
                 ...(input.requireZeroBlockingFindings !== undefined ? { requireZeroBlockingFindings: input.requireZeroBlockingFindings } : {}),
                 ...target,
               }, caller) as { sha: string; gateLedgerId: string; auditStatus: string; paths: string[] };
-              return `commit: sha=${res.sha.slice(0, 8)} gate=${res.gateLedgerId} audit=${res.auditStatus}${res.paths.length ? ` paths=${res.paths.join(",")}` : ""}`;
+              return out(`commit: sha=${res.sha.slice(0, 8)} gate=${res.gateLedgerId} audit=${res.auditStatus}${res.paths.length ? ` paths=${res.paths.join(",")}` : ""}`, res);
             }
           }
         } catch (error) {
@@ -444,7 +441,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         roundId: z.string().trim().min(1).max(96),
         seatKey: z.string().trim().min(1).max(64),
         fence: z.number().int().min(1),
-        output: z.unknown(),
+        output: z.union([ReviewVerdictOutputSchema, z.looseObject({}), z.string().min(2)]),
       }),
       execute: async (input, ctx) => {
         const result = await runtime.reviews.submitReview({

@@ -100,6 +100,29 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     });
   }
 
+  function resolveWorktree(sessionId: string, key: string): SessionWorktreeRecord {
+    const list = deps.store.listWorktrees(sessionId);
+    const match = list.find((w) => w.id === key)
+      ?? list.find((w) => w.label === key)
+      ?? list.find((w) => w.branch === key);
+    if (!match) {
+      const known = list.map((w) => `${w.id} (${w.label}, ${w.state})`).join(", ") || "(none)";
+      throw new WorkflowActionError("WORKTREE_NOT_FOUND", `worktree "${key}" not found; known: ${known}`);
+    }
+    return match;
+  }
+
+  function worktreeList(input: TargetInput & { readonly sessionId?: string | undefined }) {
+    let session = input.sessionId ? deps.sessions.getOrThrow(input.sessionId) : null;
+    if (!session) {
+      session = input.repoPath
+        ? (input.threadId ? deps.store.findLatestSessionByThreadAndRepo(input.threadId, input.repoPath) : deps.store.findLatestSessionByRepo(input.repoPath))
+        : (input.threadId ? deps.store.findLatestSessionByThread(input.threadId) : deps.store.listSessions({ limit: 1 })[0] ?? null);
+    }
+    if (!session) throw new WorkflowActionError("SESSION_NOT_FOUND", "no session found for worktree_list");
+    return { sessionId: session.sessionId, worktrees: deps.store.listWorktrees(session.sessionId) };
+  }
+
   async function worktreeMerge(input: {
     readonly sessionId: string;
     readonly worktreeId: string;
@@ -107,8 +130,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     readonly strategy?: "reverse_merge_self_heal" | "fail_fast" | undefined;
   }) {
     const session = deps.sessions.getOrThrow(input.sessionId);
-    const worktree = deps.store.listWorktrees(session.sessionId).find((w) => w.id === input.worktreeId);
-    if (!worktree) throw new WorkflowActionError("WORKTREE_NOT_FOUND", `worktree "${input.worktreeId}" not found`);
+    const worktree = resolveWorktree(session.sessionId, input.worktreeId);
     const policy = deps.getEffectivePolicy(session.projectId);
 
     // Pre-merge Anti-Goodhart + protectedGlobs check inside the isolated worktree.
@@ -159,8 +181,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
 
   async function worktreeCleanup(input: { readonly sessionId: string; readonly worktreeId: string; readonly deleteBranch?: boolean | undefined }) {
     const session = deps.sessions.getOrThrow(input.sessionId);
-    const worktree = deps.store.listWorktrees(session.sessionId).find((w) => w.id === input.worktreeId);
-    if (!worktree) throw new WorkflowActionError("WORKTREE_NOT_FOUND", `worktree "${input.worktreeId}" not found`);
+    const worktree = resolveWorktree(session.sessionId, input.worktreeId);
     const result = await deps.host.cleanupWorktree({
       repoPath: session.repoPath,
       worktreePath: worktree.path,
@@ -214,6 +235,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
       headSha: inspected.headSha,
       currentFingerprint,
       gateLedgers: deps.store.listGateLedgers(session.sessionId),
+      reviewRounds: deps.store.listReviewRounds(session.sessionId),
       findings: deps.store.listFindings(session.sessionId),
       protectedViolations,
       antiGoodhartViolations: agViolations,
@@ -283,7 +305,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     };
   }
 
-  return { checkpoint, rollback, worktreeCreate, worktreeMerge, worktreeCleanup, commit };
+  return { checkpoint, rollback, worktreeCreate, worktreeList, worktreeMerge, worktreeCleanup, commit };
 }
 
 export type WorkspaceService = ReturnType<typeof createWorkspaceService>;

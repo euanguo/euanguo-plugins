@@ -6,6 +6,7 @@ import type {
   ClockPort, HashPort, LoggerPort, ResolvedSkill, ReviewSeatSpawnRequest,
   ReviewThreadPort, ThreadHandle, ThreadSnapshot, WorkflowHostPort, WorkflowSkillPort,
 } from "./ports.ts";
+import { resolveEnvironmentIdForRepo } from "./run-target.ts";
 
 /** BB SDK adapters for v2 host RPC, read-only blind-review seats, skills, clock, hash, and logs. */
 
@@ -166,6 +167,7 @@ export function createReviewThreadPort(
   const resolveCandidate = createCandidateResolver(bb);
   return {
     resolveCandidate: (candidate, hostId) => resolveCandidate(candidate, hostId ?? options.getHostId()),
+    resolveEnvironmentId: (projectId, repoPath) => resolveEnvironmentIdForRepo(bb, projectId, repoPath),
     async spawnSeat(request: ReviewSeatSpawnRequest): Promise<ThreadHandle> {
       const nonce = options.spawnNonces.issue(
         { sessionId: request.sessionId, roundId: request.roundId, seatKey: request.seatKey, fence: request.fence },

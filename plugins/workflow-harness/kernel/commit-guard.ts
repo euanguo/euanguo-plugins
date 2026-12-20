@@ -1,7 +1,8 @@
 import {
-  diffTreeFingerprints,
+  diffTreeFingerprints, GATE_TIERS,
   type AuditStatus, type BlockingSeverity, type FindingState,
-  type GateLedgerRecord, type GateTier, type SessionAudit, type TreeFingerprint,
+  type GateLedgerRecord, type GateTier, type ReviewCoverage,
+  type ReviewRoundRecord, type SessionAudit, type TreeFingerprint,
 } from "../lib/domain-types.ts";
 import type { GlobalPolicy } from "../lib/policy-schema.ts";
 import { countOpenBySeverity, isBlockingFinding } from "./finding-reducer.ts";
@@ -27,6 +28,35 @@ export interface AuditInput {
   /** SHAs committed via `wh_workspace.commit` against a green gate ledger. */
   readonly verifiedCommitShas?: readonly string[];
   readonly workingTreeClean?: boolean;
+  readonly reviewRounds?: readonly Pick<ReviewRoundRecord, "status" | "createdAt">[];
+}
+
+export function failedTiersOnFingerprint(
+  ledgers: readonly GateLedgerRecord[],
+  currentFingerprint: TreeFingerprint | null,
+): GateTier[] {
+  if (!currentFingerprint) return [];
+  const latestByTier = new Map<GateTier, GateLedgerRecord>();
+  const matching = ledgers
+    .filter((entry) =>
+      (entry.status === "passed" || entry.status === "failed") &&
+      entry.treeFingerprint !== null &&
+      diffTreeFingerprints(entry.treeFingerprint, currentFingerprint).length === 0)
+    .sort((left, right) =>
+      (right.finishedAt ?? right.createdAt) - (left.finishedAt ?? left.createdAt) ||
+      right.createdAt - left.createdAt);
+  for (const entry of matching) {
+    if (!latestByTier.has(entry.tier)) latestByTier.set(entry.tier, entry);
+  }
+  return GATE_TIERS.filter((tier) => latestByTier.get(tier)?.status === "failed");
+}
+
+function deriveReviewCoverage(
+  reviewRounds: readonly Pick<ReviewRoundRecord, "status" | "createdAt">[] | undefined,
+): ReviewCoverage {
+  if (!reviewRounds || reviewRounds.length === 0) return "none";
+  const latest = [...reviewRounds].sort((a, b) => b.createdAt - a.createdAt)[0];
+  return latest?.status ?? "none";
 }
 
 export function latestGreenGate(
@@ -62,6 +92,8 @@ export function evaluateSessionAudit(input: AuditInput): SessionAudit {
   }
 
   const green = latestGreenGate(input.gateLedgers);
+  const failedGateTiers = failedTiersOnFingerprint(input.gateLedgers, input.currentFingerprint);
+  const reviewCoverage = deriveReviewCoverage(input.reviewRounds);
   const verifiedTreeMatches = Boolean(
     green?.treeFingerprint &&
     input.currentFingerprint &&
@@ -80,7 +112,13 @@ export function evaluateSessionAudit(input: AuditInput): SessionAudit {
   const signoffApproved = input.signoffApproved === true;
 
   let auditStatus: AuditStatus = "verified";
-  let reason = "Working tree matches latest green gate with no blocking findings.";
+  let reason = reviewCoverage === "none"
+    ? "Working tree matches latest green gate; no independent review round yet."
+    : reviewCoverage === "incomplete" || reviewCoverage === "cancelled"
+      ? `Working tree matches latest green gate; latest independent review is ${reviewCoverage}.`
+      : reviewCoverage === "running"
+        ? "Working tree matches latest green gate; independent review is running."
+        : "Working tree matches latest green gate with no blocking findings.";
 
   if (input.protectedViolations.length > 0) {
     auditStatus = "protected_violation";
@@ -88,6 +126,9 @@ export function evaluateSessionAudit(input: AuditInput): SessionAudit {
   } else if (openBlocking > 0) {
     auditStatus = "open_blocking_findings";
     reason = `${openBlocking} open blocking finding(s) (${counts.openP0} P0, ${counts.openP1} P1, ${counts.openP2} P2).`;
+  } else if (failedGateTiers.length > 0) {
+    auditStatus = "gate_failed";
+    reason = `Latest gate failed on current working tree: ${failedGateTiers.join(", ")}.`;
   } else if (headAdvancedBeyondBase && (!green || (!verifiedTreeMatches && !headMatchesGreen))) {
     auditStatus = "unverified_commit";
     reason = green
@@ -111,6 +152,8 @@ export function evaluateSessionAudit(input: AuditInput): SessionAudit {
     ...counts,
     openBlocking,
     missingGateTiers,
+    failedGateTiers,
+    reviewCoverage,
     protectedViolations: [...input.protectedViolations],
     signoffRequired,
     signoffApproved,
@@ -167,6 +210,14 @@ export function evaluateCommitEligibility(input: CommitEligibilityInput): Commit
     };
   }
 
+  if (audit.failedGateTiers.length > 0) {
+    return {
+      ok: false,
+      code: "GATE_FAILED",
+      message: `GATE_FAILED: latest gate failed on current tree for tier(s): ${audit.failedGateTiers.join(", ")}`,
+      audit,
+    };
+  }
   const matchingGreen = latestGreenGate(input.gateLedgers, input.requireGateTier);
   if (!matchingGreen || !matchingGreen.treeFingerprint || !input.currentFingerprint) {
     return {

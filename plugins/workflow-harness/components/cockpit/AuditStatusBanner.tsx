@@ -3,7 +3,7 @@ import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Pill } from "@bb-ui/pill";
 import type { SessionAudit } from "../../lib/domain-types.ts";
-import { AUDIT_STATUS_META, auditBannerHeading, shortSha } from "../../hooks/cockpit-logic.ts";
+import { AUDIT_STATUS_META, REVIEW_COVERAGE_META, auditBannerHeading, shortSha } from "../../hooks/cockpit-logic.ts";
 
 /** Honest live git-vs-gate audit banner shared by Thread Sidebar and Workbench. */
 
@@ -41,8 +41,16 @@ export function AuditStatusBanner({
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               <Pill variant="outline" size="sm">HEAD {shortSha(audit.headSha)}</Pill>
               <Pill variant="outline" size="sm">已验 {shortSha(audit.latestGreenGateSha)}</Pill>
+              <Badge variant={REVIEW_COVERAGE_META[audit.reviewCoverage].variant}>
+                {REVIEW_COVERAGE_META[audit.reviewCoverage].label}
+              </Badge>
               {audit.signoffApproved ? <Badge variant="secondary">已人工签收</Badge> : null}
             </div>
+            {audit.failedGateTiers.length > 0 ? (
+              <p className="break-words text-destructive">
+                失败门禁档位：{audit.failedGateTiers.join("、")}（请修复后重跑 wh_gate）。
+              </p>
+            ) : null}
             {audit.missingGateTiers.length > 0 ? (
               <p className="break-words text-amber-700 dark:text-amber-300">
                 缺少绿灯门禁档位：{audit.missingGateTiers.join("、")}（可在「配置」中设置项目门禁）。

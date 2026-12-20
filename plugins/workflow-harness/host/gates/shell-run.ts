@@ -21,6 +21,7 @@ export interface ShellRunOptions {
   readonly signal?: AbortSignal;
   readonly outputLimitChars?: number;
   readonly onOutput?: (tail: string) => void;
+  readonly onChunk?: (chunk: string) => void;
   readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
@@ -145,7 +146,9 @@ export function runShellCommand(
 
     const onChunk = (chunk: Buffer): void => {
       digest.update(chunk);
-      outputTail = appendBounded(outputTail, chunk.toString("utf8"), limit);
+      const text = chunk.toString("utf8");
+      outputTail = appendBounded(outputTail, text, limit);
+      options.onChunk?.(text);
       options.onOutput?.(outputTail);
     };
     child.stdout?.on("data", onChunk);

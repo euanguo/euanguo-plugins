@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { z } from "zod";
@@ -22,6 +22,49 @@ const oneLine = (value: unknown, max = 140): string => {
 };
 const cell = (value: unknown, max = 80): string => oneLine(value, max) || "-";
 const shortSha = (sha: string | null | undefined): string => (sha ? sha.slice(0, 8) : "-");
+const FAILURE_LINE_RE = /(?:\(fail\)|FAIL\s|^\s*error:|Expected:|Received:|AssertionError|TS\d{4}:)/u;
+
+function collectFailureHits(text: string, limit: number, seen: Set<string>, lineCap = 180): string[] {
+  const hits: string[] = [];
+  for (const raw of text.split(/\r?\n/u)) {
+    const line = raw.trim();
+    if (!line || !FAILURE_LINE_RE.test(raw) || seen.has(line)) continue;
+    seen.add(line);
+    hits.push(oneLine(line, lineCap));
+    if (hits.length >= limit) break;
+  }
+  return hits;
+}
+
+/** Extract high-signal failure lines before falling back to trailing stats output. */
+export function extractFailureLines(text: string, maxChars = 420): string {
+  const hits = collectFailureHits(text, 8, new Set<string>());
+  if (hits.length > 0) return capText(hits.join(" | "), maxChars);
+  return oneLine(text.trim().slice(-400), maxChars);
+}
+
+/** Merge failure lines from full log head (<=256 KB) and outputTail so neither hides the other. */
+export function extractGateFailureSummary(outputTail: string, logPath?: string | null, maxChars = 460): string {
+  const seen = new Set<string>();
+  let headHits: string[] = [];
+  if (logPath) {
+    let fd: number | null = null;
+    try {
+      fd = openSync(logPath, "r");
+      const buf = Buffer.alloc(262_144);
+      const bytes = readSync(fd, buf, 0, buf.length, 0);
+      if (bytes > 0) headHits = collectFailureHits(buf.subarray(0, bytes).toString("utf8"), 4, seen, 140);
+    } catch { /* fall back to outputTail */ } finally {
+      if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
+    }
+  }
+  const tailHits = collectFailureHits(outputTail, 4, seen, 140);
+  const picked = headHits.length > 0 && tailHits.length > 0
+    ? [headHits[0]!, ...tailHits.slice(0, 2), ...headHits.slice(1, 3)]
+    : [...headHits, ...tailHits].slice(0, 6);
+  if (picked.length > 0) return capText(picked.join(" | "), maxChars);
+  return oneLine(outputTail.trim().slice(-400), maxChars);
+}
 
 export function capText(text: string, limit = HARD_CAP): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 32)}\n… [truncated]`;
@@ -73,9 +116,9 @@ export function spillPayload(value: unknown, dataDir: string | undefined, label 
 export function formatSessionDetail(detail: Out<"session.status">, format: OutputFormat = "concise", dataDir?: string): string {
   const { session, audit, phases, gateLedgers, reviewRounds, worktrees } = detail;
   const header = [
-    `session: ${session.sessionId} [${session.status}] audit=${audit.auditStatus} ${cell(session.title, 80)}`,
+    `session: ${session.sessionId} [${session.status}] audit=${audit.auditStatus} review=${audit.reviewCoverage} ${cell(session.title, 70)}`,
     `git: ${session.baseBranch} @ ${shortSha(audit.headSha)} (base ${shortSha(audit.baseSha)}, green ${shortSha(audit.latestGreenGateSha)}, treeMatch=${audit.verifiedTreeMatches})`,
-    `findings: P0=${audit.openP0} P1=${audit.openP1} P2=${audit.openP2} P3=${audit.openP3}${audit.missingGateTiers.length ? ` | missing_gates=${audit.missingGateTiers.join(",")}` : ""}`,
+    `findings: P0=${audit.openP0} P1=${audit.openP1} P2=${audit.openP2} P3=${audit.openP3}${audit.missingGateTiers.length ? ` | missing_gates=${audit.missingGateTiers.join(",")}` : ""}${audit.failedGateTiers.length ? ` | failed_gates=${audit.failedGateTiers.join(",")}` : ""}`,
   ];
   if (format === "detailed") {
     return `${header.join("\n")}\n${spillPayload(detail, dataDir, `session-${session.sessionId}`)}`;
@@ -120,7 +163,12 @@ export function formatGateLedger(ledger: GateLedgerRecord, format: OutputFormat 
     return `${header.join("\n")}\n${spillPayload({ ledger, outputTail: ledger.outputTail }, dataDir, `gate-${ledger.id}`)}`;
   }
   const tail = ledger.outputTail.trim();
-  if (tail) header.push(`tail: ${oneLine(tail.slice(-300), 260)}`);
+  if (ledger.status === "failed") {
+    const summary = extractGateFailureSummary(ledger.outputTail, ledger.spillPath, 420);
+    if (summary) header.push(`summary: ${summary}`);
+  } else if (tail) {
+    header.push(`tail: ${oneLine(tail.slice(-300), 260)}`);
+  }
   return capText(header.join("\n"), 1_500);
 }
 
@@ -139,11 +187,30 @@ export function formatReviewRound(round: ReviewRoundRecord, format: OutputFormat
   return capText(lines.join("\n"), 1_500);
 }
 
-export function formatFindings(findings: readonly FindingState[], counts: { readonly total?: number; readonly openP0: number; readonly openP1: number; readonly openP2: number; readonly openP3: number }, format: OutputFormat = "concise", dataDir?: string): string {
+export function formatFindings(
+  findings: readonly FindingState[],
+  counts: { readonly total?: number; readonly openP0: number; readonly openP1: number; readonly openP2: number; readonly openP3: number },
+  format: OutputFormat = "concise",
+  dataDir?: string,
+  options: { readonly findingKey?: string | undefined } = {},
+): string {
   const total = counts.total ?? findings.length;
   const header = `findings(${total}): open P0=${counts.openP0} P1=${counts.openP1} P2=${counts.openP2} P3=${counts.openP3}`;
   if (format === "detailed") {
     return `${header}\n${spillPayload(findings, dataDir, "findings")}`;
+  }
+  const inlineExcerpt = findings.length > 0 && (findings.length <= 5 || Boolean(options.findingKey));
+  if (inlineExcerpt) {
+    const lines = [
+      header,
+      ...findings.flatMap((f) => [
+        `- ${f.findingKey} [${f.severity}/${f.status}] ${f.file ? `${f.file}:${f.line ?? 0}` : "-"} — ${oneLine(f.title, 100)}`,
+        `  detail: ${oneLine(f.detail, 220)}`,
+        ...(f.proof ? [`  proof: ${oneLine(f.proof, 180)}`] : []),
+      ]),
+      'next: pass findingKey="<key>" or format="detailed" for full details',
+    ];
+    return capText(lines.join("\n"), MAX_INLINE_CHARS);
   }
   const shown = findings.slice(0, 20);
   const lines = [
@@ -151,7 +218,7 @@ export function formatFindings(findings: readonly FindingState[], counts: { read
     `items[${shown.length}/${total}]{key,sev,status,loc,title}:`,
     ...shown.map((f) => `  ${f.findingKey} | ${f.severity} | ${f.status} | ${f.file ? `${f.file}:${f.line ?? 0}` : "-"} | ${cell(f.title, 60)}`),
   ];
-  if (shown.length < total) lines.push('next: pass severity/statusFilter/limit/offset to narrow the list');
+  if (shown.length < total) lines.push('next: pass findingKey/severity/statusFilter/limit/offset to narrow the list');
   return capText(lines.join("\n"), 1_500);
 }
 
@@ -171,9 +238,10 @@ export function formatSkillPacks(out: Out<"skill_pack.list">): string {
 
 export function formatCatalog(
   catalog: Out<"catalog.list">,
-  options: { readonly sections?: readonly CatalogSection[]; readonly format?: OutputFormat; readonly projectId?: string; readonly dataDir?: string } = {},
+  options: { readonly sections?: readonly CatalogSection[]; readonly format?: OutputFormat; readonly projectId?: string; readonly query?: string; readonly dataDir?: string } = {},
 ): string {
   const detailed = options.format === "detailed";
+  const showAllModels = detailed || Boolean(options.query);
   const sections = options.sections ?? ["projects", "providers", "skills", "openspec"];
   const lines: string[] = [];
   for (const section of sections) {
@@ -185,8 +253,8 @@ export function formatCatalog(
     } else if (section === "providers") {
       lines.push(`providers[${catalog.providers.length}]{id,available,models}:`, ...catalog.providers.map((p) => {
         const names = p.models.map((m) => m.model);
-        const shown = detailed ? names : names.slice(0, 5);
-        return `  ${p.id} | ${p.available} | ${names.length}: ${shown.join(", ") || "-"}${!detailed && names.length > 5 ? ` (+${names.length - 5})` : ""}`;
+        const shown = showAllModels ? names : names.slice(0, 5);
+        return `  ${p.id} | ${p.available} | ${names.length}: ${shown.join(", ") || "-"}${!showAllModels && names.length > 5 ? ` (+${names.length - 5})` : ""}`;
       }));
     } else {
       const atomic = catalog.skills.filter((s) => !s.isClassB);

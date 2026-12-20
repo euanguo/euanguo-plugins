@@ -1,6 +1,6 @@
 import type {
   AuditStatus, FindingState, GateLedgerStatus, PhaseKind, PhaseStatus,
-  ReviewRoundStatus, ReviewSeatStatus, SessionStatus, TreeFingerprint, WorktreeState,
+  ReviewCoverage, ReviewRoundStatus, ReviewSeatStatus, SessionStatus, TreeFingerprint, WorktreeState,
 } from "../lib/domain-types.ts";
 import type { SessionSummaryView } from "./use-workflow-data.ts";
 
@@ -18,6 +18,12 @@ export const AUDIT_STATUS_META: Readonly<Record<AuditStatus, AuditStatusMeta>> =
     label: "宿主机门禁已验 · 匹配当前工作树",
     tone: "emerald",
     alertVariant: "default",
+    showOpenBlocking: false,
+  },
+  gate_failed: {
+    label: "当前工作树存在失败门禁",
+    tone: "destructive",
+    alertVariant: "destructive",
     showOpenBlocking: false,
   },
   stale_gate: {
@@ -90,11 +96,21 @@ export const GATE_STATUS_META: Readonly<Record<GateLedgerStatus, { label: string
   cancelled: { label: "已取消", variant: "outline" },
 };
 
+export const REVIEW_COVERAGE_META: Readonly<Record<ReviewCoverage, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }>> = {
+  none: { label: "独立审查：未执行", variant: "outline" },
+  running: { label: "独立审查：盲审中", variant: "default" },
+  incomplete: { label: "独立审查：未完成", variant: "destructive" },
+  failed: { label: "独立审查：存在阻断", variant: "destructive" },
+  passed: { label: "独立审查：已通过", variant: "secondary" },
+  cancelled: { label: "独立审查：已取消", variant: "outline" },
+};
+
 export const REVIEW_ROUND_META: Readonly<Record<ReviewRoundStatus, { label: string; variant: "default" | "secondary" | "outline" | "destructive" }>> = {
   running: { label: "盲审中", variant: "default" },
   passed: { label: "通过", variant: "secondary" },
   failed: { label: "存在阻断项", variant: "destructive" },
   incomplete: { label: "未完成（fail-closed）", variant: "destructive" },
+  cancelled: { label: "已取消", variant: "outline" },
 };
 
 export const REVIEW_SEAT_META: Readonly<Record<ReviewSeatStatus, { label: string; dotClass: string }>> = {
@@ -104,6 +120,7 @@ export const REVIEW_SEAT_META: Readonly<Record<ReviewSeatStatus, { label: string
   failed: { label: "失败", dotClass: "bg-destructive" },
   stale: { label: "过期", dotClass: "bg-amber-500" },
   timed_out: { label: "超时", dotClass: "bg-destructive" },
+  cancelled: { label: "已取消", dotClass: "bg-muted-foreground/40" },
 };
 
 export const WORKTREE_STATE_LABELS: Readonly<Record<WorktreeState, string>> = {
@@ -148,14 +165,13 @@ export function summarizeFindings(findings: readonly FindingState[]): FindingsSu
   return { openP0, openP1, openP2, openP3, openTotal: openP0 + openP1 + openP2 + openP3, closedTotal, waivedTotal };
 }
 
-export type SessionFilterValue = "all" | "active" | "awaiting_signoff" | "completed";
+export type SessionFilterValue = "all" | "active" | "paused" | "awaiting_signoff" | "completed";
 
 export function filterSessions(
   sessions: readonly SessionSummaryView[],
   filter: SessionFilterValue,
 ): readonly SessionSummaryView[] {
   if (filter === "all") return sessions;
-  if (filter === "active") return sessions.filter((s) => s.status === "active" || s.status === "paused");
   return sessions.filter((s) => s.status === filter);
 }
 
@@ -167,14 +183,20 @@ const LIVE_STATUS_RANK: Readonly<Record<SessionStatus, number>> = {
   abandoned: 4,
 };
 
+export function selectThreadSessions(
+  sessions: readonly SessionSummaryView[],
+  threadId: string,
+): SessionSummaryView[] {
+  return sessions
+    .filter((s) => s.originThreadId === threadId)
+    .sort((a, b) => LIVE_STATUS_RANK[a.status] - LIVE_STATUS_RANK[b.status] || b.updatedAt - a.updatedAt);
+}
+
 export function selectThreadSession(
   sessions: readonly SessionSummaryView[],
   threadId: string,
 ): SessionSummaryView | null {
-  const mine = sessions.filter((s) => s.originThreadId === threadId);
-  if (mine.length === 0) return null;
-  return [...mine].sort((a, b) =>
-    LIVE_STATUS_RANK[a.status] - LIVE_STATUS_RANK[b.status] || b.updatedAt - a.updatedAt)[0] ?? null;
+  return selectThreadSessions(sessions, threadId)[0] ?? null;
 }
 
 export type WorkbenchRoute =

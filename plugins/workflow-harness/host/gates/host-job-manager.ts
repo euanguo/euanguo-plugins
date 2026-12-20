@@ -1,3 +1,4 @@
+import { closeSync, mkdirSync, openSync, readdirSync, statSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { sha256Hex } from "../support/hash.ts";
@@ -15,6 +16,8 @@ import { appendBounded, runShellCommand } from "./shell-run.ts";
 
 const MAX_JOBS = 64;
 const MAX_OUTPUT_TAIL = 200_000;
+const MAX_JOB_LOGS = 40;
+const MAX_JOB_LOG_BYTES = 10 * 1024 * 1024;
 const PROGRESS_THROTTLE_MS = 250;
 const DEFAULT_JOB_TIMEOUT_SEC = 60 * 60;
 const MAX_JOB_TIMEOUT_SEC = 6 * 60 * 60;
@@ -55,6 +58,7 @@ export interface HostJobSnapshot {
   readonly progressPct?: number;
   readonly exitCode: number | null;
   readonly outputTail: string;
+  readonly logPath?: string;
   readonly startedAt: number;
   readonly finishedAt?: number;
 }
@@ -78,6 +82,8 @@ interface JobState {
   exitCode: number | null;
   progressPct: number | null;
   outputTail: string;
+  readonly logPath: string | null;
+  readonly logWriter: ReturnType<typeof openJobLog>;
 }
 
 const jobs = new Map<string, JobState>();
@@ -138,9 +144,65 @@ function snapshot(job: JobState): HostJobSnapshot {
     status: job.status,
     exitCode: job.exitCode,
     outputTail: job.outputTail,
+    ...(job.logPath === null ? {} : { logPath: job.logPath }),
     startedAt: job.startedAt,
     ...(job.progressPct === null ? {} : { progressPct: job.progressPct }),
     ...(job.finishedAt === null ? {} : { finishedAt: job.finishedAt }),
+  };
+}
+
+function openJobLog(hostDataDir: string | undefined, jobId: string) {
+  let fd: number | null = null;
+  let logPath: string | null = null;
+  let bytes = 0;
+  let capped = false;
+  if (hostDataDir) {
+    try {
+      const dir = path.join(hostDataDir, "job-logs");
+      mkdirSync(dir, { recursive: true });
+      const files = readdirSync(dir).filter((n) => n.endsWith(".log")).map((n) => {
+        const full = path.join(dir, n);
+        let mtime = 0;
+        try { mtime = statSync(full).mtimeMs; } catch { /* raced away */ }
+        return { full, mtime };
+      }).sort((a, b) => b.mtime - a.mtime || b.full.localeCompare(a.full));
+      for (const stale of files.slice(Math.max(0, MAX_JOB_LOGS - 1))) {
+        try { unlinkSync(stale.full); } catch { /* best effort */ }
+      }
+      logPath = path.join(dir, `${jobId}.log`);
+      fd = openSync(logPath, "a");
+    } catch { logPath = null; fd = null; }
+  }
+  return {
+    logPath,
+    write(chunk: string): void {
+      if (fd === null || capped) return;
+      const buf = Buffer.from(chunk, "utf8");
+      try {
+        if (bytes + buf.length > MAX_JOB_LOG_BYTES) {
+          capped = true;
+          const remain = Math.max(0, MAX_JOB_LOG_BYTES - bytes);
+          let end = Math.min(remain, buf.length);
+          while (end > 0 && end < buf.length && (buf[end]! & 0xc0) === 0x80) end -= 1;
+          if (end < remain && end < buf.length && buf[end]! >= 0xc0) {
+            const lead = buf[end]!;
+            const seqLen = lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+            if (end + seqLen <= remain) end += seqLen;
+          }
+          if (end > 0) writeSync(fd, buf.subarray(0, end));
+          writeSync(fd, "\n... [log capped at 10 MB]\n");
+          bytes = MAX_JOB_LOG_BYTES;
+        } else {
+          writeSync(fd, buf);
+          bytes += buf.length;
+        }
+      } catch { /* best effort */ }
+    },
+    close(): void {
+      if (fd === null) return;
+      try { closeSync(fd); } catch { /* best effort */ }
+      fd = null;
+    },
   };
 }
 
@@ -195,58 +257,38 @@ async function executeJob(
     return;
   }
 
-  for (const [index, command] of job.commands.entries()) {
-    job.progressPct = Math.min(
-      100,
-      Math.round((index / job.commands.length) * 100),
-    );
-    const result = await runShellCommand({
-      command,
-      cwd: job.repoPath,
-      timeoutMs: job.timeoutSec * 1000,
-      signal: job.controller.signal,
-      onOutput: (tail) => {
-        job.outputTail = appendBounded(accumulated, tail, MAX_OUTPUT_TAIL);
-        const now = clock();
-        if (now - lastEmit >= PROGRESS_THROTTLE_MS) {
-          lastEmit = now;
-          emit({
-            jobId: job.jobId,
-            runId: job.runId,
-            nodeExecId: job.nodeExecId,
-            phase: "output",
-            at: now,
-            outputTail: job.outputTail,
-          });
-        }
-      },
-    });
-    accumulated = appendBounded(
-      accumulated,
-      `\n$ ${command}\n${result.outputTail}\n`,
-      MAX_OUTPUT_TAIL,
-    );
-    job.outputTail = accumulated;
-    aborted = aborted || result.aborted;
-    if (result.exitCode !== 0 || result.timedOut) {
-      exitCode = result.timedOut ? 124 : result.exitCode;
-      job.exitCode = exitCode;
-      job.status = aborted ? "cancelled" : "failed";
-      job.finishedAt = clock();
-      job.progressPct = aborted ? job.progressPct : 100;
-      emit({
-        jobId: job.jobId,
-        runId: job.runId,
-        nodeExecId: job.nodeExecId,
-        phase: "finished",
-        at: job.finishedAt,
-        outputTail: job.outputTail,
-        exitCode,
+  const logWriter = job.logWriter;
+  try {
+    for (const [index, command] of job.commands.entries()) {
+      job.progressPct = Math.min(100, Math.round((index / job.commands.length) * 100));
+      logWriter.write(`\n$ ${command}\n`);
+      const result = await runShellCommand({
+        command, cwd: job.repoPath, timeoutMs: job.timeoutSec * 1000, signal: job.controller.signal,
+        onChunk: (chunk) => logWriter.write(chunk),
+        onOutput: (tail) => {
+          job.outputTail = appendBounded(accumulated, tail, MAX_OUTPUT_TAIL);
+          const now = clock();
+          if (now - lastEmit >= PROGRESS_THROTTLE_MS) {
+            lastEmit = now;
+            emit({ jobId: job.jobId, runId: job.runId, nodeExecId: job.nodeExecId, phase: "output", at: now, outputTail: job.outputTail });
+          }
+        },
       });
-      return;
+      accumulated = appendBounded(accumulated, `\n$ ${command}\n${result.outputTail}\n`, MAX_OUTPUT_TAIL);
+      job.outputTail = accumulated;
+      aborted = aborted || result.aborted;
+      if (result.exitCode !== 0 || result.timedOut) {
+        exitCode = result.timedOut ? 124 : result.exitCode;
+        job.exitCode = exitCode;
+        job.status = aborted ? "cancelled" : "failed";
+        job.finishedAt = clock();
+        job.progressPct = aborted ? job.progressPct : 100;
+        emit({ jobId: job.jobId, runId: job.runId, nodeExecId: job.nodeExecId, phase: "finished", at: job.finishedAt, outputTail: job.outputTail, exitCode });
+        return;
+      }
+      if (aborted) break;
     }
-    if (aborted) break;
-  }
+  } finally { logWriter.close(); }
 
   job.progressPct = aborted ? job.progressPct : 100;
   job.status = aborted ? "cancelled" : "succeeded";
@@ -295,22 +337,16 @@ export function hostJobStart(
         : [parseCustomCommand(input.payload)];
   const now = clock();
   pruneJobs(now);
+  const jobId = internalJobId(input, now);
+  const logWriter = openJobLog(input.kind === "project_gates" || input.kind === "custom" ? options.hostDataDir : undefined, jobId);
 
   const job: JobState = {
-    jobId: internalJobId(input, now),
-    runId: input.runId,
-    nodeExecId: input.nodeExecId,
-    repoPath: input.repoPath,
-    commands,
-    timeoutSec: parseTimeoutSec(input.payload),
+    jobId, runId: input.runId, nodeExecId: input.nodeExecId, repoPath: input.repoPath,
+    commands, timeoutSec: parseTimeoutSec(input.payload),
     ...(openspec === undefined ? {} : { openspec }),
-    controller: new AbortController(),
-    startedAt: now,
-    status: "running",
-    finishedAt: null,
-    exitCode: null,
-    progressPct: 0,
-    outputTail: "",
+    controller: new AbortController(), startedAt: now, status: "running",
+    finishedAt: null, exitCode: null, progressPct: 0, outputTail: "",
+    logPath: logWriter.logPath, logWriter,
   };
   jobs.set(job.jobId, job);
 

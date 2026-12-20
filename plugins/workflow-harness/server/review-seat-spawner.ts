@@ -15,6 +15,7 @@ export interface SpawnSeatParams {
   readonly vendorFamily: string;
   readonly degraded: boolean;
   readonly repoPath: string;
+  readonly environmentId?: string | undefined;
   readonly diffBaseRef: string;
   readonly diffStat: string;
   readonly diffPatch: string;
@@ -33,10 +34,13 @@ export function createReviewSeatSpawner(deps: {
   return async function spawnOneSeat(params: SpawnSeatParams): Promise<ReviewSeatRecord> {
     const now = deps.clock.nowMs();
     const seatId = `seat_${deps.hash.randomNonce().slice(0, 12)}`;
+    const environmentId = params.environmentId !== undefined
+      ? params.environmentId
+      : (params.repoPath === params.session.repoPath ? params.session.environmentId : "");
     const resolvedSkills = params.skillNames.length > 0
       ? await deps.skills.resolveSkills({
         projectId: params.session.projectId,
-        environmentId: params.session.environmentId || null,
+        environmentId: environmentId || null,
         names: params.skillNames,
       }).catch(() => [])
       : [];
@@ -67,7 +71,7 @@ export function createReviewSeatSpawner(deps: {
       ...(params.candidate.reasoningLevel ? { reasoningLevel: params.candidate.reasoningLevel } : {}),
       parentThreadId: params.session.originThreadId,
       projectId: params.session.projectId,
-      environmentId: params.session.environmentId,
+      environmentId,
       hostId: params.session.hostId,
       repoPath: params.repoPath,
       nonce,

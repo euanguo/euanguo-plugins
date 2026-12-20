@@ -5,7 +5,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Separator } from "@bb-ui/separator";
 import { useBbNavigate, type ExperimentalThreadTabProps } from "@get-bb/plugin-sdk/app";
 import type { FindingState } from "../../lib/domain-types.ts";
-import { SESSION_STATUS_LABELS, selectThreadSession } from "../../hooks/cockpit-logic.ts";
+import { SESSION_STATUS_LABELS, selectThreadSessions } from "../../hooks/cockpit-logic.ts";
 import {
   useWorkflowActions, useWorkflowSessionDetail, useWorkflowSessions,
 } from "../../hooks/use-workflow-data.ts";
@@ -26,10 +26,15 @@ export function SessionThreadTab({ threadId }: ExperimentalThreadTabProps) {
 
   const sessionsQuery = useWorkflowSessions({ limit: 100 });
   const sessions = sessionsQuery.data?.sessions ?? [];
-  const threadSession = useMemo(() => selectThreadSession(sessions, threadId), [sessions, threadId]);
+  const threadSessions = useMemo(() => selectThreadSessions(sessions, threadId), [sessions, threadId]);
+  const threadSession = useMemo(
+    () => (pickedSessionId ? threadSessions.find((s) => s.sessionId === pickedSessionId) : undefined) ?? threadSessions[0] ?? null,
+    [pickedSessionId, threadSessions],
+  );
   const activeSessionId = scopeMode === "thread"
     ? threadSession?.sessionId ?? null
     : pickedSessionId ?? threadSession?.sessionId ?? sessions[0]?.sessionId ?? null;
+  const switcherSessions = scopeMode === "all" ? sessions : threadSessions;
 
   const detailQuery = useWorkflowSessionDetail(activeSessionId);
   const detail = detailQuery.data ?? null;
@@ -62,13 +67,13 @@ export function SessionThreadTab({ threadId }: ExperimentalThreadTabProps) {
           </Button>
         </div>
 
-        {scopeMode === "all" && sessions.length > 0 ? (
+        {(scopeMode === "all" ? sessions.length > 0 : threadSessions.length > 1) ? (
           <Select value={activeSessionId ?? ""} onValueChange={setPickedSessionId}>
-            <SelectTrigger aria-label="切换会话" className={SELECT_TRIGGER_CLASS}>
+            <SelectTrigger aria-label={scopeMode === "all" ? "切换会话" : "切换本线程切片"} className={SELECT_TRIGGER_CLASS}>
               <SelectValue placeholder="选择会话" />
             </SelectTrigger>
             <SelectContent className={SELECT_CONTENT_CLASS}>
-              {sessions.map((s) => (
+              {switcherSessions.map((s) => (
                 <SelectItem key={s.sessionId} value={s.sessionId}>
                   {s.title} · {SESSION_STATUS_LABELS[s.status]}
                 </SelectItem>

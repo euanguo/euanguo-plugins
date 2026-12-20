@@ -538,6 +538,37 @@ describe("host jobs", () => {
     assert.equal(dead, true);
     assert.throws(() => hostJobPoll({ jobId: "job_missing" }), /UNKNOWN_JOB/u);
   });
+
+  it("streams full output > 200 KB to disk logPath and preserves early failure lines", async () => {
+    const repo = makeRepo();
+    const hostDataDir = tempDir("wh-job-logs-");
+    writeFileSync(
+      path.join(repo, "emit-big.mjs"),
+      "process.stdout.write('FAIL src/early.test.ts\\nerror: Expected 1 to equal 2\\n' + 'x'.repeat(260000) + '\\ndone summary\\n');\nprocess.exitCode = 1;\n",
+    );
+    const started = hostJobStart(
+      {
+        repoPath: repo,
+        runId: "run_job_biglog",
+        nodeExecId: "exec_job_biglog",
+        kind: "project_gates",
+        payload: { commands: ["node emit-big.mjs"], timeoutSec: 30 },
+      },
+      { hostDataDir },
+    );
+    const done = await waitFor(
+      () => hostJobPoll({ jobId: started.jobId }),
+      (snapshot) => snapshot.status !== "running",
+    );
+    assert.equal(done.status, "failed");
+    assert.equal(done.exitCode, 1);
+    assert.ok(done.logPath && existsSync(done.logPath));
+    assert.ok(!done.outputTail.includes("FAIL src/early.test.ts"), "outputTail should be tail-truncated");
+    const fullLog = readFileSync(done.logPath, "utf8");
+    assert.ok(fullLog.includes("FAIL src/early.test.ts"));
+    assert.ok(fullLog.includes("error: Expected 1 to equal 2"));
+    assert.ok(fullLog.includes("done summary"));
+  });
 });
 
 describe("anti-goodhart guard", () => {

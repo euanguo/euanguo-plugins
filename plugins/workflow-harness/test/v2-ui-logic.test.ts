@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { UI_ONLY_LOCK_LABELS } from "../hooks/catalog-logic.ts";
 import {
-  AUDIT_STATUS_META, auditBannerHeading, filterSessions, parseWorkbenchSubPath,
-  selectThreadSession, summarizeFindings,
+  AUDIT_STATUS_META, REVIEW_COVERAGE_META, REVIEW_ROUND_META, REVIEW_SEAT_META,
+  auditBannerHeading, filterSessions, parseWorkbenchSubPath,
+  selectThreadSession, selectThreadSessions, summarizeFindings,
 } from "../hooks/cockpit-logic.ts";
 import {
   buildPackMention, buildPhaseMention, buildPlaybookMention,
@@ -20,6 +21,7 @@ import { ROUTING_SKILL_MAX_BYTES, parseWorkflowMentionId } from "../lib/playbook
 
 const AUDIT_STATUSES: readonly AuditStatus[] = [
   "verified",
+  "gate_failed",
   "stale_gate",
   "unverified_commit",
   "open_blocking_findings",
@@ -176,9 +178,15 @@ describe("cockpit logic & UI-only lock labels", () => {
       assert.ok(AUDIT_STATUS_META[status].label.length > 0);
     }
     assert.equal(AUDIT_STATUS_META.verified.tone, "emerald");
+    assert.equal(AUDIT_STATUS_META.gate_failed.tone, "destructive");
     assert.equal(AUDIT_STATUS_META.stale_gate.tone, "amber");
     assert.equal(AUDIT_STATUS_META.protected_violation.tone, "destructive");
     assert.equal(auditBannerHeading("open_blocking_findings", 3), "仍有 3 条阻断 Finding 未闭环");
+    for (const cov of ["none", "running", "incomplete", "failed", "passed", "cancelled"] as const) {
+      assert.ok(REVIEW_COVERAGE_META[cov].label.length > 0);
+    }
+    assert.ok(REVIEW_ROUND_META.cancelled.label.length > 0);
+    assert.ok(REVIEW_SEAT_META.cancelled.label.length > 0);
   });
 
   it("summarizes findings, selects active thread session, and filters workbench sessions", () => {
@@ -193,10 +201,14 @@ describe("cockpit logic & UI-only lock labels", () => {
     const sessions = [
       makeSession({ sessionId: "ses_old", originThreadId: "thr_a", status: "completed", updatedAt: 9000 }),
       makeSession({ sessionId: "ses_wait", originThreadId: "thr_a", status: "awaiting_signoff", updatedAt: 1000 }),
+      makeSession({ sessionId: "ses_paused", originThreadId: "thr_a", status: "paused", updatedAt: 8000 }),
       makeSession({ sessionId: "ses_other", originThreadId: "thr_b", status: "active", updatedAt: 5000 }),
     ];
     assert.equal(selectThreadSession(sessions, "thr_a")?.sessionId, "ses_wait");
+    assert.deepEqual(selectThreadSessions(sessions, "thr_a").map((s) => s.sessionId), ["ses_wait", "ses_paused", "ses_old"]);
     assert.equal(selectThreadSession(sessions, "thr_none"), null);
+    assert.deepEqual(filterSessions(sessions, "active").map((s) => s.sessionId), ["ses_other"]);
+    assert.deepEqual(filterSessions(sessions, "paused").map((s) => s.sessionId), ["ses_paused"]);
     assert.deepEqual(filterSessions(sessions, "awaiting_signoff").map((s) => s.sessionId), ["ses_wait"]);
     assert.deepEqual(filterSessions(sessions, "completed").map((s) => s.sessionId), ["ses_old"]);
   });

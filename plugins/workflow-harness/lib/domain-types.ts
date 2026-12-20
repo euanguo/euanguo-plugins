@@ -47,6 +47,7 @@ export type PhaseStatus = z.infer<typeof PhaseStatusSchema>;
 
 export const AuditStatusSchema = z.enum([
   "verified",
+  "gate_failed",
   "stale_gate",
   "unverified_commit",
   "open_blocking_findings",
@@ -54,13 +55,16 @@ export const AuditStatusSchema = z.enum([
 ]);
 export type AuditStatus = z.infer<typeof AuditStatusSchema>;
 
+export const ReviewCoverageSchema = z.enum(["none", "running", "incomplete", "failed", "passed", "cancelled"]);
+export type ReviewCoverage = z.infer<typeof ReviewCoverageSchema>;
+
 export const UiOnlyLockKindSchema = z.enum(["p0_waiver", "policy_relaxation", "delivery_signoff"]);
 export type UiOnlyLockKind = z.infer<typeof UiOnlyLockKindSchema>;
 
-export const ReviewRoundStatusSchema = z.enum(["running", "passed", "failed", "incomplete"]);
+export const ReviewRoundStatusSchema = z.enum(["running", "passed", "failed", "incomplete", "cancelled"]);
 export type ReviewRoundStatus = z.infer<typeof ReviewRoundStatusSchema>;
 
-export const ReviewSeatStatusSchema = z.enum(["pending", "running", "submitted", "failed", "stale", "timed_out"]);
+export const ReviewSeatStatusSchema = z.enum(["pending", "running", "submitted", "failed", "stale", "timed_out", "cancelled"]);
 export type ReviewSeatStatus = z.infer<typeof ReviewSeatStatusSchema>;
 
 export const GateLedgerStatusSchema = z.enum(["running", "passed", "failed", "unconfigured", "cancelled"]);
@@ -228,6 +232,7 @@ export const GateLedgerRecordSchema = z.strictObject({
   outputTail: z.string().max(200_000),
   spillPath: z.string().max(4096).nullable(),
   jobId: z.string().max(120).nullable(),
+  callerThreadId: z.string().max(160).nullable().optional(),
   createdAt: EpochMsSchema,
   finishedAt: EpochMsSchema.nullable(),
 });
@@ -337,6 +342,8 @@ export const SessionAuditSchema = z.strictObject({
   openP3: z.number().int().nonnegative(),
   openBlocking: z.number().int().nonnegative(),
   missingGateTiers: z.array(GateTierSchema).max(8),
+  failedGateTiers: z.array(GateTierSchema).max(8),
+  reviewCoverage: ReviewCoverageSchema,
   protectedViolations: z.array(z.string().max(512)).max(64),
   signoffRequired: z.boolean(),
   signoffApproved: z.boolean(),

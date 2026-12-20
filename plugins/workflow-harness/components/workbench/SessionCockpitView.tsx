@@ -24,6 +24,7 @@ import { SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS } from "../ui/catalog-picker
 const FILTERS: readonly { id: SessionFilterValue; label: string }[] = [
   { id: "all", label: "全部" },
   { id: "active", label: "进行中" },
+  { id: "paused", label: "已暂停" },
   { id: "awaiting_signoff", label: "待签收" },
   { id: "completed", label: "已完成" },
 ];

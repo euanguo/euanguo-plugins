@@ -17,10 +17,48 @@ export interface ResolvedRunTarget {
   readonly environmentPath: string | null; readonly baseBranch: string;
 }
 
-type EnvLike = {
-  readonly id: string; readonly hostId: string; readonly path?: string | null;
-  readonly baseBranch?: string | null; readonly status?: string | null;
+export interface ThreadEnvironmentInfo {
+  readonly projectId?: string; readonly hostId?: string; readonly environmentId?: string;
+  readonly repoPath?: string; readonly baseBranch?: string;
+}
+
+type EnvLike = { readonly id: string; readonly hostId: string; readonly path?: string | null; readonly baseBranch?: string | null; readonly status?: string | null; };
+type DiscoverySdk = {
+  threads?: { get?: (args: { threadId: string }) => Promise<{ projectId?: string | null; environmentId?: string | null }> };
+  environments?: {
+    get?: (args: { environmentId: string }) => Promise<EnvLike>;
+    list?: (args: { projectId: string; limit: number }) => Promise<readonly EnvLike[]>;
+  };
+  projects?: { get?: (args: { projectId: string }) => Promise<{ sources?: readonly { readonly hostId: string; readonly path: string; readonly isDefault?: boolean }[] }> };
 };
+const sdkOf = (bb: BbPluginApi): DiscoverySdk | undefined => (bb as unknown as { readonly sdk?: DiscoverySdk }).sdk;
+
+export async function resolveThreadEnvironment(bb: BbPluginApi, threadId?: string | null): Promise<ThreadEnvironmentInfo> {
+  if (!threadId) return {};
+  const sdk = sdkOf(bb);
+  try {
+    const thread = await sdk?.threads?.get?.({ threadId });
+    if (!thread) return {};
+    const projectId = thread.projectId ?? undefined;
+    const environmentId = thread.environmentId ?? undefined;
+    if (!environmentId) return projectId ? { projectId } : {};
+    const env = await sdk?.environments?.get?.({ environmentId }).catch(() => null);
+    if (!env) return { ...(projectId ? { projectId } : {}), environmentId };
+    return {
+      ...(projectId ? { projectId } : {}), ...(env.hostId ? { hostId: env.hostId } : {}),
+      environmentId, ...(env.path ? { repoPath: env.path } : {}), ...(env.baseBranch ? { baseBranch: env.baseBranch } : {}),
+    };
+  } catch { return {}; }
+}
+
+export async function resolveEnvironmentIdForRepo(bb: BbPluginApi, projectId: string, repoPath: string): Promise<string> {
+  const sdk = sdkOf(bb);
+  if (!projectId || !repoPath || !sdk?.environments?.list) return "";
+  try {
+    const exact = (await sdk.environments.list({ projectId, limit: 50 })).filter((env) => env.path === repoPath);
+    return (exact.find((env) => !env.status || env.status === "ready") ?? exact[0])?.id ?? "";
+  } catch { return ""; }
+}
 
 export async function resolveRunTarget(
   bb: BbPluginApi,
@@ -31,19 +69,7 @@ export async function resolveRunTarget(
   let resolvedEnvironmentId: string | null = input.environmentId ?? null;
   let resolvedPath: string | null = input.environmentPath ?? input.repoPath ?? null;
   let resolvedBaseBranch: string | null = input.baseBranch ?? null;
-  const sdk = (bb as unknown as {
-    sdk?: {
-      environments?: {
-        get?: (args: { environmentId: string }) => Promise<EnvLike>;
-        list?: (args: { projectId: string; limit: number }) => Promise<readonly EnvLike[]>;
-      };
-      projects?: {
-        get?: (args: { projectId: string }) => Promise<{
-          sources?: readonly { readonly hostId: string; readonly path: string; readonly isDefault?: boolean }[];
-        }>;
-      };
-    };
-  }).sdk;
+  const sdk = sdkOf(bb);
   if (resolvedEnvironmentId) {
     try {
       const env = await sdk?.environments?.get?.({ environmentId: resolvedEnvironmentId });
@@ -60,15 +86,17 @@ export async function resolveRunTarget(
       const ready = listed.filter(
         (env) => (env.status === undefined || env.status === null || env.status === "ready") && env.path,
       );
-      const match =
-        (resolvedPath ? ready.find((env) => env.path === resolvedPath) : undefined) ??
-        ready.find((env) => !resolvedHostId || env.hostId === resolvedHostId) ??
-        ready[0];
+      const exactMatch = resolvedPath ? ready.find((env) => env.path === resolvedPath) : undefined;
+      const match = exactMatch ?? (resolvedPath
+        ? undefined
+        : ready.find((env) => !resolvedHostId || env.hostId === resolvedHostId) ?? ready[0]);
       if (match) {
         resolvedHostId ??= match.hostId;
         resolvedEnvironmentId ??= match.id;
         resolvedPath ??= match.path ?? null;
         resolvedBaseBranch ??= match.baseBranch ?? null;
+      } else if (!resolvedHostId && ready[0]) {
+        resolvedHostId = ready[0].hostId;
       }
     } catch { /* sdk may be unavailable in harness tests */ }
   }

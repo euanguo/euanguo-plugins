@@ -118,7 +118,13 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
             merged["id"] = positionals[0];
           } else if (actionName.startsWith("session.") && actionName !== "session.list" && actionName !== "session.start") {
             merged["sessionId"] = positionals[0];
-          } else if (actionName === "gate.status" || actionName === "review.status" || actionName === "review.findings") {
+          } else if (actionName === "review.cancel") {
+            merged["roundId"] = positionals[0];
+          } else if (actionName === "gate.status") {
+            merged[positionals[0]!.startsWith("gate_") ? "ledgerId" : "sessionId"] = positionals[0];
+          } else if (actionName === "review.status") {
+            merged[positionals[0]!.startsWith("rev_") ? "roundId" : "sessionId"] = positionals[0];
+          } else if (actionName === "review.findings") {
             merged["sessionId"] = positionals[0];
           }
         }

@@ -7,9 +7,10 @@ import {
 import { WorkflowActionError } from "./action-errors.ts";
 import { MAX_INLINE_CHARS, writeSpillFile } from "./agent-format.ts";
 import type { ReviewThreadPort, WorkflowHostPort } from "./ports.ts";
+import type { SessionService } from "./session-service.ts";
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
 
-/** Shared helper utilities for `server/review-service.ts`. */
+/** Helper utilities for `server/review-service.ts`. */
 
 export const DEFAULT_SEATS = ["correctness-and-edges", "simplicity-and-blast-radius"] as const;
 
@@ -135,6 +136,7 @@ export function maybeSpillReviewReport(reportPayload: unknown, dataDir: string, 
 }
 
 export interface FindingsQuery {
+  readonly findingKey?: string | undefined;
   readonly status?: "open" | "waived" | "closed" | "all" | undefined;
   readonly severity?: FindingSeverity | undefined;
   readonly limit?: number | undefined;
@@ -145,6 +147,7 @@ export function queryFindings(all: readonly FindingState[], query: FindingsQuery
   const severityOrder: Readonly<Record<FindingSeverity, number>> = { P0: 0, P1: 1, P2: 2, P3: 3 };
   const filtered = all
     .filter((finding) =>
+      (!query.findingKey || finding.findingKey === query.findingKey) &&
       (!query.status || query.status === "all" || finding.status === query.status) &&
       (!query.severity || finding.severity === query.severity))
     .sort((left, right) =>
@@ -174,4 +177,83 @@ export async function captureReadonlyDigest(
     scopes: ["**"],
     includeUntracked: true,
   }).then((snapshot) => snapshot.digest).catch(() => null);
+}
+
+const DEFAULT_SOFT_TIMEOUT_MIN = 12;
+
+export function createReviewTimers(deps: {
+  readonly store: WorkflowSqliteStore; readonly threads: ReviewThreadPort;
+  readonly sessions: Pick<SessionService, "recordEvent">;
+  readonly logger: { warn(msg: string, fields?: Readonly<Record<string, unknown>>): void };
+  readonly softTimeoutMsFor?: (minutes: number) => number;
+}) {
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const nudged = new Set<string>();
+  const clear = (roundId: string): void => {
+    const timer = timers.get(roundId);
+    if (timer !== undefined) { clearTimeout(timer); timers.delete(roundId); }
+  };
+  async function nudge(roundId: string, min: number): Promise<void> {
+    clear(roundId);
+    const round = deps.store.getReviewRound(roundId);
+    if (!round || round.status !== "running") return;
+    for (const seat of liveSeatsOf(round)) {
+      if (seat.status !== "running" || !seat.threadId || nudged.has(seat.id)) continue;
+      nudged.add(seat.id);
+      const notice = `[wh_review] Time budget notice (${min}m): stop reading unrelated files, converge on real defects in the diff, and call wh_submit_review now.`;
+      await deps.threads.send(seat.threadId, notice).catch((error) => deps.logger.warn("failed to nudge review seat", { roundId, seatKey: seat.seatKey, error: String(error) }));
+      deps.sessions.recordEvent(round.sessionId, "review_seat_nudged", "host", { roundId, seatKey: seat.seatKey, softTimeoutMin: min });
+    }
+  }
+  return {
+    clear,
+    schedule(roundId: string, requestedMin: number | undefined, maxMin: number): void {
+      clear(roundId);
+      const min = Math.min(maxMin, Math.max(1, requestedMin ?? DEFAULT_SOFT_TIMEOUT_MIN));
+      const timer = setTimeout(() => { void nudge(roundId, min); }, deps.softTimeoutMsFor ? deps.softTimeoutMsFor(min) : min * 60_000);
+      (timer as { unref?: () => void }).unref?.();
+      timers.set(roundId, timer);
+    },
+    dispose(): void { for (const t of timers.values()) clearTimeout(t); timers.clear(); nudged.clear(); },
+  };
+}
+
+export async function cancelReviewRound(deps: {
+  readonly store: WorkflowSqliteStore; readonly threads: ReviewThreadPort;
+  readonly sessions: Pick<SessionService, "recordEvent">; readonly nowMs: () => number;
+  readonly notify: (sessionId?: string | null) => void; readonly clearTimer: (roundId: string) => void;
+}, input: { readonly sessionId?: string | undefined; readonly roundId: string; readonly reason?: string | undefined }) {
+  const round = deps.store.getReviewRound(input.roundId);
+  if (!round || (input.sessionId && round.sessionId !== input.sessionId)) throw new WorkflowActionError("ROUND_NOT_FOUND", `review round "${input.roundId}" not found`);
+  deps.clearTimer(round.id);
+  if (round.status !== "running") return { round };
+  const now = deps.nowMs();
+  const reason = input.reason?.trim() || "Cancelled by caller";
+  const stopThreadIds: string[] = [];
+  for (const seat of round.seats) {
+    if (seat.status !== "pending" && seat.status !== "running") continue;
+    deps.store.putReviewSeat({ ...seat, status: "cancelled", error: reason, finishedAt: now });
+    if (seat.threadId) stopThreadIds.push(seat.threadId);
+  }
+  deps.store.putReviewRound({
+    id: round.id, sessionId: round.sessionId, status: "cancelled", diffBaseRef: round.diffBaseRef,
+    repoPath: round.repoPath, profileId: round.profileId, heterogeneity: round.heterogeneity,
+    skillNames: round.skillNames, minBlockingSeverity: round.minBlockingSeverity,
+    beforeFingerprint: round.beforeFingerprint, readonlyDigest: round.readonlyDigest,
+    summary: `Cancelled: ${reason}`, spillPath: round.spillPath, notified: true, createdAt: round.createdAt, finishedAt: now,
+  });
+  await Promise.allSettled(stopThreadIds.map((id) => deps.threads.stop(id)));
+  deps.sessions.recordEvent(round.sessionId, "review_cancelled", "agent", { roundId: round.id, reason });
+  deps.notify(round.sessionId);
+  return { round: deps.store.getReviewRound(round.id)! };
+}
+
+export function parseRawVerdictOutput(raw: unknown): { ok: true; value: unknown } | { ok: false; error: string; hint: string } {
+  if (typeof raw !== "string") return { ok: true, value: raw };
+  let trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed);
+  if (fenced) trimmed = fenced[1]!.trim();
+  try { return { ok: true, value: JSON.parse(trimmed) }; } catch {
+    return { ok: false, error: "INVALID_REVIEW_VERDICT", hint: "output was a string that could not be parsed as JSON; pass a ReviewVerdictOutput object and resubmit with the same roundId, seatKey, and fence." };
+  }
 }
