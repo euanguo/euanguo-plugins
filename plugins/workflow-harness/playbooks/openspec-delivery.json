@@ -3,7 +3,7 @@
   "id": "openspec-delivery",
   "title": "OpenSpec Delivery",
   "description": "规格驱动交付：规格建模 → 按任务实现与门禁 → 盲审 → 归档与本地提交。",
-  "routingRules": "以 OpenSpec 外置规格为准绳；需求变更时先更新规格决策再推进实现与提交。",
+  "routingRules": "以 OpenSpec 外置规格为准绳；需求变更时先更新规格决策再推进实现与提交；切工作目录尽量放在波次起点或低上下文阶段。",
   "phases": [
     {
       "id": "frame_spec",
@@ -26,7 +26,7 @@
       "title": "规格一致性盲审",
       "kind": "review",
       "skillPackId": "code-review",
-      "guidance": "双席盲审实现是否严格匹配规格、是否存在遗漏边界或契约漂移。",
+      "guidance": "双席盲审实现是否严格匹配规格、是否存在遗漏边界或契约漂移；发现 P0/P1 时，同工作树且上下文健康优先原地复用返工（跨树合流或高水位/跑偏则新开）。",
       "exitHint": "P0/P1 清零且规格差异已闭环。",
       "reviewPreset": {
         "seats": ["spec-conformance", "correctness"],

@@ -44,6 +44,8 @@ export interface CreateWorkflowServerRuntimeOptions {
   readonly logger?: LoggerPort;
   readonly startupReconcileDelayMs?: number;
   readonly softTimeoutMsFor?: (minutes: number) => number;
+  readonly seatSpawnStaggerMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
   readonly defaultHostId?: string;
   readonly registerSurfaces?: boolean;
 }
@@ -176,6 +178,8 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   const reviews = createReviewService({
     store, hosts, threads, skills, spawnNonces, clock, hash, logger, sessions, skillPackStore, getEffectivePolicy, getDataDir: () => dataDir, notify,
     ...(options.softTimeoutMsFor ? { softTimeoutMsFor: options.softTimeoutMsFor } : {}),
+    ...(options.seatSpawnStaggerMs !== undefined ? { seatSpawnStaggerMs: options.seatSpawnStaggerMs } : {}),
+    ...(options.sleep ? { sleep: options.sleep } : {}),
   });
   cancelReviews = async (sessionId, reason) => {
     const running = store.listReviewRounds(sessionId).filter((r) => r.status === "running");

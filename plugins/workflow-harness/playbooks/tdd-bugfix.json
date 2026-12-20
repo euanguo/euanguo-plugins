@@ -26,7 +26,7 @@
       "title": "回归风险盲审",
       "kind": "review",
       "skillPackId": "code-review",
-      "guidance": "只读盲审根因是否彻底消除、是否引入边界回归或多余防御代码。",
+      "guidance": "只读盲审根因是否彻底消除、是否引入边界回归或多余防御代码；发现 P0/P1 时，同工作树且上下文健康优先原地复用返工（高水位/跑偏则新开）。",
       "exitHint": "无未解决 P0/P1 阻断发现。",
       "reviewPreset": {
         "seats": ["root-cause", "regression-check"],

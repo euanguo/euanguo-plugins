@@ -9,7 +9,7 @@ import type { SpawnNonceRegistry } from "./bb-adapters.ts";
 import type { ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostPort, WorkflowHostRouter, WorkflowSkillPort } from "./ports.ts";
 import { captureReadonlyDigest, formatZodIssue, liveSeatsOf, loadActiveCooldowns, loadReviewProfile, parseRawVerdictOutput, persistFailureCooldown, queryFindings, readRoundDiff, resolveProfileCandidates, roundWrite, seatSlug } from "./review-helpers.ts";
 import { resolveReviewSkillNames, resolveReviewStartOptions } from "./review-defaults.ts";
-import { createKeyedSerialQueue, createReviewTimerManager, MIN_CASCADE_WINDOW_MS, planSeatDeadlines, type SeatDeadlinePlan } from "./review-lifecycle.ts";
+import { createKeyedSerialQueue, createReviewTimerManager, DEFAULT_SEAT_SPAWN_STAGGER_MS, delayMs, MIN_CASCADE_WINDOW_MS, planSeatDeadlines, type SeatDeadlinePlan } from "./review-lifecycle.ts";
 import { cleanupRoundSnapshot, prepareReviewWorkspace, readIncrementalDiff } from "./review-snapshot.ts";
 import { createReviewSeatSpawner, type SpawnSeatParams } from "./review-seat-spawner.ts";
 import { createReviewSettler } from "./review-settle.ts";
@@ -27,8 +27,12 @@ export interface ReviewServiceDeps {
   readonly getEffectivePolicy: (projectId?: string | null) => EffectivePolicy;
   readonly getDataDir: () => string; readonly notify: (sessionId?: string | null) => void;
   readonly softTimeoutMsFor?: (minutes: number) => number;
+  readonly seatSpawnStaggerMs?: number | undefined;
+  readonly sleep?: ((ms: number) => Promise<void>) | undefined;
 }
 export function createReviewService(deps: ReviewServiceDeps) {
+  const seatStaggerMs = Math.max(0, deps.seatSpawnStaggerMs ?? DEFAULT_SEAT_SPAWN_STAGGER_MS);
+  const waitMs = deps.sleep ?? delayMs;
   const roundQueue = createKeyedSerialQueue();
   const getHostForSession = async (sessionId: string): Promise<WorkflowHostPort | null> => {
     const session = deps.store.getSession(sessionId);
@@ -118,11 +122,24 @@ export function createReviewService(deps: ReviewServiceDeps) {
     });
     const reviewEnvironmentId = await resolveReviewEnvId(session.projectId, session.repoPath, session.environmentId, prepared.reviewRepoPath);
     const commitWarnings = recentCommitWarnings(session.sessionId);
+    const plannedSeats = assignments.seats.map((a, i) => {
+      const seatId = `seat_${deps.hash.randomNonce().slice(0, 12)}`;
+      deps.store.putReviewSeat({
+        id: seatId, roundId, sessionId: session.sessionId, seatKey: a.seatKey, angle: requestedSeats[i] ?? a.seatKey,
+        fence: 1, status: "pending", threadId: null, providerId: a.candidate.providerId, model: a.candidate.model,
+        vendorFamily: a.vendorFamily, degraded: a.degraded, verdict: null, error: null, startedAt: now, finishedAt: null,
+      });
+      return { seatId, assignment: a, angle: requestedSeats[i] ?? a.seatKey };
+    });
     try {
-      for (let i = 0; i < assignments.seats.length; i += 1) {
-        const a = assignments.seats[i]!;
+      for (let i = 0; i < plannedSeats.length; i += 1) {
+        if (i > 0 && seatStaggerMs > 0) {
+          await waitMs(seatStaggerMs);
+          if (deps.store.getReviewRound(roundId)?.status !== "running") return { sessionId: session.sessionId, round: deps.store.getReviewRound(roundId)! };
+        }
+        const { seatId, assignment: a, angle } = plannedSeats[i]!;
         await spawnSeatWithPlan({
-          session, hostId: sessionHostId, roundId, seatKey: a.seatKey, angle: requestedSeats[i] ?? a.seatKey, fence: 1,
+          seatId, session, hostId: sessionHostId, roundId, seatKey: a.seatKey, angle, fence: 1,
           candidate: a.candidate, vendorFamily: a.vendorFamily, degraded: a.degraded,
           repoPath: prepared.reviewRepoPath, environmentId: reviewEnvironmentId, diffBaseRef,
           diffStat: diff.stat, diffPatch: diff.patch, diffSpillPath, openFindings, skillNames,

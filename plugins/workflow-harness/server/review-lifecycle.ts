@@ -2,6 +2,14 @@ import type { LoggerPort } from "./ports.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
 /** Non-reentrant per-round queue, per-seat deadline math, and persistent timers. */
 export const MIN_CASCADE_WINDOW_MS = 2 * 60_000;
+export const DEFAULT_SEAT_SPAWN_STAGGER_MS = 1_500;
+export function delayMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    (timer as { unref?: () => void }).unref?.();
+  });
+}
 export interface KeyedSerialQueue {
   runExclusive<T>(key: string, task: () => Promise<T>): Promise<T>;
 }

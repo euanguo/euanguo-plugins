@@ -9,18 +9,8 @@ import type { ResolvedSkillText } from "../lib/skill-pack.ts";
  * prompt instructions can never drift from `ReviewVerdictOutputSchema`.
  */
 export const REVIEW_PROVENANCE_KEYS: ReadonlySet<string> = new Set([
-  "approvedBy",
-  "approval",
-  "waivedBy",
-  "waiver",
-  "provenance",
-  "seatKey",
-  "threadId",
-  "model",
-  "providerId",
-  "authorThreadId",
-  "raisedBy",
-  "closedBy",
+  "approvedBy", "approval", "waivedBy", "waiver", "provenance", "seatKey",
+  "threadId", "model", "providerId", "authorThreadId", "raisedBy", "closedBy",
 ]);
 export const MAX_DIFF_CHARS = 16_000;
 const MAX_SKILL_CHARS = 2_000;
@@ -53,34 +43,10 @@ export function buildReviewVerdictExample(): ReviewVerdictOutput {
     verdict: "fail",
     summary: "Found one verified boundary defect and one minor P3 note.",
     findings: [
-      {
-        findingKey: "server/example.ts:42-null-deref",
-        chainKey: "example-null-deref",
-        severity: "P1",
-        status: "open",
-        title: "Missing null check before reading value",
-        detail: "When optional record is absent, property lookup throws TypeError.",
-        file: "server/example.ts",
-        line: 42,
-        proof: "Reproduced via unit test input { record: undefined }.",
-        symbolAnchor: "readValue",
-      },
-      {
-        findingKey: "server/example.ts:88-comment-drift",
-        severity: "P3",
-        status: "open",
-        title: "Minor comment wording drift",
-        detail: "Comment references old parameter name; non-blocking.",
-        file: "server/example.ts",
-        line: 88,
-      },
+      { findingKey: "server/example.ts:42-null-deref", chainKey: "example-null-deref", severity: "P1", status: "open", title: "Missing null check before reading value", detail: "When optional record is absent, property lookup throws TypeError.", file: "server/example.ts", line: 42, proof: "Reproduced via unit test input { record: undefined }.", symbolAnchor: "readValue" },
+      { findingKey: "server/example.ts:88-comment-drift", severity: "P3", status: "open", title: "Minor comment wording drift", detail: "Comment references old parameter name; non-blocking.", file: "server/example.ts", line: 88 },
     ],
-    closures: [
-      {
-        findingKey: "server/prior.ts:12-missing-bound",
-        proof: "Verified upper-bound guard added and passing test case added.",
-      },
-    ],
+    closures: [{ findingKey: "server/prior.ts:12-missing-bound", proof: "Verified upper-bound guard added and passing test case added." }],
   };
 }
 export interface CompileReviewSeatPromptInput {
@@ -180,6 +146,7 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
     "> Do NOT attempt to waive findings or approve commits. Your ONLY submission channel is `wh_submit_review`.",
     `# Seat\nroundId: ${input.roundId}\nseatKey: ${input.seatKey}\nfence: ${input.fence}\nangle: ${input.angle}\nrepo: ${input.repoPath}\ndiffBase: ${input.diffBaseRef}`,
     `# Task\n${input.task}`,
+    `# Inspection Strategy\n1. Start from ${incrementalSection ? "## Changes Since Previous Round, " : ""}# Open Findings, and the # Diff stat/hunks before opening repository files; when the full diff is spilled to disk, read only the relevant changed-file hunks instead of dumping the entire spill file at once.\n2. Locate affected callers, contracts, and invariants with targeted search or file outlines before reading full source files; avoid fanning out many whole-file reads in a single turn (which risks mid-review context compaction and memory loss).\n3. Keep full rigor on real risk: read complete files and call chains wherever needed to prove or falsify a defect, then converge and call wh_submit_review promptly.`,
     ...(input.extraInstructions ? [`# Extra Focus\n${input.extraInstructions}`] : []),
     ...(incrementalSection ? [incrementalSection] : []),
     ...(warningsSection ? [warningsSection] : []),

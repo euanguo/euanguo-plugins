@@ -3,7 +3,7 @@
   "id": "poteto-engineering",
   "title": "Poteto Engineering",
   "description": "自适应工程交付：复述目标与域建模 → 减法实现与门禁 → 异构双席盲审 → 本地受保护提交。",
-  "routingRules": "按需求复杂度自由跳转或跳过可选阶段；改代码后先跑 wh_gate 再发起异构盲审，P0/P1 清零后再执行 wh_workspace.commit。",
+  "routingRules": "按需求复杂度自由跳转或跳过可选阶段；改代码后先跑 wh_gate 再发起异构盲审，P0/P1 清零后再执行 wh_workspace.commit；切工作目录尽量放在波次起点或低上下文阶段。",
   "phases": [
     {
       "id": "frame",
@@ -27,7 +27,7 @@
       "title": "异构只读盲审",
       "kind": "review",
       "skillPackId": "code-review",
-      "guidance": "发起双席异构只读盲审（爆炸半径与简洁度）；若存在 P0/P1，从根因修复并重跑 wh_gate 与复审。",
+      "guidance": "发起双席异构只读盲审（爆炸半径与简洁度）；若存在 P0/P1，同工作树且原实现线程上下文健康未跑偏时优先原地复用返工（跨树合流或高水位/跑偏则新开），修完重跑 wh_gate 与复审。",
       "exitHint": "无未解决 P0/P1 阻断发现。",
       "reviewPreset": {
         "seats": ["blast-radius", "simplicity"],

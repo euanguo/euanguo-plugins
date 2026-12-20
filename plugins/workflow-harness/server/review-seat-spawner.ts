@@ -4,6 +4,7 @@ import type { ClockPort, HashPort, ReviewThreadPort, WorkflowSkillPort } from ".
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
 /** Creates fenced read-only review seat threads with compiled prompts. */
 export interface SpawnSeatParams {
+  readonly seatId?: string | undefined;
   readonly session: SessionRecord;
   readonly roundId: string;
   readonly seatKey: string;
@@ -36,7 +37,7 @@ export function createReviewSeatSpawner(deps: {
 }) {
   return async function spawnOneSeat(params: SpawnSeatParams): Promise<ReviewSeatRecord> {
     const now = deps.clock.nowMs();
-    const seatId = `seat_${deps.hash.randomNonce().slice(0, 12)}`;
+    const seatId = params.seatId ?? `seat_${deps.hash.randomNonce().slice(0, 12)}`;
     const environmentId = params.environmentId !== undefined
       ? params.environmentId
       : (params.repoPath === params.session.repoPath ? params.session.environmentId : "");

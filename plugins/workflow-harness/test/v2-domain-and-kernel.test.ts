@@ -133,6 +133,17 @@ describe("v2 domain assets and prompt anti-drift", () => {
     assert.ok(!prompt.includes("secret-seat-model"));
     assert.ok(!prompt.includes("secret-author"));
     assert.ok(prompt.includes("wh_submit_review"));
+    assert.ok(prompt.includes("# Inspection Strategy"));
+    assert.ok(prompt.includes("targeted search or file outlines before reading full source files"));
+    assert.ok(prompt.includes("Never sacrifice depth on real risk") || prompt.includes("Keep full rigor on real risk"));
+    assert.ok(!/\b(antigravity|agy|claude|codex|gemini|openai)\b/iu.test(prompt), "inspection prompt must stay provider-agnostic");
+    const incPrompt = compileReviewSeatPrompt({
+      roundId: "rev_02", seatKey: "blast-radius", angle: "check regressions", fence: 1,
+      task: "re-review sample change", repoPath: "/work/acme-app", diffBaseRef: "main",
+      diffStat: "1 file changed", diffPatch: "+const ok = true;", openFindings: [], skills: [],
+      incrementalDiff: { stat: "1 file changed", patch: "+const delta = 1;" },
+    });
+    assert.ok(incPrompt.includes("Start from ## Changes Since Previous Round, # Open Findings"));
   });
 
   it("caps the open-findings prompt block and keeps blocking findings first", () => {

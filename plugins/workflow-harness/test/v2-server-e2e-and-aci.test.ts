@@ -182,6 +182,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       threads,
       skills: { resolveSkills: async () => [] },
       startupReconcileDelayMs: 0,
+      seatSpawnStaggerMs: 0,
     });
     try {
       // Top-level CLI descriptors strictly kebab-case.
@@ -353,6 +354,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       threads,
       skills: { resolveSkills: async () => [] },
       startupReconcileDelayMs: 0,
+      seatSpawnStaggerMs: 0,
     });
     try {
       const startRes = await runtime.executeAction(
@@ -507,6 +509,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       threads,
       skills: { resolveSkills: async () => [] },
       startupReconcileDelayMs: 0,
+      seatSpawnStaggerMs: 0,
     });
     const agent = agentCallerContext({ threadId: "thr_sample0001" });
     try {

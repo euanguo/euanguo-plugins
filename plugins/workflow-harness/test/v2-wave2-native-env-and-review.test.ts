@@ -32,7 +32,7 @@ import type { FindingState } from "../lib/domain-types.ts";
 import { createWorkflowServerRuntime } from "../server.ts";
 import { agentCallerContext } from "../server/action-router.ts";
 import type { ReviewSeatSpawnRequest, ReviewThreadPort, WorkflowHostPort, WorkflowSkillPort } from "../server/ports.ts";
-import { MIN_CASCADE_WINDOW_MS, planSeatDeadlines } from "../server/review-lifecycle.ts";
+import { DEFAULT_SEAT_SPAWN_STAGGER_MS, MIN_CASCADE_WINDOW_MS, planSeatDeadlines } from "../server/review-lifecycle.ts";
 
 const tempDirs: string[] = [];
 function tempDir(prefix: string): string {
@@ -167,6 +167,7 @@ function makeRuntime(input: {
   readonly dataDir: string; readonly host: WorkflowHostPort; readonly threads: ReviewThreadPort;
   readonly sdk?: FakeSdk; readonly softTimeoutMsFor?: (minutes: number) => number;
   readonly skills?: WorkflowSkillPort;
+  readonly seatSpawnStaggerMs?: number; readonly sleep?: (ms: number) => Promise<void>;
 }) {
   const db = new DatabaseSync(":memory:");
   const tools = new Map<string, ToolDef>();
@@ -179,6 +180,8 @@ function makeRuntime(input: {
     skills: input.skills ?? { resolveSkills: async () => [] },
     startupReconcileDelayMs: 0,
     ...(input.softTimeoutMsFor ? { softTimeoutMsFor: input.softTimeoutMsFor } : {}),
+    ...(input.seatSpawnStaggerMs !== undefined ? { seatSpawnStaggerMs: input.seatSpawnStaggerMs } : {}),
+    ...(input.sleep ? { sleep: input.sleep } : {}),
   });
   return { runtime, db, tools, schedules, bb };
 }
@@ -534,7 +537,7 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
     let activeRoundId = "";
     let sessionId = "";
     const { runtime, db } = makeRuntime({
-      dataDir, host: makeHostPort(dataDir), threads: threads.port, softTimeoutMsFor: () => 25,
+      dataDir, host: makeHostPort(dataDir), threads: threads.port, softTimeoutMsFor: () => 25, seatSpawnStaggerMs: 0,
     });
     const agent = agentCallerContext({ threadId: "thr_parent01", projectId: "proj_sample0001" });
     try {
@@ -751,5 +754,81 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
     assert.equal(anchors.anchors["src/sample.py:2"], "py_fn");
     assert.equal(anchors.anchors["src/sample.rs:2"], "rs_fn");
     assert.equal(anchors.anchors["src/sample.go:3"], "goFn");
+  });
+
+  it("staggers multi-seat launches, keeps pending seats from premature settle, and honors cancel mid-stagger", async () => {
+    assert.equal(DEFAULT_SEAT_SPAWN_STAGGER_MS, 1_500);
+    const repo = makeRepo();
+    const dataDir = tempDir("wh-wave2-stagger-");
+    const threads = makeThreads();
+    const sleepCalls: number[] = [];
+    let onFirstStagger: (() => Promise<void>) | null = null;
+    const { runtime, db } = makeRuntime({
+      dataDir, host: makeHostPort(dataDir), threads: threads.port,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+        const hook = onFirstStagger;
+        if (hook) { onFirstStagger = null; await hook(); }
+      },
+    });
+    const agent = agentCallerContext({ threadId: "thr_parent_stagger", projectId: "proj_sample0001" });
+    try {
+      const started = await runtime.executeAction("session.start", {
+        task: "stagger check", projectId: "proj_sample0001", repoPath: repo, threadId: "thr_parent_stagger",
+      }, agent) as { session: { sessionId: string } };
+      const sessionId = started.session.sessionId;
+
+      // Single-seat round has zero stagger delay.
+      const r1 = await runtime.executeAction("review.start", {
+        sessionId, seats: ["solo"], heterogeneity: "none", isolationMode: "inplace",
+      }, agent) as { round: { id: string } };
+      assert.deepEqual(sleepCalls, []);
+      await runtime.executeAction("review.cancel", { sessionId, roundId: r1.round.id, reason: "done" }, agent);
+
+      // Multi-seat round pre-registers pending seats so early seat-0 submit during stagger does NOT settle early.
+      let earlySubmitAccepted = false;
+      let statusDuringStagger = "";
+      onFirstStagger = async () => {
+        const running = runtime.store.listRunningReviewRounds()[0]!;
+        assert.equal(running.seats.length, 3);
+        assert.deepEqual(running.seats.map((s) => s.status), ["running", "pending", "pending"]);
+        const res = await submitVerdict(runtime, running.id, "alpha", 1, {
+          verdict: "pass", summary: "fast seat", findings: [], closures: [],
+        });
+        earlySubmitAccepted = res.accepted;
+        statusDuringStagger = runtime.store.getReviewRound(running.id)!.status;
+      };
+      const r2 = await runtime.executeAction("review.start", {
+        sessionId, seats: ["alpha", "beta", "gamma"], heterogeneity: "none", isolationMode: "inplace",
+      }, agent) as { round: { id: string } };
+      assert.deepEqual(sleepCalls, [1_500, 1_500]);
+      assert.equal(earlySubmitAccepted, true);
+      assert.equal(statusDuringStagger, "running");
+      assert.equal(threads.sent.length, 0);
+      await submitVerdict(runtime, r2.round.id, "beta", 1, { verdict: "pass", summary: "ok", findings: [], closures: [] });
+      await submitVerdict(runtime, r2.round.id, "gamma", 1, { verdict: "pass", summary: "ok", findings: [], closures: [] });
+      assert.equal(runtime.store.getReviewRound(r2.round.id)!.status, "passed");
+      assert.equal(threads.sent.length, 1);
+
+      // Cancelling during stagger stops spawning remaining seats cleanly.
+      sleepCalls.length = 0;
+      const spawnedBeforeCancel = threads.spawned.length;
+      onFirstStagger = async () => {
+        const running = runtime.store.listRunningReviewRounds()[0]!;
+        await runtime.executeAction("review.cancel", { sessionId, roundId: running.id, reason: "abort mid-stagger" }, agent);
+      };
+      const r3 = await runtime.executeAction("review.start", {
+        sessionId, seats: ["first", "second", "third"], heterogeneity: "none", isolationMode: "inplace",
+      }, agent) as { round: { id: string; status: string } };
+      assert.equal(r3.round.status, "cancelled");
+      assert.deepEqual(sleepCalls, [1_500]);
+      assert.equal(threads.spawned.length, spawnedBeforeCancel + 1);
+      const eventsForR3 = runtime.store.listEvents(sessionId, 50).filter((ev) => ev.payload["roundId"] === r3.round.id);
+      assert.ok(eventsForR3.some((ev) => ev.eventType === "review_cancelled"));
+      assert.ok(!eventsForR3.some((ev) => ev.eventType === "review_started"));
+    } finally {
+      runtime.dispose();
+      db.close();
+    }
   });
 });
