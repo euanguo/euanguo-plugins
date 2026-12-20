@@ -100,6 +100,7 @@ export interface CompileReviewSeatPromptInput {
   readonly isolationMode?: "snapshot" | "inplace";
   readonly skippedUntrackedCount?: number;
   readonly incrementalDiff?: { readonly stat: string; readonly patch: string } | null;
+  readonly commitWarnings?: readonly string[];
 }
 function clip(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}\n… [truncated]`;
@@ -169,6 +170,10 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
   const incrementalSection = incrementalRaw.length > 0
     ? `## Changes Since Previous Round\n${clip(incrementalRaw, MAX_DIFF_CHARS)}`
     : null;
+  const commitWarnings = (input.commitWarnings ?? []).filter((warning) => warning.trim().length > 0).slice(0, 8);
+  const warningsSection = commitWarnings.length > 0
+    ? `# Recent Anti-Goodhart Commit Warnings\nVerify each warning below and raise a finding when tests or thresholds were weakened without justification.\n${commitWarnings.map((warning) => `- ${clip(warning, 240)}`).join("\n")}`
+    : null;
   return [
     "> READ-ONLY BLIND REVIEW SEAT. Do NOT edit, create, delete, or format any file in the repository.",
     ...(snapshotNotice ? [snapshotNotice] : []),
@@ -177,6 +182,7 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
     `# Task\n${input.task}`,
     ...(input.extraInstructions ? [`# Extra Focus\n${input.extraInstructions}`] : []),
     ...(incrementalSection ? [incrementalSection] : []),
+    ...(warningsSection ? [warningsSection] : []),
     `# Diff\n${diffSection || "(empty diff)"}`,
     `# Open Findings (blind, provenance stripped)\n${openFindingsBlock}`,
     `# Skills\n${skillsBlock}`,

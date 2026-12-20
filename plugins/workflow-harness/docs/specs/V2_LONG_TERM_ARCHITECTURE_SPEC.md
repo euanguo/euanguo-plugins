@@ -353,10 +353,10 @@ export interface WorkflowHostRouter {
 
 | 分区 | 涵盖目录 / 入口 | 现状基线（行） | 新预算上限（行） |
 | --- | --- | --- | --- |
-| `controlPlane` | `lib/`、`kernel/`、`server/`、`server.ts`、`host.ts` | `8,728` | `9,800` |
+| `controlPlane` | `lib/`、`kernel/`、`server/`、`server.ts`、`host.ts` | `8,728` | `10,400`（Wave 3 终态上限） |
 | `host` | `host/` | `4,007` | `5,500` |
 | `ui` | `app.tsx`、`hooks/`、`components/`、`styles.d.ts` | `4,530` | `5,000` |
-| `total` | 全部生产 `.ts/.tsx` 文件总和 | `17,265` | `19,500`（目标仍压在 `18,500` 内） |
+| `total` | 全部生产 `.ts/.tsx` 文件总和 | `17,265` | `20,500`（Wave 3 终态上限） |
 
 ---
 

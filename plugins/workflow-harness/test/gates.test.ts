@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 // @ts-expect-error - gate script is plain ESM without type declarations
-import { inspect } from "../scripts/check-structure.mjs";
+import { BUDGETS, inspect } from "../scripts/check-structure.mjs";
 
 /**
  * The two permanent gates are only worth their salt if they reject the things
@@ -97,6 +97,10 @@ describe("check-structure.mjs", () => {
     assert.equal(result.status, 1, result.stdout);
     assert.match(result.stderr, /partition "ui": 5500 lines exceeds/u);
     assert.doesNotMatch(result.stderr, /per-file wall/u);
+  });
+
+  it("pins the Wave 3 four-partition budgets", () => {
+    assert.deepEqual(BUDGETS, { controlPlane: 10_400, host: 5_500, ui: 5_000, total: 20_500 });
   });
 
   it("keeps the other partition at zero on the real plugin", () => {

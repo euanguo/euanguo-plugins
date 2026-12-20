@@ -93,12 +93,15 @@ const ACTION_HANDLERS: Record<WorkflowActionName, ActionHandler> = {
       ...(input["sessionId"] ? { sessionId: String(input["sessionId"]) } : {}),
       ...(input["threadId"] ? { threadId: String(input["threadId"]) } : caller.threadId ? { threadId: caller.threadId } : {}),
       ...(input["repoPath"] ? { repoPath: String(input["repoPath"]) } : {}),
+      ...(input["includeDescendants"] === false ? { includeDescendants: false } : {}),
     }),
   "session.list": (runtime, { input }) => runtime.sessions.list(input as never),
   "session.advance": (runtime, { input, caller }) =>
     runtime.sessions.advance(input as never, caller.verifiedUiClient ? "ui_human" : caller.kind),
   "session.decision": (runtime, { input, caller }) =>
     runtime.sessions.decision(input as never, caller.verifiedUiClient ? "ui_human" : caller.kind),
+  "session.rebind": (runtime, { input, caller }) =>
+    runtime.sessions.rebind(input as never, caller.threadId ?? null),
   "session.finish": (runtime, { input, caller }) =>
     runtime.sessions.finish(input as never, caller.verifiedUiClient ? "ui_human" : caller.kind),
   "session.approve_signoff": (runtime, { input, caller }) =>

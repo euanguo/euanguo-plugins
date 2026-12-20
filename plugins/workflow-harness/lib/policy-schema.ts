@@ -26,6 +26,7 @@ export const GlobalPolicySchema = z.strictObject({
   maxOpenWorktrees: z.number().int().min(1).max(32),
   maxActiveDurationMin: z.number().int().min(1).max(100_000),
   gateReuseMaxAgeMin: z.number().int().min(0).max(1440).default(60),
+  blockTestDeletion: z.boolean().default(false),
 });
 export type GlobalPolicy = z.infer<typeof GlobalPolicySchema>;
 
@@ -37,6 +38,7 @@ export const ProjectPolicySchema = z.strictObject({
   maxOpenWorktrees: z.number().int().min(1).max(32).optional(),
   maxActiveDurationMin: z.number().int().min(1).max(100_000).optional(),
   gateReuseMaxAgeMin: z.number().int().min(0).max(1440).optional(),
+  blockTestDeletion: z.boolean().optional(),
   allowRelaxation: z.boolean().optional(),
 });
 export type ProjectPolicy = z.infer<typeof ProjectPolicySchema>;
@@ -55,6 +57,7 @@ export const DEFAULT_GLOBAL_POLICY: GlobalPolicy = GlobalPolicySchema.parse({
   maxOpenWorktrees: 6,
   maxActiveDurationMin: 240,
   gateReuseMaxAgeMin: 60,
+  blockTestDeletion: false,
 });
 
 export const DEFAULT_PROJECT_POLICY: ProjectPolicy = {};
@@ -103,6 +106,7 @@ export function mergePoliciesMonotonic(
     maxOpenWorktrees: globalPolicy.maxOpenWorktrees,
     maxActiveDurationMin: globalPolicy.maxActiveDurationMin,
     gateReuseMaxAgeMin: globalPolicy.gateReuseMaxAgeMin,
+    blockTestDeletion: globalPolicy.blockTestDeletion,
   };
   if (!projectPolicy) return { ...effective, relaxationWarnings: warnings };
 
@@ -118,6 +122,17 @@ export function mergePoliciesMonotonic(
       warnings.push(warning(key, true, requested, current));
     } else {
       warnings.push(warning(key, false, requested, current));
+    }
+  }
+
+  if (projectPolicy.blockTestDeletion !== undefined && projectPolicy.blockTestDeletion !== effective.blockTestDeletion) {
+    if (projectPolicy.blockTestDeletion) {
+      effective.blockTestDeletion = true;
+    } else if (allow) {
+      effective.blockTestDeletion = false;
+      warnings.push(warning("blockTestDeletion", true, projectPolicy.blockTestDeletion, true));
+    } else {
+      warnings.push(warning("blockTestDeletion", false, projectPolicy.blockTestDeletion, true));
     }
   }
 

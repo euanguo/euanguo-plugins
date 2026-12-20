@@ -254,6 +254,7 @@ export const CommitOutputSchema = z.strictObject({
   paths: z.array(z.string().max(512)).max(256),
   auditStatus: AuditStatusSchema,
   message: z.string().max(4000),
+  warnings: z.array(z.string().max(512)).max(32).optional(),
 });
 
 export const GateTierRefSchema = GateTierSchema;

@@ -43,6 +43,20 @@ export function createReviewService(deps: ReviewServiceDeps) {
   const resolveReviewEnvId = async (projectId: string, sessionRepoPath: string, sessionEnvId: string, reviewRepoPath: string) =>
     reviewRepoPath === sessionRepoPath ? sessionEnvId : ((await deps.threads.resolveEnvironmentId?.(projectId, reviewRepoPath).catch(() => "")) ?? "");
   const spawnOneSeat = createReviewSeatSpawner({ store: deps.store, threads: deps.threads, skills: deps.skills, clock: deps.clock, hash: deps.hash });
+  const recentCommitWarnings = (sessionId: string): string[] => {
+    const warnings: string[] = [];
+    const events = deps.store.listEvents(sessionId, 100);
+    for (let index = events.length - 1; index >= 0 && warnings.length < 8; index -= 1) {
+      const event = events[index]!;
+      if (event.eventType !== "local_commit_created") continue;
+      const raw = event.payload["warnings"];
+      if (!Array.isArray(raw)) continue;
+      for (const item of raw) {
+        if (typeof item === "string" && item.length > 0 && !warnings.includes(item)) warnings.push(item);
+      }
+    }
+    return warnings.slice(0, 8);
+  };
   const trySettleRoundLocked = createReviewSettler({
     store: deps.store, threads: deps.threads, sessions: deps.sessions, clock: deps.clock,
     logger: deps.logger, getDataDir: deps.getDataDir, notify: deps.notify,
@@ -103,6 +117,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
       diffSpillPath, softTimeoutMin: plan.softTimeoutMin, hardTimeoutMin: plan.hardTimeoutMin, roundHardCapAt,
     });
     const reviewEnvironmentId = await resolveReviewEnvId(session.projectId, session.repoPath, session.environmentId, prepared.reviewRepoPath);
+    const commitWarnings = recentCommitWarnings(session.sessionId);
     try {
       for (let i = 0; i < assignments.seats.length; i += 1) {
         const a = assignments.seats[i]!;
@@ -113,6 +128,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
           diffStat: diff.stat, diffPatch: diff.patch, diffSpillPath, openFindings, skillNames,
           ...(input.instructions ? { extraInstructions: input.instructions } : {}),
           isolationMode: prepared.isolationMode, skippedUntrackedCount: prepared.skippedUntrackedCount, incrementalDiff: prepared.incrementalDiff,
+          ...(commitWarnings.length > 0 ? { commitWarnings } : {}),
         }, plan);
       }
     } catch (error) {
@@ -188,6 +204,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
         const diffSpillPath = round.diffSpillPath ?? maybeSpillDiff(round.id, diff);
         const incrementalDiff = await readIncrementalDiff(host, reviewRepoPath, round);
         const plan = planFor(round, policy.maxActiveDurationMin, deps.clock.nowMs());
+        const commitWarnings = recentCommitWarnings(session.sessionId);
         await spawnSeatWithPlan({
           session, hostId: sessionHostId, roundId: round.id, seatKey: seat.seatKey, angle: seat.angle, fence: seat.fence + 1,
           candidate: next.candidate, vendorFamily: next.vendorFamily, degraded: next.degraded,
@@ -195,6 +212,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
           diffStat: diff.stat, diffPatch: diff.patch, diffSpillPath, openFindings: deps.store.listFindings(session.sessionId),
           skillNames: round.skillNames ?? profile.data.skills, ...(round.instructions ? { extraInstructions: round.instructions } : {}),
           isolationMode: round.isolationMode ?? "inplace", incrementalDiff,
+          ...(commitWarnings.length > 0 ? { commitWarnings } : {}),
         }, plan);
         deps.sessions.recordEvent(session.sessionId, "review_seat_cascaded", "host", { roundId: round.id, seatKey: seat.seatKey, failedModel: seat.model, nextModel: next.candidate.model, reason: input.cascadeReason });
         deps.notify(session.sessionId);

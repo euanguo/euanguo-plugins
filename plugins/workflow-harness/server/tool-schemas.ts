@@ -11,7 +11,7 @@ const TargetFields = {
   repoPath: z.string().trim().min(1).max(4096).optional(),
 };
 export const whSessionToolSchema = z.strictObject({
-  action: z.enum(["start", "status", "list", "advance", "decision", "finish", "catalog", "playbooks", "packs"]),
+  action: z.enum(["start", "status", "list", "advance", "decision", "finish", "rebind", "catalog", "playbooks", "packs"]),
   sessionId: z.string().trim().min(1).max(64).optional(),
   title: z.string().trim().min(1).max(200).optional(),
   task: z.string().trim().min(1).max(16_000).optional(),
@@ -24,6 +24,11 @@ export const whSessionToolSchema = z.strictObject({
   decisionValue: z.string().trim().max(4000).optional(),
   finishStatus: z.enum(["completed", "abandoned", "paused"]).optional(),
   cancelRunningGates: z.boolean().optional(),
+  parentSessionId: z.string().trim().min(1).max(64).optional(),
+  waveLabel: z.string().trim().min(1).max(80).optional(),
+  scopeGlobs: z.array(z.string().trim().min(1).max(512)).max(32).optional(),
+  includeDescendants: z.boolean().optional(),
+  targetThreadId: z.string().trim().min(1).max(160).optional(),
   sessionStatus: SessionStatusSchema.optional(),
   sections: z.array(z.enum(["projects", "providers", "skills", "openspec"])).max(4).optional(),
   query: z.string().trim().max(120).optional(),
@@ -87,6 +92,7 @@ export const whWorkspaceToolSchema = z.strictObject({
   paths: z.array(z.string().trim().min(1).max(512)).max(256).optional(),
   requireGateTier: GateTierSchema.optional(),
   requireZeroBlockingFindings: z.boolean().optional(),
+  justifications: z.array(z.string().trim().min(1).max(500)).max(64).optional(),
   format: FormatSchema,
   ...TargetFields,
 });

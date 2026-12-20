@@ -1,5 +1,6 @@
 import type { BlockingSeverity, FindingState, GateLedgerRecord, GateTier, ReviewRoundRecord, ReviewRoundStatus, ReviewSeatRecord, SessionCommitRecord, SessionEventRecord, SessionPhaseView, SessionStatus, SessionWorktreeRecord, TreeFingerprint } from "../lib/domain-types.ts";
 import { bool, mapCommit, mapEvent, mapFinding, mapGate, mapPhase, mapSeat, mapSession, mapWorktree, num, nnum, nstr, parseJson, str, type SessionRecord, type SqlRow as Row } from "./store-mappers.ts";
+import { createSessionLineageStore, SESSION_SELECT } from "./store-lineage.ts";
 /** Typed SQLite repository for v2 session, gate, review, finding, commit, and worktree tables. */
 export type { SessionRecord } from "./store-mappers.ts";
 export interface SqlStatementLike {
@@ -50,6 +51,7 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
     };
   }
   return {
+    ...createSessionLineageStore(db),
     getConfigSync(key: string): unknown {
       const row = db.prepare(`SELECT value_json FROM wh_config WHERE key = ?`).get(key) as Row | undefined;
       return row ? parseJson<unknown>(row["value_json"], null) : null;
@@ -93,45 +95,45 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
       ).run(originThreadId, updatedAt, sessionId);
     },
     getSession(sessionId: string): SessionRecord | null {
-      const row = db.prepare(`SELECT * FROM wh_sessions WHERE id = ?`).get(sessionId) as Row | undefined;
+      const row = db.prepare(`${SESSION_SELECT} WHERE s.id = ?`).get(sessionId) as Row | undefined;
       return row ? mapSession(row) : null;
     },
     findLatestSessionByThread(threadId: string): SessionRecord | null {
       const row = db.prepare(
-        `SELECT * FROM wh_sessions WHERE origin_thread_id = ? ORDER BY updated_at DESC LIMIT 1`,
+        `${SESSION_SELECT} WHERE s.origin_thread_id = ? ORDER BY s.updated_at DESC LIMIT 1`,
       ).get(threadId) as Row | undefined;
       return row ? mapSession(row) : null;
     },
     findLatestSessionByThreadAndRepo(threadId: string, repoPath: string): SessionRecord | null {
       const row = db.prepare(
-        `SELECT * FROM wh_sessions WHERE origin_thread_id = ? AND repo_path = ? ORDER BY updated_at DESC LIMIT 1`,
+        `${SESSION_SELECT} WHERE s.origin_thread_id = ? AND s.repo_path = ? ORDER BY s.updated_at DESC LIMIT 1`,
       ).get(threadId, repoPath) as Row | undefined;
       return row ? mapSession(row) : null;
     },
     findLatestSessionByRepo(repoPath: string): SessionRecord | null {
       const row = db.prepare(
-        `SELECT * FROM wh_sessions WHERE repo_path = ? ORDER BY updated_at DESC LIMIT 1`,
+        `${SESSION_SELECT} WHERE s.repo_path = ? ORDER BY s.updated_at DESC LIMIT 1`,
       ).get(repoPath) as Row | undefined;
       return row ? mapSession(row) : null;
     },
     listActiveSessionsByThread(threadId: string, excludeSessionId?: string): SessionRecord[] {
       const rows = excludeSessionId
         ? db.prepare(
-            `SELECT * FROM wh_sessions WHERE origin_thread_id = ? AND id != ? AND status IN ('active', 'awaiting_signoff') ORDER BY updated_at DESC LIMIT 16`,
+            `${SESSION_SELECT} WHERE s.origin_thread_id = ? AND s.id != ? AND s.status IN ('active', 'awaiting_signoff') ORDER BY s.updated_at DESC LIMIT 16`,
           ).all(threadId, excludeSessionId) as Row[]
         : db.prepare(
-            `SELECT * FROM wh_sessions WHERE origin_thread_id = ? AND status IN ('active', 'awaiting_signoff') ORDER BY updated_at DESC LIMIT 16`,
+            `${SESSION_SELECT} WHERE s.origin_thread_id = ? AND s.status IN ('active', 'awaiting_signoff') ORDER BY s.updated_at DESC LIMIT 16`,
           ).all(threadId) as Row[];
       return rows.map(mapSession);
     },
     listSessions(filter?: { readonly projectId?: string; readonly status?: SessionStatus; readonly limit?: number }): SessionRecord[] {
       const clauses: string[] = [];
       const params: unknown[] = [];
-      if (filter?.projectId) { clauses.push("project_id = ?"); params.push(filter.projectId); }
-      if (filter?.status) { clauses.push("status = ?"); params.push(filter.status); }
+      if (filter?.projectId) { clauses.push("s.project_id = ?"); params.push(filter.projectId); }
+      if (filter?.status) { clauses.push("s.status = ?"); params.push(filter.status); }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
       const limit = Math.min(200, Math.max(1, filter?.limit ?? 50));
-      const rows = db.prepare(`SELECT * FROM wh_sessions ${where} ORDER BY updated_at DESC LIMIT ?`).all(...params, limit) as Row[];
+      const rows = db.prepare(`${SESSION_SELECT} ${where} ORDER BY s.updated_at DESC LIMIT ?`).all(...params, limit) as Row[];
       return rows.map(mapSession);
     },
     countSessions(filter?: { readonly projectId?: string; readonly status?: SessionStatus }): number {

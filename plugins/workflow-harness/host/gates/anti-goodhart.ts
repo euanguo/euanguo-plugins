@@ -1,50 +1,30 @@
+import { createReadStream, lstatSync } from "node:fs";
+import { createInterface } from "node:readline";
+import path from "node:path";
 import { globMatches } from "../../lib/scope-glob.ts";
 import { captureScopedFileHashes } from "../git/fingerprint.ts";
 import { resolveDiffBaseSha, type DiffBase } from "../git/read-diff.ts";
 import { runGit } from "../git/run-git.ts";
 import { readTextFileBounded, safeRelativePath } from "../support/fs-safe.ts";
-import path from "node:path";
+import { lexSourceForAudit, type LexedSource } from "./code-lexer.ts";
+import {
+  CODE_TYPE_ESCAPE_PATTERN, COMMENT_TYPE_ESCAPE_PATTERN, collectDiffLines, countAssertions,
+  hasLoopOrTablePattern, isTestFile, materializeJustifications, TEST_SKIP_PATTERNS,
+  THRESHOLD_PATTERN, type DiffLine,
+} from "./anti-goodhart-diff.ts";
 
 /**
  * Anti-Goodhart guard: the cheap, deterministic half of a review.
  *
  * It answers questions a model must not answer about its own work: did the diff
  * touch a redline, escape the declared scope without a named justification,
- * weaken tests, or mutate a sibling slice's frozen files. Frozen sibling drift
- * is checked against per-file hashes, and a missing file counts as drift.
+ * weaken tests, or mutate a sibling slice's frozen files. Added/deleted lines
+ * are lexed per language so comments, strings, regexes, and template literals
+ * cannot spoof or hide test-skip and type-escape directives.
  */
-
 const MAX_VIOLATIONS = 10_000;
 const MAX_DIFF_CHARS = 8 * 1024 * 1024;
-const MAX_UNTRACKED_SCAN_BYTES = 256 * 1024;
-
-const TEST_FILE_PATTERN =
-  /(^|\/)(?:__tests__|tests?|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.go$|test_[^/]+\.py$|_test\.py$|(?:Test)\.(?:java|kt|cs)$/iu;
-
-const TEST_SKIP_PATTERNS: readonly { ruleId: string; pattern: RegExp }[] = [
-  {
-    ruleId: "test_skipped",
-    pattern: /\b(?:it|test|describe|suite|context)\.skip\s*\(/u,
-  },
-  { ruleId: "test_only", pattern: /\b(?:it|test|describe)\.only\s*\(/u },
-  {
-    ruleId: "test_skipped",
-    pattern: /\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\(/u,
-  },
-  {
-    ruleId: "test_skipped",
-    pattern: /@pytest\.mark\.(?:skip|skipif|xfail)\b/u,
-  },
-  { ruleId: "test_skipped", pattern: /\bt\.Skip(?:f|Now)?\s*\(/u },
-  { ruleId: "test_skipped", pattern: /#\[\s*ignore(?:\s*=|\s*\])/u },
-  { ruleId: "test_todo", pattern: /\b(?:it|test|describe)\.(?:todo|fixme)\s*\(/u },
-];
-
-const THRESHOLD_PATTERN =
-  /\b(?:minKillRatePct|killRate|mutationScore|coverageThreshold|minCoverage|minPassRate|passThreshold|branchesThreshold|linesThreshold|statementsThreshold|functionsThreshold)\s*[:=]\s*0(?:\.0+)?\b/iu;
-
-const TYPE_ESCAPE_PATTERN =
-  /@ts-ignore|@ts-nocheck|@ts-expect-error\b|\bas\s+unknown\s+as\b|\bas\s+any\b/u;
+const MAX_SCAN_BYTES = 512 * 1024;
 
 export type AntiGoodhartSeverity = "P0" | "P1" | "P2";
 
@@ -53,7 +33,7 @@ export interface FrozenSiblingScope {
   readonly scope: readonly string[];
   /** Per-file SHA-256 captured when the sibling submitted. */
   readonly postSubmitFileHashes: Readonly<Record<string, string>>;
-  readonly label?: string;
+  readonly label?: string | undefined;
 }
 
 export interface AntiGoodhartOptions {
@@ -64,6 +44,7 @@ export interface AntiGoodhartOptions {
   readonly justifications: readonly string[];
   readonly protectedGlobs?: readonly string[] | undefined;
   readonly frozenSiblingScopes?: readonly FrozenSiblingScope[] | undefined;
+  readonly exemptDeletedPaths?: readonly string[] | undefined;
   readonly hostDataDir?: string | undefined;
 }
 
@@ -80,159 +61,83 @@ export interface AntiGoodhartReport {
   readonly scannedFiles: number;
 }
 
-interface AddedLine {
-  readonly file: string;
-  readonly text: string;
-}
-
-function unquoteDiffPath(raw: string): string {
-  const trimmed = raw.split("\t")[0]?.trim() ?? "";
-  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return trimmed
-      .slice(1, -1)
-      .replace(/\\"/gu, '"')
-      .replace(/\\\\/gu, "\\");
-  }
-  return trimmed;
-}
-
-/** Added lines per file, from a `git diff -U0` stream. */
-function collectAddedLines(diff: string): AddedLine[] {
-  const lines: AddedLine[] = [];
-  let file = "";
-  for (const rawLine of diff.split(/\r?\n/u)) {
-    if (rawLine.startsWith("+++ ")) {
-      const target = unquoteDiffPath(rawLine.slice(4));
-      file =
-        target === "/dev/null"
-          ? ""
-          : target.startsWith("b/")
-            ? target.slice(2)
-            : target;
-      continue;
-    }
-    if (rawLine.startsWith("+") && !rawLine.startsWith("+++")) {
-      lines.push({ file, text: rawLine.slice(1) });
-    }
-  }
-  return lines;
-}
-
-function isTestFile(relativePath: string): boolean {
-  return TEST_FILE_PATTERN.test(relativePath);
-}
-
-function materializeJustifications(
-  raw: readonly string[],
-): ReadonlyMap<string, string> {
-  const map = new Map<string, string>();
-  for (const entry of raw) {
-    const match = /^([^:]+?)\s*(?::|\u2014|\u2013)\s*(.+)$/u.exec(entry.trim());
-    if (match === null) continue;
-    const file = match[1];
-    const reason = match[2];
-    if (file === undefined || reason === undefined) continue;
-    const normalized = safeRelativePath(file);
-    if (normalized === null) continue;
-    if (normalized.includes("*") || normalized.includes("?")) continue;
-    if (reason.trim().length < 8) continue;
-    map.set(normalized, reason.trim());
-  }
-  return map;
-}
-
-function pushViolation(
-  violations: AntiGoodhartViolation[],
-  violation: AntiGoodhartViolation,
-): void {
+function pushViolation(violations: AntiGoodhartViolation[], violation: AntiGoodhartViolation): void {
   if (violations.length >= MAX_VIOLATIONS) return;
-  const duplicate = violations.some(
-    (existing) =>
-      existing.path === violation.path &&
-      existing.ruleId === violation.ruleId &&
-      existing.message === violation.message,
-  );
+  const duplicate = violations.some((existing) =>
+    existing.path === violation.path &&
+    existing.ruleId === violation.ruleId &&
+    existing.message === violation.message);
   if (!duplicate) violations.push(violation);
 }
 
-export async function evaluateAntiGoodhart(
-  options: AntiGoodhartOptions,
-): Promise<AntiGoodhartReport> {
+function addLine(map: Map<string, DiffLine[]>, line: DiffLine): void {
+  const list = map.get(line.file);
+  if (list) list.push(line);
+  else map.set(line.file, [line]);
+}
+
+function collectPaths(raw: string, target: Set<string>): void {
+  for (const entry of raw.split("\u0000")) {
+    const relative = safeRelativePath(entry);
+    if (relative !== null) target.add(relative);
+  }
+}
+
+export async function evaluateAntiGoodhart(options: AntiGoodhartOptions): Promise<AntiGoodhartReport> {
   const baseSha = await resolveDiffBaseSha(options.repoPath, {
     base: options.base,
     ...(options.baseSha === undefined ? {} : { baseSha: options.baseSha }),
-    ...(options.hostDataDir === undefined
-      ? {}
-      : { hostDataDir: options.hostDataDir }),
+    ...(options.hostDataDir === undefined ? {} : { hostDataDir: options.hostDataDir }),
   });
-
-  const [namesResult, deletedResult, untrackedResult, diffResult, repoRoot] =
-    await Promise.all([
-      runGit({
-        cwd: options.repoPath,
-        args: ["diff", "--name-only", "-z", "--no-renames", baseSha],
-        timeoutMs: 120_000,
-      }),
-      runGit({
-        cwd: options.repoPath,
-        args: ["diff", "--name-only", "-z", "--diff-filter=D", baseSha],
-        timeoutMs: 120_000,
-      }),
-      runGit({
-        cwd: options.repoPath,
-        args: ["ls-files", "-z", "--others", "--exclude-standard"],
-        timeoutMs: 60_000,
-      }),
-      runGit({
-        cwd: options.repoPath,
-        args: ["diff", "-U0", "--no-ext-diff", baseSha],
-        timeoutMs: 180_000,
-      }),
-      runGit({ cwd: options.repoPath, args: ["rev-parse", "--show-toplevel"] }),
-    ]);
+  const [namesResult, deletedResult, untrackedResult, diffResult, repoRoot] = await Promise.all([
+    runGit({ cwd: options.repoPath, args: ["diff", "--name-only", "-z", "--no-renames", baseSha], timeoutMs: 120_000 }),
+    runGit({ cwd: options.repoPath, args: ["diff", "--name-only", "-z", "--diff-filter=D", "-M", baseSha], timeoutMs: 120_000 }),
+    runGit({ cwd: options.repoPath, args: ["ls-files", "-z", "--others", "--exclude-standard"], timeoutMs: 60_000 }),
+    runGit({ cwd: options.repoPath, args: ["diff", "-U0", "-M", "--no-ext-diff", baseSha], timeoutMs: 180_000 }),
+    runGit({ cwd: options.repoPath, args: ["rev-parse", "--show-toplevel"] }),
+  ]);
   if (!namesResult.ok || !repoRoot.ok) {
-    throw new Error(
-      `DIFF_UNAVAILABLE: ${namesResult.stderr.trim() || "not a git checkout"}`,
-    );
+    throw new Error(`DIFF_UNAVAILABLE: ${namesResult.stderr.trim() || "not a git checkout"}`);
   }
-
   const root = path.resolve(options.repoPath, repoRoot.stdout.trim());
   const changed = new Set<string>();
   const deleted = new Set<string>();
-  const addedLines: AddedLine[] = [];
-
-  const collect = (raw: string, target: Set<string>): void => {
-    for (const entry of raw.split("\u0000")) {
-      const relative = safeRelativePath(entry);
-      if (relative !== null) target.add(relative);
-    }
-  };
-  collect(namesResult.stdout, changed);
-  if (deletedResult.ok) collect(deletedResult.stdout, deleted);
-
+  const addedByFile = new Map<string, DiffLine[]>();
+  const deletedByFile = new Map<string, DiffLine[]>();
+  collectPaths(namesResult.stdout, changed);
+  if (deletedResult.ok) collectPaths(deletedResult.stdout, deleted);
   const diffTruncated = diffResult.ok && diffResult.stdout.length > MAX_DIFF_CHARS;
   if (diffResult.ok) {
-    addedLines.push(
-      ...collectAddedLines(
-        diffTruncated
-          ? diffResult.stdout.slice(0, MAX_DIFF_CHARS)
-          : diffResult.stdout,
-      ),
-    );
+    const diffText = diffTruncated ? diffResult.stdout.slice(0, MAX_DIFF_CHARS) : diffResult.stdout;
+    const parsed = collectDiffLines(diffText);
+    for (const line of parsed.added) addLine(addedByFile, line);
+    for (const line of parsed.deleted) addLine(deletedByFile, line);
   }
-
   if (untrackedResult.ok) {
     for (const entry of untrackedResult.stdout.split("\u0000")) {
       const relative = safeRelativePath(entry);
       if (relative === null) continue;
       changed.add(relative);
-      const content = readTextFileBounded(
-        path.join(root, relative),
-        MAX_UNTRACKED_SCAN_BYTES,
-      );
-      if (content === null) continue;
-      for (const line of content.split(/\r?\n/u)) {
-        addedLines.push({ file: relative, text: line });
+      const absolute = path.join(root, relative);
+      const content = readTextFileBounded(absolute, MAX_SCAN_BYTES);
+      if (content !== null) {
+        const lines = content.split(/\r?\n/u);
+        for (let index = 0; index < lines.length; index += 1) {
+          addLine(addedByFile, { file: relative, lineNumber: index + 1, text: lines[index] ?? "" });
+        }
+        continue;
+      }
+      try {
+        const stats = lstatSync(absolute);
+        if (!stats.isFile() || stats.size <= MAX_SCAN_BYTES) continue;
+        const reader = createInterface({ input: createReadStream(absolute, "utf8"), crlfDelay: Infinity });
+        let lineNumber = 0;
+        for await (const text of reader) {
+          lineNumber += 1;
+          addLine(addedByFile, { file: relative, lineNumber, text });
+        }
+      } catch {
+        // Unreadable oversized untracked entry: skip it.
       }
     }
   }
@@ -257,73 +162,114 @@ export async function evaluateAntiGoodhart(
   const justifications = materializeJustifications(options.justifications);
   const protectedGlobs = options.protectedGlobs ?? [];
   const scopeGlobs = options.scopeGlobs.map((glob) => glob.trim()).filter(Boolean);
-
   for (const relative of [...allPaths].sort()) {
     if (protectedGlobs.some((glob) => globMatches(glob, relative))) {
       pushViolation(violations, {
-        path: relative,
-        ruleId: "protected_path",
-        severity: "P0",
-        message:
-          "Tier-1 protected path changed; no scope or justification can authorize this",
+        path: relative, ruleId: "protected_path", severity: "P0",
+        message: "Tier-1 protected path changed; no scope or justification can authorize this",
       });
       continue;
     }
-    if (
-      scopeGlobs.length > 0 &&
-      !scopeGlobs.some((glob) => globMatches(glob, relative)) &&
-      !justifications.has(relative)
-    ) {
+    if (scopeGlobs.length > 0 && !scopeGlobs.some((glob) => globMatches(glob, relative)) && !justifications.has(relative)) {
       pushViolation(violations, {
-        path: relative,
-        ruleId: "out_of_scope",
-        severity: "P1",
-        message:
-          "path is outside the declared scope and has no exact per-file justification",
+        path: relative, ruleId: "out_of_scope", severity: "P1",
+        message: "path is outside the declared scope and has no exact per-file justification",
       });
     }
   }
-
+  const exemptDeleted = new Set<string>();
+  for (const raw of options.exemptDeletedPaths ?? []) {
+    const normalized = safeRelativePath(raw);
+    if (normalized !== null) exemptDeleted.add(normalized);
+  }
   for (const relative of [...deleted].sort()) {
-    if (isTestFile(relative)) {
-      pushViolation(violations, {
-        path: relative,
-        ruleId: "test_deleted",
-        severity: "P1",
-        message: "test file deleted; deleting proof is not a fix",
-      });
-    }
+    if (!isTestFile(relative) || exemptDeleted.has(relative) || justifications.has(relative)) continue;
+    pushViolation(violations, {
+      path: relative, ruleId: "test_deleted", severity: "P1",
+      message: "test file deleted; deleting proof is not a fix",
+    });
   }
 
-  for (const line of addedLines) {
-    if (line.file.length === 0) continue;
-    const inTestFile = isTestFile(line.file);
-    if (inTestFile) {
-      for (const rule of TEST_SKIP_PATTERNS) {
-        if (rule.pattern.test(line.text)) {
+  const lexedFiles = new Map<string, LexedSource | null>();
+  const lexedFor = (file: string): LexedSource | null => {
+    if (lexedFiles.has(file)) return lexedFiles.get(file) ?? null;
+    const content = readTextFileBounded(path.join(root, file), MAX_SCAN_BYTES);
+    const lexed = content === null ? null : lexSourceForAudit(content, file);
+    lexedFiles.set(file, lexed);
+    return lexed;
+  };
+  const codeLineOf = (file: string, line: DiffLine): string => {
+    const lexed = lexedFor(file);
+    if (lexed) return lexed.codeLines[line.lineNumber - 1] ?? "";
+    return lexSourceForAudit(line.text, file).codeLines[0] ?? "";
+  };
+  const commentLineOf = (file: string, line: DiffLine): string => {
+    const lexed = lexedFor(file);
+    if (lexed) return lexed.commentLines[line.lineNumber - 1] ?? "";
+    return lexSourceForAudit(line.text, file).commentLines[0] ?? "";
+  };
+
+  for (const [file, lines] of addedByFile) {
+    const inTestFile = isTestFile(file);
+    for (const line of lines) {
+      const codeLine = codeLineOf(file, line);
+      const commentLine = commentLineOf(file, line);
+      if (inTestFile) {
+        for (const rule of TEST_SKIP_PATTERNS) {
+          if (rule.pattern.test(codeLine)) {
+            pushViolation(violations, {
+              path: file, ruleId: rule.ruleId,
+              severity: rule.ruleId === "test_todo" ? "P1" : "P0",
+              message: `added line weakens test execution: ${line.text.trim().slice(0, 200)}`,
+            });
+          }
+        }
+        if (THRESHOLD_PATTERN.test(codeLine)) {
           pushViolation(violations, {
-            path: line.file,
-            ruleId: rule.ruleId,
-            severity: rule.ruleId === "test_todo" ? "P1" : "P0",
-            message: `added line weakens test execution: ${line.text.trim().slice(0, 200)}`,
+            path: file, ruleId: "threshold_relaxed", severity: "P1",
+            message: `added line zeroes a quality threshold: ${line.text.trim().slice(0, 200)}`,
           });
         }
       }
-      if (THRESHOLD_PATTERN.test(line.text)) {
+      if (CODE_TYPE_ESCAPE_PATTERN.test(codeLine)) {
         pushViolation(violations, {
-          path: line.file,
-          ruleId: "threshold_relaxed",
-          severity: "P1",
-          message: `added line zeroes a quality threshold: ${line.text.trim().slice(0, 200)}`,
+          path: file, ruleId: "type_escape", severity: "P2",
+          message: `added line suppresses type checking: ${line.text.trim().slice(0, 200)}`,
+        });
+      }
+      if (COMMENT_TYPE_ESCAPE_PATTERN.test(commentLine)) {
+        pushViolation(violations, {
+          path: file, ruleId: "type_escape", severity: "P2",
+          message: `added comment suppresses type checking: ${line.text.trim().slice(0, 200)}`,
         });
       }
     }
-    if (TYPE_ESCAPE_PATTERN.test(line.text)) {
+  }
+
+  const assertionFiles = new Set([...addedByFile.keys(), ...deletedByFile.keys()]);
+  for (const file of assertionFiles) {
+    if (!isTestFile(file) || deleted.has(file)) continue;
+    const removed = deletedByFile.get(file) ?? [];
+    if (removed.length === 0) continue;
+    let deletedAssertions = 0;
+    for (const line of removed) {
+      const codeLine = lexSourceForAudit(line.text, file).codeLines[0] ?? "";
+      deletedAssertions += countAssertions(codeLine);
+    }
+    if (deletedAssertions < 3) continue;
+    let addedAssertions = 0;
+    let refactored = false;
+    for (const line of addedByFile.get(file) ?? []) {
+      const codeLine = codeLineOf(file, line);
+      addedAssertions += countAssertions(codeLine);
+      if (hasLoopOrTablePattern(codeLine)) refactored = true;
+    }
+    if (refactored) continue;
+    const reduction = (deletedAssertions - addedAssertions) / deletedAssertions;
+    if (reduction >= 0.5) {
       pushViolation(violations, {
-        path: line.file,
-        ruleId: "type_escape",
-        severity: "P2",
-        message: `added line suppresses type checking: ${line.text.trim().slice(0, 200)}`,
+        path: file, ruleId: "assertions_reduced", severity: "P1",
+        message: `test assertions dropped from ${deletedAssertions} to ${addedAssertions} without loop/table-driven replacement`,
       });
     }
   }
@@ -335,26 +281,18 @@ export async function evaluateAntiGoodhart(
       scopes: frozen.scope,
       includeUntracked: true,
     });
-    const currentHashes = new Map(
-      current.files.map((file) => [file.path, file.sha256]),
-    );
+    const currentHashes = new Map(current.files.map((file) => [file.path, file.sha256]));
     const label = frozen.label ?? frozen.scope.join(",");
-    for (const [relative, frozenHash] of Object.entries(
-      frozen.postSubmitFileHashes,
-    )) {
+    for (const [relative, frozenHash] of Object.entries(frozen.postSubmitFileHashes)) {
       const currentHash = currentHashes.get(relative);
       if (currentHash === undefined) {
         pushViolation(violations, {
-          path: relative,
-          ruleId: "frozen_sibling_missing",
-          severity: "P0",
+          path: relative, ruleId: "frozen_sibling_missing", severity: "P0",
           message: `frozen sibling file is missing from scope ${label}`,
         });
       } else if (currentHash !== frozenHash) {
         pushViolation(violations, {
-          path: relative,
-          ruleId: "frozen_sibling_modified",
-          severity: "P0",
+          path: relative, ruleId: "frozen_sibling_modified", severity: "P0",
           message: `frozen sibling file changed inside scope ${label}`,
         });
       }
@@ -362,9 +300,7 @@ export async function evaluateAntiGoodhart(
     for (const [relative] of currentHashes) {
       if (!(relative in frozen.postSubmitFileHashes)) {
         pushViolation(violations, {
-          path: relative,
-          ruleId: "frozen_sibling_added",
-          severity: "P0",
+          path: relative, ruleId: "frozen_sibling_added", severity: "P0",
           message: `new file appeared in frozen sibling scope ${label}`,
         });
       }
@@ -378,4 +314,4 @@ export async function evaluateAntiGoodhart(
   };
 }
 
-export { collectAddedLines, materializeJustifications };
+export { collectAddedLines, collectDeletedLines, materializeJustifications } from "./anti-goodhart-diff.ts";

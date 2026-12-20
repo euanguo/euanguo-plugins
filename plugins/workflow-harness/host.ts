@@ -8,9 +8,9 @@ import { inspectWorkspace } from "./host/git/inspect.ts";
 import { readDiff, readTreeDiff } from "./host/git/read-diff.ts";
 import { extractSymbolAnchors } from "./host/git/symbol-anchor.ts";
 import {
-  cleanupWorktree, createWorktree, deleteWorktreeBranch, listPluginWorktrees, prepareNativeWorktree,
+  cleanupWorktree, createWorktree, deleteWorktreeBranch, prepareNativeWorktree,
 } from "./host/worktree/lifecycle.ts";
-import { mergeWorktree, prepareAndReverseMerge } from "./host/worktree/seed-and-merge.ts";
+import { mergeWorktree } from "./host/worktree/seed-and-merge.ts";
 import {
   cleanupReviewSnapshot, createReviewSnapshot, pruneReviewSnapshots,
 } from "./host/worktree/review-snapshot.ts";
@@ -84,7 +84,6 @@ export default experimental_defineHostEntry({
     createWorktree: (input, context) =>
       createWorktree(input, {
         hostDataDir: context.experimental_paths.dataDir }),
-    prepareAndReverseMerge: (input) => prepareAndReverseMerge(input),
     mergeWorktree: (input) => mergeWorktree(input),
     cleanupWorktree: (input, context) =>
       cleanupWorktree(input, {
@@ -99,13 +98,6 @@ export default experimental_defineHostEntry({
       pruneReviewSnapshots(input, { hostDataDir: context.experimental_paths.dataDir }),
     readTreeDiff: (input) => readTreeDiff(input),
     extractSymbolAnchors: (input) => extractSymbolAnchors(input),
-    listPluginWorktrees: (input, context) =>
-      listPluginWorktrees(
-        {
-          repoPath: input.repoPath,
-          ...(input.runId === undefined ? {} : { runId: input.runId }) },
-        { hostDataDir: context.experimental_paths.dataDir },
-      ),
     evaluateAntiGoodhart: (input, context) =>
       evaluateAntiGoodhart({
         repoPath: input.repoPath,
@@ -114,6 +106,8 @@ export default experimental_defineHostEntry({
         scopeGlobs: input.scopeGlobs,
         justifications: input.justifications,
         ...(input.protectedGlobs === undefined ? {} : { protectedGlobs: input.protectedGlobs }),
+        ...(input.frozenSiblingScopes === undefined ? {} : { frozenSiblingScopes: input.frozenSiblingScopes }),
+        ...(input.exemptDeletedPaths === undefined ? {} : { exemptDeletedPaths: input.exemptDeletedPaths }),
         hostDataDir: context.experimental_paths.dataDir }),
     detectProjectGates: (input) => detectProjectGates(input),
     hostJobStart: (input, context) =>

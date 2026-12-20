@@ -23,8 +23,6 @@ export interface WorkflowHostPort {
     Promise<In<typeof HostSchemas.localCommitOnlyOutputSchema>>;
   createWorktree(input: In<typeof HostSchemas.createWorktreeInputSchema>):
     Promise<In<typeof HostSchemas.createWorktreeOutputSchema>>;
-  prepareAndReverseMerge(input: In<typeof HostSchemas.prepareAndReverseMergeInputSchema>):
-    Promise<In<typeof HostSchemas.prepareAndReverseMergeOutputSchema>>;
   mergeWorktree(input: In<typeof HostSchemas.mergeWorktreeInputSchema>):
     Promise<In<typeof HostSchemas.mergeWorktreeOutputSchema>>;
   cleanupWorktree(input: In<typeof HostSchemas.cleanupWorktreeInputSchema>):
@@ -43,8 +41,6 @@ export interface WorkflowHostPort {
     Promise<In<typeof HostSchemas.readDiffOutputSchema>>;
   extractSymbolAnchors(input: In<typeof HostSchemas.extractSymbolAnchorsInputSchema>):
     Promise<In<typeof HostSchemas.extractSymbolAnchorsOutputSchema>>;
-  listPluginWorktrees(input: In<typeof HostSchemas.listPluginWorktreesInputSchema>):
-    Promise<In<typeof HostSchemas.listPluginWorktreesOutputSchema>>;
   evaluateAntiGoodhart(input: In<typeof HostSchemas.evaluateAntiGoodhartInputSchema>):
     Promise<In<typeof HostSchemas.evaluateAntiGoodhartOutputSchema>>;
   detectProjectGates(input: In<typeof HostSchemas.detectProjectGatesInputSchema>):

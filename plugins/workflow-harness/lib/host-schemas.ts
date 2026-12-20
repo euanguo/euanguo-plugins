@@ -2,7 +2,7 @@ import { z } from "zod";
 import {
   EpochMsSchema, GateCommandResultSchema, GateTierSchema,
   GitObjectIdSchema, GitRefSchema, RepoScopePatternSchema, Sha256HexSchema,
-  WorkspaceModeSchema, WorktreeStateSchema,
+  WorkspaceModeSchema,
 } from "./domain-types.ts";
 import {
   OpaqueIdSchema, PresetIdSchema, RunIdSchema,
@@ -102,8 +102,6 @@ export const createWorktreeInputSchema = z.strictObject({
   seedMode: z.enum(["head", "working_tree_snapshot"]),
 });
         export const createWorktreeOutputSchema = z.strictObject({ worktreePath: WorktreePathSchema, branch: BranchSchema, headSha: GitObjectIdSchema });
-        export const prepareAndReverseMergeInputSchema = z.strictObject({ repoPath: RepoPathSchema, worktreePath: WorktreePathSchema, targetBranch: BranchSchema });
-        export const prepareAndReverseMergeOutputSchema = z.strictObject({ ok: z.boolean(), conflicts: z.array(RelativePathSchema).max(10_000), headSha: GitObjectIdSchema });
 export const mergeWorktreeInputSchema = z.strictObject({
   repoPath: RepoPathSchema,
   worktreePath: WorktreePathSchema,
@@ -176,14 +174,16 @@ export const extractSymbolAnchorsInputSchema = z.strictObject({
 export const extractSymbolAnchorsOutputSchema = z.strictObject({
   anchors: z.record(z.string().min(1).max(1200), z.string().max(160).nullable()),
 });
-        export const runWorktreeRecordSchema = z.strictObject({ path: WorktreePathSchema, branch: BranchSchema, state: WorktreeStateSchema, runId: RunIdSchema.optional(), nodeExecId: OpaqueIdSchema.optional(), itemKey: z.string().trim().min(1).max(120).optional(), headSha: GitObjectIdSchema.optional() });
-        export const listPluginWorktreesInputSchema = z.strictObject({ repoPath: RepoPathSchema, runId: RunIdSchema.optional() });
-        export const listPluginWorktreesOutputSchema = z.strictObject({ worktrees: z.array(runWorktreeRecordSchema).max(10_000) });
 export const antiGoodhartViolationSchema = z.strictObject({
   path: RelativePathSchema,
   ruleId: z.string().trim().min(1).max(120),
   severity: z.enum(["P0", "P1", "P2"]),
   message: z.string().min(1).max(4000),
+});
+export const frozenSiblingScopeSchema = z.strictObject({
+  scope: z.array(RepoScopePatternSchema).max(64),
+  postSubmitFileHashes: z.record(RelativePathSchema, Sha256HexSchema),
+  label: z.string().max(120).optional(),
 });
 export const evaluateAntiGoodhartInputSchema = z.strictObject({
   repoPath: RepoPathSchema,
@@ -192,6 +192,8 @@ export const evaluateAntiGoodhartInputSchema = z.strictObject({
   scopeGlobs: z.array(RepoScopePatternSchema).max(64),
   justifications: z.array(z.string().max(8000)).max(128),
   protectedGlobs: z.array(RepoScopePatternSchema).max(256).optional(),
+  frozenSiblingScopes: z.array(frozenSiblingScopeSchema).max(32).optional(),
+  exemptDeletedPaths: z.array(RelativePathSchema).max(256).optional(),
 });
         export const evaluateAntiGoodhartOutputSchema = z.strictObject({ ok: z.boolean(), violations: z.array(antiGoodhartViolationSchema).max(10_000), scannedFiles: z.number().int().nonnegative() });
         export const detectedGateSchema = z.strictObject({ tier: GateTierSchema, commands: CommandListSchema, source: z.string().trim().min(1).max(120) });

@@ -12,6 +12,7 @@ import { createSessionAuditor } from "./session-audit.ts";
 import { resolveSessionHostIdFor } from "./session-host.ts";
 import type { SkillPackStore } from "./skill-pack-store.ts";
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
+import { collectWaveLanes, rebindSession, resolveAutoParentSessionId } from "./wave-aggregator.ts";
 /** Session lifecycle service: soft phase tracking, zero-ceremony auto-binding, and honest live git audits. */
 export interface SessionServiceDeps {
   readonly bb: BbPluginApi;
@@ -113,8 +114,13 @@ export function createSessionService(deps: SessionServiceDeps) {
     readonly playbookId?: string | undefined;
     readonly playbookScope?: TierScope | undefined;
     readonly phaseId?: string | undefined;
+    readonly parentSessionId?: string | undefined;
+    readonly waveLabel?: string | undefined;
+    readonly scopeGlobs?: readonly string[] | undefined;
   }, actor = "agent") {
     const target = await resolveRepoAndBase(input);
+    const parentSessionId = input.parentSessionId
+      ?? (input.threadId ? await resolveAutoParentSessionId(deps.bb, deps.store, input.threadId) : null);
     const now = deps.clock.nowMs();
     const sessionId = `ses_${deps.hash.randomNonce().slice(0, 12)}`;
     let playbook: PlaybookSpec | null = null;
@@ -159,10 +165,14 @@ export function createSessionService(deps: SessionServiceDeps) {
       signoffApprovedAt: null,
       signoffNote: null,
       decisions: [],
-      createdAt: now,
-      updatedAt: now,
+      parentSessionId: parentSessionId ?? null, waveLabel: input.waveLabel ?? null,
+      scopeGlobs: input.scopeGlobs ? [...input.scopeGlobs] : [], createdAt: now, updatedAt: now,
     };
     deps.store.putSession(session);
+    deps.store.putSessionLineage({
+      sessionId, parentSessionId: parentSessionId ?? null,
+      waveLabel: input.waveLabel ?? null, scopeGlobs: input.scopeGlobs ?? [],
+    });
     const phases: SessionPhaseView[] = [];
     if (playbook) {
       for (const def of playbook.phases) {
@@ -186,7 +196,10 @@ export function createSessionService(deps: SessionServiceDeps) {
         phases.push(phase);
       }
     }
-    recordEvent(sessionId, "session_started", actor, { playbookId: session.playbookId, phaseId: session.activePhaseId });
+    recordEvent(sessionId, "session_started", actor, {
+      playbookId: session.playbookId, phaseId: session.activePhaseId,
+      parentSessionId: parentSessionId ?? null, waveLabel: input.waveLabel ?? null,
+    });
     let routingSkill: string | null = null;
     if (playbook) {
       const packs = await deps.skillPackStore.list(target.projectKey, target.repoPath, target.hostId);
@@ -224,7 +237,12 @@ export function createSessionService(deps: SessionServiceDeps) {
     if (!found) throw new WorkflowActionError("SESSION_NOT_FOUND", `session "${sessionId}" does not exist`);
     return found;
   }
-  async function status(input: { readonly sessionId?: string | undefined; readonly threadId?: string | undefined; readonly repoPath?: string | undefined }) {
+  async function status(input: {
+    readonly sessionId?: string | undefined;
+    readonly threadId?: string | undefined;
+    readonly repoPath?: string | undefined;
+    readonly includeDescendants?: boolean | undefined;
+  }) {
     let session: SessionRecord | null;
     if (input.sessionId) {
       session = getOrThrow(input.sessionId);
@@ -258,7 +276,12 @@ export function createSessionService(deps: SessionServiceDeps) {
     const siblingActiveSessions = latest.originThreadId
       ? deps.store.listActiveSessionsByThread(latest.originThreadId, latest.sessionId).map(toSummary)
       : [];
-    return { session: toSummary(latest), phases, playbook, gateLedgers, reviewRounds, findings, worktrees, commits, events, audit, siblingActiveSessions };
+    const waveLanes = input.includeDescendants === false ? undefined : await collectWaveLanes(deps.bb, deps.store, latest);
+    return {
+      session: toSummary(latest), phases, playbook, gateLedgers, reviewRounds, findings,
+      worktrees, commits, events, audit, siblingActiveSessions,
+      ...(waveLanes === undefined ? {} : { waveLanes }),
+    };
   }
   function list(filter?: { readonly projectId?: string | undefined; readonly status?: SessionStatus | undefined; readonly limit?: number | undefined }) {
     const clean = {
@@ -346,6 +369,7 @@ export function createSessionService(deps: SessionServiceDeps) {
     }
     const updated: SessionRecord = { ...session, status: input.status, updatedAt: deps.clock.nowMs() };
     deps.store.putSession(updated);
+    if (isTerminal) deps.store.deleteSessionScopeHashes(session.sessionId);
     recordEvent(session.sessionId, "session_finished", actor, {
       status: input.status, summary: input.summary ?? null,
       ...(cancelledReviewRoundIds.length > 0 ? { cancelledReviewRoundIds } : {}),
@@ -372,6 +396,15 @@ export function createSessionService(deps: SessionServiceDeps) {
       warnings,
     };
   }
+  async function rebind(input: { readonly sessionId: string; readonly targetThreadId?: string | undefined }, callerThreadId: string | null) {
+    const result = await rebindSession(
+      { bb: deps.bb, store: deps.store, clock: deps.clock, hash: deps.hash },
+      input,
+      callerThreadId,
+    );
+    deps.notify(result.session.sessionId);
+    return result;
+  }
   async function approveSignoff(input: { readonly sessionId: string; readonly note?: string | undefined }, callerVerifiedUi: boolean) {
     if (!callerVerifiedUi) {
       throw new WorkflowActionError("UI_ONLY_ACTION", "delivery sign-off requires a verified BB UI client");
@@ -394,7 +427,7 @@ export function createSessionService(deps: SessionServiceDeps) {
     return { session: toSummary(updated), audit };
   }
   return {
-    start, ensureForCall, getOrThrow, status, list, advance, decision, finish, approveSignoff,
+    start, ensureForCall, getOrThrow, status, list, advance, decision, finish, rebind, approveSignoff,
     computeLiveAudit, loadPlaybookFor, recordEvent, toSummary, resolveSessionHostId,
   };
 }

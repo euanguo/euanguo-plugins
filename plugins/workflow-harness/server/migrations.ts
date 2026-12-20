@@ -214,4 +214,18 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
      session_id TEXT NOT NULL,
      finding_key TEXT NOT NULL,
      symbol_anchor TEXT,
-     PRIMARY KEY(session_id, finding_key))` ];
+     PRIMARY KEY(session_id, finding_key))`,
+  // [53] Pillar 5 & 6: Session wave lineage & declared scope globs.
+  `CREATE TABLE IF NOT EXISTS wh_session_lineage (
+     session_id TEXT PRIMARY KEY,
+     parent_session_id TEXT,
+     wave_label TEXT,
+     scope_globs_json TEXT NOT NULL DEFAULT '[]')`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_session_lineage_parent ON wh_session_lineage(parent_session_id)`,
+  // [55] Pillar 6: Frozen sibling scope hashes for active parallel sessions on same repo.
+  `CREATE TABLE IF NOT EXISTS wh_session_scope_hashes (
+     session_id TEXT PRIMARY KEY,
+     repo_path TEXT NOT NULL,
+     hashes_json TEXT NOT NULL,
+     updated_at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_session_scope_hashes_repo ON wh_session_scope_hashes(repo_path)` ];

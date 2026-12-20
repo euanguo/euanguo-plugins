@@ -16,12 +16,12 @@ import { readDiff, readTreeDiff } from "../host/git/read-diff.ts";
 import { extractSymbolAnchors } from "../host/git/symbol-anchor.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "../host/presets/repo-presets.ts";
 import {
-  cleanupWorktree, createWorktree, deleteWorktreeBranch, listPluginWorktrees, prepareNativeWorktree,
+  cleanupWorktree, createWorktree, deleteWorktreeBranch, prepareNativeWorktree,
 } from "../host/worktree/lifecycle.ts";
 import {
   cleanupReviewSnapshot, createReviewSnapshot, pruneReviewSnapshots,
 } from "../host/worktree/review-snapshot.ts";
-import { mergeWorktree, prepareAndReverseMerge } from "../host/worktree/seed-and-merge.ts";
+import { mergeWorktree } from "../host/worktree/seed-and-merge.ts";
 import { z } from "zod";
 import { createWorkflowServerRuntime } from "../server.ts";
 import { agentCallerContext, cliCallerContext, rpcCallerContext } from "../server/action-router.ts";
@@ -61,7 +61,6 @@ function makeHostPort(dataDir: string): WorkflowHostPort {
     rollbackCheckpoint: (input) => rollbackCheckpoint(input),
     localCommitOnly: (input) => localCommitOnly(input),
     createWorktree: (input) => createWorktree(input, { hostDataDir: dataDir }),
-    prepareAndReverseMerge: (input) => prepareAndReverseMerge(input),
     mergeWorktree: (input) => mergeWorktree(input),
     cleanupWorktree: (input) => cleanupWorktree(input, { hostDataDir: dataDir }),
     prepareNativeWorktree: (input) => prepareNativeWorktree(input),
@@ -71,7 +70,6 @@ function makeHostPort(dataDir: string): WorkflowHostPort {
     pruneReviewSnapshots: (input) => pruneReviewSnapshots(input, { hostDataDir: dataDir }),
     readTreeDiff: (input) => readTreeDiff(input),
     extractSymbolAnchors: (input) => extractSymbolAnchors(input),
-    listPluginWorktrees: (input) => listPluginWorktrees(input, { hostDataDir: dataDir }),
     evaluateAntiGoodhart: (input) => evaluateAntiGoodhart({ ...input, hostDataDir: dataDir }),
     detectProjectGates: async (input) => detectProjectGates(input),
     hostJobStart: async (input) => hostJobStart(input, { hostDataDir: dataDir }),

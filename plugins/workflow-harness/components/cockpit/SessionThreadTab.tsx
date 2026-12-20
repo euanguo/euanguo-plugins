@@ -14,6 +14,7 @@ import { AuditStatusBanner } from "./AuditStatusBanner.tsx";
 import { EvidenceSections } from "./EvidenceSections.tsx";
 import { PhasePipeline } from "./PhasePipeline.tsx";
 import { SignoffDialog, WaiveFindingDialog } from "./WaiveAndSignoffDialogs.tsx";
+import { WaveLanesPanel } from "./WaveLanesPanel.tsx";
 
 /** 360px Thread Cockpit sidebar sharing evidence blocks with Full Workbench. */
 
@@ -108,6 +109,11 @@ export function SessionThreadTab({ threadId }: ExperimentalThreadTabProps) {
               </p>
             </div>
             <AuditStatusBanner audit={detail.audit} onRequestSignoff={() => setSignoffOpen(true)} />
+            <WaveLanesPanel
+              lanes={detail.waveLanes ?? []}
+              currentSessionId={detail.session.sessionId}
+              onSelectSession={(sessionId) => { setScopeMode("all"); setPickedSessionId(sessionId); }}
+            />
             <section className="space-y-1.5">
               <h3 className="text-xs font-semibold text-foreground">阶段进度</h3>
               <PhasePipeline phases={detail.phases} layout="vertical" />

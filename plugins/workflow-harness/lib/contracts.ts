@@ -4,10 +4,10 @@ import { CommitOutputSchema, DetectedGatesSummarySchema, RESOURCE_ACTIONS } from
 import {
   BlockingSeveritySchema, FindingSeveritySchema, FindingStateSchema, GateLedgerRecordSchema,
   GateTierSchema, GitObjectIdSchema, GitRefSchema, PhaseStatusSchema, ReasoningLevelSchema,
-  ReviewRoundRecordSchema,
+  RepoScopePatternSchema, ReviewRoundRecordSchema,
   SessionAuditSchema, SessionCommitRecordSchema, SessionEventRecordSchema,
   SessionPhaseViewSchema, SessionStatusSchema, SessionSummarySchema,
-  SessionWorktreeRecordSchema, TierScopeSchema,
+  SessionWorktreeRecordSchema, TierScopeSchema, WaveLaneSummarySchema,
 } from "./domain-types.ts";
 import {
   CapabilityProfileIdSchema, PhaseIdSchema, PlaybookIdSchema, SessionIdSchema,
@@ -36,6 +36,7 @@ export const SessionDetailSchema = z.strictObject({
   events: z.array(SessionEventRecordSchema).max(200),
   audit: SessionAuditSchema,
   siblingActiveSessions: z.array(SessionSummarySchema).max(16).optional(),
+  waveLanes: z.array(WaveLaneSummarySchema).max(24).optional(),
 });
 export const WORKFLOW_ACTIONS = {
   "session.start": defineAction({
@@ -45,6 +46,9 @@ export const WORKFLOW_ACTIONS = {
       playbookId: PlaybookIdSchema.optional(),
       playbookScope: TierScopeSchema.optional(),
       phaseId: PhaseIdSchema.optional(),
+      parentSessionId: SessionIdSchema.optional(),
+      waveLabel: z.string().trim().min(1).max(80).optional(),
+      scopeGlobs: z.array(RepoScopePatternSchema).max(32).optional(),
       ...TargetOverrideFields,
     }),
     output: z.strictObject({
@@ -63,6 +67,7 @@ export const WORKFLOW_ACTIONS = {
       sessionId: SessionIdSchema.optional(),
       threadId: z.string().trim().min(1).max(160).optional(),
       repoPath: z.string().trim().min(1).max(4096).optional(),
+      includeDescendants: z.boolean().optional(),
     }),
     output: SessionDetailSchema,
     access: "agent",
@@ -121,6 +126,23 @@ export const WORKFLOW_ACTIONS = {
     cliPath: "workflow-harness session decision",
     agentTool: "wh_session",
     cliPositional: (token) => ({ sessionId: token }),
+  }),
+  "session.rebind": defineAction({
+    input: z.strictObject({
+      sessionId: SessionIdSchema,
+      targetThreadId: z.string().trim().min(1).max(160).optional(),
+    }),
+    output: z.strictObject({
+      session: SessionSummarySchema,
+      previousOriginThreadId: z.string().nullable(),
+      handoffSummary: z.string(),
+    }),
+    access: "agent",
+    retryable: false,
+    summary: "Rebind a session to a same-project thread after explicit handoff (never hijacks child lineage)",
+    cliPath: "workflow-harness session rebind",
+    cliPositional: (token) => ({ sessionId: token }),
+    agentTool: "wh_session",
   }),
   "session.finish": defineAction({
     input: z.strictObject({
@@ -429,6 +451,7 @@ export const WORKFLOW_ACTIONS = {
       paths: z.array(z.string().trim().min(1).max(512)).max(256).optional(),
       requireGateTier: GateTierSchema.optional(),
       requireZeroBlockingFindings: z.boolean().optional(),
+      justifications: z.array(z.string().trim().min(1).max(500)).max(64).optional(),
       ...TargetOverrideFields,
     }),
     output: CommitOutputSchema,

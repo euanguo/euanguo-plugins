@@ -99,6 +99,7 @@ function globalOf(draft: Draft, fallback: GlobalPolicy): GlobalPolicy | null {
     gateReuseMaxAgeMin: numbers["gateReuseMaxAgeMin"] ?? fallback.gateReuseMaxAgeMin,
     protectedGlobs: [...draft.protectedGlobs],
     uiOnlyLocks: [...draft.uiOnlyLocks],
+    blockTestDeletion: fallback.blockTestDeletion,
     gates: gatesOf(draft.gates),
   };
 }

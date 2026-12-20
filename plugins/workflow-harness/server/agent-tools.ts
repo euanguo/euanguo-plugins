@@ -74,6 +74,9 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               ...(input.playbookId ? { playbookId: input.playbookId } : {}),
               ...(input.playbookScope ? { playbookScope: input.playbookScope } : {}),
               ...(input.phaseId ? { phaseId: input.phaseId } : {}),
+              ...(input.parentSessionId ? { parentSessionId: input.parentSessionId } : {}),
+              ...(input.waveLabel ? { waveLabel: input.waveLabel } : {}),
+              ...(input.scopeGlobs ? { scopeGlobs: input.scopeGlobs } : {}),
               ...target,
             }, caller) as { session: { sessionId: string; status: string; activePhaseId: string | null }; routingSkill: string | null; audit: { auditStatus: string } };
             return [
@@ -85,6 +88,7 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
             const res = await executeAction(runtime, "session.status", {
               ...(input.sessionId ? { sessionId: input.sessionId } : {}),
               ...(!input.sessionId && (input.repoPath ?? target.repoPath) ? { repoPath: input.repoPath ?? target.repoPath } : {}),
+              ...(input.includeDescendants === false ? { includeDescendants: false } : {}),
             }, caller);
             return formatSessionDetail(res as never, format, dataDir);
           }
@@ -129,6 +133,21 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               ...(res.cancelledReviewRoundIds?.length ? [`cancelled_reviews: ${res.cancelledReviewRoundIds.join(", ")}`] : []),
               ...(res.cancelledGateLedgerIds?.length ? [`cancelled_gates: ${res.cancelledGateLedgerIds.join(", ")}`] : []),
               ...(res.warnings?.length ? res.warnings.map((w) => `warn: ${w}`) : []),
+            ].join("\n");
+          }
+          case "rebind": {
+            if (!input.sessionId) return 'Error (MISSING_SESSION): rebind requires sessionId.';
+            const res = await executeAction(runtime, "session.rebind", {
+              sessionId: input.sessionId,
+              ...(input.targetThreadId ? { targetThreadId: input.targetThreadId } : {}),
+            }, caller) as {
+              session: { sessionId: string; originThreadId: string | null };
+              previousOriginThreadId: string | null;
+              handoffSummary: string;
+            };
+            return [
+              `session: ${res.session.sessionId} rebound origin=${res.session.originThreadId ?? "-"} (previous=${res.previousOriginThreadId ?? "-"})`,
+              res.handoffSummary,
             ].join("\n");
           }
           case "playbooks":
@@ -370,9 +389,14 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               ...(input.paths ? { paths: input.paths } : {}),
               ...(input.requireGateTier ? { requireGateTier: input.requireGateTier } : {}),
               ...(input.requireZeroBlockingFindings !== undefined ? { requireZeroBlockingFindings: input.requireZeroBlockingFindings } : {}),
+              ...(input.justifications ? { justifications: input.justifications } : {}),
               ...target,
-            }, caller) as { sha: string; gateLedgerId: string; auditStatus: string; paths: string[] };
-            return out(`commit: sha=${res.sha.slice(0, 8)} gate=${res.gateLedgerId} audit=${res.auditStatus}${res.paths.length ? ` paths=${res.paths.join(",")}` : ""}`, res);
+            }, caller) as { sha: string; gateLedgerId: string; auditStatus: string; paths: string[]; warnings?: string[] };
+            const warnLines = (res.warnings ?? []).map((warning) => `warn: ${warning}`);
+            return out([
+              `commit: sha=${res.sha.slice(0, 8)} gate=${res.gateLedgerId} audit=${res.auditStatus}${res.paths.length ? ` paths=${res.paths.join(",")}` : ""}`,
+              ...warnLines,
+            ].join("\n"), res);
           }
         }
       }),

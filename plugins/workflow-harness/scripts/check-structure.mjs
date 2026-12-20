@@ -35,10 +35,10 @@ export const MAX_FILE_LINES = 500;
  * primitives: control plane, host physics, UI surfaces, and total.
  */
 export const BUDGETS = {
-  controlPlane: 9_800,
+  controlPlane: 10_400,
   host: 5_500,
   ui: 5_000,
-  total: 19_500,
+  total: 20_500,
 };
 
 const CONTROL_PLANE_DIRS = ["lib/", "kernel/", "server/"];

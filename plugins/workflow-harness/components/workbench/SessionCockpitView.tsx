@@ -16,6 +16,7 @@ import {
 import { AuditStatusBanner } from "../cockpit/AuditStatusBanner.tsx";
 import { EvidenceSections } from "../cockpit/EvidenceSections.tsx";
 import { PhasePipeline } from "../cockpit/PhasePipeline.tsx";
+import { WaveLanesPanel } from "../cockpit/WaveLanesPanel.tsx";
 import { ConfirmActionDialog, SignoffDialog, WaiveFindingDialog } from "../cockpit/WaiveAndSignoffDialogs.tsx";
 import { SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS } from "../ui/catalog-pickers.tsx";
 
@@ -171,6 +172,11 @@ export function SessionCockpitView({
             </div>
 
             <AuditStatusBanner audit={detail.audit} onRequestSignoff={() => setSignoffOpen(true)} />
+            <WaveLanesPanel
+              lanes={detail.waveLanes ?? []}
+              currentSessionId={detail.session.sessionId}
+              onSelectSession={onSelectSession}
+            />
 
             <section className="space-y-1.5">
               <h3 className="text-xs font-semibold text-foreground">阶段流水线</h3>

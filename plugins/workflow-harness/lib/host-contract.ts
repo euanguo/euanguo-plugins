@@ -51,12 +51,6 @@ export const workflowHarnessHostContract = {
     output: hostSchemas.createWorktreeOutputSchema,
     experimental_retryable: false,
     experimental_description: "Create an isolated git worktree for one fan-out item." },
-  prepareAndReverseMerge: {
-    input: hostSchemas.prepareAndReverseMergeInputSchema,
-    output: hostSchemas.prepareAndReverseMergeOutputSchema,
-    experimental_retryable: false,
-    experimental_description:
-      "Reverse-merge the target branch into a worktree and report conflicts." },
   mergeWorktree: {
     input: hostSchemas.mergeWorktreeInputSchema,
     output: hostSchemas.mergeWorktreeOutputSchema,
@@ -102,11 +96,6 @@ export const workflowHarnessHostContract = {
     output: hostSchemas.extractSymbolAnchorsOutputSchema,
     experimental_retryable: true,
     experimental_description: "Extract nearest enclosing symbol names for finding locations." },
-  listPluginWorktrees: {
-    input: hostSchemas.listPluginWorktreesInputSchema,
-    output: hostSchemas.listPluginWorktreesOutputSchema,
-    experimental_retryable: true,
-    experimental_description: "List registered worktrees for crash reconciliation." },
   evaluateAntiGoodhart: {
     input: hostSchemas.evaluateAntiGoodhartInputSchema,
     output: hostSchemas.evaluateAntiGoodhartOutputSchema,

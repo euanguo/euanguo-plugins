@@ -160,6 +160,7 @@ export const RELAXATION_WARNING_FIELDS = [
   "maxOpenWorktrees",
   "maxActiveDurationMin",
   "gateReuseMaxAgeMin",
+  "blockTestDeletion",
   "protectedGlobs",
   "uiOnlyLocks",
   "gates",
@@ -348,7 +349,25 @@ export const SessionSummarySchema = z.strictObject({
     reason: z.string().max(4000).nullable(),
     at: EpochMsSchema,
   })).max(200),
+  parentSessionId: SessionIdSchema.nullable().optional(),
+  waveLabel: z.string().max(80).nullable().optional(),
+  scopeGlobs: z.array(z.string().max(512)).max(32).optional(),
   createdAt: EpochMsSchema,
   updatedAt: EpochMsSchema,
 });
 export type SessionSummary = z.infer<typeof SessionSummarySchema>;
+export const WaveLaneSummarySchema = z.strictObject({
+  sessionId: SessionIdSchema,
+  title: z.string().max(200),
+  originThreadId: z.string().max(160).nullable(),
+  repoPath: z.string().min(1).max(4096),
+  waveLabel: z.string().max(80).nullable(),
+  status: SessionStatusSchema,
+  auditStatus: AuditStatusSchema,
+  openBlockingCount: z.number().int().nonnegative(),
+  runningGates: z.number().int().nonnegative(),
+  runningReviews: z.number().int().nonnegative(),
+  uncleanedWorktrees: z.number().int().nonnegative(),
+  updatedAt: EpochMsSchema,
+});
+export type WaveLaneSummary = z.infer<typeof WaveLaneSummarySchema>;

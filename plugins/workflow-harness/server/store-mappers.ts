@@ -29,6 +29,9 @@ export function mapSession(r: SqlRow): SessionRecord {
     status: str(r, "status") as SessionStatus, checkpointSha: nstr(r, "checkpoint_sha"),
     signoffApprovedAt: nnum(r, "signoff_approved_at"), signoffNote: nstr(r, "signoff_note"),
     decisions: parseJson<SessionSummary["decisions"]>(r["decisions_json"], []),
+    parentSessionId: nstr(r, "lineage_parent_session_id"),
+    waveLabel: nstr(r, "lineage_wave_label"),
+    scopeGlobs: parseJson<string[]>(r["lineage_scope_globs_json"], []),
     createdAt: num(r, "created_at"), updatedAt: num(r, "updated_at"),
   };
 }

@@ -61,8 +61,7 @@ function hostTimeoutMs(method: HostMethodName, input: unknown): number {
   }
   if (
     method === "localCommitOnly" || method === "createCheckpoint" ||
-    method === "createWorktree" || method === "prepareAndReverseMerge" ||
-    method === "mergeWorktree" || method === "cleanupWorktree" ||
+    method === "createWorktree" || method === "mergeWorktree" || method === "cleanupWorktree" ||
     method === "prepareNativeWorktree" || method === "deleteWorktreeBranch" ||
     method === "createReviewSnapshot" || method === "cleanupReviewSnapshot" ||
     method === "pruneReviewSnapshots" || method === "writeRepoPreset"

@@ -25,6 +25,7 @@ export interface SpawnSeatParams {
   readonly isolationMode?: "snapshot" | "inplace" | undefined;
   readonly skippedUntrackedCount?: number | undefined;
   readonly incrementalDiff?: { readonly stat: string; readonly patch: string } | null | undefined;
+  readonly commitWarnings?: readonly string[] | undefined;
 }
 export function createReviewSeatSpawner(deps: {
   readonly store: WorkflowSqliteStore;
@@ -64,6 +65,7 @@ export function createReviewSeatSpawner(deps: {
       ...(params.isolationMode ? { isolationMode: params.isolationMode } : {}),
       ...(params.skippedUntrackedCount !== undefined ? { skippedUntrackedCount: params.skippedUntrackedCount } : {}),
       ...(params.incrementalDiff ? { incrementalDiff: params.incrementalDiff } : {}),
+      ...(params.commitWarnings && params.commitWarnings.length > 0 ? { commitWarnings: params.commitWarnings } : {}),
     });
     const nonce = deps.hash.randomNonce();
     const handle = await deps.threads.spawnSeat({

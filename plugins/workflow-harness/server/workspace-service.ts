@@ -6,7 +6,7 @@ import { globMatches } from "../lib/scope-glob.ts";
 import { WorkflowActionError } from "./action-errors.ts";
 import type { ClockPort, HashPort, WorkflowHostPort, WorkflowHostRouter } from "./ports.ts";
 import type { SessionService, TargetInput } from "./session-service.ts";
-import type { WorkflowSqliteStore } from "./store-sqlite.ts";
+import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
 /**
  * Workspace physics service: checkpoints, rollback, isolated worktrees with
  * pre/post-merge Anti-Goodhart + protectedGlobs guards, and local-only commits.
@@ -16,6 +16,23 @@ export interface WorkspaceServiceDeps {
   readonly sessions: SessionService; readonly clock: ClockPort; readonly hash: HashPort;
   readonly getEffectivePolicy: (projectId?: string | null) => EffectivePolicy;
   readonly notify: (sessionId?: string | null) => void;
+}
+interface AntiGoodhartFinding {
+  readonly path: string;
+  readonly ruleId: string;
+  readonly severity: string;
+  readonly message: string;
+}
+interface FrozenSiblingInput {
+  readonly scope: readonly string[];
+  readonly postSubmitFileHashes: Readonly<Record<string, string>>;
+  readonly label?: string;
+}
+interface ScanOptions {
+  readonly scopeGlobs?: readonly string[] | undefined;
+  readonly justifications?: readonly string[] | undefined;
+  readonly frozenSiblingScopes?: readonly FrozenSiblingInput[] | undefined;
+  readonly exemptDeletedPaths?: readonly string[] | undefined;
 }
 interface NativeEnvironment {
   readonly id: string; readonly path?: string | null; readonly branchName?: string | null;
@@ -41,11 +58,47 @@ function isNotFound(error: unknown): boolean {
   return /not_found|not found|does not exist|environment[^\n]*deleted/iu.test(message);
 }
 export function createWorkspaceService(deps: WorkspaceServiceDeps) {
+  function sessionScopeGlobs(session: SessionRecord): readonly string[] {
+    const lineage = deps.store.getSessionLineage(session.sessionId);
+    return lineage?.scopeGlobs ?? session.scopeGlobs ?? [];
+  }
+  function priorJustifiedDeletedPaths(sessionId: string): string[] {
+    const paths = new Set<string>();
+    for (const event of deps.store.listEvents(sessionId, 200)) {
+      if (event.eventType !== "local_commit_created") continue;
+      const raw = event.payload["justifications"];
+      if (!Array.isArray(raw)) continue;
+      for (const entry of raw) {
+        if (typeof entry !== "string") continue;
+        const match = /^([^:]+?)\s*(?::|\u2014|\u2013)\s*(.+)$/u.exec(entry.trim());
+        const file = match?.[1]?.trim().replace(/\\/gu, "/").replace(/^\.\//u, "");
+        if (file && match?.[2] && match[2].trim().length >= 8) paths.add(file);
+      }
+    }
+    return [...paths];
+  }
+  async function refreshScopeHashes(session: SessionRecord, host: WorkflowHostPort, scopeGlobs: readonly string[]): Promise<void> {
+    if (scopeGlobs.length === 0) return;
+    const snapshot = await host.captureScopedFileHashes({
+      repoPath: session.repoPath, scopes: [...scopeGlobs], includeUntracked: true,
+    });
+    const hashes: Record<string, string> = {};
+    for (const file of snapshot.files) hashes[file.path] = file.sha256;
+    deps.store.putSessionScopeHashes({
+      sessionId: session.sessionId, repoPath: session.repoPath, hashes, updatedAt: deps.clock.nowMs(),
+    });
+  }
+  function siblingFrozenScopes(repoPath: string, sessionId: string): FrozenSiblingInput[] {
+    return deps.store.listActiveSiblingScopeHashes(repoPath, sessionId).map((sibling) => ({
+      scope: [...sibling.scopeGlobs], postSubmitFileHashes: { ...sibling.hashes }, label: sibling.label ?? sibling.sessionId,
+    }));
+  }
   async function checkpoint(input: TargetInput & { readonly sessionId?: string | undefined; readonly label?: string | undefined }) {
     const session = await deps.sessions.ensureForCall(input, input.label ?? "Checkpoint");
     const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
     const result = await host.createCheckpoint({ repoPath: session.repoPath, runId: session.sessionId, label: input.label ?? "checkpoint" });
     deps.store.putSession({ ...session, checkpointSha: result.sha, updatedAt: deps.clock.nowMs() });
+    await refreshScopeHashes(session, host, sessionScopeGlobs(session)).catch(() => undefined);
     deps.sessions.recordEvent(session.sessionId, "checkpoint_created", "agent", { sha: result.sha });
     deps.notify(session.sessionId);
     return { sessionId: session.sessionId, sha: result.sha };
@@ -113,14 +166,32 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     deps.notify(session.sessionId);
     return { sessionId: session.sessionId, worktree };
   }
-  async function scanAntiGoodhart(repoPath: string, baseSha: string | null, policy: EffectivePolicy, host: WorkflowHostPort) {
+  async function scanAntiGoodhart(
+    repoPath: string,
+    baseSha: string | null,
+    policy: EffectivePolicy,
+    host: WorkflowHostPort,
+    options: ScanOptions = {},
+  ) {
     return host.evaluateAntiGoodhart({
       repoPath,
       base: "run_base",
       ...(baseSha ? { baseSha } : {}),
-      scopeGlobs: [],
-      justifications: [],
+      scopeGlobs: [...(options.scopeGlobs ?? [])],
+      justifications: [...(options.justifications ?? [])],
       protectedGlobs: [...policy.protectedGlobs],
+      ...(options.frozenSiblingScopes && options.frozenSiblingScopes.length > 0
+        ? {
+            frozenSiblingScopes: options.frozenSiblingScopes.map((frozen) => ({
+              scope: [...frozen.scope],
+              postSubmitFileHashes: { ...frozen.postSubmitFileHashes },
+              ...(frozen.label ? { label: frozen.label } : {}),
+            })),
+          }
+        : {}),
+      ...(options.exemptDeletedPaths && options.exemptDeletedPaths.length > 0
+        ? { exemptDeletedPaths: [...options.exemptDeletedPaths] }
+        : {}),
     });
   }
   function resolveWorktree(sessionId: string, key: string): SessionWorktreeRecord {
@@ -155,9 +226,10 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
     const worktree = resolveWorktree(session.sessionId, input.worktreeId);
     const policy = deps.getEffectivePolicy(session.projectId);
-    // Pre-merge Anti-Goodhart + protectedGlobs check inside the isolated worktree.
-    const preScan = await scanAntiGoodhart(worktree.path, session.baseSha, policy, host);
-    const preProtected = preScan.violations.filter((v) => v.ruleId === "protected_path" || v.severity === "P0");
+    const scopeGlobs = sessionScopeGlobs(session);
+    const preScan = await scanAntiGoodhart(worktree.path, session.baseSha, policy, host, { scopeGlobs });
+    const preProtected = preScan.violations.filter((v) =>
+      v.ruleId === "protected_path" || v.severity === "P0" || (v.ruleId === "out_of_scope" && scopeGlobs.length > 0));
     if (preProtected.length > 0) {
       throw new WorkflowActionError(
         "WORKTREE_MERGE_BLOCKED",
@@ -176,9 +248,11 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
         : { backing: "legacy_host" as const }),
     });
     if (result.merged) {
-      // Post-merge Anti-Goodhart + protectedGlobs check on the target checkout.
-      const postScan = await scanAntiGoodhart(session.repoPath, preHead ?? session.baseSha, policy, host);
-      const postProtected = postScan.violations.filter((v) => v.ruleId === "protected_path");
+      const postScan = await scanAntiGoodhart(session.repoPath, preHead ?? session.baseSha, policy, host, {
+        frozenSiblingScopes: siblingFrozenScopes(session.repoPath, session.sessionId),
+      });
+      const postProtected = postScan.violations.filter((v) =>
+        v.ruleId === "protected_path" || v.ruleId.startsWith("frozen_sibling_"));
       if (postProtected.length > 0) {
         if (preHead) await host.rollbackCheckpoint({ repoPath: session.repoPath, sha: preHead }).catch(() => undefined);
         throw new WorkflowActionError(
@@ -276,6 +350,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
   async function commit(input: TargetInput & {
     readonly sessionId?: string | undefined; readonly message: string; readonly paths?: readonly string[] | undefined;
     readonly requireGateTier?: GateTier | undefined; readonly requireZeroBlockingFindings?: boolean | undefined;
+    readonly justifications?: readonly string[] | undefined;
   }) {
     const session = await deps.sessions.ensureForCall(input, input.message.slice(0, 60));
     const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
@@ -291,13 +366,38 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
       ? inspected.dirtyPaths.filter((file) => input.paths!.some((pattern) => globMatches(pattern, file)))
       : inspected.dirtyPaths;
     const protectedViolations = candidatePaths.filter((file) => policy.protectedGlobs.some((glob) => globMatches(glob, file)));
-    const agReport = await scanAntiGoodhart(session.repoPath, inspected.headSha ?? session.baseSha, policy, host).catch(() => null);
-    const agViolations = agReport
-      ? agReport.violations
-        .filter((v) => v.severity === "P0")
-        .filter((v) => !input.paths?.length || input.paths.some((p) => globMatches(p, v.path)))
-        .map((v) => `${v.ruleId}:${v.path}`)
-      : [];
+    const scopeGlobs = sessionScopeGlobs(session);
+    const justifications = [...(input.justifications ?? [])];
+    const priorJustified = priorJustifiedDeletedPaths(session.sessionId);
+    const scanBaseSha = inspected.headSha ?? session.baseSha;
+    const agReport = await scanAntiGoodhart(session.repoPath, scanBaseSha, policy, host, {
+      scopeGlobs, justifications,
+      frozenSiblingScopes: siblingFrozenScopes(session.repoPath, session.sessionId),
+      exemptDeletedPaths: priorJustified,
+    }).catch(() => null);
+    const findings: AntiGoodhartFinding[] = [...(agReport?.violations ?? [])];
+    if (session.baseSha && session.baseSha !== scanBaseSha) {
+      const sessionReport = await host.evaluateAntiGoodhart({
+        repoPath: session.repoPath, base: "run_base", baseSha: session.baseSha,
+        scopeGlobs: [], justifications, protectedGlobs: [], exemptDeletedPaths: priorJustified,
+      }).catch(() => null);
+      for (const violation of sessionReport?.violations ?? []) {
+        if (violation.ruleId !== "test_deleted") continue;
+        if (findings.some((existing) => existing.ruleId === violation.ruleId && existing.path === violation.path)) continue;
+        findings.push(violation);
+      }
+    }
+    const relevantFindings = findings.filter((finding) =>
+      !input.paths?.length || input.paths.some((pattern) => globMatches(pattern, finding.path)));
+    const isBlocking = (finding: AntiGoodhartFinding): boolean =>
+      finding.severity === "P0" || finding.ruleId === "protected_path" ||
+      finding.ruleId === "test_skipped" || finding.ruleId === "test_only" ||
+      finding.ruleId.startsWith("frozen_sibling_") ||
+      (finding.ruleId === "out_of_scope" && scopeGlobs.length > 0) ||
+      (finding.ruleId === "test_deleted" && policy.blockTestDeletion === true);
+    const agViolations = relevantFindings.filter(isBlocking).map((finding) => `${finding.ruleId}:${finding.path}`);
+    const warnings = relevantFindings.filter((finding) => !isBlocking(finding) && finding.severity === "P1")
+      .map((finding) => `${finding.ruleId}:${finding.path} — ${finding.message}`.slice(0, 512)).slice(0, 32);
     const eligibility = evaluateCommitEligibility({
       baseSha: session.baseSha,
       headSha: inspected.headSha,
@@ -343,14 +443,17 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     }
     const now = deps.clock.nowMs();
     deps.store.putCommit({ id: `cmt_${deps.hash.randomNonce().slice(0, 12)}`, sessionId: session.sessionId, sha: committed.sha, message: input.message, paths: input.paths ? [...input.paths] : [], gateLedgerId: eligibility.gateLedgerId, createdAt: now });
-    deps.sessions.recordEvent(session.sessionId, "local_commit_created", "agent", { sha: committed.sha, gateLedgerId: eligibility.gateLedgerId, paths: input.paths ?? [] });
+    await refreshScopeHashes(session, host, scopeGlobs).catch(() => undefined);
+    deps.sessions.recordEvent(session.sessionId, "local_commit_created", "agent", {
+      sha: committed.sha, gateLedgerId: eligibility.gateLedgerId, paths: input.paths ?? [],
+      ...(warnings.length > 0 ? { warnings } : {}),
+      ...(justifications.length > 0 ? { justifications } : {}),
+    });
     deps.notify(session.sessionId);
     return {
-      sha: committed.sha,
-      gateLedgerId: eligibility.gateLedgerId,
-      paths: input.paths ? [...input.paths] : [],
-      auditStatus: eligibility.audit.auditStatus,
-      message: input.message,
+      sha: committed.sha, gateLedgerId: eligibility.gateLedgerId,
+      paths: input.paths ? [...input.paths] : [], auditStatus: eligibility.audit.auditStatus,
+      message: input.message, ...(warnings.length > 0 ? { warnings } : {}),
     };
   }
   return {

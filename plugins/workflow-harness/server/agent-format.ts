@@ -130,7 +130,7 @@ export function spillPayload(value: unknown, dataDir: string | undefined, label 
 }
 
 export function formatSessionDetail(detail: Out<"session.status">, format: OutputFormat = "concise", dataDir?: string): string {
-  const { session, audit, phases, gateLedgers, reviewRounds, worktrees, commits, siblingActiveSessions } = detail;
+  const { session, audit, phases, gateLedgers, reviewRounds, worktrees, commits, siblingActiveSessions, waveLanes } = detail;
   const header = [
     `session: ${session.sessionId} [${session.status}] audit=${audit.auditStatus} review=${audit.reviewCoverage} ${cell(session.title, 70)}`,
     `git: ${session.baseBranch} @ ${shortSha(audit.headSha)} (base ${shortSha(audit.baseSha)}, green ${shortSha(audit.latestGreenGateSha)}, treeMatch=${audit.verifiedTreeMatches})`,
@@ -139,39 +139,61 @@ export function formatSessionDetail(detail: Out<"session.status">, format: Outpu
   if (format === "detailed") {
     return `${header.join("\n")}\n${spillPayload(detail, dataDir, `session-${session.sessionId}`)}`;
   }
-  const lines = [...header, `reason: ${oneLine(audit.reason, 160)}`];
+  const requiredBefore = [...header, `reason: ${oneLine(audit.reason, 160)}`];
+  const optional: string[] = [];
   if (phases.length > 0) {
-    lines.push(
+    optional.push(
       `phases[${phases.length}]{id,status,visits,gate}:`,
       ...phases.map((p) => `  ${p.phaseId} | ${p.status} | ${p.visitCount} | ${p.requireGateTier ?? "-"}`),
     );
   }
   const latestGate = gateLedgers[0];
   if (latestGate) {
-    lines.push(`latest_gate: ${latestGate.id} ${latestGate.tier}=${latestGate.status} exit=${latestGate.exitCode ?? "-"}`);
+    optional.push(`latest_gate: ${latestGate.id} ${latestGate.tier}=${latestGate.status} exit=${latestGate.exitCode ?? "-"}`);
   }
   const latestRound = reviewRounds[0];
   if (latestRound) {
-    lines.push(`latest_review: ${latestRound.id} status=${latestRound.status} seats=${latestRound.seats.length}`);
+    optional.push(`latest_review: ${latestRound.id} status=${latestRound.status} seats=${latestRound.seats.length}`);
   }
   const uncleaned = worktrees.filter((w) => w.state !== "cleaned");
   const latestWorktree = uncleaned[0];
-  if (latestWorktree) {
-    const warn = session.status === "completed" || session.status === "abandoned" ? ` [NEEDS CLEANUP: ${uncleaned.length}]` : "";
-    lines.push(`latest_worktree: ${latestWorktree.id} ${latestWorktree.state} ${latestWorktree.branch} ${cell(latestWorktree.path, 72)}${warn}`);
-  }
+  const cleanupTag = session.status === "completed" || session.status === "abandoned" ? ` [NEEDS CLEANUP: ${uncleaned.length}]` : "";
+  const requiredWorktree = latestWorktree
+    ? [`latest_worktree: ${latestWorktree.id} ${latestWorktree.state} ${latestWorktree.branch} ${cell(latestWorktree.path, 72)}${cleanupTag}`]
+    : [];
   if (siblingActiveSessions && siblingActiveSessions.length > 0) {
-    lines.push(`sibling_active[${siblingActiveSessions.length}]: ${siblingActiveSessions.slice(0, 4).map((s) => `${s.sessionId}(${s.activePhaseId ?? "-"}, ${cell(s.title, 26)})`).join(" | ")}`);
+    optional.push(`sibling_active[${siblingActiveSessions.length}]: ${siblingActiveSessions.slice(0, 4).map((s) => `${s.sessionId}(${s.activePhaseId ?? "-"}, ${cell(s.title, 26)})`).join(" | ")}`);
   }
   if (session.decisions.length > 0) {
-    lines.push(`decisions(${session.decisions.length}): ${session.decisions.slice(-3).map((d) => `${cell(d.key, 24)}=${cell(d.value, 42)}`).join(" | ")}`);
+    optional.push(`decisions(${session.decisions.length}): ${session.decisions.slice(-3).map((d) => `${cell(d.key, 24)}=${cell(d.value, 42)}`).join(" | ")}`);
   }
   const latestCommit = commits[0];
-  if (latestCommit) {
-    lines.push(`latest_commit: ${shortSha(latestCommit.sha)} ${cell(latestCommit.message, 56)} (total=${commits.length})`);
+  const requiredCommit = latestCommit ? [`latest_commit: ${shortSha(latestCommit.sha)} ${cell(latestCommit.message, 56)} (total=${commits.length})`] : [];
+  const nextLine = 'next: format="detailed" for full history/events';
+  let keptOptional = optional;
+  const buildCore = (): string[] => [...requiredBefore, ...keptOptional, ...requiredWorktree, ...requiredCommit];
+  while (keptOptional.length > 0 && buildCore().join("\n").length + 1 + nextLine.length > 1_500) {
+    keptOptional = keptOptional.slice(0, -1);
   }
-  lines.push('next: format="detailed" for full history/events');
-  return capText(lines.join("\n"), 1_500);
+  const coreLines = buildCore();
+  let laneLines: string[] = [];
+  if (waveLanes && waveLanes.length > 0) {
+    const total = waveLanes.length;
+    const headerLine = `wave_lanes[${total}]{session,label,status,audit,p0p1,wt}:`;
+    const rows = waveLanes.slice(0, 4).map((lane) =>
+      `  ${lane.sessionId} | ${cell(lane.waveLabel ?? lane.title, 24)} | ${lane.status} | ${lane.auditStatus} | p0p1=${lane.openBlockingCount} | wt=${lane.uncleanedWorktrees}`);
+    const coreLength = coreLines.join("\n").length;
+    for (let count = Math.min(4, total); count >= 1; count -= 1) {
+      const overflow = count < total ? [`... (+${total - count} lanes; use format="detailed")`] : [];
+      const candidate = [headerLine, ...rows.slice(0, count), ...overflow];
+      if (coreLength + 1 + candidate.join("\n").length + 1 + nextLine.length <= 1_500) { laneLines = candidate; break; }
+    }
+    if (laneLines.length === 0) {
+      const overflow = [`... (+${total} lanes; use format="detailed")`];
+      if (coreLength + 1 + overflow.join("\n").length + 1 + nextLine.length <= 1_500) laneLines = overflow;
+    }
+  }
+  return [...coreLines, ...laneLines, nextLine].join("\n");
 }
 
 export function formatSessionList(out: Out<"session.list">): string {
