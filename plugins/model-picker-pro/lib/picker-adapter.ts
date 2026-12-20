@@ -30,6 +30,8 @@ export const MORE_TRIGGER_ATTR = "data-mpp-more-trigger";
 export const MORE_ROW_ATTR = "data-mpp-more-row";
 export const ORDER_ATTR = "data-mpp-order";
 export const RECENT_RANK_ATTR = "data-mpp-recent-rank";
+export const RECENT_END_ATTR = "data-mpp-recent-end";
+export const HEADER_ROW_ATTR = "data-mpp-header-row";
 export const KB_ACTIVE_ATTR = "data-mpp-kb-active";
 export const MODE_CLASS = "bb-mpp-dedicated-mode";
 export const DEDICATED_ATTR = "data-mpp-dedicated";
@@ -262,6 +264,21 @@ export function dedicatedTabTitle(state: PickerProState): string {
   return "Recent";
 }
 
+interface DedicatedSnapshotEntry {
+  key: string;
+  providerId: string;
+  model: string;
+  reasoningLevel: string;
+  serviceTier?: string;
+  section: "favorite" | "recent";
+}
+
+interface SessionSnapshot {
+  configSignature: string;
+  nativeRecentByProvider: Map<string, string[]>;
+  dedicatedEntries: DedicatedSnapshotEntry[] | null;
+}
+
 export interface PickerProMenuOptions {
   getState: () => PickerProState | null;
   toggleFavorite: (input: {
@@ -274,12 +291,6 @@ export interface PickerProMenuOptions {
     providerId: string;
     model: string;
   }) => Promise<PickerProState>;
-  recordRecent: (input: {
-    providerId: string;
-    model: string;
-    reasoningLevel?: string;
-    serviceTier?: string;
-  }) => Promise<unknown>;
   onStateChange?: (state: PickerProState) => void;
   onNeedState?: () => void;
   win?: Window;
@@ -298,6 +309,8 @@ export class PickerProMenu {
   private badges = new Map<HTMLButtonElement, HTMLElement>();
   private orderedContainer: HTMLElement | null = null;
   private orderedRows = new Set<HTMLButtonElement>();
+  private headerRow: HTMLElement | null = null;
+  private recentEndRow: HTMLButtonElement | null = null;
   private moreRow: HTMLButtonElement | null = null;
   private nativeKbRow: HTMLButtonElement | null = null;
   private dedicatedKbIndex = -1;
@@ -308,12 +321,13 @@ export class PickerProMenu {
   private dedicatedMode = false;
   private lastTrigger: HTMLElement | null = null;
   private openSessionDone = false;
+  private sessionSnapshot: SessionSnapshot | null = null;
   private panelSignature = "";
   private observer: MutationObserver | null = null;
   private frame = 0;
   private started = false;
   private disposed = false;
-  private pending = false;
+  private pendingKeys = new Set<string>();
   private searchTerm = "";
 
   constructor(options: PickerProMenuOptions) {
@@ -515,10 +529,31 @@ export class PickerProMenu {
     this.provider = null;
     this.root = null;
     this.openSessionDone = false;
+    this.sessionSnapshot = null;
     this.lastTrigger = null;
     this.searchTerm = "";
     this.nativeKbRow = null;
     this.dedicatedKbIndex = -1;
+  }
+
+  private ensureSessionSnapshot(state: PickerProState): SessionSnapshot {
+    const configSignature = [
+      state.config.favoritesEnabled ? "F1" : "F0",
+      state.config.recentFirstEnabled ? "R1" : "R0",
+      state.config.maxPinnedRecent,
+    ].join(":");
+    if (
+      !this.sessionSnapshot ||
+      this.sessionSnapshot.configSignature !== configSignature
+    ) {
+      this.sessionSnapshot = {
+        configSignature,
+        nativeRecentByProvider: new Map(),
+        dedicatedEntries: null,
+      };
+      this.panelSignature = "";
+    }
+    return this.sessionSnapshot;
   }
 
   /* ------------------------------ events -------------------------------- */
@@ -555,6 +590,9 @@ export class PickerProMenu {
 
     const state = this.options.getState();
     if (!state?.config.enabled) return;
+
+    // Never hijack keystrokes (especially Enter) while an IME composition is active.
+    if (event.isComposing || event.keyCode === 229) return;
 
     // Do not intercept keys inside Reasoning subview or open More models submenu.
     if (this.isReasoningSubviewOpen() || this.isMoreSubmenuOpen()) return;
@@ -638,6 +676,9 @@ export class PickerProMenu {
             : currentIdx - 1;
       const next = buttons[nextIdx];
       if (!next) return;
+      for (const btn of buttons) {
+        btn.removeAttribute("data-last-hovered");
+      }
       this.nativeKbRow?.removeAttribute(KB_ACTIVE_ATTR);
       this.nativeKbRow = next;
       next.setAttribute(KB_ACTIVE_ATTR, "true");
@@ -700,34 +741,6 @@ export class PickerProMenu {
     if (tab && tab !== this.tab) {
       this.deactivateDedicated();
       this.schedule();
-      return;
-    }
-
-    // Record native row picks immediately so MRU updates on selection too.
-    const nativeRow = target.closest<HTMLButtonElement>(ROW_SELECTOR);
-    if (
-      nativeRow &&
-      this.root.contains(nativeRow) &&
-      !target.closest(`[${STAR_ATTR}]`) &&
-      !nativeRow.closest(`[${LIST_ATTR}]`) &&
-      this.provider
-    ) {
-      const model = this.rows.get(nativeRow);
-      if (model) {
-        const selection = this.selection();
-        const reasoningLevel = this.pickReasoning(
-          model,
-          selection?.reasoningLevel,
-        );
-        void this.options.recordRecent({
-          providerId: this.provider.id,
-          model: model.id,
-          reasoningLevel,
-          ...(selection?.serviceTier
-            ? { serviceTier: selection.serviceTier }
-            : {}),
-        });
-      }
     }
   };
 
@@ -849,6 +862,8 @@ export class PickerProMenu {
     star.className = "bb-mpp-star";
     star.setAttribute(STAR_ATTR, "");
     star.setAttribute("role", "button");
+    // Keep star out of Tab order so nested icons inside model rows do not
+    // double Tab stops between Search and Reasoning.
     star.setAttribute("tabindex", "-1");
     star.innerHTML = STAR_SVG;
     star.dataset.mppFilled = "false";
@@ -878,12 +893,23 @@ export class PickerProMenu {
       this.clearRecentOrder();
       return;
     }
-    const providerRecent = state.recentModels.filter(
-      (item) => item.providerId === provider.id,
-    );
+
+    // Freeze MRU promotion order for the lifetime of this open popover/drawer
+    // so clicking a row or receiving background thread events never jumps rows
+    // out from under the pointer.
+    const snapshot = this.ensureSessionSnapshot(state);
+    let pinnedModelIds = snapshot.nativeRecentByProvider.get(provider.id);
+    if (!pinnedModelIds) {
+      pinnedModelIds = state.recentModels
+        .filter((item) => item.providerId === provider.id)
+        .slice(0, state.config.maxPinnedRecent)
+        .map((item) => item.model);
+      snapshot.nativeRecentByProvider.set(provider.id, pinnedModelIds);
+    }
+
     const rankMap = new Map<string, number>();
-    providerRecent.forEach((item, index) => {
-      rankMap.set(item.model, index);
+    pinnedModelIds.forEach((modelId, index) => {
+      rankMap.set(modelId, index);
     });
 
     const listbox = root.querySelector<HTMLElement>(
@@ -894,11 +920,54 @@ export class PickerProMenu {
       return;
     }
 
+    const nextOrdered = new Set<HTMLButtonElement>();
+    const seenBadges = new Set<HTMLButtonElement>();
+    let lastPinnedRow: HTMLButtonElement | null = null;
+    let lastPinnedRank = -1;
+    let hasUnpinnedRow = false;
+
+    for (const [row, model] of this.rows) {
+      const rank = rankMap.get(model.id);
+      if (rank !== undefined && row.parentElement === listbox) {
+        nextOrdered.add(row);
+        seenBadges.add(row);
+        row.setAttribute(RECENT_RANK_ATTR, String(rank));
+        row.style.order = String(-500 + rank);
+        this.ensureRecentBadge(row);
+        if (rank > lastPinnedRank) {
+          lastPinnedRank = rank;
+          lastPinnedRow = row;
+        }
+      } else {
+        if (row.parentElement === listbox) hasUnpinnedRow = true;
+        row.removeAttribute(RECENT_RANK_ATTR);
+        row.removeAttribute(RECENT_END_ATTR);
+        if (row.style.order) row.style.order = "";
+        this.removeRecentBadge(row);
+      }
+    }
+
+    if (nextOrdered.size === 0) {
+      this.clearRecentOrder();
+      return;
+    }
+
     if (this.orderedContainer && this.orderedContainer !== listbox) {
       this.orderedContainer.removeAttribute(ORDER_ATTR);
     }
     this.orderedContainer = listbox;
     listbox.setAttribute(ORDER_ATTR, "");
+
+    const firstHeader =
+      listbox.firstElementChild instanceof HTMLElement &&
+      listbox.firstElementChild.tagName !== "BUTTON"
+        ? listbox.firstElementChild
+        : null;
+    if (this.headerRow && this.headerRow !== firstHeader) {
+      this.headerRow.removeAttribute(HEADER_ROW_ATTR);
+    }
+    this.headerRow = firstHeader;
+    this.headerRow?.setAttribute(HEADER_ROW_ATTR, "");
 
     const more = Array.from(
       listbox.querySelectorAll<HTMLButtonElement>(
@@ -911,27 +980,17 @@ export class PickerProMenu {
     this.moreRow = more ?? null;
     this.moreRow?.setAttribute(MORE_ROW_ATTR, "");
 
-    const nextOrdered = new Set<HTMLButtonElement>();
-    const seenBadges = new Set<HTMLButtonElement>();
-
-    for (const [row, model] of this.rows) {
-      const rank = rankMap.get(model.id);
-      if (rank !== undefined && row.parentElement === listbox) {
-        nextOrdered.add(row);
-        seenBadges.add(row);
-        row.setAttribute(RECENT_RANK_ATTR, String(rank));
-        row.style.order = String(-500 + rank);
-        this.ensureRecentBadge(row);
-      } else {
-        row.removeAttribute(RECENT_RANK_ATTR);
-        if (row.style.order) row.style.order = "";
-        this.removeRecentBadge(row);
-      }
+    const nextRecentEnd = hasUnpinnedRow ? lastPinnedRow : null;
+    if (this.recentEndRow && this.recentEndRow !== nextRecentEnd) {
+      this.recentEndRow.removeAttribute(RECENT_END_ATTR);
     }
+    this.recentEndRow = nextRecentEnd;
+    this.recentEndRow?.setAttribute(RECENT_END_ATTR, "true");
 
     for (const oldRow of this.orderedRows) {
       if (!nextOrdered.has(oldRow)) {
         oldRow.removeAttribute(RECENT_RANK_ATTR);
+        oldRow.removeAttribute(RECENT_END_ATTR);
         if (oldRow.style.order) oldRow.style.order = "";
       }
     }
@@ -974,10 +1033,15 @@ export class PickerProMenu {
   private clearRecentOrder(): void {
     this.orderedContainer?.removeAttribute(ORDER_ATTR);
     this.orderedContainer = null;
+    this.headerRow?.removeAttribute(HEADER_ROW_ATTR);
+    this.headerRow = null;
+    this.recentEndRow?.removeAttribute(RECENT_END_ATTR);
+    this.recentEndRow = null;
     this.moreRow?.removeAttribute(MORE_ROW_ATTR);
     this.moreRow = null;
     for (const row of this.orderedRows) {
       row.removeAttribute(RECENT_RANK_ATTR);
+      row.removeAttribute(RECENT_END_ATTR);
       if (row.style.order) row.style.order = "";
     }
     this.orderedRows.clear();
@@ -1259,6 +1323,54 @@ export class PickerProMenu {
     ].some((part) => part.toLowerCase().includes(filter));
   }
 
+  private captureDedicatedEntries(
+    state: PickerProState,
+  ): DedicatedSnapshotEntry[] {
+    const { favoritesEnabled, recentFirstEnabled } = state.config;
+    const enabledProviderIds = new Set(state.providers.map((p) => p.id));
+    const favoriteKeys = new Set(state.favorites.map(modelComboKey));
+    const entries: DedicatedSnapshotEntry[] = [];
+
+    if (favoritesEnabled) {
+      // Keep Favorites in stable addedAt order (oldest pinned first, newest appended)
+      // so muscle memory stays intact regardless of active selection or recent turns.
+      const orderedFavs = [...state.favorites].sort(
+        (a, b) =>
+          a.addedAt - b.addedAt ||
+          a.providerId.localeCompare(b.providerId) ||
+          a.model.localeCompare(b.model),
+      );
+      for (const fav of orderedFavs) {
+        entries.push({
+          key: modelComboKey(fav),
+          providerId: fav.providerId,
+          model: fav.model,
+          reasoningLevel: fav.reasoningLevel,
+          ...(fav.serviceTier ? { serviceTier: fav.serviceTier } : {}),
+          section: "favorite",
+        });
+      }
+    }
+
+    if (recentFirstEnabled) {
+      for (const recent of state.recentModels) {
+        if (!enabledProviderIds.has(recent.providerId)) continue;
+        const key = modelComboKey(recent);
+        if (favoritesEnabled && favoriteKeys.has(key)) continue;
+        entries.push({
+          key,
+          providerId: recent.providerId,
+          model: recent.model,
+          reasoningLevel: recent.reasoningLevel,
+          ...(recent.serviceTier ? { serviceTier: recent.serviceTier } : {}),
+          section: "recent",
+        });
+      }
+    }
+
+    return entries;
+  }
+
   private renderDedicatedList(state: PickerProState): void {
     if (!this.list || !this.root) return;
     const filter = this.searchTerm.toLowerCase();
@@ -1271,83 +1383,59 @@ export class PickerProMenu {
       : "";
 
     const { favoritesEnabled, recentFirstEnabled } = state.config;
-    const enabledProviderIds = new Set(state.providers.map((p) => p.id));
     const favoriteKeys = new Set(state.favorites.map(modelComboKey));
-    const recentLastUsed = new Map<string, number>();
-    for (const recent of state.recentModels) {
-      const key = modelComboKey(recent);
-      const prev = recentLastUsed.get(key) ?? 0;
-      if (recent.lastUsedAt > prev) recentLastUsed.set(key, recent.lastUsedAt);
+    const snapshot = this.ensureSessionSnapshot(state);
+    if (!snapshot.dedicatedEntries) {
+      snapshot.dedicatedEntries = this.captureDedicatedEntries(state);
     }
 
-    const visibleFavs = favoritesEnabled
-      ? state.favorites.filter((item) => this.matchesFilter(item, state, filter))
-      : [];
-    const orderedFavs = [...visibleFavs].sort((a, b) => {
-      const aKey = modelComboKey(a);
-      const bKey = modelComboKey(b);
-      const aSelected = aKey === selectedKey ? 1 : 0;
-      const bSelected = bKey === selectedKey ? 1 : 0;
-      if (aSelected !== bSelected) return bSelected - aSelected;
-      const aUsed = recentLastUsed.get(aKey) ?? 0;
-      const bUsed = recentLastUsed.get(bKey) ?? 0;
-      if (aUsed !== bUsed) return bUsed - aUsed;
-      return b.addedAt - a.addedAt;
-    });
+    const visibleEntries = snapshot.dedicatedEntries.filter((entry) =>
+      this.matchesFilter(entry, state, filter),
+    );
+    const visibleFavs = visibleEntries.filter((e) => e.section === "favorite");
+    const visibleRecents = visibleEntries.filter((e) => e.section === "recent");
 
-    const visibleRecents = recentFirstEnabled
-      ? state.recentModels.filter(
-          (item) =>
-            enabledProviderIds.has(item.providerId) &&
-            (!favoritesEnabled || !favoriteKeys.has(modelComboKey(item))) &&
-            this.matchesFilter(item, state, filter),
-        )
-      : [];
-
-    const signature = [
+    // Structure signature omits live star/selection flips so toggling a star or
+    // picking a row updates state in place without jumping groups or scroll.
+    const structureSignature = [
       favoritesEnabled ? "F1" : "F0",
       recentFirstEnabled ? "R1" : "R0",
-      orderedFavs
-        .map(
-          (f) =>
-            `${modelComboKey(f)}:${f.reasoningLevel}:${recentLastUsed.get(modelComboKey(f)) ?? 0}`,
-        )
-        .join("|"),
-      visibleRecents
-        .map(
-          (r) =>
-            `${modelComboKey(r)}:${r.lastUsedAt}:${favoriteKeys.has(modelComboKey(r)) ? 1 : 0}`,
-        )
-        .join("|"),
+      visibleFavs.map((f) => `${f.key}:${f.reasoningLevel}`).join("|"),
+      visibleRecents.map((r) => `${r.key}:${r.reasoningLevel}`).join("|"),
       filter,
-      selectedKey,
     ].join("#");
 
-    if (signature === this.panelSignature) return;
-    this.panelSignature = signature;
+    if (structureSignature === this.panelSignature) {
+      this.patchDedicatedRowStates(favoriteKeys, selectedKey);
+      return;
+    }
+    this.panelSignature = structureSignature;
 
     const children: HTMLElement[] = [];
 
     if (favoritesEnabled) {
-      if (orderedFavs.length > 0) {
+      if (visibleFavs.length > 0) {
         if (recentFirstEnabled) {
           children.push(this.sectionHeader("Favorites"));
         }
-        for (const fav of orderedFavs) {
+        for (const fav of visibleFavs) {
           children.push(
             this.buildDedicatedRow({
               entry: fav,
               state,
-              isStarred: true,
-              isSelected: modelComboKey(fav) === selectedKey,
+              isStarred: favoriteKeys.has(fav.key),
+              isSelected: fav.key === selectedKey,
               showStarButton: true,
             }),
           );
         }
       } else if (!recentFirstEnabled) {
+        const hasAnyFav = snapshot.dedicatedEntries.some(
+          (entry) => entry.section === "favorite",
+        );
         children.push(
           this.emptyBox(
-            state.favorites.length === 0
+            !hasAnyFav
               ? "No favorites yet. Star a model in a provider tab."
               : "No favorites match this search.",
           ),
@@ -1359,22 +1447,21 @@ export class PickerProMenu {
       if (visibleRecents.length > 0) {
         children.push(this.sectionHeader("Recent"));
         for (const recent of visibleRecents) {
-          const isStarred = favoriteKeys.has(modelComboKey(recent));
           children.push(
             this.buildDedicatedRow({
               entry: recent,
               state,
-              isStarred,
-              isSelected: modelComboKey(recent) === selectedKey,
+              isStarred: favoriteKeys.has(recent.key),
+              isSelected: recent.key === selectedKey,
               showStarButton: favoritesEnabled,
             }),
           );
         }
-      } else if (!favoritesEnabled || orderedFavs.length === 0) {
+      } else if (!favoritesEnabled || visibleFavs.length === 0) {
         children.push(
           this.emptyBox(
-            state.recentModels.length === 0 && state.favorites.length === 0
-              ? "No models used or starred yet. Pick any model to start."
+            snapshot.dedicatedEntries.length === 0
+              ? "No models used or starred yet. Send a message or star a model to start."
               : "No models match this search.",
           ),
         );
@@ -1382,6 +1469,44 @@ export class PickerProMenu {
     }
 
     this.list.replaceChildren(...children);
+  }
+
+  private patchDedicatedRowStates(
+    favoriteKeys: ReadonlySet<string>,
+    selectedKey: string,
+  ): void {
+    if (!this.list) return;
+    const rows = this.list.querySelectorAll<HTMLButtonElement>(
+      `button[${ROW_ATTR}]`,
+    );
+    for (const row of rows) {
+      const providerId = row.dataset.providerId ?? "";
+      const modelId = row.dataset.model ?? "";
+      const key = modelComboKey({ providerId, model: modelId });
+      const isSelected = key === selectedKey;
+      row.setAttribute("aria-selected", String(isSelected));
+      if (isSelected) row.dataset.mppSelected = "true";
+      else delete row.dataset.mppSelected;
+
+      const check = row.querySelector<HTMLElement>(".bb-mpp-check");
+      if (check) check.dataset.mppChecked = String(isSelected);
+
+      const star = row.querySelector<HTMLElement>(`[${STAR_ATTR}]`);
+      if (star) {
+        const isStarred = favoriteKeys.has(key);
+        star.dataset.mppActive = String(isStarred);
+        if (star.dataset.mppFilled !== String(isStarred)) {
+          star.innerHTML = isStarred ? FILLED_STAR_SVG : STAR_SVG;
+          star.dataset.mppFilled = String(isStarred);
+        }
+        const fullName = star.dataset.mppModelName ?? modelId;
+        const label = isStarred
+          ? `Remove ${fullName} from favorites`
+          : `Add ${fullName} to favorites`;
+        star.setAttribute("aria-label", label);
+        star.title = label;
+      }
+    }
   }
 
   private sectionHeader(title: string): HTMLElement {
@@ -1479,6 +1604,7 @@ export class PickerProMenu {
       star.setAttribute(STAR_ATTR, "");
       star.dataset.mppActive = String(isStarred);
       star.dataset.mppFilled = String(isStarred);
+      star.dataset.mppModelName = fullName;
       star.setAttribute("role", "button");
       star.setAttribute("tabindex", "-1");
       const label = isStarred
@@ -1495,11 +1621,16 @@ export class PickerProMenu {
       star.addEventListener("pointerdown", stop);
       star.addEventListener("click", (event) => {
         stop(event);
-        void this.toggleFavorite(entry.providerId, model ?? {
-          id: entry.model,
-          displayName: fullName,
-          reasoning: [],
-        }, entry.reasoningLevel, entry.serviceTier);
+        void this.toggleFavorite(
+          entry.providerId,
+          model ?? {
+            id: entry.model,
+            displayName: fullName,
+            reasoning: [],
+          },
+          entry.reasoningLevel,
+          entry.serviceTier,
+        );
       });
       gutter.append(star);
     }
@@ -1563,12 +1694,12 @@ export class PickerProMenu {
     explicitReasoning?: string,
     explicitServiceTier?: string,
   ): Promise<void> {
-    if (this.pending) return;
-    this.pending = true;
+    const key = modelComboKey({ providerId, model: model.id });
+    if (this.pendingKeys.has(key)) return;
+    this.pendingKeys.add(key);
     try {
       const current = this.options.getState();
       if (!current) return;
-      const key = modelComboKey({ providerId, model: model.id });
       const exists = current.favorites.some(
         (fav) => modelComboKey(fav) === key,
       );
@@ -1580,11 +1711,21 @@ export class PickerProMenu {
         });
       } else {
         const selection = this.selection();
+        const isCurrentSelection =
+          selection?.providerId === providerId &&
+          selection?.model === model.id;
+        // Only inherit the composer's live reasoning/serviceTier when starring
+        // the currently active model; starring another row must use its own
+        // explicit metadata or default reasoning.
         const reasoningLevel = this.pickReasoning(
           model,
-          explicitReasoning || selection?.reasoningLevel,
+          explicitReasoning ||
+            (isCurrentSelection ? selection?.reasoningLevel : undefined),
+          isCurrentSelection,
         );
-        const tier = explicitServiceTier ?? selection?.serviceTier;
+        const tier =
+          explicitServiceTier ??
+          (isCurrentSelection ? selection?.serviceTier : undefined);
         nextState = await this.options.toggleFavorite({
           providerId,
           model: model.id,
@@ -1599,25 +1740,28 @@ export class PickerProMenu {
         }
         if (this.dedicatedMode) this.renderDedicatedList(nextState);
       });
-    } catch {
-      // Leave UI untouched if write fails.
+    } catch (error) {
+      console.warn("[model-picker-pro] toggleFavorite failed:", error);
     } finally {
-      this.pending = false;
+      this.pendingKeys.delete(key);
     }
   }
 
   private pickReasoning(
     model: PickerModel,
     preferred: string | undefined,
+    allowPressedFallback: boolean,
   ): string {
     const supported = model.reasoning;
     if (supported.length === 0) return preferred?.trim() ?? "";
     if (preferred && supported.some((level) => level.id === preferred)) {
       return preferred;
     }
-    const pressed = this.pressedReasoning();
-    if (pressed && supported.some((level) => level.id === pressed)) {
-      return pressed;
+    if (allowPressedFallback) {
+      const pressed = this.pressedReasoning();
+      if (pressed && supported.some((level) => level.id === pressed)) {
+        return pressed;
+      }
     }
     if (
       model.defaultReasoning &&
@@ -1665,12 +1809,6 @@ export class PickerProMenu {
           ...(entry.reasoningLevel ? { reasoningLevel: entry.reasoningLevel } : {}),
           ...(entry.serviceTier ? { serviceTier: entry.serviceTier } : {}),
         });
-        void this.options.recordRecent({
-          providerId: entry.providerId,
-          model: entry.model,
-          reasoningLevel: entry.reasoningLevel,
-          ...(entry.serviceTier ? { serviceTier: entry.serviceTier } : {}),
-        });
         this.closeMenu();
         return;
       } catch {
@@ -1678,18 +1816,13 @@ export class PickerProMenu {
       }
     }
     if (await this.applyViaDom(entry, state)) {
-      void this.options.recordRecent({
-        providerId: entry.providerId,
-        model: entry.model,
-        reasoningLevel: entry.reasoningLevel,
-        ...(entry.serviceTier ? { serviceTier: entry.serviceTier } : {}),
-      });
       this.closeMenu();
     }
   }
 
   private closeMenu(): void {
-    this.doc.dispatchEvent(
+    if (!this.root || !isMenuElementOpen(this.root)) return;
+    this.root.dispatchEvent(
       new KeyboardEvent("keydown", {
         key: "Escape",
         code: "Escape",
@@ -1707,12 +1840,18 @@ export class PickerProMenu {
     if (!root) return false;
     const provider = state.providers.find((p) => p.id === entry.providerId);
     if (!provider) return false;
+    this.deactivateDedicated();
     const tab = providerTabs(root).find(
       (candidate) => normalizeTabTitle(candidate.title) === provider.displayName,
     );
-    if (tab && !tab.classList.contains("border-foreground")) {
+    if (tab && tab.getAttribute("aria-pressed") !== "true") {
       tab.click();
-      await this.waitFor(() => this.root !== null && this.rowsHas(entry.model));
+      await this.waitFor(
+        () =>
+          this.root !== null &&
+          this.provider?.id === entry.providerId &&
+          this.rowsHas(entry.model),
+      );
     }
     const model = this.modelFor(provider, entry.model);
     if (model && entry.reasoningLevel) {

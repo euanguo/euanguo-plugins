@@ -14,8 +14,9 @@ import type { modelPickerProRpcContract } from "../server/contract.ts";
  * Global overlay controller that:
  * 1) Bridges active/fallback composer selection for compact layouts where
  *    composer action buttons do not mount;
- * 2) Tracks submissions across every mounted composer to keep MRU accurate;
- * 3) Propagates backend realtime updates into the DOM adapter immediately.
+ * 2) Propagates backend realtime updates into the DOM adapter immediately.
+ * Usage tracking lives exclusively on the server (`message.dispatched`) so
+ * every real user turn is counted exactly once with its dispatched options.
  */
 export function ModelPickerOverlay() {
   const rpc = useRpc<typeof modelPickerProRpcContract>();
@@ -46,37 +47,6 @@ export function ModelPickerOverlay() {
       setFallbackComposerBridge(null);
     };
   }, [Boolean(primary)]);
-
-  const composerKeysSignature = composers.map((c) => c.key).join("|");
-  const composersRef = useRef(composers);
-  composersRef.current = composers;
-
-  useEffect(() => {
-    const unsubs = composersRef.current.map((composer) =>
-      composer.onSubmitted(() => {
-        const selection = composer.selection;
-        if (!selection?.providerId || !selection?.model) return;
-        void rpcRef.current
-          .call("recordRecent", {
-            providerId: selection.providerId,
-            model: selection.model,
-            reasoningLevel: selection.reasoningLevel ?? "",
-            ...(selection.serviceTier
-              ? { serviceTier: selection.serviceTier }
-              : {}),
-          })
-          .then((nextState) => {
-            announcePickerProStateChanged(nextState);
-          })
-          .catch(() => {
-            // Non-fatal: backend thread events still record the turn.
-          });
-      }),
-    );
-    return () => {
-      for (const unsub of unsubs) unsub();
-    };
-  }, [composerKeysSignature]);
 
   useEffect(() => {
     let active = true;

@@ -217,28 +217,14 @@ export default async function plugin(bb: BbPluginApi) {
     });
   });
 
-  bb.events.on("thread.active", async ({ thread }) => {
+  // Only cache thread metadata on view/switch; viewing an old thread must not
+  // pollute Recent order or inflate useCount. `message.dispatched` is the
+  // single authoritative source for real usage.
+  bb.events.on("thread.active", ({ thread }) => {
     cacheThreadMeta(thread.id, {
       providerId: thread.providerId,
       visibility: thread.visibility,
     });
-    if (thread.visibility === "hidden") return;
-    try {
-      const opts = await bb.sdk.threads.defaultExecutionOptions({
-        threadId: thread.id,
-      });
-      if (!opts?.model) return;
-      await store.recordRecent({
-        providerId: thread.providerId,
-        model: opts.model,
-        reasoningLevel: opts.reasoningLevel,
-        ...(opts.serviceTier ? { serviceTier: opts.serviceTier } : {}),
-        usedAt: Date.now(),
-      });
-      broadcastUpdate();
-    } catch (error) {
-      bb.log.debug(`thread.active recent tracking failed: ${String(error)}`);
-    }
   });
 
   bb.events.on("message.dispatched", async ({ entry }) => {

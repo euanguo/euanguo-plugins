@@ -28,6 +28,7 @@ describe("ModelPickerProStore", () => {
     assert.equal(snap.config.recentFirstEnabled, true);
     assert.equal(snap.config.autoOpenTab, true);
     assert.equal(snap.config.maxRecentModels, 12);
+    assert.equal(snap.config.maxPinnedRecent, 4);
     assert.deepEqual(snap.favorites, []);
     assert.deepEqual(snap.recentModels, []);
   });
@@ -121,7 +122,14 @@ describe("ModelPickerProStore", () => {
   it("supports feature toggles and resetAll", async () => {
     const store = new ModelPickerProStore(new MemoryKv());
     let snap = await store.saveConfig(
-      { enabled: false, favoritesEnabled: false, recentFirstEnabled: false, autoOpenTab: false, maxRecentModels: 20 },
+      {
+        enabled: false,
+        favoritesEnabled: false,
+        recentFirstEnabled: false,
+        autoOpenTab: false,
+        maxRecentModels: 20,
+        maxPinnedRecent: 6,
+      },
       900,
     );
     assert.equal(snap.config.enabled, false);
@@ -129,13 +137,32 @@ describe("ModelPickerProStore", () => {
     assert.equal(snap.config.recentFirstEnabled, false);
     assert.equal(snap.config.autoOpenTab, false);
     assert.equal(snap.config.maxRecentModels, 20);
+    assert.equal(snap.config.maxPinnedRecent, 6);
 
     snap = await store.resetAll(1000);
     assert.equal(snap.config.enabled, true);
     assert.equal(snap.config.favoritesEnabled, true);
     assert.equal(snap.config.recentFirstEnabled, true);
     assert.equal(snap.config.maxRecentModels, 12);
+    assert.equal(snap.config.maxPinnedRecent, 4);
     assert.deepEqual(snap.favorites, []);
     assert.deepEqual(snap.recentModels, []);
+  });
+
+  it("backfills default maxPinnedRecent when reading legacy config", async () => {
+    const kv = new MemoryKv();
+    await kv.set("mpp_config_v1", {
+      version: 1,
+      enabled: true,
+      favoritesEnabled: true,
+      recentFirstEnabled: true,
+      autoOpenTab: true,
+      maxRecentModels: 15,
+      updatedAt: 123,
+    });
+    const store = new ModelPickerProStore(kv);
+    const snap = await store.getSnapshot();
+    assert.equal(snap.config.maxRecentModels, 15);
+    assert.equal(snap.config.maxPinnedRecent, 4);
   });
 });

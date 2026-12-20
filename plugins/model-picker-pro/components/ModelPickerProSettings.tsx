@@ -1,8 +1,12 @@
 import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogContent,
+} from "@bb-ui/confirm-delete-dialog";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import {
@@ -25,6 +29,7 @@ import {
 import { Switch } from "@bb-ui/switch";
 import { announcePickerProStateChanged } from "../lib/runtime.ts";
 import {
+  PINNED_RECENT_CHOICES,
   RECENT_LIMIT_CHOICES,
   STATE_CHANNEL,
   formatReasoningLabel,
@@ -63,20 +68,28 @@ function formatRelativeTime(timestamp: number): string {
   return new Date(timestamp).toLocaleDateString();
 }
 
+type ConfirmAction = "reset" | "clearFavorites" | "clearRecent" | null;
+
 export function ModelPickerProSettings() {
   const rpc = useRpc<typeof modelPickerProRpcContract>();
   const [state, setState] = useState<PickerProState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
+  // Sequence guard prevents stale getState responses from overwriting newer mutations.
+  const requestSeqRef = useRef(0);
 
   const load = useCallback(() => {
+    const seq = ++requestSeqRef.current;
     void rpc
       .call("getState", {})
       .then((next) => {
+        if (seq !== requestSeqRef.current) return;
         setState(next);
         setError(null);
       })
       .catch((cause: unknown) => {
+        if (seq !== requestSeqRef.current) return;
         setError(cause instanceof Error ? cause.message : String(cause));
       });
   }, [rpc]);
@@ -90,17 +103,29 @@ export function ModelPickerProSettings() {
   });
 
   const applyMutation = useCallback(
-    async (key: string, action: () => Promise<PickerProState>) => {
-      setBusyKey(key);
+    async (key: string, action: () => Promise<PickerProState>): Promise<boolean> => {
+      setBusyKeys((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
       setError(null);
       try {
         const next = await action();
+        requestSeqRef.current += 1;
         setState(next);
         announcePickerProStateChanged(next);
+        return true;
       } catch (cause: unknown) {
         setError(cause instanceof Error ? cause.message : String(cause));
+        return false;
       } finally {
-        setBusyKey(null);
+        setBusyKeys((prev) => {
+          if (!prev.has(key)) return prev;
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
       }
     },
     [],
@@ -163,6 +188,24 @@ export function ModelPickerProSettings() {
     [applyMutation, rpc],
   );
 
+  const openConfirm = useCallback((action: Exclude<ConfirmAction, null>) => {
+    setError(null);
+    setConfirmAction(action);
+  }, []);
+
+  const handleConfirm = useCallback(async () => {
+    if (!confirmAction) return;
+    let ok = false;
+    if (confirmAction === "reset") {
+      ok = await applyMutation("reset", () => rpc.call("resetAll", {}));
+    } else if (confirmAction === "clearFavorites") {
+      ok = await applyMutation("clearFav", () => rpc.call("clearFavorites", {}));
+    } else if (confirmAction === "clearRecent") {
+      ok = await applyMutation("clearRecent", () => rpc.call("clearRecent", {}));
+    }
+    if (ok) setConfirmAction(null);
+  }, [applyMutation, confirmAction, rpc]);
+
   const favoriteKeys = useMemo(
     () => new Set((state?.favorites ?? []).map(modelComboKey)),
     [state?.favorites],
@@ -181,6 +224,35 @@ export function ModelPickerProSettings() {
   }
 
   const { config, favorites, recentModels, providers } = state;
+  const configBusy = busyKeys.has("config");
+  const resetBusy = busyKeys.has("reset");
+  const clearFavBusy = busyKeys.has("clearFav");
+  const clearRecentBusy = busyKeys.has("clearRecent");
+
+  const confirmMeta =
+    confirmAction === "reset"
+      ? {
+          title: "恢复默认设置",
+          description:
+            "所有功能开关将恢复默认，已收藏的模型和最近使用记录也会被清空，无法撤销。",
+          confirmLabel: "恢复默认",
+          pending: resetBusy,
+        }
+      : confirmAction === "clearFavorites"
+        ? {
+            title: "清空已收藏模型",
+            description: `共 ${favorites.length} 个已收藏模型将被移除，无法撤销。`,
+            confirmLabel: "清空收藏",
+            pending: clearFavBusy,
+          }
+        : confirmAction === "clearRecent"
+          ? {
+              title: "清空最近使用记录",
+              description: `共 ${recentModels.length} 条使用记录将被清空，无法撤销。`,
+              confirmLabel: "清空记录",
+              pending: clearRecentBusy,
+            }
+          : null;
 
   return (
     <div className="space-y-6">
@@ -198,8 +270,8 @@ export function ModelPickerProSettings() {
           <Button
             variant="outline"
             size="sm"
-            disabled={busyKey !== null}
-            onClick={() => void applyMutation("reset", () => rpc.call("resetAll", {}))}
+            disabled={resetBusy}
+            onClick={() => openConfirm("reset")}
           >
             恢复默认
           </Button>
@@ -213,7 +285,7 @@ export function ModelPickerProSettings() {
             >
               <Switch
                 checked={config.enabled}
-                disabled={busyKey === "config"}
+                disabled={configBusy}
                 onCheckedChange={(enabled) => updateConfig({ enabled })}
                 aria-label="启用 Model Picker Pro"
               />
@@ -223,11 +295,11 @@ export function ModelPickerProSettings() {
           <div className="py-2.5 first:pt-0 last:pb-0">
             <SettingsWithControl
               label="收藏模型（星标 & Favorites）"
-              description="在桌面端模型选择器每一行显示星标，并保存 Provider + 模型 + 推理等级。"
+              description="在桌面端与移动端模型选择器每一行显示星标，并保存 Provider + 模型 + 推理等级。"
             >
               <Switch
                 checked={config.favoritesEnabled}
-                disabled={!config.enabled || busyKey === "config"}
+                disabled={!config.enabled || configBusy}
                 onCheckedChange={(favoritesEnabled) =>
                   updateConfig({ favoritesEnabled })
                 }
@@ -239,11 +311,11 @@ export function ModelPickerProSettings() {
           <div className="py-2.5 first:pt-0 last:pb-0">
             <SettingsWithControl
               label="最近使用模型排在前面"
-              description="自动追踪全站线程与发送动作，将最近使用过的模型置顶到原生 Provider 列表及专属标签页。"
+              description="仅在可见线程实际发送消息后记录（浏览旧线程不会污染排序），并在每次重新打开选择器时生效。"
             >
               <Switch
                 checked={config.recentFirstEnabled}
-                disabled={!config.enabled || busyKey === "config"}
+                disabled={!config.enabled || configBusy}
                 onCheckedChange={(recentFirstEnabled) =>
                   updateConfig({ recentFirstEnabled })
                 }
@@ -262,11 +334,47 @@ export function ModelPickerProSettings() {
                 disabled={
                   !config.enabled ||
                   (!config.favoritesEnabled && !config.recentFirstEnabled) ||
-                  busyKey === "config"
+                  configBusy
                 }
                 onCheckedChange={(autoOpenTab) => updateConfig({ autoOpenTab })}
                 aria-label="未选模型时自动打开专属页"
               />
+            </SettingsWithControl>
+          </div>
+
+          <div className="py-2.5 first:pt-0 last:pb-0">
+            <SettingsWithControl
+              label="原生列表最多置顶数量"
+              description="控制每个 Provider 原生列表顶部最多置顶多少个最近使用模型；超出部分仅在专属页展示。"
+            >
+              <Select
+                value={String(config.maxPinnedRecent)}
+                disabled={
+                  !config.enabled ||
+                  !config.recentFirstEnabled ||
+                  configBusy
+                }
+                onValueChange={(value) => {
+                  const parsed = Number.parseInt(value, 10);
+                  if (Number.isFinite(parsed)) {
+                    updateConfig({ maxPinnedRecent: parsed });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  className={SETTINGS_INLINE_SELECT_CLASS}
+                  aria-label="原生列表最多置顶数量"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {PINNED_RECENT_CHOICES.map((count) => (
+                    <SelectItem key={count} value={String(count)}>
+                      {count} 个
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </SettingsWithControl>
           </div>
 
@@ -280,7 +388,7 @@ export function ModelPickerProSettings() {
                 disabled={
                   !config.enabled ||
                   !config.recentFirstEnabled ||
-                  busyKey === "config"
+                  configBusy
                 }
                 onValueChange={(value) => {
                   const parsed = Number.parseInt(value, 10);
@@ -310,16 +418,14 @@ export function ModelPickerProSettings() {
 
       <SettingsSection
         title="已收藏模型"
-        description="点击模型选择器行末的星标即可收藏；这里可随时管理或移除。"
+        description="点击模型选择器行末的星标即可收藏；按收藏先后稳定排列，不随切换模型跳动。"
         action={
           favorites.length > 0 ? (
             <Button
               variant="ghost"
               size="sm"
-              disabled={busyKey !== null}
-              onClick={() =>
-                void applyMutation("clearFav", () => rpc.call("clearFavorites", {}))
-              }
+              disabled={clearFavBusy}
+              onClick={() => openConfirm("clearFavorites")}
             >
               清空收藏
             </Button>
@@ -337,6 +443,7 @@ export function ModelPickerProSettings() {
               const model = findModel(state, fav.providerId, fav.model);
               const reasoning = formatReasoningLabel(fav.reasoningLevel, model);
               const key = `fav:${fav.providerId}/${fav.model}`;
+              const rowBusy = busyKeys.has(key) || clearFavBusy || resetBusy;
               return (
                 <SettingsListItem
                   key={key}
@@ -353,11 +460,11 @@ export function ModelPickerProSettings() {
                     <Button
                       variant="ghost"
                       size="sm"
-                      disabled={busyKey !== null}
+                      disabled={rowBusy}
                       onClick={() => removeFavorite(fav)}
                       aria-label={`移除 ${model?.displayName ?? fav.model}`}
                     >
-                      {busyKey === key ? "移除中…" : "移除"}
+                      {busyKeys.has(key) ? "移除中…" : "移除"}
                     </Button>
                   }
                 />
@@ -375,10 +482,8 @@ export function ModelPickerProSettings() {
             <Button
               variant="ghost"
               size="sm"
-              disabled={busyKey !== null}
-              onClick={() =>
-                void applyMutation("clearRecent", () => rpc.call("clearRecent", {}))
-              }
+              disabled={clearRecentBusy}
+              onClick={() => openConfirm("clearRecent")}
             >
               清空记录
             </Button>
@@ -387,7 +492,7 @@ export function ModelPickerProSettings() {
       >
         {recentModels.length === 0 ? (
           <EmptyStatePanel className="border-0 py-3">
-            暂无最近使用记录。发送消息或在选择器中点选模型后会自动记录。
+            暂无最近使用记录。在可见线程中发送消息后会自动记录。
           </EmptyStatePanel>
         ) : (
           <SettingsListRows dividers>
@@ -401,6 +506,10 @@ export function ModelPickerProSettings() {
               const isStarred = favoriteKeys.has(modelComboKey(recent));
               const favBusyKey = `recent-fav:${recent.providerId}/${recent.model}`;
               const rmBusyKey = `recent:${recent.providerId}/${recent.model}`;
+              const favBusy =
+                busyKeys.has(favBusyKey) || clearFavBusy || resetBusy;
+              const rmBusy =
+                busyKeys.has(rmBusyKey) || clearRecentBusy || resetBusy;
 
               return (
                 <SettingsListItem
@@ -417,7 +526,7 @@ export function ModelPickerProSettings() {
                       <Button
                         variant={isStarred ? "secondary" : "outline"}
                         size="sm"
-                        disabled={busyKey !== null}
+                        disabled={favBusy}
                         onClick={() => toggleRecentFavorite(recent, isStarred)}
                         aria-label={
                           isStarred
@@ -426,7 +535,7 @@ export function ModelPickerProSettings() {
                         }
                       >
                         <Icon name="Star" className="size-3.5" />
-                        {busyKey === favBusyKey
+                        {busyKeys.has(favBusyKey)
                           ? "…"
                           : isStarred
                             ? "已收藏"
@@ -435,7 +544,7 @@ export function ModelPickerProSettings() {
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={busyKey !== null}
+                        disabled={rmBusy}
                         onClick={() => removeRecent(recent)}
                         aria-label={`删除 ${model?.displayName ?? recent.model} 的最近记录`}
                       >
@@ -449,6 +558,33 @@ export function ModelPickerProSettings() {
           </SettingsListRows>
         )}
       </SettingsSection>
+
+      <ConfirmDeleteDialog
+        open={confirmMeta !== null}
+        onOpenChange={(open) => {
+          if (!open && !confirmMeta?.pending) {
+            setConfirmAction(null);
+          }
+        }}
+      >
+        {confirmMeta ? (
+          <ConfirmDeleteDialogContent
+            title={confirmMeta.title}
+            description={
+              <>
+                <span>{confirmMeta.description}</span>
+                {error ? (
+                  <span className="mt-2 block text-destructive">{error}</span>
+                ) : null}
+              </>
+            }
+            confirmLabel={confirmMeta.confirmLabel}
+            pending={confirmMeta.pending}
+            onConfirm={() => void handleConfirm()}
+            onCancel={() => setConfirmAction(null)}
+          />
+        ) : null}
+      </ConfirmDeleteDialog>
     </div>
   );
 }

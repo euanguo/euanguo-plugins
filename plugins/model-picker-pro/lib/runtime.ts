@@ -131,14 +131,6 @@ export function mountPickerProRuntime({
       announcePickerProStateChanged(next);
       return next;
     },
-    recordRecent: async (input) => {
-      const next = pickerProStateSchema.parse(
-        await callPluginRpc<unknown>(pluginId, "recordRecent", input),
-      );
-      applyState(next);
-      announcePickerProStateChanged(next);
-      return next;
-    },
     onStateChange: (next) => {
       applyState(next);
     },

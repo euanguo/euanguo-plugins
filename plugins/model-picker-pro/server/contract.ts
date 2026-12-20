@@ -1,7 +1,9 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  MAX_PINNED_RECENT,
   MAX_RECENT_LIMIT,
+  MIN_PINNED_RECENT,
   MIN_RECENT_LIMIT,
   STATE_TAG,
   pickerProStateSchema,
@@ -18,6 +20,12 @@ export const configPatchInputSchema = z
       .int()
       .min(MIN_RECENT_LIMIT)
       .max(MAX_RECENT_LIMIT)
+      .optional(),
+    maxPinnedRecent: z
+      .number()
+      .int()
+      .min(MIN_PINNED_RECENT)
+      .max(MAX_PINNED_RECENT)
       .optional(),
   })
   .strict();

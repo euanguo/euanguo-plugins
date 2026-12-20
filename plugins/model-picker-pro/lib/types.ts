@@ -8,8 +8,12 @@ export const MAX_FAVORITES = 200;
 export const MIN_RECENT_LIMIT = 3;
 export const MAX_RECENT_LIMIT = 50;
 export const DEFAULT_RECENT_LIMIT = 12;
+export const MIN_PINNED_RECENT = 1;
+export const MAX_PINNED_RECENT = 12;
+export const DEFAULT_PINNED_RECENT = 4;
 
 export const RECENT_LIMIT_CHOICES = [5, 10, 12, 20, 30, 50] as const;
+export const PINNED_RECENT_CHOICES = [2, 3, 4, 5, 6, 8, 12] as const;
 
 export const pickerProConfigSchema = z.object({
   version: z.literal(1),
@@ -18,6 +22,12 @@ export const pickerProConfigSchema = z.object({
   recentFirstEnabled: z.boolean(),
   autoOpenTab: z.boolean(),
   maxRecentModels: z.number().int().min(MIN_RECENT_LIMIT).max(MAX_RECENT_LIMIT),
+  maxPinnedRecent: z
+    .number()
+    .int()
+    .min(MIN_PINNED_RECENT)
+    .max(MAX_PINNED_RECENT)
+    .default(DEFAULT_PINNED_RECENT),
   updatedAt: z.number().int().nonnegative(),
 });
 export type PickerProConfig = z.infer<typeof pickerProConfigSchema>;
@@ -83,6 +93,7 @@ export function createDefaultConfig(now = Date.now()): PickerProConfig {
     recentFirstEnabled: true,
     autoOpenTab: true,
     maxRecentModels: DEFAULT_RECENT_LIMIT,
+    maxPinnedRecent: DEFAULT_PINNED_RECENT,
     updatedAt: Math.max(0, Math.trunc(now)),
   };
 }
@@ -103,6 +114,14 @@ export function normalizeConfig(
   const maxRecentModels = Math.min(
     MAX_RECENT_LIMIT,
     Math.max(MIN_RECENT_LIMIT, maxRecentRaw),
+  );
+  const maxPinnedRaw =
+    typeof obj.maxPinnedRecent === "number" && Number.isFinite(obj.maxPinnedRecent)
+      ? Math.trunc(obj.maxPinnedRecent)
+      : defaults.maxPinnedRecent;
+  const maxPinnedRecent = Math.min(
+    MAX_PINNED_RECENT,
+    Math.max(MIN_PINNED_RECENT, maxPinnedRaw),
   );
   const updatedAt =
     typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt)
@@ -125,6 +144,7 @@ export function normalizeConfig(
         ? obj.autoOpenTab
         : defaults.autoOpenTab,
     maxRecentModels,
+    maxPinnedRecent,
     updatedAt,
   };
 }

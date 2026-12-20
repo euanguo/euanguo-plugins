@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import {
   BADGE_ATTR,
   DEDICATED_ATTR,
+  HEADER_ROW_ATTR,
   KB_ACTIVE_ATTR,
   LIST_ATTR,
   MODE_CLASS,
@@ -11,6 +12,7 @@ import {
   MORE_TRIGGER_ATTR,
   ORDER_ATTR,
   PickerProMenu,
+  RECENT_END_ATTR,
   RECENT_RANK_ATTR,
   ROW_ATTR,
   STAR_ATTR,
@@ -111,9 +113,13 @@ describe("PickerProMenu", () => {
   let selection: ComposerSelectionSnapshot;
   let rafQueue: Array<{ id: number; cb: FrameRequestCallback }>;
   let controller: PickerProMenu | null = null;
-  let toggledCalls: Array<{ providerId: string; model: string; reasoningLevel: string }>;
+  let toggledCalls: Array<{
+    providerId: string;
+    model: string;
+    reasoningLevel: string;
+    serviceTier?: string;
+  }>;
   let removedCalls: Array<{ providerId: string; model: string }>;
-  let recentCalls: Array<{ providerId: string; model: string }>;
   let setSelectionCalls: ComposerSelectionSnapshot[];
 
   function setupDom(html: string): void {
@@ -175,7 +181,6 @@ describe("PickerProMenu", () => {
     };
     toggledCalls = [];
     removedCalls = [];
-    recentCalls = [];
     setSelectionCalls = [];
     state = {
       config: createDefaultConfig(1000),
@@ -243,10 +248,6 @@ describe("PickerProMenu", () => {
         };
         return state;
       },
-      recordRecent: async (input) => {
-        recentCalls.push(input);
-        return state;
-      },
       onStateChange: (next) => {
         state = next;
       },
@@ -302,6 +303,9 @@ describe("PickerProMenu", () => {
     assert.equal(gamma.style.order, "-500");
     assert.equal(beta.style.order, "-499");
     assert.equal(alpha.style.order, "");
+    assert.equal(beta.getAttribute(RECENT_END_ATTR), "true");
+    assert.equal(gamma.hasAttribute(RECENT_END_ATTR), false);
+    assert.equal(listbox.firstElementChild?.hasAttribute(HEADER_ROW_ATTR), true);
     assert.equal(more.hasAttribute(MORE_ROW_ATTR), true);
     assert.ok(gamma.querySelector(`[${BADGE_ATTR}]`));
     assert.equal(alpha.querySelector(`[${BADGE_ATTR}]`), null);
@@ -409,7 +413,6 @@ describe("PickerProMenu", () => {
       model: "gamma",
       reasoningLevel: "low",
     });
-    assert.equal(recentCalls.some((c) => c.model === "gamma"), true);
   });
 
   it("matches multi-route labels and falls back to visual spans when title holds disabledReason", () => {
@@ -446,7 +449,6 @@ describe("PickerProMenu", () => {
       getState: () => state,
       toggleFavorite: async () => state,
       removeFavorite: async () => state,
-      recordRecent: async () => state,
       win,
       doc,
     });
@@ -569,7 +571,6 @@ describe("PickerProMenu", () => {
       getState: () => state,
       toggleFavorite: async () => state,
       removeFavorite: async () => state,
-      recordRecent: async () => state,
       win,
       doc,
     });
@@ -630,7 +631,6 @@ describe("PickerProMenu", () => {
       getState: () => state,
       toggleFavorite: async () => state,
       removeFavorite: async () => state,
-      recordRecent: async () => state,
       win,
       doc,
     });
@@ -697,7 +697,6 @@ describe("PickerProMenu", () => {
       getState: () => currentState,
       toggleFavorite: async () => state,
       removeFavorite: async () => state,
-      recordRecent: async () => state,
       onNeedState: () => {
         needStateCount += 1;
       },
@@ -741,7 +740,6 @@ describe("PickerProMenu", () => {
       getState: () => state,
       toggleFavorite: async () => state,
       removeFavorite: async () => state,
-      recordRecent: async () => state,
       win,
       doc,
     });
@@ -767,5 +765,221 @@ describe("PickerProMenu", () => {
       rows[1]!.querySelector<HTMLElement>(".bb-mpp-check")?.dataset.mppChecked,
       "false",
     );
+  });
+
+  it("freezes native Recent order while open and applies updates only after reopen", async () => {
+    state = {
+      ...state,
+      config: { ...state.config, maxPinnedRecent: 2 },
+      recentModels: [
+        { providerId: "provider-a", model: "beta", reasoningLevel: "high", lastUsedAt: 300, useCount: 1 },
+        { providerId: "provider-a", model: "alpha", reasoningLevel: "high", lastUsedAt: 200, useCount: 1 },
+        { providerId: "provider-a", model: "gamma", reasoningLevel: "low", lastUsedAt: 100, useCount: 1 },
+      ],
+    };
+    controller!.start();
+
+    const gamma = rowByText(doc, "gamma");
+    const beta = rowByText(doc, "beta");
+    const alpha = rowByText(doc, "alpha");
+    // maxPinnedRecent=2 promotes only beta and alpha
+    assert.equal(beta.style.order, "-500");
+    assert.equal(alpha.style.order, "-499");
+    assert.equal(gamma.style.order, "");
+    assert.equal(alpha.getAttribute(RECENT_END_ATTR), "true");
+
+    // Simulate background update promoting gamma to #1 while popover remains open
+    state = {
+      ...state,
+      recentModels: [
+        { providerId: "provider-a", model: "gamma", reasoningLevel: "low", lastUsedAt: 900, useCount: 2 },
+        { providerId: "provider-a", model: "beta", reasoningLevel: "high", lastUsedAt: 300, useCount: 1 },
+        { providerId: "provider-a", model: "alpha", reasoningLevel: "high", lastUsedAt: 200, useCount: 1 },
+      ],
+    };
+    controller!.refresh();
+    assert.equal(beta.style.order, "-500");
+    assert.equal(alpha.style.order, "-499");
+    assert.equal(gamma.style.order, "");
+
+    // Simulate close & reopen (popover hidden then visible) -> new snapshot takes effect
+    const popover = doc.querySelector<HTMLElement>(".model-picker-popover")!;
+    popover.setAttribute("data-state", "closed");
+    popover.setAttribute("hidden", "");
+    await flushRafs();
+    popover.removeAttribute("data-state");
+    popover.removeAttribute("hidden");
+    await flushRafs();
+
+    assert.equal(gamma.style.order, "-500");
+    assert.equal(beta.style.order, "-499");
+    assert.equal(alpha.style.order, "");
+    assert.equal(beta.getAttribute(RECENT_END_ATTR), "true");
+  });
+
+  it("keeps dedicated Favorites stable in addedAt order and toggles stars in place", async () => {
+    selection = { providerId: "provider-a", model: "", reasoningLevel: "high" };
+    state = {
+      ...state,
+      favorites: [
+        { providerId: "provider-a", model: "alpha", reasoningLevel: "high", addedAt: 10 },
+        { providerId: "provider-a", model: "beta", reasoningLevel: "high", addedAt: 20 },
+      ],
+      recentModels: [
+        { providerId: "provider-a", model: "beta", reasoningLevel: "high", lastUsedAt: 999, useCount: 5 },
+        { providerId: "provider-a", model: "gamma", reasoningLevel: "low", lastUsedAt: 500, useCount: 1 },
+      ],
+    };
+    controller!.start();
+
+    const list = doc.querySelector<HTMLElement>(`[${LIST_ATTR}]`)!;
+    const modelsBefore = () =>
+      Array.from(list.querySelectorAll<HTMLButtonElement>(`button[${ROW_ATTR}]`)).map(
+        (row) => row.dataset.model,
+      );
+    // alpha (addedAt 10) stays before beta (addedAt 20) despite beta being newer in recentModels
+    assert.deepEqual(modelsBefore(), ["alpha", "beta", "gamma"]);
+
+    // Selecting beta does not reshuffle Favorites
+    selection = { providerId: "provider-a", model: "beta", reasoningLevel: "high" };
+    controller!.refresh();
+    assert.deepEqual(modelsBefore(), ["alpha", "beta", "gamma"]);
+    const betaRow = list.querySelector<HTMLButtonElement>(`button[${ROW_ATTR}][data-model="beta"]`)!;
+    assert.equal(betaRow.getAttribute("aria-selected"), "true");
+
+    // Unstarring alpha updates star state in place without jumping groups or removing the row
+    const alphaStar = list.querySelector<HTMLElement>(
+      `button[${ROW_ATTR}][data-model="alpha"] [${STAR_ATTR}]`,
+    )!;
+    alphaStar.click();
+    await flushRafs();
+
+    assert.deepEqual(modelsBefore(), ["alpha", "beta", "gamma"]);
+    assert.equal(removedCalls.length, 1);
+    assert.equal(alphaStar.dataset.mppActive, "false");
+  });
+
+  it("ignores Enter while IME composition is active", () => {
+    selection = { providerId: "provider-a", model: "", reasoningLevel: "low" };
+    controller!.start();
+
+    const input = doc.querySelector<HTMLInputElement>('input[placeholder="Search models"]')!;
+    const composingEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(composingEnter, "isComposing", { value: true });
+    input.dispatchEvent(composingEnter);
+    assert.equal(setSelectionCalls.length, 0);
+
+    const legacyImeEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(legacyImeEnter, "keyCode", { value: 229 });
+    input.dispatchEvent(legacyImeEnter);
+    assert.equal(setSelectionCalls.length, 0);
+  });
+
+  it("does not inherit active model reasoning or serviceTier when starring a different model, and allows concurrent stars", async () => {
+    selection = {
+      providerId: "provider-a",
+      model: "alpha",
+      reasoningLevel: "low",
+      serviceTier: "fast",
+    };
+    state = {
+      ...state,
+      favorites: [],
+      providers: [
+        makeProvider({
+          models: [
+            makeModel("alpha", { defaultReasoning: "high" }),
+            makeModel("beta", { defaultReasoning: "high" }),
+            makeModel("gamma", { defaultReasoning: "high" }),
+          ],
+          more: [],
+        }),
+      ],
+    };
+
+    const resolvers: Array<() => void> = [];
+    controller = new PickerProMenu({
+      getState: () => state,
+      toggleFavorite: (input) =>
+        new Promise((resolve) => {
+          toggledCalls.push(input);
+          resolvers.push(() => {
+            state = {
+              ...state,
+              favorites: [...state.favorites, { ...input, addedAt: Date.now() }],
+            };
+            resolve(state);
+          });
+        }),
+      removeFavorite: async () => state,
+      win,
+      doc,
+    });
+    controller.start();
+
+    const betaStar = rowByText(doc, "beta").querySelector<HTMLElement>(`[${STAR_ATTR}]`)!;
+    const gammaStar = rowByText(doc, "gamma").querySelector<HTMLElement>(`[${STAR_ATTR}]`)!;
+    betaStar.click();
+    gammaStar.click();
+
+    // Both concurrent star clicks must fire instead of dropping the second one
+    assert.equal(toggledCalls.length, 2);
+    assert.deepEqual(toggledCalls[0], {
+      providerId: "provider-a",
+      model: "beta",
+      reasoningLevel: "high",
+    });
+    assert.deepEqual(toggledCalls[1], {
+      providerId: "provider-a",
+      model: "gamma",
+      reasoningLevel: "high",
+    });
+    resolvers.forEach((fn) => fn());
+    await flushRafs();
+  });
+
+  it("keeps star buttons out of Tab order and only pins the leading header row", () => {
+    setupDom(`
+      <div id="composer" data-app-composer="">
+        <button id="trigger" aria-expanded="true" aria-haspopup="dialog">Model</button>
+        <span ${BRIDGE_ATTR} hidden></span>
+      </div>
+      <div class="flex min-h-0 flex-col p-0 model-picker-popover">
+        <div role="group" aria-label="Providers" class="flex shrink-0 items-center gap-0.5 border-b border-border bg-background px-2.5 pt-1">
+          <button type="button" title="Provider A" aria-pressed="true" class="flex items-center justify-center border-b-2 border-foreground text-foreground"><span>A</span></button>
+        </div>
+        <input placeholder="Search models" aria-label="Search models" />
+        <div class="model-picker-body flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div role="listbox" aria-label="Models">
+            ${rowHtml(0, "alpha")}
+            <div id="mid-divider" role="separator"></div>
+            ${rowHtml(1, "beta")}
+            ${rowHtml(2, "gamma")}
+          </div>
+        </div>
+      </div>
+    `);
+
+    controller = new PickerProMenu({
+      getState: () => state,
+      toggleFavorite: async () => state,
+      removeFavorite: async () => state,
+      win,
+      doc,
+    });
+    controller.start();
+
+    assert.equal(doc.getElementById("mid-divider")?.hasAttribute(HEADER_ROW_ATTR), false);
+    for (const star of doc.querySelectorAll<HTMLElement>(`[${STAR_ATTR}]`)) {
+      assert.equal(star.getAttribute("tabindex"), "-1");
+    }
   });
 });
