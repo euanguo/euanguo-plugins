@@ -10,13 +10,14 @@ import { captureScopedFileHashes } from "../git/fingerprint.ts";
 import { inspectWorkspace } from "../git/inspect.ts";
 import { requireGit, runGit } from "../git/run-git.ts";
 import { isInsideRoot, resolveRealPathWithAncestor, safeRelativePath } from "../support/fs-safe.ts";
-import { sanitizeSegment } from "./paths.ts";
+import { reviewSnapshotRoot, sanitizeSegment } from "./paths.ts";
 
 /** Hard read-only blind-review snapshots: detached worktree + seeded tracked/untracked
  * content, pinned content-tree ref, and symlink-safe `0o444` read-only hints. */
 const DEFAULT_MAX_UNTRACKED_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_UNTRACKED_TOTAL_BYTES = 32 * 1024 * 1024;
-const snapshotRoot = (hostDataDir: string): string => path.join(path.resolve(hostDataDir), "review-snapshots");
+const snapshotRoot = (hostDataDir: string): string => reviewSnapshotRoot(hostDataDir);
+const legacySnapshotRoot = (hostDataDir: string): string => path.join(path.resolve(hostDataDir), "review-snapshots");
 const reviewRefName = (sessionId: string, roundId: string): string =>
   `refs/wh-review/${sanitizeSegment(sessionId)}/${sanitizeSegment(roundId)}`;
 
@@ -171,8 +172,11 @@ export async function cleanupReviewSnapshot(
   options: { readonly hostDataDir: string },
 ): Promise<{ cleaned: boolean }> {
   const root = snapshotRoot(options.hostDataDir);
+  const legacy = legacySnapshotRoot(options.hostDataDir);
   const resolved = path.resolve(input.snapshotPath);
-  if (resolved === path.resolve(root) || !isInsideRoot(root, resolved)) {
+  const inRoot = resolved !== path.resolve(root) && isInsideRoot(root, resolved);
+  const inLegacy = resolved !== path.resolve(legacy) && isInsideRoot(legacy, resolved);
+  if (!inRoot && !inLegacy) {
     throw new Error(`SNAPSHOT_OUTSIDE_ROOT: ${input.snapshotPath} is not under ${root}`);
   }
   if (existsSync(resolved)) {
@@ -200,31 +204,33 @@ export async function pruneReviewSnapshots(
   input: { readonly maxAgeMs: number; readonly activeRoundIds: readonly string[] },
   options: { readonly hostDataDir: string },
 ): Promise<{ prunedCount: number }> {
-  const root = snapshotRoot(options.hostDataDir);
-  if (!existsSync(root)) return { prunedCount: 0 };
+  const roots = [...new Set([snapshotRoot(options.hostDataDir), legacySnapshotRoot(options.hostDataDir)])];
   const activeNames = new Set<string>();
   for (const roundId of input.activeRoundIds) { activeNames.add(roundId); activeNames.add(sanitizeSegment(roundId)); }
   const now = Date.now();
   let prunedCount = 0;
-  let entries: Dirent[];
-  try { entries = readdirSync(root, { withFileTypes: true }); } catch { return { prunedCount: 0 }; }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || activeNames.has(entry.name)) continue;
-    const absolute = path.join(root, entry.name);
-    try { if (now - statSync(absolute).mtimeMs < input.maxAgeMs) continue; } catch { continue; }
-    const repoPath = inferRepoPath(absolute);
-    restoreWritableModes(absolute);
-    rmSync(absolute, { recursive: true, force: true });
-    if (repoPath && existsSync(repoPath)) {
-      await runGit({ cwd: repoPath, args: ["worktree", "prune"] }).catch(() => undefined);
-      const refs = await runGit({ cwd: repoPath, args: ["for-each-ref", "--format=%(refname)", "refs/wh-review"] });
-      if (refs.ok) {
-        for (const ref of refs.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)) {
-          if (ref.endsWith(`/${entry.name}`)) await runGit({ cwd: repoPath, args: ["update-ref", "-d", ref] }).catch(() => undefined);
+  for (const root of roots) {
+    if (!existsSync(root)) continue;
+    let entries: Dirent[];
+    try { entries = readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || activeNames.has(entry.name)) continue;
+      const absolute = path.join(root, entry.name);
+      try { if (now - statSync(absolute).mtimeMs < input.maxAgeMs) continue; } catch { continue; }
+      const repoPath = inferRepoPath(absolute);
+      restoreWritableModes(absolute);
+      rmSync(absolute, { recursive: true, force: true });
+      if (repoPath && existsSync(repoPath)) {
+        await runGit({ cwd: repoPath, args: ["worktree", "prune"] }).catch(() => undefined);
+        const refs = await runGit({ cwd: repoPath, args: ["for-each-ref", "--format=%(refname)", "refs/wh-review"] });
+        if (refs.ok) {
+          for (const ref of refs.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)) {
+            if (ref.endsWith(`/${entry.name}`)) await runGit({ cwd: repoPath, args: ["update-ref", "-d", ref] }).catch(() => undefined);
+          }
         }
       }
+      prunedCount += 1;
     }
-    prunedCount += 1;
   }
   return { prunedCount };
 }

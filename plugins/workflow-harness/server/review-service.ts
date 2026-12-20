@@ -149,7 +149,8 @@ export function createReviewService(deps: ReviewServiceDeps) {
         }, plan);
       }
     } catch (error) {
-      await cancel({ sessionId: session.sessionId, roundId, reason: "seat spawn failed" }).catch(() => undefined);
+      const detail = error instanceof Error ? error.message : String(error);
+      await cancel({ sessionId: session.sessionId, roundId, reason: `seat spawn failed: ${detail.slice(0, 240)}` }).catch(() => undefined);
       throw error;
     }
     deps.sessions.recordEvent(session.sessionId, "review_started", "agent", { roundId, seats: seatKeys, diffBaseRef, repoPath: reviewRepoPath, isolationMode: prepared.isolationMode });

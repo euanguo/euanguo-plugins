@@ -23,6 +23,7 @@ import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "../host/pres
 import {
   cleanupWorktree, createWorktree, deleteWorktreeBranch, prepareNativeWorktree,
 } from "../host/worktree/lifecycle.ts";
+import { isInsideBbManagedStorage, reviewSnapshotRoot, worktreeRoot } from "../host/worktree/paths.ts";
 import {
   cleanupReviewSnapshot, createReviewSnapshot, pruneReviewSnapshots,
 } from "../host/worktree/review-snapshot.ts";
@@ -147,12 +148,17 @@ interface ThreadsHarness {
   readonly sent: { threadId: string; prompt: string }[];
   readonly stopped: string[];
 }
-function makeThreads(hooks: { onStop?: (threadId: string) => void | Promise<void> } = {}): ThreadsHarness {
+function makeThreads(hooks: { onStop?: (threadId: string) => void | Promise<void>; onSpawn?: (req: ReviewSeatSpawnRequest) => void | Promise<void> } = {}): ThreadsHarness {
   const spawned: ReviewSeatSpawnRequest[] = [];
   const sent: { threadId: string; prompt: string }[] = [];
   const stopped: string[] = [];
   const port: ReviewThreadPort = {
     spawnSeat: async (req) => {
+      // Mirror BB host HTTP 409 contract: unmanaged thread workspaces cannot live inside BB-managed storage.
+      if (req.environmentId === "" && isInsideBbManagedStorage(req.repoPath)) {
+        throw new Error(`HTTP 409: Folder path is inside bb-managed storage but is not a folder of this project (${req.repoPath})`);
+      }
+      await hooks.onSpawn?.(req);
       spawned.push(req);
       return { threadId: `thr_${req.seatKey}_f${req.fence}`, providerId: req.providerId, model: req.model };
     },
@@ -829,6 +835,77 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
     } finally {
       runtime.dispose();
       db.close();
+    }
+  });
+
+  it("routes review snapshots and legacy worktrees outside BB-managed storage (preventing BB HTTP 409) and preserves spawn errors", async () => {
+    const repo = makeRepo();
+    const fakeHomeBb = path.join(tempDir("wh-wave2-bb-managed-"), ".bb", "plugins", "workflow-harness", "host-data");
+    mkdirSync(fakeHomeBb, { recursive: true });
+    assert.equal(isInsideBbManagedStorage(fakeHomeBb), true);
+    const defaultSnapRoot = reviewSnapshotRoot(fakeHomeBb);
+    const defaultWtRoot = worktreeRoot(fakeHomeBb);
+    assert.equal(isInsideBbManagedStorage(defaultSnapRoot), false, `default snapshot root must be outside BB storage: ${defaultSnapRoot}`);
+    assert.equal(isInsideBbManagedStorage(defaultWtRoot), false, `default worktree root must be outside BB storage: ${defaultWtRoot}`);
+
+    // Use WH_WORKSPACE_ROOT to keep test artifacts in an isolated temp dir while still exercising BB-managed hostDataDir.
+    const cacheOverride = tempDir("wh-wave2-cache-override-");
+    const prevOverride = process.env["WH_WORKSPACE_ROOT"];
+    process.env["WH_WORKSPACE_ROOT"] = cacheOverride;
+    const threads = makeThreads();
+    const { runtime, db } = makeRuntime({
+      dataDir: fakeHomeBb, host: makeHostPort(fakeHomeBb), threads: threads.port, seatSpawnStaggerMs: 0,
+    });
+    const agent = agentCallerContext({ threadId: "thr_parent_409", projectId: "proj_sample0001" });
+    try {
+      const started = await runtime.executeAction("session.start", {
+        task: "bb-409 guard", projectId: "proj_sample0001", repoPath: repo, threadId: "thr_parent_409",
+      }, agent) as { session: { sessionId: string } };
+      const sessionId = started.session.sessionId;
+      const roundRes = await runtime.executeAction("review.start", {
+        sessionId, seats: ["blast-radius"], heterogeneity: "none",
+      }, agent) as { round: { id: string; isolationMode: string; snapshotPath: string } };
+      assert.equal(roundRes.round.isolationMode, "snapshot");
+      assert.equal(isInsideBbManagedStorage(roundRes.round.snapshotPath), false);
+      assert.ok(roundRes.round.snapshotPath.startsWith(path.resolve(cacheOverride)) || roundRes.round.snapshotPath.includes("review-snapshots"));
+      assert.equal(existsSync(roundRes.round.snapshotPath), true);
+      await runtime.executeAction("review.cancel", { sessionId, roundId: roundRes.round.id, reason: "cleanup" }, agent);
+      assert.equal(existsSync(roundRes.round.snapshotPath), false);
+
+      // Legacy worktree also resolves outside BB-managed storage.
+      const createdWt = await createWorktree({
+        repoPath: repo, runId: sessionId, nodeExecId: "n1", itemKey: "lane1",
+        branch: `wh/${sessionId}/lane1`, baseRef: "HEAD", seedMode: "head",
+      }, { hostDataDir: fakeHomeBb });
+      assert.equal(isInsideBbManagedStorage(createdWt.worktreePath), false);
+      await cleanupWorktree({ repoPath: repo, worktreePath: createdWt.worktreePath, deleteBranch: true }, { hostDataDir: fakeHomeBb });
+      assert.equal(existsSync(createdWt.worktreePath), false);
+
+      // Spawn failure preserves real error message in cancelled round summary.
+      const failThreads = makeThreads({ onSpawn: () => { throw new Error("HTTP 409: simulated host rejection"); } });
+      const failRt = makeRuntime({
+        dataDir: fakeHomeBb, host: makeHostPort(fakeHomeBb), threads: failThreads.port, seatSpawnStaggerMs: 0,
+      });
+      try {
+        const s2 = await failRt.runtime.executeAction("session.start", {
+          task: "spawn error", projectId: "proj_sample0001", repoPath: repo, threadId: "thr_parent_409_err",
+        }, agent) as { session: { sessionId: string } };
+        await assert.rejects(
+          () => failRt.runtime.executeAction("review.start", { sessionId: s2.session.sessionId, seats: ["alpha"], heterogeneity: "none" }, agent),
+          /HTTP 409: simulated host rejection/u,
+        );
+        const rounds = failRt.runtime.store.listReviewRounds(s2.session.sessionId);
+        assert.equal(rounds[0]?.status, "cancelled");
+        assert.match(rounds[0]?.summary ?? "", /HTTP 409: simulated host rejection/u);
+      } finally {
+        failRt.runtime.dispose();
+        failRt.db.close();
+      }
+    } finally {
+      runtime.dispose();
+      db.close();
+      if (prevOverride === undefined) delete process.env["WH_WORKSPACE_ROOT"];
+      else process.env["WH_WORKSPACE_ROOT"] = prevOverride;
     }
   });
 });

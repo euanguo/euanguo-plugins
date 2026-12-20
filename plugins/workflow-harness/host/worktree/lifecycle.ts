@@ -382,6 +382,7 @@ export async function listPluginWorktrees(
   options: { readonly hostDataDir: string },
 ): Promise<{ worktrees: RunWorktreeRecord[] }> {
   const root = worktreeRoot(options.hostDataDir);
+  const legacyRoot = path.join(path.resolve(options.hostDataDir), "worktrees");
   const registered = await listRegisteredWorktrees(input.repoPath);
   const wantedRun =
     input.runId === undefined ? undefined : sanitizeSegment(input.runId);
@@ -389,7 +390,7 @@ export async function listPluginWorktrees(
   const worktrees: RunWorktreeRecord[] = [];
   for (const entry of registered) {
     if (entry.branch === null || !isManagedWorktreeBranch(entry.branch)) continue;
-    if (!isInsideRoot(root, entry.path)) continue;
+    if (!isInsideRoot(root, entry.path) && !isInsideRoot(legacyRoot, entry.path)) continue;
     const segments = entry.branch.split("/");
     const runId = segments[1];
     const itemKey = segments[2];
