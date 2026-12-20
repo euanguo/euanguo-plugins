@@ -22,7 +22,6 @@ import {
 import {
   captureScopedFileHashes,
   captureWorkspaceFingerprint,
-  restoreScopedFiles,
 } from "../host/git/fingerprint.ts";
 import { runGit, snapshotGitMeta } from "../host/git/run-git.ts";
 import { readRepoPresets, writeRepoPreset } from "../host/presets/repo-presets.ts";
@@ -216,7 +215,7 @@ describe("checkpoints, scoped hashes, and scoped restore", () => {
     assert.equal(rolled.headSha, checkpoint.sha);
   });
 
-  it("captures per-file hashes and restores only verified scoped files", async () => {
+  it("captures per-file hashes and scoped digest", async () => {
     const repo = makeRepo();
     writeFileSync(path.join(repo, "src", "app.ts"), "export const value = 2;\n");
 
@@ -229,38 +228,6 @@ describe("checkpoints, scoped hashes, and scoped restore", () => {
     assert.ok(appFile);
     assert.equal(appFile.sha256, sha256Hex("export const value = 2;\n"));
     assert.equal(captured.digest, sha256Hex(`src/app.ts=${appFile.sha256}`));
-
-    writeFileSync(path.join(repo, "src", "app.ts"), "export const value = 3;\n");
-    const restored = await restoreScopedFiles({
-      repoPath: repo,
-      snapshot: [
-        {
-          path: "src/app.ts",
-          sha256: appFile.sha256,
-          contentBase64: Buffer.from("export const value = 2;\n").toString("base64"),
-        },
-      ],
-    });
-
-    assert.deepEqual(restored.restored, ["src/app.ts"]);
-    assert.equal(
-      readFileSync(path.join(repo, "src", "app.ts"), "utf8"),
-      "export const value = 2;\n",
-    );
-
-    const escaped = await restoreScopedFiles({
-      repoPath: repo,
-      snapshot: [
-        {
-          path: "../escape.txt",
-          sha256: sha256Hex("escape\n"),
-          contentBase64: Buffer.from("escape\n").toString("base64"),
-        },
-      ],
-    });
-    assert.deepEqual(escaped.restored, []);
-    assert.deepEqual(escaped.skipped, ["../escape.txt"]);
-    assert.equal(existsSync(path.join(repo, "..", "escape.txt")), false);
   });
 });
 

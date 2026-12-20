@@ -12,9 +12,15 @@ import { hostJobCancel, hostJobPoll, hostJobStart } from "../host/gates/host-job
 import { createCheckpoint, localCommitOnly, rollbackCheckpoint } from "../host/git/commit-checkpoint.ts";
 import { captureScopedFileHashes, captureWorkspaceFingerprint } from "../host/git/fingerprint.ts";
 import { inspectWorkspace } from "../host/git/inspect.ts";
-import { readDiff } from "../host/git/read-diff.ts";
+import { readDiff, readTreeDiff } from "../host/git/read-diff.ts";
+import { extractSymbolAnchors } from "../host/git/symbol-anchor.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "../host/presets/repo-presets.ts";
-import { cleanupWorktree, createWorktree, listPluginWorktrees } from "../host/worktree/lifecycle.ts";
+import {
+  cleanupWorktree, createWorktree, deleteWorktreeBranch, listPluginWorktrees, prepareNativeWorktree,
+} from "../host/worktree/lifecycle.ts";
+import {
+  cleanupReviewSnapshot, createReviewSnapshot, pruneReviewSnapshots,
+} from "../host/worktree/review-snapshot.ts";
 import { mergeWorktree, prepareAndReverseMerge } from "../host/worktree/seed-and-merge.ts";
 import { z } from "zod";
 import { createWorkflowServerRuntime } from "../server.ts";
@@ -58,11 +64,16 @@ function makeHostPort(dataDir: string): WorkflowHostPort {
     prepareAndReverseMerge: (input) => prepareAndReverseMerge(input),
     mergeWorktree: (input) => mergeWorktree(input),
     cleanupWorktree: (input) => cleanupWorktree(input, { hostDataDir: dataDir }),
+    prepareNativeWorktree: (input) => prepareNativeWorktree(input),
+    deleteWorktreeBranch: (input) => deleteWorktreeBranch(input),
+    createReviewSnapshot: (input) => createReviewSnapshot(input, { hostDataDir: dataDir }),
+    cleanupReviewSnapshot: (input) => cleanupReviewSnapshot(input, { hostDataDir: dataDir }),
+    pruneReviewSnapshots: (input) => pruneReviewSnapshots(input, { hostDataDir: dataDir }),
+    readTreeDiff: (input) => readTreeDiff(input),
+    extractSymbolAnchors: (input) => extractSymbolAnchors(input),
     listPluginWorktrees: (input) => listPluginWorktrees(input, { hostDataDir: dataDir }),
     evaluateAntiGoodhart: (input) => evaluateAntiGoodhart({ ...input, hostDataDir: dataDir }),
     detectProjectGates: async (input) => detectProjectGates(input),
-    executeProjectGates: async () => { throw new Error("unused"); },
-    executeReadOnlyProbes: async () => { throw new Error("unused"); },
     hostJobStart: async (input) => hostJobStart(input, { hostDataDir: dataDir }),
     hostJobPoll: async (input) => hostJobPoll(input),
     hostJobCancel: async (input) => hostJobCancel(input),
@@ -631,7 +642,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
       writeFileSync(path.join(repo, "draft.md"), "v1\n");
       const pinnedRound = await runtime.executeAction("review.start", {
         sessionId, repoPath: reviewRepo, seats: ["wt"], model: "custom/model",
-        providerId: "pi", reasoningLevel: "max", heterogeneity: "none",
+        providerId: "pi", reasoningLevel: "max", heterogeneity: "none", isolationMode: "inplace",
       }, agent) as { round: { id: string; repoPath: string } };
       assert.equal(pinnedRound.round.repoPath, reviewRepo);
       const pinnedSeat = spawned.find((seat) => seat.roundId === pinnedRound.round.id);
@@ -648,7 +659,7 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
 
       // 4. A real content edit in the pinned review checkout still rejects the seat.
       const violateRound = await runtime.executeAction("review.start", {
-        sessionId, repoPath: reviewRepo, seats: ["violate"], heterogeneity: "none",
+        sessionId, repoPath: reviewRepo, seats: ["violate"], heterogeneity: "none", isolationMode: "inplace",
       }, agent) as { round: { id: string } };
       writeFileSync(path.join(reviewRepo, "src.txt"), "mutated by reviewer\n");
       const violated = JSON.parse(await tools.get("wh_submit_review")!.execute({
@@ -762,7 +773,8 @@ describe("v2 SQLite migration, honest audit, gates, reviews, commits, auth, and 
         { threadId: "thr_a", projectId: "proj_sample0001" },
       );
       assert.equal(spawned[0]?.environmentId, "");
-      assert.equal(spawned[0]?.repoPath, repoB);
+      assert.ok(spawned[0]?.repoPath.includes("review-snapshots"));
+      assert.notEqual(spawned[0]?.repoPath, repoB);
 
       // 3. wh_submit_review rejects invalid JSON string without closing seat, then accepts valid JSON string.
       const roundId = spawned[0]!.roundId;

@@ -27,13 +27,10 @@ import { createSessionService, type SessionService } from "./server/session-serv
 import { createSkillPackStore, type SkillPackStore } from "./server/skill-pack-store.ts";
 import { createWorkflowSqliteStore, type SqlDatabaseLike, type WorkflowSqliteStore } from "./server/store-sqlite.ts";
 import { createWorkspaceService, type WorkspaceService } from "./server/workspace-service.ts";
-
 /** v2 Server entry: Routing Playbooks + 4+1 deterministic primitives. */
-
 const PARENT_TOOLS = ["wh_session", "wh_gate", "wh_review", "wh_workspace"] as const;
 const REVIEW_SEAT_TOOLS = ["wh_submit_review"] as const;
 const MAX_TRACKED = 2_000;
-
 export interface CreateWorkflowServerRuntimeOptions {
   readonly bb: BbPluginApi;
   readonly db?: SqlDatabaseLike;
@@ -50,7 +47,6 @@ export interface CreateWorkflowServerRuntimeOptions {
   readonly defaultHostId?: string;
   readonly registerSurfaces?: boolean;
 }
-
 export interface WorkflowServerRuntime extends WorkflowActionRuntime {
   readonly sessions: SessionService;
   readonly gates: GateService;
@@ -66,7 +62,6 @@ export interface WorkflowServerRuntime extends WorkflowActionRuntime {
   issueSpawnNonce(binding: SpawnNonceBinding, nonce?: string): string;
   dispose(): void;
 }
-
 function failureDetail(event: unknown): string | undefined {
   const record = (event ?? {}) as {
     readonly error?: unknown; readonly detail?: unknown;
@@ -78,7 +73,6 @@ function failureDetail(event: unknown): string | undefined {
   const unique = [...new Set(parts)];
   return unique.length === 0 ? undefined : unique.join(" · ").slice(0, 4000);
 }
-
 function seedDefaults(store: WorkflowSqliteStore): void {
   const existingGlobal = store.getConfigSync("policy:global");
   if (!GlobalPolicySchema.safeParse(existingGlobal).success) {
@@ -113,14 +107,12 @@ function seedDefaults(store: WorkflowSqliteStore): void {
     store.setConfigSync("broker.profile_ids", [...DEFAULT_PROFILE_IDS]);
   }
 }
-
 export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntimeOptions): WorkflowServerRuntime {
   const { bb } = options;
   const db = options.db ?? (bb.storage.database() as unknown as SqlDatabaseLike);
   bb.storage.migrate(db as never, [...WORKFLOW_HARNESS_MIGRATIONS]);
   const store = createWorkflowSqliteStore(db);
   const dataDir = options.dataDir ?? bb.storage.experimental_directory();
-
   const spawnNonces = createSpawnNonceRegistry();
   const hosts: WorkflowHostRouter = options.hosts ?? (options.host
     ? createSingleHostRouter(options.host, options.defaultHostId ?? "host_local")
@@ -133,9 +125,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   const playbookStore = createPlaybookStore({ dataDir, hosts, nowMs: () => clock.nowMs() });
   const skillPackStore = createSkillPackStore({ dataDir, hosts, nowMs: () => clock.nowMs() });
   seedDefaults(store);
-
   const authorizedReviewSeats = new Map<string, SpawnNonceBinding>();
-
   function getGlobalPolicy(): GlobalPolicy {
     const parsed = GlobalPolicySchema.safeParse(store.getConfigSync("policy:global"));
     return parsed.success ? parsed.data : DEFAULT_GLOBAL_POLICY;
@@ -150,13 +140,16 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   function notify(sessionId?: string | null): void {
     try { bb.realtime?.publish("workflow-harness", { kind: "state_changed", sessionId: sessionId ?? null, at: clock.nowMs() }); } catch { /* ephemeral */ }
   }
-
   let cancelReviews: ((sessionId: string, reason: string) => Promise<readonly string[]>) | null = null;
   let cancelGates: ((sessionId: string, reason: string) => Promise<readonly string[]>) | null = null;
+  let cleanupReviewSnapshots: ((sessionId: string) => Promise<void>) | null = null;
+  let reconcileWorktreesFn: ((sessionId?: string) => Promise<unknown>) | null = null;
   const sessions = createSessionService({
     bb, store, hosts, playbookStore, skillPackStore, clock, hash, getEffectivePolicy, notify,
     cancelRunningReviews: (sessionId, reason) => cancelReviews ? cancelReviews(sessionId, reason) : Promise.resolve([]),
     cancelRunningGates: (sessionId, reason) => cancelGates ? cancelGates(sessionId, reason) : Promise.resolve([]),
+    cleanupReviewSnapshots: (sessionId) => cleanupReviewSnapshots ? cleanupReviewSnapshots(sessionId) : Promise.resolve(),
+    reconcileWorktrees: (sessionId) => reconcileWorktreesFn ? reconcileWorktreesFn(sessionId) : Promise.resolve(),
   });
   const gates = createGateService({
     store, hosts, threads, sessions, clock, hash, logger, getEffectivePolicy, getDataDir: () => dataDir, notify,
@@ -193,10 +186,63 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     }
     return cancelled;
   };
+  cleanupReviewSnapshots = (sessionId) => reviews.cleanupSessionSnapshots(sessionId);
   const workspace = createWorkspaceService({
-    store, hosts, sessions, clock, hash, getEffectivePolicy, notify,
+    bb, store, hosts, sessions, clock, hash, getEffectivePolicy, notify,
   });
-
+  reconcileWorktreesFn = (sessionId) => workspace.reconcileWorktrees(sessionId);
+  let unsubEnvironment: (() => void) | null = null;
+  try {
+    const sdk = (bb as unknown as {
+      readonly sdk?: {
+        readonly subscribe?: (args: {
+          event: "environment:changed";
+          callback: (event: { readonly id?: string; readonly changes?: readonly string[] }) => void;
+        }) => (() => void) | void;
+        readonly environments?: {
+          readonly get?: (args: { environmentId: string }) => Promise<{
+            readonly status?: string | null; readonly lifecycle?: { readonly phase?: string | null } | null;
+          } | null | undefined>;
+        };
+      };
+    }).sdk;
+    if (typeof sdk?.subscribe === "function") {
+      const unsubscribe = sdk.subscribe({
+        event: "environment:changed",
+        callback: (event) => {
+          const environmentId = event.id;
+          if (!environmentId || !Array.isArray(event.changes)) return;
+          const worktree = store.findWorktreeByEnvironmentId(environmentId);
+          if (!worktree || worktree.state === "cleaned") return;
+          if (event.changes.includes("environment-deleted")) {
+            void workspace.reconcileEnvironmentDeleted(environmentId).catch((error: unknown) => {
+              logger.warn("environment sync failed", { environmentId, error: String(error) });
+            });
+            return;
+          }
+          if (!event.changes.includes("status-changed")) return;
+          const getEnv = sdk.environments?.get;
+          if (typeof getEnv !== "function") return;
+          void getEnv({ environmentId }).then((env) => {
+            if (!env || env.status === "destroyed" || env.lifecycle?.phase === "destroyed") {
+              return workspace.reconcileEnvironmentDeleted(environmentId);
+            }
+            return undefined;
+          }).catch((error: unknown) => {
+            const code = (error as { status?: number; statusCode?: number } | null)?.status
+              ?? (error as { statusCode?: number } | null)?.statusCode;
+            const message = error instanceof Error ? error.message : String(error);
+            if (code === 404 || /not_found|not found|does not exist/iu.test(message)) {
+              return workspace.reconcileEnvironmentDeleted(environmentId);
+            }
+            logger.warn("environment status sync failed", { environmentId, error: String(error) });
+            return undefined;
+          });
+        },
+      });
+      if (typeof unsubscribe === "function") unsubEnvironment = unsubscribe;
+    }
+  } catch { /* defensive: sdk may be bind-gated in isolated harnesses */ }
   function configureAgent(ctx: PluginAgentConfigurationContext): PluginAgentConfiguration {
     if (store.findActiveSeatByThread(ctx.thread.id)) {
       return { tools: [...REVIEW_SEAT_TOOLS], skills: [] };
@@ -208,7 +254,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     const seatKey = typeof meta["seatKey"] === "string" ? meta["seatKey"] : null;
     const fence = typeof meta["fence"] === "number" && Number.isInteger(meta["fence"]) ? meta["fence"] : null;
     const nonce = typeof meta["spawnNonce"] === "string" ? meta["spawnNonce"] : null;
-
     const prior = authorizedReviewSeats.get(ctx.thread.id);
     if (prior && sessionId === prior.sessionId && roundId === prior.roundId && seatKey === prior.seatKey && fence === prior.fence) {
       return { tools: [...REVIEW_SEAT_TOOLS], skills: [] };
@@ -230,7 +275,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     }
     return { tools: [...PARENT_TOOLS], skills: ["workflow-harness"] };
   }
-
   const baseRuntime: WorkflowActionRuntime = {
     store, sessions, gates, reviews, workspace, playbookStore, skillPackStore, hosts,
     getGlobalPolicy, getProjectPolicy, getEffectivePolicy,
@@ -240,7 +284,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   };
   const executor = createWorkflowActionExecutor(baseRuntime);
   let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
-
   const runtime: WorkflowServerRuntime = {
     ...baseRuntime,
     spawnNonces,
@@ -252,12 +295,13 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     dispose() {
       unsubJobProgress();
       unsubWorkerExit();
+      unsubEnvironment?.();
+      unsubEnvironment = null;
       gates.dispose();
       reviews.dispose();
       if (reconcileTimer !== null) { clearTimeout(reconcileTimer); reconcileTimer = null; }
     },
   };
-
   if (options.registerSurfaces !== false) {
     bb.agents.configure(configureAgent);
     executor.registerRpc(bb);
@@ -279,12 +323,12 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     }
     bb.onDispose(() => runtime.dispose());
   }
-
   const reconcileDelay = options.startupReconcileDelayMs ?? 3_000;
   if (reconcileDelay > 0) {
     reconcileTimer = setTimeout(() => {
       void (async () => {
         await gates.reconcileRunning();
+        await workspace.reconcileWorktrees().catch(() => undefined);
         for (const round of store.listRunningReviewRounds()) {
           for (const seat of round.seats) {
             if (seat.status === "running" && seat.threadId) {
@@ -305,10 +349,39 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     }, reconcileDelay);
     (reconcileTimer as { unref?: () => void }).unref?.();
   }
-
+  const background = (bb as unknown as {
+    readonly background?: { readonly schedule?: (name: string, cron: string, fn: () => void | Promise<void>) => void };
+  }).background;
+  if (typeof background?.schedule === "function") {
+    background.schedule("wh-prune-review-snapshots", "0 4 * * *", async () => {
+      const activeRoundIds = store.listRunningReviewRounds().map((round) => round.id);
+      const hostIds = new Set<string>();
+      try {
+        const listed = await (bb as unknown as {
+          readonly sdk?: { readonly hosts?: { readonly list?: () => Promise<readonly { readonly id: string; readonly lifecycle?: { readonly phase?: string } }[]> } };
+        }).sdk?.hosts?.list?.() ?? [];
+        for (const host of listed) {
+          if (!host.lifecycle?.phase || host.lifecycle.phase === "active") hostIds.add(host.id);
+        }
+      } catch { /* best effort */ }
+      for (const session of store.listSessions({ limit: 200 })) {
+        if (session.hostId && session.hostId !== "host_unresolved") hostIds.add(session.hostId);
+      }
+      if (hostIds.size === 0) {
+        const fallback = await hosts.resolveDefaultHostId().catch(() => null);
+        if (fallback) hostIds.add(fallback);
+      }
+      for (const hostId of hostIds) {
+        await hosts.forHost(hostId).pruneReviewSnapshots({
+          maxAgeMs: 24 * 60 * 60 * 1000, activeRoundIds,
+        }).catch((error: unknown) => {
+          logger.warn("workflow-harness snapshot prune failed", { hostId, error: String(error) });
+        });
+      }
+    });
+  }
   return runtime;
 }
-
 export default function register(bb: BbPluginApi): void {
   createWorkflowServerRuntime({ bb });
   bb.log.info("Workflow Harness v2 loaded: Routing Playbooks + 4+1 deterministic primitives");

@@ -14,20 +14,17 @@ import {
   whWorkspaceToolSchema,
 } from "./tool-schemas.ts";
 import { formatResourceCatalog, resolveImplicitTarget, toolErrorText } from "./tool-target.ts";
-
 /**
  * 4+1 Agent-First Tools following `docs/AGENT_TOOL_DESIGN.md`:
  *   Normal threads: `wh_session`, `wh_gate`, `wh_review`, `wh_workspace`
  *   Blind review seats: ONLY `wh_submit_review`
  */
-
 interface ToolDispatchInput {
   readonly projectId?: string | undefined;
   readonly repoPath?: string | undefined;
   readonly sessionId?: string | undefined;
   readonly format?: OutputFormat | undefined;
 }
-
 export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
   function registerRpc(bb: BbPluginApi): void {
     const handlers = Object.fromEntries(
@@ -39,7 +36,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
     );
     bb.rpc.register(workflowHarnessRpcContract as never, handlers as never);
   }
-
   function registerTools(bb: BbPluginApi): void {
     async function dispatchToolAction(
       ctx: { readonly threadId?: string | null; readonly projectId?: string | null },
@@ -63,7 +59,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         return toolErrorText(error);
       }
     }
-
     // Tool 1: wh_session
     bb.agents.registerTool({
       name: "wh_session",
@@ -159,7 +154,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         }
       }),
     });
-
     // Tool 2: wh_gate
     bb.agents.registerTool({
       name: "wh_gate",
@@ -231,7 +225,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         }
       }),
     });
-
     // Tool 3: wh_review (P0 waive structurally omitted)
     bb.agents.registerTool({
       name: "wh_review",
@@ -253,6 +246,8 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               ...(input.skills ? { skills: input.skills } : {}),
               ...(input.instructions ? { instructions: input.instructions } : {}),
               ...(input.softTimeoutMin !== undefined ? { softTimeoutMin: input.softTimeoutMin } : {}),
+              ...(input.hardTimeoutMin !== undefined ? { hardTimeoutMin: input.hardTimeoutMin } : {}),
+              ...(input.isolationMode !== undefined ? { isolationMode: input.isolationMode } : {}),
               ...target,
             }, caller) as { sessionId: string; round: Parameters<typeof formatReviewRound>[0] };
             return `session: ${res.sessionId}\n${formatReviewRound(res.round, format, dataDir)}`;
@@ -302,7 +297,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         }
       }),
     });
-
     // Tool 4: wh_workspace (never pushes)
     bb.agents.registerTool({
       name: "wh_workspace",
@@ -363,6 +357,8 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
             const res = await executeAction(runtime, "workspace.worktree_cleanup", {
               sessionId: input.sessionId, worktreeId: input.worktreeId,
               ...(input.deleteBranch !== undefined ? { deleteBranch: input.deleteBranch } : {}),
+              ...(input.archiveThreads !== undefined ? { archiveThreads: input.archiveThreads } : {}),
+              ...(input.force !== undefined ? { force: input.force } : {}),
             }, caller) as { cleaned: boolean; branchDeleted: boolean };
             return out(`cleanup: cleaned=${res.cleaned} branchDeleted=${res.branchDeleted}`, res);
           }
@@ -381,7 +377,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
         }
       }),
     });
-
     // Tool +1: wh_submit_review (mounted ONLY on managed blind-review child threads)
     bb.agents.registerTool({
       name: "wh_submit_review",
@@ -399,7 +394,6 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
       },
     });
   }
-
   return {
     registerRpc,
     registerTools,

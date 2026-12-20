@@ -12,9 +12,7 @@ import { createSessionAuditor } from "./session-audit.ts";
 import { resolveSessionHostIdFor } from "./session-host.ts";
 import type { SkillPackStore } from "./skill-pack-store.ts";
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
-
 /** Session lifecycle service: soft phase tracking, zero-ceremony auto-binding, and honest live git audits. */
-
 export interface SessionServiceDeps {
   readonly bb: BbPluginApi;
   readonly store: WorkflowSqliteStore;
@@ -27,8 +25,9 @@ export interface SessionServiceDeps {
   readonly notify: (sessionId?: string | null) => void;
   readonly cancelRunningReviews?: (sessionId: string, reason: string) => Promise<readonly string[]>;
   readonly cancelRunningGates?: (sessionId: string, reason: string) => Promise<readonly string[]>;
+  readonly cleanupReviewSnapshots?: (sessionId: string) => Promise<void>;
+  readonly reconcileWorktrees?: (sessionId?: string) => Promise<unknown>;
 }
-
 export interface TargetInput {
   readonly projectId?: string | undefined;
   readonly projectKey?: string | undefined;
@@ -38,16 +37,13 @@ export interface TargetInput {
   readonly baseBranch?: string | undefined;
   readonly threadId?: string | undefined;
 }
-
 function toSummary(record: SessionRecord): SessionSummary {
   const { checkpointSha: _checkpoint, ...summary } = record;
   return summary;
 }
-
 export function createSessionService(deps: SessionServiceDeps) {
   const resolveSessionHostId = (session: SessionRecord): Promise<string> =>
     resolveSessionHostIdFor({ bb: deps.bb, store: deps.store, hosts: deps.hosts }, session);
-
   async function loadPlaybookFor(session: SessionRecord): Promise<PlaybookSpec | null> {
     if (!session.playbookId) return null;
     const hostId = await resolveSessionHostId(session);
@@ -59,14 +55,12 @@ export function createSessionService(deps: SessionServiceDeps) {
     });
     return found?.spec ?? null;
   }
-
   const computeLiveAudit = createSessionAuditor({
     store: deps.store,
     hosts: deps.hosts,
     getEffectivePolicy: deps.getEffectivePolicy,
     resolveSessionHostId,
   });
-
   function recordEvent(sessionId: string, eventType: string, actor: string, payload: Readonly<Record<string, unknown>>): void {
     deps.store.appendEvent({
       sessionId,
@@ -77,7 +71,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       createdAt: deps.clock.nowMs(),
     });
   }
-
   async function resolveRepoAndBase(input: TargetInput) {
     const projectId = input.projectId ?? "default";
     const target = await resolveRunTarget(
@@ -114,7 +107,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       baseSha,
     };
   }
-
   async function start(input: TargetInput & {
     readonly title?: string | undefined;
     readonly task: string;
@@ -127,7 +119,6 @@ export function createSessionService(deps: SessionServiceDeps) {
     const sessionId = `ses_${deps.hash.randomNonce().slice(0, 12)}`;
     let playbook: PlaybookSpec | null = null;
     let playbookScope: TierScope | null = null;
-
     if (input.playbookId) {
       const found = await deps.playbookStore.get(input.playbookId, {
         ...(input.playbookScope ? { scope: input.playbookScope } : {}),
@@ -145,7 +136,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       playbook = found.spec;
       playbookScope = found.scope;
     }
-
     const startPhase = input.phaseId
       ? playbook?.phases.find((p) => p.id === input.phaseId) ?? null
       : playbook?.phases[0] ?? null;
@@ -155,7 +145,6 @@ export function createSessionService(deps: SessionServiceDeps) {
         `phase "${input.phaseId}" not in "${playbook.id}"; available: ${playbook.phases.map((p) => p.id).join(", ")}`,
       );
     }
-
     const session: SessionRecord = {
       sessionId,
       ...target,
@@ -174,7 +163,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       updatedAt: now,
     };
     deps.store.putSession(session);
-
     const phases: SessionPhaseView[] = [];
     if (playbook) {
       for (const def of playbook.phases) {
@@ -198,9 +186,7 @@ export function createSessionService(deps: SessionServiceDeps) {
         phases.push(phase);
       }
     }
-
     recordEvent(sessionId, "session_started", actor, { playbookId: session.playbookId, phaseId: session.activePhaseId });
-
     let routingSkill: string | null = null;
     if (playbook) {
       const packs = await deps.skillPackStore.list(target.projectKey, target.repoPath, target.hostId);
@@ -211,12 +197,10 @@ export function createSessionService(deps: SessionServiceDeps) {
         mode: input.phaseId ? "resume_from" : "full",
       });
     }
-
     const audit = await computeLiveAudit(session, phases, playbook);
     deps.notify(sessionId);
     return { session: toSummary(session), routingSkill, audit };
   }
-
   /** Zero-ceremony auto-session: calling `wh_gate`/`wh_review`/`wh_workspace` in a normal chat binds one automatically. */
   async function ensureForCall(input: TargetInput & { readonly sessionId?: string | undefined }, fallbackTitle: string): Promise<SessionRecord> {
     if (input.sessionId) {
@@ -235,13 +219,11 @@ export function createSessionService(deps: SessionServiceDeps) {
     const created = await start({ ...input, title: fallbackTitle, task: fallbackTitle }, "auto");
     return deps.store.getSession(created.session.sessionId)!;
   }
-
   function getOrThrow(sessionId: string): SessionRecord {
     const found = deps.store.getSession(sessionId);
     if (!found) throw new WorkflowActionError("SESSION_NOT_FOUND", `session "${sessionId}" does not exist`);
     return found;
   }
-
   async function status(input: { readonly sessionId?: string | undefined; readonly threadId?: string | undefined; readonly repoPath?: string | undefined }) {
     let session: SessionRecord | null;
     if (input.sessionId) {
@@ -267,6 +249,7 @@ export function createSessionService(deps: SessionServiceDeps) {
     const gateLedgers = deps.store.listGateLedgers(session.sessionId);
     const reviewRounds = deps.store.listReviewRounds(session.sessionId);
     const findings = deps.store.listFindings(session.sessionId);
+    if (deps.reconcileWorktrees) await deps.reconcileWorktrees(session.sessionId).catch(() => undefined);
     const worktrees = deps.store.listWorktrees(session.sessionId);
     const commits = deps.store.listCommits(session.sessionId);
     const events = deps.store.listEvents(session.sessionId, 100);
@@ -277,7 +260,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       : [];
     return { session: toSummary(latest), phases, playbook, gateLedgers, reviewRounds, findings, worktrees, commits, events, audit, siblingActiveSessions };
   }
-
   function list(filter?: { readonly projectId?: string | undefined; readonly status?: SessionStatus | undefined; readonly limit?: number | undefined }) {
     const clean = {
       ...(filter?.projectId ? { projectId: filter.projectId } : {}),
@@ -289,7 +271,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       total: deps.store.countSessions(clean),
     };
   }
-
   async function advance(input: { readonly sessionId: string; readonly phaseId: string; readonly status?: PhaseStatus | undefined; readonly note?: string | undefined }, actor = "agent") {
     const session = getOrThrow(input.sessionId);
     const phases = deps.store.listPhases(session.sessionId);
@@ -333,7 +314,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       activePhaseGuidance: phaseDef ? `${phaseDef.title}: ${phaseDef.guidance}` : null,
     };
   }
-
   function decision(input: { readonly sessionId: string; readonly key: string; readonly value: string; readonly reason?: string | undefined }, actor = "agent") {
     const session = getOrThrow(input.sessionId);
     const now = deps.clock.nowMs();
@@ -347,7 +327,6 @@ export function createSessionService(deps: SessionServiceDeps) {
     deps.notify(session.sessionId);
     return { session: toSummary(updated) };
   }
-
   async function finish(input: {
     readonly sessionId: string;
     readonly status: "completed" | "abandoned" | "paused";
@@ -362,6 +341,9 @@ export function createSessionService(deps: SessionServiceDeps) {
     const cancelledGateLedgerIds = isTerminal && input.cancelRunningGates === true && deps.cancelRunningGates
       ? [...await deps.cancelRunningGates(session.sessionId, `Session finished (${input.status})`)]
       : [];
+    if (isTerminal && deps.cleanupReviewSnapshots) {
+      await deps.cleanupReviewSnapshots(session.sessionId).catch(() => undefined);
+    }
     const updated: SessionRecord = { ...session, status: input.status, updatedAt: deps.clock.nowMs() };
     deps.store.putSession(updated);
     recordEvent(session.sessionId, "session_finished", actor, {
@@ -390,7 +372,6 @@ export function createSessionService(deps: SessionServiceDeps) {
       warnings,
     };
   }
-
   async function approveSignoff(input: { readonly sessionId: string; readonly note?: string | undefined }, callerVerifiedUi: boolean) {
     if (!callerVerifiedUi) {
       throw new WorkflowActionError("UI_ONLY_ACTION", "delivery sign-off requires a verified BB UI client");
@@ -412,11 +393,9 @@ export function createSessionService(deps: SessionServiceDeps) {
     deps.notify(session.sessionId);
     return { session: toSummary(updated), audit };
   }
-
   return {
     start, ensureForCall, getOrThrow, status, list, advance, decision, finish, approveSignoff,
     computeLiveAudit, loadPlaybookFor, recordEvent, toSummary, resolveSessionHostId,
   };
 }
-
 export type SessionService = ReturnType<typeof createSessionService>;

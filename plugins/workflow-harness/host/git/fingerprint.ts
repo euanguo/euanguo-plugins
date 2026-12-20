@@ -5,9 +5,7 @@ import { globMatches } from "../../lib/scope-glob.ts";
 import {
   digestFile, hashTree, sha256Hex, sha256Lines,
 } from "../support/hash.ts";
-import {
-  isInsideRoot, safeRelativePath, writeFileAtomic,
-} from "../support/fs-safe.ts";
+import { safeRelativePath } from "../support/fs-safe.ts";
 import { parseStatusRecords } from "./inspect.ts";
 import { requireGit, resolveGitDirectory, runGit, snapshotGitMeta } from "./run-git.ts";
 
@@ -259,59 +257,4 @@ export async function captureScopedFileHashes(options: {
     files,
     digest: sha256Lines(files.map((file) => `${file.path}=${file.sha256}`)),
   };
-}
-
-/**
- * Scoped rollback: only paths present in the snapshot are written, and every
- * write is confined to the repository root with symlinked parents refused.
- */
-export async function restoreScopedFiles(options: {
-  readonly repoPath: string;
-  readonly snapshot: readonly {
-    readonly path: string;
-    readonly sha256: string;
-    readonly contentBase64: string;
-  }[];
-}): Promise<{ restored: string[]; skipped: string[] }> {
-  const directories = await resolveGitDirectory(options.repoPath);
-  if (directories === null) {
-    throw new Error("NON_GIT_DIRECTORY: restoreScopedFiles requires git");
-  }
-  const restored: string[] = [];
-  const skipped: string[] = [];
-
-  for (const entry of options.snapshot) {
-    const relative = safeRelativePath(entry.path);
-    if (relative === null) {
-      skipped.push(entry.path);
-      continue;
-    }
-    // `.git` is never a restore target: metadata is guarded, not rewritable.
-    if (relative.split("/").includes(".git")) {
-      skipped.push(relative);
-      continue;
-    }
-    const absolute = path.join(directories.repoRoot, relative);
-    if (!isInsideRoot(directories.repoRoot, absolute)) {
-      skipped.push(relative);
-      continue;
-    }
-
-    let content: Buffer;
-    try {
-      content = Buffer.from(entry.contentBase64, "base64");
-    } catch {
-      skipped.push(relative);
-      continue;
-    }
-    if (sha256Hex(content) !== entry.sha256) {
-      skipped.push(relative);
-      continue;
-    }
-
-    writeFileAtomic(absolute, content);
-    restored.push(relative);
-  }
-
-  return { restored: restored.sort(), skipped: skipped.sort() };
 }

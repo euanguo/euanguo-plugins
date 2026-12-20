@@ -3,13 +3,11 @@ import {
   type FindingState, type ReviewVerdictOutput,
 } from "../lib/domain-types.ts";
 import type { ResolvedSkillText } from "../lib/skill-pack.ts";
-
 /**
  * Pure blind review prompt compiler.
  * Contract text and example are derived directly from `lib/domain-types.ts` so
  * prompt instructions can never drift from `ReviewVerdictOutputSchema`.
  */
-
 export const REVIEW_PROVENANCE_KEYS: ReadonlySet<string> = new Set([
   "approvedBy",
   "approval",
@@ -24,14 +22,12 @@ export const REVIEW_PROVENANCE_KEYS: ReadonlySet<string> = new Set([
   "raisedBy",
   "closedBy",
 ]);
-
 export const MAX_DIFF_CHARS = 16_000;
 const MAX_SKILL_CHARS = 2_000;
 const MAX_OPEN_FINDINGS_CHARS = 12_000;
 const MAX_FINDING_DETAIL_CHARS = 700;
 const MAX_FINDING_PROOF_CHARS = 300;
 const FINDING_SEVERITY_ORDER: Readonly<Record<string, number>> = { P0: 0, P1: 1, P2: 2, P3: 3 };
-
 export function redactProvenance(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) return value.map((item) => redactProvenance(item, depth + 1));
@@ -42,17 +38,15 @@ export function redactProvenance(value: unknown, depth = 0): unknown {
   }
   return out;
 }
-
 /** Single-source JSON shape description derived from domain constants. */
 export function buildReviewVerdictContractText(): string {
   const severities = FINDING_SEVERITIES.map((s) => JSON.stringify(s)).join("|");
   const statuses = FINDING_STATUSES.map((s) => JSON.stringify(s)).join("|");
   return [
-    `{"verdict":"pass"|"fail","summary":"<1..4000 chars>","findings":[{"findingKey":"<^[a-z0-9][a-z0-9._:/-]{0,127}$>","chainKey":"<optional, same grammar>","severity":${severities},"status":${statuses},"title":"<1..240 chars>","detail":"<1..8000 chars>","file":"<optional repo path>","line":1,"proof":"<optional evidence>"}],"closures":[{"findingKey":"<existing findingKey>","proof":"<${CLOSURE_PROOF_MIN_LEN}..8000 chars>"}]}`,
-    `Rules: strict object (no unknown keys); severity must be one of ${FINDING_SEVERITIES.join(", ")} (P3 is non-blocking); closure proof must be at least ${CLOSURE_PROOF_MIN_LEN} chars; silence never closes an existing finding.`,
+    `{"verdict":"pass"|"fail","summary":"<1..4000 chars>","findings":[{"findingKey":"<^[a-z0-9][a-z0-9._:/-]{0,127}$>","chainKey":"<optional, same grammar>","severity":${severities},"status":${statuses},"title":"<1..240 chars>","detail":"<1..8000 chars>","file":"<optional repo path>","line":1,"proof":"<optional evidence>","symbolAnchor":"<optional enclosing function/class/method>"}],"closures":[{"findingKey":"<existing findingKey>","proof":"<${CLOSURE_PROOF_MIN_LEN}..8000 chars>"}]}`,
+    `Rules: strict object (no unknown keys); severity must be one of ${FINDING_SEVERITIES.join(", ")} (P3 is non-blocking); closure proof must be at least ${CLOSURE_PROOF_MIN_LEN} chars; silence never closes an existing finding; optional symbolAnchor keeps finding identity stable when code moves.`,
   ].join("\n");
 }
-
 /** Canonical valid example aligned with `buildReviewVerdictContractText()`. */
 export function buildReviewVerdictExample(): ReviewVerdictOutput {
   return {
@@ -69,6 +63,7 @@ export function buildReviewVerdictExample(): ReviewVerdictOutput {
         file: "server/example.ts",
         line: 42,
         proof: "Reproduced via unit test input { record: undefined }.",
+        symbolAnchor: "readValue",
       },
       {
         findingKey: "server/example.ts:88-comment-drift",
@@ -88,7 +83,6 @@ export function buildReviewVerdictExample(): ReviewVerdictOutput {
     ],
   };
 }
-
 export interface CompileReviewSeatPromptInput {
   readonly roundId: string;
   readonly seatKey: string;
@@ -103,12 +97,13 @@ export interface CompileReviewSeatPromptInput {
   readonly openFindings: readonly FindingState[];
   readonly skills: readonly ResolvedSkillText[];
   readonly extraInstructions?: string;
+  readonly isolationMode?: "snapshot" | "inplace";
+  readonly skippedUntrackedCount?: number;
+  readonly incrementalDiff?: { readonly stat: string; readonly patch: string } | null;
 }
-
 function clip(text: string, limit: number): string {
   return text.length <= limit ? text : `${text.slice(0, limit)}\n… [truncated]`;
 }
-
 function formatOpenFindingsBlock(blindFindings: readonly Record<string, unknown>[]): string {
   if (blindFindings.length === 0) return "(none)";
   const ordered = [...blindFindings].sort((left, right) =>
@@ -142,7 +137,6 @@ function formatOpenFindingsBlock(blindFindings: readonly Record<string, unknown>
   }
   return blocks.join("\n");
 }
-
 export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): string {
   const blindFindings = input.openFindings
     .filter((finding) => finding.status === "open")
@@ -157,24 +151,32 @@ export function compileReviewSeatPrompt(input: CompileReviewSeatPromptInput): st
       line: finding.line,
       proof: finding.proof,
     }) as Record<string, unknown>);
-
   const skillsBlock = input.skills.length === 0
     ? "(no extra skills mounted)"
     : input.skills.map((skill) => `- ${skill.name} @ ${skill.path}\n${clip(skill.body.trim(), MAX_SKILL_CHARS)}`).join("\n\n");
-
   const rawDiff = `${input.diffStat}\n\n${input.diffPatch}`.trim();
   const clippedDiff = clip(rawDiff, MAX_DIFF_CHARS);
   const diffSection = input.diffSpillPath
     ? `${clippedDiff}\n\nFull untruncated diff: ${input.diffSpillPath} (inspect selectively with read_file if truncated above).`
     : clippedDiff;
   const openFindingsBlock = formatOpenFindingsBlock(blindFindings);
-
+  const snapshotNotice = input.isolationMode === "snapshot"
+    ? `> ISOLATED READ-ONLY SNAPSHOT: you are inspecting an isolated read-only snapshot without node_modules or build artifacts${(input.skippedUntrackedCount ?? 0) > 0 ? ` (${input.skippedUntrackedCount} oversized/unsafe untracked file(s) skipped)` : ""}. Do static read-only inspection only; never install dependencies, build, or edit files.`
+    : null;
+  const incrementalRaw = input.incrementalDiff
+    ? `${input.incrementalDiff.stat}\n\n${input.incrementalDiff.patch}`.trim()
+    : "";
+  const incrementalSection = incrementalRaw.length > 0
+    ? `## Changes Since Previous Round\n${clip(incrementalRaw, MAX_DIFF_CHARS)}`
+    : null;
   return [
     "> READ-ONLY BLIND REVIEW SEAT. Do NOT edit, create, delete, or format any file in the repository.",
+    ...(snapshotNotice ? [snapshotNotice] : []),
     "> Do NOT attempt to waive findings or approve commits. Your ONLY submission channel is `wh_submit_review`.",
     `# Seat\nroundId: ${input.roundId}\nseatKey: ${input.seatKey}\nfence: ${input.fence}\nangle: ${input.angle}\nrepo: ${input.repoPath}\ndiffBase: ${input.diffBaseRef}`,
     `# Task\n${input.task}`,
     ...(input.extraInstructions ? [`# Extra Focus\n${input.extraInstructions}`] : []),
+    ...(incrementalSection ? [incrementalSection] : []),
     `# Diff\n${diffSection || "(empty diff)"}`,
     `# Open Findings (blind, provenance stripped)\n${openFindingsBlock}`,
     `# Skills\n${skillsBlock}`,

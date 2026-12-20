@@ -3,13 +3,9 @@ import type { ModelCandidate } from "../lib/domain-types.ts";
 import type { workflowHarnessHostSignals } from "../lib/host-contract.ts";
 import type * as HostSchemas from "../lib/host-schemas.ts";
 import type { ResolvedSkillText } from "../lib/skill-pack.ts";
-
 /** Runtime-agnostic ports between server services and BB/host adapters. */
-
 type In<S extends z.ZodType> = z.infer<S>;
-
 export type ResolvedSkill = ResolvedSkillText;
-
 export interface WorkflowHostPort {
   inspectWorkspace(input: In<typeof HostSchemas.inspectWorkspaceInputSchema>):
     Promise<In<typeof HostSchemas.inspectWorkspaceOutputSchema>>;
@@ -33,16 +29,26 @@ export interface WorkflowHostPort {
     Promise<In<typeof HostSchemas.mergeWorktreeOutputSchema>>;
   cleanupWorktree(input: In<typeof HostSchemas.cleanupWorktreeInputSchema>):
     Promise<In<typeof HostSchemas.cleanupWorktreeOutputSchema>>;
+  prepareNativeWorktree(input: In<typeof HostSchemas.prepareNativeWorktreeInputSchema>):
+    Promise<In<typeof HostSchemas.prepareNativeWorktreeOutputSchema>>;
+  deleteWorktreeBranch(input: In<typeof HostSchemas.deleteWorktreeBranchInputSchema>):
+    Promise<In<typeof HostSchemas.deleteWorktreeBranchOutputSchema>>;
+  createReviewSnapshot(input: In<typeof HostSchemas.createReviewSnapshotInputSchema>):
+    Promise<In<typeof HostSchemas.createReviewSnapshotOutputSchema>>;
+  cleanupReviewSnapshot(input: In<typeof HostSchemas.cleanupReviewSnapshotInputSchema>):
+    Promise<In<typeof HostSchemas.cleanupReviewSnapshotOutputSchema>>;
+  pruneReviewSnapshots(input: In<typeof HostSchemas.pruneReviewSnapshotsInputSchema>):
+    Promise<In<typeof HostSchemas.pruneReviewSnapshotsOutputSchema>>;
+  readTreeDiff(input: In<typeof HostSchemas.readTreeDiffInputSchema>):
+    Promise<In<typeof HostSchemas.readDiffOutputSchema>>;
+  extractSymbolAnchors(input: In<typeof HostSchemas.extractSymbolAnchorsInputSchema>):
+    Promise<In<typeof HostSchemas.extractSymbolAnchorsOutputSchema>>;
   listPluginWorktrees(input: In<typeof HostSchemas.listPluginWorktreesInputSchema>):
     Promise<In<typeof HostSchemas.listPluginWorktreesOutputSchema>>;
   evaluateAntiGoodhart(input: In<typeof HostSchemas.evaluateAntiGoodhartInputSchema>):
     Promise<In<typeof HostSchemas.evaluateAntiGoodhartOutputSchema>>;
   detectProjectGates(input: In<typeof HostSchemas.detectProjectGatesInputSchema>):
     Promise<In<typeof HostSchemas.detectProjectGatesOutputSchema>>;
-  executeProjectGates(input: In<typeof HostSchemas.executeProjectGatesInputSchema>):
-    Promise<In<typeof HostSchemas.executeProjectGatesOutputSchema>>;
-  executeReadOnlyProbes(input: In<typeof HostSchemas.executeReadOnlyProbesInputSchema>):
-    Promise<In<typeof HostSchemas.executeReadOnlyProbesOutputSchema>>;
   hostJobStart(input: In<typeof HostSchemas.hostJobStartInputSchema>):
     Promise<In<typeof HostSchemas.hostJobStartOutputSchema>>;
   hostJobPoll(input: In<typeof HostSchemas.hostJobPollInputSchema>):
@@ -58,7 +64,6 @@ export interface WorkflowHostPort {
   deleteRepoPreset(input: In<typeof HostSchemas.deleteRepoPresetInputSchema>):
     Promise<In<typeof HostSchemas.deleteRepoPresetOutputSchema>>;
 }
-
 export interface WorkflowHostRouter {
   /** Return a pure host port bound to `hostId`; never mutates global state. */
   forHost(hostId: string): WorkflowHostPort;
@@ -75,7 +80,6 @@ export interface WorkflowHostRouter {
   /** Subscribe to unexpected plugin worker exits on any host daemon. */
   onWorkerExit(handler: (event: { readonly hostId: string }) => void | Promise<void>): () => void;
 }
-
 export interface ReviewSeatSpawnRequest {
   readonly sessionId: string;
   readonly roundId: string;
@@ -93,19 +97,16 @@ export interface ReviewSeatSpawnRequest {
   readonly repoPath: string;
   readonly nonce: string;
 }
-
 export interface ThreadHandle {
   readonly threadId: string;
   readonly providerId: string;
   readonly model: string;
 }
-
 export interface ThreadSnapshot {
   readonly threadId: string;
   readonly status: "running" | "idle" | "error" | "missing";
   readonly output: string | null;
 }
-
 export interface ReviewThreadPort {
   spawnSeat(request: ReviewSeatSpawnRequest): Promise<ThreadHandle>;
   send(threadId: string, prompt: string): Promise<void>;
@@ -114,35 +115,29 @@ export interface ReviewThreadPort {
   resolveCandidate?(candidate: ModelCandidate, hostId?: string): Promise<ModelCandidate | null>;
   resolveEnvironmentId?(projectId: string, repoPath: string): Promise<string>;
 }
-
 export interface SkillResolutionRequest {
   readonly projectId: string;
   readonly environmentId: string | null;
   readonly names: readonly string[];
 }
-
 export interface WorkflowSkillPort {
   resolveSkills(request: SkillResolutionRequest): Promise<readonly ResolvedSkill[]>;
 }
-
 export interface ClockPort {
   nowMs(): number;
   nowIso(): string;
   sleep(ms: number): Promise<void>;
 }
-
 export interface HashPort {
   sha256Hex(value: string): string;
   randomNonce(): string;
 }
-
 export interface LoggerPort {
   debug(message: string, fields?: Readonly<Record<string, unknown>>): void;
   info(message: string, fields?: Readonly<Record<string, unknown>>): void;
   warn(message: string, fields?: Readonly<Record<string, unknown>>): void;
   error(message: string, fields?: Readonly<Record<string, unknown>>): void;
 }
-
 export const NULL_LOGGER: LoggerPort = {
   debug: () => undefined,
   info: () => undefined,

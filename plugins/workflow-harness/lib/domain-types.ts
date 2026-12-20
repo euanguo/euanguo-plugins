@@ -2,49 +2,36 @@ import { z } from "zod";
 import {
   CapabilityProfileIdSchema, PhaseIdSchema, PlaybookIdSchema, SeatKeySchema, SessionIdSchema,
 } from "./ids.ts";
-
 /** Layer 0 v2 domain types shared by kernel, server, host, and UI. */
-
 export const FINDING_SEVERITIES = ["P0", "P1", "P2", "P3"] as const;
 export const FindingSeveritySchema = z.enum(FINDING_SEVERITIES);
 export type FindingSeverity = z.infer<typeof FindingSeveritySchema>;
-
 export const BLOCKING_SEVERITIES = ["P0", "P1", "P2"] as const;
 export const BlockingSeveritySchema = z.enum(BLOCKING_SEVERITIES);
 export type BlockingSeverity = z.infer<typeof BlockingSeveritySchema>;
-
 export const FINDING_STATUSES = ["open", "waived", "closed"] as const;
 export const FindingStatusSchema = z.enum(FINDING_STATUSES);
 export type FindingStatus = z.infer<typeof FindingStatusSchema>;
-
 export const GATE_TIERS = ["fast", "milestone", "holdout"] as const;
 export const GateTierSchema = z.enum(GATE_TIERS);
 export type GateTier = z.infer<typeof GateTierSchema>;
-
 export const TIER_SCOPES = ["builtin", "global", "project_external", "project_repo"] as const;
 export const TierScopeSchema = z.enum(TIER_SCOPES);
 export type TierScope = z.infer<typeof TierScopeSchema>;
-
 export const WRITABLE_SCOPES = ["global", "project_external", "project_repo"] as const;
 export const WritableScopeSchema = z.enum(WRITABLE_SCOPES);
 export type WritableScope = z.infer<typeof WritableScopeSchema>;
-
 /** `shared_checkout` stays accepted only because `host/git/fingerprint.ts` types its parameter with it. */
 export const WorkspaceModeSchema = z.enum(["repo_tree_readonly", "scoped_inplace", "worktree", "shared_checkout"]);
 export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
-
 export const PackWorkspaceModeSchema = z.enum(["repo_tree_readonly", "scoped_inplace", "worktree"]);
 export type PackWorkspaceMode = z.infer<typeof PackWorkspaceModeSchema>;
-
 export const SessionStatusSchema = z.enum(["active", "paused", "awaiting_signoff", "completed", "abandoned"]);
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
-
 export const PhaseKindSchema = z.enum(["think", "build", "verify", "review", "deliver"]);
 export type PhaseKind = z.infer<typeof PhaseKindSchema>;
-
 export const PhaseStatusSchema = z.enum(["pending", "active", "completed", "skipped"]);
 export type PhaseStatus = z.infer<typeof PhaseStatusSchema>;
-
 export const AuditStatusSchema = z.enum([
   "verified",
   "gate_failed",
@@ -54,25 +41,18 @@ export const AuditStatusSchema = z.enum([
   "protected_violation",
 ]);
 export type AuditStatus = z.infer<typeof AuditStatusSchema>;
-
 export const ReviewCoverageSchema = z.enum(["none", "running", "incomplete", "failed", "passed", "cancelled"]);
 export type ReviewCoverage = z.infer<typeof ReviewCoverageSchema>;
-
 export const UiOnlyLockKindSchema = z.enum(["p0_waiver", "policy_relaxation", "delivery_signoff"]);
 export type UiOnlyLockKind = z.infer<typeof UiOnlyLockKindSchema>;
-
 export const ReviewRoundStatusSchema = z.enum(["running", "passed", "failed", "incomplete", "cancelled"]);
 export type ReviewRoundStatus = z.infer<typeof ReviewRoundStatusSchema>;
-
 export const ReviewSeatStatusSchema = z.enum(["pending", "running", "submitted", "failed", "stale", "timed_out", "cancelled"]);
 export type ReviewSeatStatus = z.infer<typeof ReviewSeatStatusSchema>;
-
 export const GateLedgerStatusSchema = z.enum(["running", "passed", "failed", "unconfigured", "cancelled"]);
 export type GateLedgerStatus = z.infer<typeof GateLedgerStatusSchema>;
-
 export const WorktreeStateSchema = z.enum(["creating", "active", "kept", "merged", "cleaned"]);
 export type WorktreeState = z.infer<typeof WorktreeStateSchema>;
-
 export const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/u, "expected lowercase sha256 hex digest");
 export const GitObjectIdSchema = z.string().regex(/^[0-9a-f]{7,64}$/u, "expected git object id");
 export const GitRefSchema = z.string().trim().min(1).max(200)
@@ -80,7 +60,6 @@ export const GitRefSchema = z.string().trim().min(1).max(200)
   .refine((ref) => !ref.startsWith("-") && !ref.includes(".."), "unsafe git ref");
 export const RepoScopePatternSchema = z.string().trim().min(1).max(512);
 export const EpochMsSchema = z.number().int().nonnegative();
-
 export const TreeFingerprintSchema = z.strictObject({
   algorithm: z.literal("sha256"),
   statusDigest: Sha256HexSchema,
@@ -92,9 +71,7 @@ export const TreeFingerprintSchema = z.strictObject({
   capturedAt: EpochMsSchema,
 });
 export type TreeFingerprint = z.infer<typeof TreeFingerprintSchema>;
-
 export type FingerprintDriftField = "status" | "untracked" | "gitMeta" | "externalSpec" | "ignored" | "entryCount";
-
 /** Compare two tree captures; `.gitignore`d entries are ignored unless `includeIgnored` is set. */
 export function diffTreeFingerprints(
   before: TreeFingerprint,
@@ -112,25 +89,9 @@ export function diffTreeFingerprints(
   }
   return drift;
 }
-
-export const CheckLedgerEntrySchema = z.strictObject({
-  checkKey: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/u, "check key"),
-  kind: z.enum(["fast", "milestone", "holdout", "probe"]),
-  command: z.string().min(1).max(1000),
-  commandSetHash: Sha256HexSchema,
-  treeFingerprint: TreeFingerprintSchema,
-  exitCode: z.number().int(),
-  durationMs: z.number().int().nonnegative(),
-  timedOut: z.boolean(),
-  outputDigest: Sha256HexSchema.optional(),
-  executedAt: EpochMsSchema,
-});
-export type CheckLedgerEntry = z.infer<typeof CheckLedgerEntrySchema>;
-
 /** Forgiving key grammar so reviewers can cite real file/symbol identifiers (`server/gate-service.ts:42`). */
 export const FINDING_KEY_PATTERN = /^[a-z0-9][a-z0-9._:/-]{0,127}$/iu;
 export const FindingKeySchema = z.string().regex(FINDING_KEY_PATTERN, "finding key must match ^[a-z0-9][a-z0-9._:/-]{0,127}$");
-
 export const FindingPayloadSchema = z.strictObject({
   findingKey: FindingKeySchema,
   chainKey: FindingKeySchema.optional(),
@@ -141,17 +102,15 @@ export const FindingPayloadSchema = z.strictObject({
   file: z.string().min(1).max(1024).optional(),
   line: z.number().int().min(1).optional(),
   proof: z.string().max(8000).optional(),
+  symbolAnchor: z.string().trim().max(160).nullable().optional(),
 });
 export type FindingPayload = z.infer<typeof FindingPayloadSchema>;
-
 export const CLOSURE_PROOF_MIN_LEN = 8;
-
 export const ReviewClosureSchema = z.strictObject({
   findingKey: FindingKeySchema,
   proof: z.string().trim().min(CLOSURE_PROOF_MIN_LEN).max(8000),
 });
 export type ReviewClosure = z.infer<typeof ReviewClosureSchema>;
-
 export const ReviewVerdictOutputSchema = z.strictObject({
   verdict: z.enum(["pass", "fail"]),
   summary: z.string().trim().min(1).max(4000),
@@ -159,7 +118,6 @@ export const ReviewVerdictOutputSchema = z.strictObject({
   closures: z.array(ReviewClosureSchema).max(256),
 });
 export type ReviewVerdictOutput = z.infer<typeof ReviewVerdictOutputSchema>;
-
 export const FindingStateSchema = z.strictObject({
   findingKey: z.string().min(1).max(128),
   chainKey: z.string().min(1).max(128),
@@ -170,6 +128,7 @@ export const FindingStateSchema = z.strictObject({
   file: z.string().max(1024).nullable(),
   line: z.number().int().min(1).nullable(),
   proof: z.string().max(8000).nullable(),
+  symbolAnchor: z.string().trim().max(160).nullable().optional(),
   raisedBy: z.array(z.string().max(160)).max(64),
   disputeCount: z.number().int().min(0).max(3),
   disputeReason: z.string().max(4000).nullable().optional(),
@@ -178,17 +137,14 @@ export const FindingStateSchema = z.strictObject({
   updatedAt: EpochMsSchema,
 });
 export type FindingState = z.infer<typeof FindingStateSchema>;
-
 export const ReasoningLevelSchema = z.enum(["none", "low", "medium", "high", "xhigh", "max"]);
 export type ReasoningLevel = z.infer<typeof ReasoningLevelSchema>;
-
 export const ModelCandidateSchema = z.strictObject({
   providerId: z.string().trim().min(1).max(120),
   model: z.string().trim().min(1).max(200),
   reasoningLevel: ReasoningLevelSchema.optional(),
 });
 export type ModelCandidate = z.infer<typeof ModelCandidateSchema>;
-
 export const CapabilityProfileSchema = z.strictObject({
   id: CapabilityProfileIdSchema,
   label: z.string().trim().min(1).max(120),
@@ -199,7 +155,6 @@ export const CapabilityProfileSchema = z.strictObject({
   maxConcurrency: z.number().int().min(1).max(32).optional(),
 });
 export type CapabilityProfile = z.infer<typeof CapabilityProfileSchema>;
-
 export const RELAXATION_WARNING_FIELDS = [
   "maxReviewSeats",
   "maxOpenWorktrees",
@@ -217,7 +172,6 @@ export const RelaxationWarningSchema = z.strictObject({
   message: z.string().min(1).max(2000),
 });
 export type RelaxationWarning = z.infer<typeof RelaxationWarningSchema>;
-
 export const GateCommandResultSchema = z.strictObject({
   command: z.string().min(1).max(1000),
   exitCode: z.number().int().nullable(),
@@ -226,7 +180,6 @@ export const GateCommandResultSchema = z.strictObject({
   failureExcerpt: z.string().max(1000).nullable().optional(),
 });
 export type GateCommandResult = z.infer<typeof GateCommandResultSchema>;
-
 export const GateLedgerRecordSchema = z.strictObject({
   id: z.string().min(1).max(96),
   sessionId: SessionIdSchema,
@@ -249,7 +202,6 @@ export const GateLedgerRecordSchema = z.strictObject({
   finishedAt: EpochMsSchema.nullable(),
 });
 export type GateLedgerRecord = z.infer<typeof GateLedgerRecordSchema>;
-
 export const ReviewSeatRecordSchema = z.strictObject({
   id: z.string().min(1).max(96),
   roundId: z.string().min(1).max(96),
@@ -267,9 +219,12 @@ export const ReviewSeatRecordSchema = z.strictObject({
   error: z.string().max(4000).nullable(),
   startedAt: EpochMsSchema,
   finishedAt: EpochMsSchema.nullable(),
+  softDeadlineAt: EpochMsSchema.nullable().optional(),
+  hardDeadlineAt: EpochMsSchema.nullable().optional(),
+  nudgedAt: EpochMsSchema.nullable().optional(),
+  cascadeReason: z.string().max(1000).nullable().optional(),
 });
 export type ReviewSeatRecord = z.infer<typeof ReviewSeatRecordSchema>;
-
 export const ReviewRoundRecordSchema = z.strictObject({
   id: z.string().min(1).max(96),
   sessionId: SessionIdSchema,
@@ -287,10 +242,19 @@ export const ReviewRoundRecordSchema = z.strictObject({
   notified: z.boolean(),
   createdAt: EpochMsSchema,
   finishedAt: EpochMsSchema.nullable(),
+  instructions: z.string().max(4000).nullable().optional(),
+  isolationMode: z.enum(["snapshot", "inplace"]).nullable().optional(),
+  snapshotPath: z.string().max(4096).nullable().optional(),
+  snapshotTreeSha: GitObjectIdSchema.nullable().optional(),
+  prevRoundId: z.string().max(96).nullable().optional(),
+  prevRoundTreeSha: GitObjectIdSchema.nullable().optional(),
+  diffSpillPath: z.string().max(4096).nullable().optional(),
+  softTimeoutMin: z.number().int().nullable().optional(),
+  hardTimeoutMin: z.number().int().nullable().optional(),
+  roundHardCapAt: EpochMsSchema.nullable().optional(),
   seats: z.array(ReviewSeatRecordSchema).max(64),
 });
 export type ReviewRoundRecord = z.infer<typeof ReviewRoundRecordSchema>;
-
 export const SessionCommitRecordSchema = z.strictObject({
   id: z.string().min(1).max(96),
   sessionId: SessionIdSchema,
@@ -301,7 +265,6 @@ export const SessionCommitRecordSchema = z.strictObject({
   createdAt: EpochMsSchema,
 });
 export type SessionCommitRecord = z.infer<typeof SessionCommitRecordSchema>;
-
 export const SessionWorktreeRecordSchema = z.strictObject({
   id: z.string().min(1).max(96),
   sessionId: SessionIdSchema,
@@ -310,11 +273,12 @@ export const SessionWorktreeRecordSchema = z.strictObject({
   branch: z.string().max(180),
   state: WorktreeStateSchema,
   headSha: GitObjectIdSchema.nullable(),
+  environmentId: z.string().max(160).nullable().optional(),
+  backing: z.enum(["bb_environment", "legacy_host"]).optional(),
   createdAt: EpochMsSchema,
   updatedAt: EpochMsSchema,
 });
 export type SessionWorktreeRecord = z.infer<typeof SessionWorktreeRecordSchema>;
-
 export const SessionEventRecordSchema = z.strictObject({
   seq: z.number().int().nonnegative(),
   sessionId: SessionIdSchema,
@@ -324,7 +288,6 @@ export const SessionEventRecordSchema = z.strictObject({
   createdAt: EpochMsSchema,
 });
 export type SessionEventRecord = z.infer<typeof SessionEventRecordSchema>;
-
 export const SessionPhaseViewSchema = z.strictObject({
   phaseId: PhaseIdSchema,
   title: z.string().max(160),
@@ -341,7 +304,6 @@ export const SessionPhaseViewSchema = z.strictObject({
   updatedAt: EpochMsSchema,
 });
 export type SessionPhaseView = z.infer<typeof SessionPhaseViewSchema>;
-
 export const SessionAuditSchema = z.strictObject({
   auditStatus: AuditStatusSchema,
   headSha: GitObjectIdSchema.nullable(),
@@ -362,7 +324,6 @@ export const SessionAuditSchema = z.strictObject({
   reason: z.string().max(1000),
 });
 export type SessionAudit = z.infer<typeof SessionAuditSchema>;
-
 export const SessionSummarySchema = z.strictObject({
   sessionId: SessionIdSchema,
   projectId: z.string().min(1).max(160),

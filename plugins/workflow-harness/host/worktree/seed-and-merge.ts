@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs";
+import path from "node:path";
 import { commitAllLocal, commitIdentityArgs } from "../git/commit-checkpoint.ts";
 import { requireGit, runGit } from "../git/run-git.ts";
-import { isManagedWorktreeBranch } from "./paths.ts";
+import { resolveRealPathWithAncestor } from "../support/fs-safe.ts";
+import { isManagedWorktreeBranch, listRegisteredWorktrees } from "./paths.ts";
 
 /**
  * Slice integration: reverse-merge to self-heal, forward-merge to land.
@@ -39,6 +41,10 @@ async function listConflictFiles(cwd: string): Promise<string[]> {
 
 async function requireWorktreeHead(
   worktreePath: string,
+  options: {
+    readonly expectedBranch?: string | undefined;
+    readonly backing?: "bb_environment" | "legacy_host" | undefined;
+  } = {},
 ): Promise<{ branch: string; headSha: string }> {
   if (!existsSync(worktreePath)) {
     throw new Error(`WORKTREE_MISSING: ${worktreePath}`);
@@ -51,7 +57,12 @@ async function requireWorktreeHead(
   if (!branchResult.ok || headResult.ok === false) {
     throw new Error(`WORKTREE_UNREADABLE: ${worktreePath}`);
   }
-  if (!isManagedWorktreeBranch(branch)) {
+  if (options.backing === "bb_environment") {
+    const expected = options.expectedBranch?.trim() ?? "";
+    if (expected.length === 0 || branch !== expected) {
+      throw new Error(`WORKTREE_BRANCH_MISMATCH: expected ${expected || "(missing)"}, got ${branch}`);
+    }
+  } else if (!isManagedWorktreeBranch(branch)) {
     throw new Error(`BRANCH_NOT_MANAGED: ${branch}`);
   }
   return { branch, headSha: headResult.stdout.trim() };
@@ -142,7 +153,30 @@ export async function mergeWorktree(input: {
   readonly selectionKey: string;
   readonly strategy: "reverse_merge_self_heal" | "fail_fast";
   readonly message: string;
+  readonly expectedBranch?: string | undefined;
+  readonly backing?: "bb_environment" | "legacy_host" | undefined;
 }): Promise<MergeWorktreeResult> {
+  const resolvedWorktree = path.resolve(input.worktreePath);
+  const realWorktree = resolveRealPathWithAncestor(resolvedWorktree);
+  const registered = await listRegisteredWorktrees(input.repoPath);
+  const registeredMatch = registered.find(
+    (entry) => entry.path === resolvedWorktree || entry.realPath === realWorktree,
+  );
+  if (!registeredMatch) {
+    throw new Error(
+      `WORKTREE_NOT_REGISTERED: ${resolvedWorktree} is not a registered worktree of ${input.repoPath}`,
+    );
+  }
+  const integrationBranchResult = await runGit({
+    cwd: input.repoPath,
+    args: ["rev-parse", "--abbrev-ref", "HEAD"],
+  });
+  const integrationBranch = integrationBranchResult.ok ? integrationBranchResult.stdout.trim() : "";
+  const headOptions = {
+    ...(input.expectedBranch === undefined ? {} : { expectedBranch: input.expectedBranch }),
+    ...(input.backing === undefined ? {} : { backing: input.backing }),
+  };
+
   const integrationStatus = await runGit({
     cwd: input.repoPath,
     args: ["status", "--porcelain=v1", "--untracked-files=no"],
@@ -165,7 +199,10 @@ export async function mergeWorktree(input: {
   });
   const integrationSha = integrationHead.stdout.trim();
 
-  await requireWorktreeHead(input.worktreePath);
+  const before = await requireWorktreeHead(input.worktreePath, headOptions);
+  if (input.backing === "bb_environment" && before.branch === integrationBranch) {
+    throw new Error(`WORKTREE_TARGET_BRANCH: ${before.branch} is the integration branch`);
+  }
   await commitSliceIfDirty(input.worktreePath);
 
   if (input.strategy === "reverse_merge_self_heal") {
@@ -175,7 +212,10 @@ export async function mergeWorktree(input: {
     }
   }
 
-  const { branch } = await requireWorktreeHead(input.worktreePath);
+  const { branch } = await requireWorktreeHead(input.worktreePath, headOptions);
+  if (input.backing === "bb_environment" && branch === integrationBranch) {
+    throw new Error(`WORKTREE_TARGET_BRANCH: ${branch} is the integration branch`);
+  }
   const alreadyMerged = await runGit({
     cwd: input.repoPath,
     args: ["merge-base", "--is-ancestor", branch, "HEAD"],

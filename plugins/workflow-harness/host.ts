@@ -2,25 +2,25 @@ import { experimental_defineHostEntry, type ExperimentalHostRpcContext } from "@
 import {
   workflowHarnessHostContract,
   workflowHarnessHostSignals } from "./lib/host-contract.ts";
-import { captureScopedFileHashes, captureWorkspaceFingerprint, restoreScopedFiles } from "./host/git/fingerprint.ts";
+import { captureScopedFileHashes, captureWorkspaceFingerprint } from "./host/git/fingerprint.ts";
 import { createCheckpoint, localCommitOnly, rollbackCheckpoint } from "./host/git/commit-checkpoint.ts";
 import { inspectWorkspace } from "./host/git/inspect.ts";
-import { readDiff } from "./host/git/read-diff.ts";
-import { createWorktree, cleanupWorktree, listPluginWorktrees } from "./host/worktree/lifecycle.ts";
-import { mergeWorktree, prepareAndReverseMerge } from "./host/worktree/seed-and-merge.ts";
-import { evaluateAntiGoodhart } from "./host/gates/anti-goodhart.ts";
+import { readDiff, readTreeDiff } from "./host/git/read-diff.ts";
+import { extractSymbolAnchors } from "./host/git/symbol-anchor.ts";
 import {
-  detectProjectGates,
-  executeProjectGates,
-  executeReadOnlyProbes,
-  fingerprintForGate,
-  toCheckLedgerEntry } from "./host/gates/gate-runner.ts";
+  cleanupWorktree, createWorktree, deleteWorktreeBranch, listPluginWorktrees, prepareNativeWorktree,
+} from "./host/worktree/lifecycle.ts";
+import { mergeWorktree, prepareAndReverseMerge } from "./host/worktree/seed-and-merge.ts";
+import {
+  cleanupReviewSnapshot, createReviewSnapshot, pruneReviewSnapshots,
+} from "./host/worktree/review-snapshot.ts";
+import { evaluateAntiGoodhart } from "./host/gates/anti-goodhart.ts";
+import { detectProjectGates } from "./host/gates/gate-runner.ts";
 import {
   disposeAllJobs, hostJobCancel, hostJobPoll, hostJobStart, type HostJobProgressEvent,
 } from "./host/gates/host-job-manager.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "./host/presets/repo-presets.ts";
 import { executeOpenSpecOp } from "./host/openspec/index.ts";
-
 /**
  * The machine side of Workflow Harness.
  *
@@ -29,7 +29,6 @@ import { executeOpenSpecOp } from "./host/openspec/index.ts";
  * default external root keeps a delivery run from ever writing `openspec/`
  * into the checkout it is delivering.
  */
-
 function emitJobProgress(
   context: ExperimentalHostRpcContext<typeof workflowHarnessHostSignals>,
   event: HostJobProgressEvent,
@@ -50,7 +49,6 @@ function emitJobProgress(
     })
     .catch(() => undefined);
 }
-
 export default experimental_defineHostEntry({
   contract: workflowHarnessHostContract,
   experimental_signals: workflowHarnessHostSignals,
@@ -62,7 +60,6 @@ export default experimental_defineHostEntry({
         workspaceMode: input.workspaceMode,
         ...(input.scopes === undefined ? {} : { scopes: input.scopes }) }),
     captureScopedFileHashes: (input) => captureScopedFileHashes(input),
-    restoreScopedFiles: (input) => restoreScopedFiles(input),
     createCheckpoint: (input, context) =>
       createCheckpoint(input, {
         hostDataDir: context.experimental_paths.dataDir }),
@@ -92,6 +89,16 @@ export default experimental_defineHostEntry({
     cleanupWorktree: (input, context) =>
       cleanupWorktree(input, {
         hostDataDir: context.experimental_paths.dataDir }),
+    prepareNativeWorktree: (input) => prepareNativeWorktree(input),
+    deleteWorktreeBranch: (input) => deleteWorktreeBranch(input),
+    createReviewSnapshot: (input, context) =>
+      createReviewSnapshot(input, { hostDataDir: context.experimental_paths.dataDir }),
+    cleanupReviewSnapshot: (input, context) =>
+      cleanupReviewSnapshot(input, { hostDataDir: context.experimental_paths.dataDir }),
+    pruneReviewSnapshots: (input, context) =>
+      pruneReviewSnapshots(input, { hostDataDir: context.experimental_paths.dataDir }),
+    readTreeDiff: (input) => readTreeDiff(input),
+    extractSymbolAnchors: (input) => extractSymbolAnchors(input),
     listPluginWorktrees: (input, context) =>
       listPluginWorktrees(
         {
@@ -109,43 +116,6 @@ export default experimental_defineHostEntry({
         ...(input.protectedGlobs === undefined ? {} : { protectedGlobs: input.protectedGlobs }),
         hostDataDir: context.experimental_paths.dataDir }),
     detectProjectGates: (input) => detectProjectGates(input),
-    executeProjectGates: async (input, context) => {
-      const ledgerInput = {
-        repoPath: input.repoPath,
-        tier: input.tier,
-        commands: input.commands };
-      const treeFingerprint = await fingerprintForGate(ledgerInput);
-      const outcome = await executeProjectGates({
-        ...ledgerInput,
-        runId: input.runId,
-        nodeExecId: input.nodeExecId,
-        timeoutSec: input.timeoutSec,
-        signal: context.signal,
-        onCommand: (event) => {
-          void context
-            .experimental_emitSignal("gateProgress", {
-              runId: input.runId,
-              nodeExecId: input.nodeExecId,
-              tier: input.tier,
-              phase: "command",
-              commandIndex: event.index,
-              commandCount: event.count,
-              command: event.command,
-              exitCode: event.exitCode,
-              at: Date.now() })
-            .catch(() => undefined);
-        } });
-      return {
-        ledger: toCheckLedgerEntry(outcome, ledgerInput, treeFingerprint),
-        outputTail: outcome.outputTail };
-    },
-    executeReadOnlyProbes: (input, context) =>
-      executeReadOnlyProbes({
-        repoPath: input.repoPath,
-        worktreePath: input.worktreePath,
-        probes: input.probes,
-        hostDataDir: context.experimental_paths.dataDir,
-        signal: context.signal }),
     hostJobStart: (input, context) =>
       hostJobStart(input, {
         hostDataDir: context.experimental_paths.dataDir,

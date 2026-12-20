@@ -4,15 +4,12 @@ import {
   ReasoningLevelSchema, ReviewVerdictOutputSchema, SessionStatusSchema, TierScopeSchema,
 } from "../lib/domain-types.ts";
 import { GateCommandsSchema } from "../lib/policy-schema.ts";
-
 /** Pure Zod input schemas for the 4+1 Agent-First tools. */
-
 const FormatSchema = z.enum(["concise", "detailed"]).optional();
 const TargetFields = {
   projectId: z.string().trim().min(1).max(160).optional(),
   repoPath: z.string().trim().min(1).max(4096).optional(),
 };
-
 export const whSessionToolSchema = z.strictObject({
   action: z.enum(["start", "status", "list", "advance", "decision", "finish", "catalog", "playbooks", "packs"]),
   sessionId: z.string().trim().min(1).max(64).optional(),
@@ -34,7 +31,6 @@ export const whSessionToolSchema = z.strictObject({
   format: FormatSchema,
   ...TargetFields,
 });
-
 export const whGateToolSchema = z.strictObject({
   action: z.enum(["run", "status", "cancel", "detect", "set_project_gates"]),
   sessionId: z.string().trim().min(1).max(64).optional(),
@@ -49,7 +45,6 @@ export const whGateToolSchema = z.strictObject({
   format: FormatSchema,
   ...TargetFields,
 });
-
 export const whReviewToolSchema = z.strictObject({
   action: z.enum(["start", "status", "cancel", "findings", "dispute"]),
   sessionId: z.string().trim().min(1).max(64).optional(),
@@ -65,6 +60,8 @@ export const whReviewToolSchema = z.strictObject({
   skills: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
   instructions: z.string().trim().max(4000).optional(),
   softTimeoutMin: z.number().int().min(1).max(240).optional(),
+  hardTimeoutMin: z.number().int().min(1).max(240).optional(),
+  isolationMode: z.enum(["snapshot", "inplace"]).optional(),
   statusFilter: z.enum(["open", "waived", "closed", "all"]).optional(),
   severity: FindingSeveritySchema.optional(),
   limit: z.number().int().min(1).max(200).optional(),
@@ -74,7 +71,6 @@ export const whReviewToolSchema = z.strictObject({
   format: FormatSchema,
   ...TargetFields,
 });
-
 export const whWorkspaceToolSchema = z.strictObject({
   action: z.enum(["checkpoint", "rollback", "worktree_create", "worktree_list", "worktree_merge", "worktree_cleanup", "commit"]),
   sessionId: z.string().trim().min(1).max(64).optional(),
@@ -85,6 +81,8 @@ export const whWorkspaceToolSchema = z.strictObject({
   seedMode: z.enum(["head", "working_tree_snapshot"]).optional(),
   strategy: z.enum(["reverse_merge_self_heal", "fail_fast"]).optional(),
   deleteBranch: z.boolean().optional(),
+  archiveThreads: z.boolean().optional(),
+  force: z.boolean().optional(),
   message: z.string().trim().min(1).max(4000).optional(),
   paths: z.array(z.string().trim().min(1).max(512)).max(256).optional(),
   requireGateTier: GateTierSchema.optional(),
@@ -92,7 +90,6 @@ export const whWorkspaceToolSchema = z.strictObject({
   format: FormatSchema,
   ...TargetFields,
 });
-
 export const whSubmitReviewToolSchema = z.strictObject({
   roundId: z.string().trim().min(1).max(96),
   seatKey: z.string().trim().min(1).max(64),

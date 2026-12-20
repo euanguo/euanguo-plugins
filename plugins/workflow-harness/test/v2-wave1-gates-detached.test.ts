@@ -13,9 +13,15 @@ import {
 import { createCheckpoint, localCommitOnly, rollbackCheckpoint } from "../host/git/commit-checkpoint.ts";
 import { captureScopedFileHashes, captureWorkspaceFingerprint } from "../host/git/fingerprint.ts";
 import { inspectWorkspace } from "../host/git/inspect.ts";
-import { readDiff } from "../host/git/read-diff.ts";
+import { readDiff, readTreeDiff } from "../host/git/read-diff.ts";
+import { extractSymbolAnchors } from "../host/git/symbol-anchor.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "../host/presets/repo-presets.ts";
-import { cleanupWorktree, createWorktree, listPluginWorktrees } from "../host/worktree/lifecycle.ts";
+import {
+  cleanupWorktree, createWorktree, deleteWorktreeBranch, listPluginWorktrees, prepareNativeWorktree,
+} from "../host/worktree/lifecycle.ts";
+import {
+  cleanupReviewSnapshot, createReviewSnapshot, pruneReviewSnapshots,
+} from "../host/worktree/review-snapshot.ts";
 import { mergeWorktree, prepareAndReverseMerge } from "../host/worktree/seed-and-merge.ts";
 import { executeOpenSpecOp } from "../host/openspec/index.ts";
 import { DEFAULT_GLOBAL_POLICY, GlobalPolicySchema, mergePoliciesMonotonic } from "../lib/policy-schema.ts";
@@ -81,11 +87,16 @@ function makeHostPort(dataDir: string, hooks: HostHooks = {}): WorkflowHostPort 
     prepareAndReverseMerge: (input) => prepareAndReverseMerge(input),
     mergeWorktree: (input) => mergeWorktree(input),
     cleanupWorktree: (input) => cleanupWorktree(input, { hostDataDir: dataDir }),
+    prepareNativeWorktree: (input) => prepareNativeWorktree(input),
+    deleteWorktreeBranch: (input) => deleteWorktreeBranch(input),
+    createReviewSnapshot: (input) => createReviewSnapshot(input, { hostDataDir: dataDir }),
+    cleanupReviewSnapshot: (input) => cleanupReviewSnapshot(input, { hostDataDir: dataDir }),
+    pruneReviewSnapshots: (input) => pruneReviewSnapshots(input, { hostDataDir: dataDir }),
+    readTreeDiff: (input) => readTreeDiff(input),
+    extractSymbolAnchors: (input) => extractSymbolAnchors(input),
     listPluginWorktrees: (input) => listPluginWorktrees(input, { hostDataDir: dataDir }),
     evaluateAntiGoodhart: (input) => evaluateAntiGoodhart({ ...input, hostDataDir: dataDir }),
     detectProjectGates: async (input) => detectProjectGates(input),
-    executeProjectGates: async () => { throw new Error("unused"); },
-    executeReadOnlyProbes: async () => { throw new Error("unused"); },
     hostJobStart: async (input) => {
       hooks.onStart?.();
       return hostJobStart(input, {

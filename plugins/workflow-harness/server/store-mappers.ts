@@ -5,26 +5,20 @@ import type {
   SessionPhaseView, SessionStatus, SessionSummary, SessionWorktreeRecord,
   TierScope, TreeFingerprint, WorktreeState,
 } from "../lib/domain-types.ts";
-
 /** Row mappers extracted from `store-sqlite.ts` to keep repository modules compact. */
-
 export type SqlRow = Readonly<Record<string, unknown>>;
-
 export const str = (r: SqlRow, k: string): string => String(r[k] ?? "");
 export const nstr = (r: SqlRow, k: string): string | null => (r[k] === null || r[k] === undefined ? null : String(r[k]));
 export const num = (r: SqlRow, k: string): number => Number(r[k] ?? 0);
 export const nnum = (r: SqlRow, k: string): number | null => (r[k] === null || r[k] === undefined ? null : Number(r[k]));
 export const bool = (r: SqlRow, k: string): boolean => Number(r[k] ?? 0) !== 0;
-
 export function parseJson<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || raw.length === 0) return fallback;
   try { return JSON.parse(raw) as T; } catch { return fallback; }
 }
-
 export interface SessionRecord extends SessionSummary {
   readonly checkpointSha: string | null;
 }
-
 export function mapSession(r: SqlRow): SessionRecord {
   return {
     sessionId: str(r, "id"), projectId: str(r, "project_id"), projectKey: str(r, "project_key"),
@@ -38,7 +32,6 @@ export function mapSession(r: SqlRow): SessionRecord {
     createdAt: num(r, "created_at"), updatedAt: num(r, "updated_at"),
   };
 }
-
 export function mapPhase(r: SqlRow): SessionPhaseView {
   return {
     phaseId: str(r, "phase_id"), title: str(r, "title"), kind: str(r, "kind") as PhaseKind,
@@ -50,7 +43,6 @@ export function mapPhase(r: SqlRow): SessionPhaseView {
     updatedAt: num(r, "updated_at"),
   };
 }
-
 export function mapGate(r: SqlRow): GateLedgerRecord {
   const callerThreadId = nstr(r, "meta_caller_thread_id");
   const commandResultsJson = nstr(r, "evidence_command_results_json");
@@ -71,7 +63,6 @@ export function mapGate(r: SqlRow): GateLedgerRecord {
     createdAt: num(r, "created_at"), finishedAt: nnum(r, "finished_at"),
   };
 }
-
 export function mapSeat(r: SqlRow): ReviewSeatRecord {
   return {
     id: str(r, "id"), roundId: str(r, "round_id"), sessionId: str(r, "session_id"),
@@ -80,28 +71,34 @@ export function mapSeat(r: SqlRow): ReviewSeatRecord {
     providerId: nstr(r, "provider_id"), model: nstr(r, "model"), vendorFamily: nstr(r, "vendor_family"),
     degraded: bool(r, "degraded"), verdict: parseJson<ReviewVerdictOutput | null>(r["verdict_json"], null),
     error: nstr(r, "error"), startedAt: num(r, "started_at"), finishedAt: nnum(r, "finished_at"),
+    softDeadlineAt: nnum(r, "meta_soft_deadline_at"),
+    hardDeadlineAt: nnum(r, "meta_hard_deadline_at"),
+    nudgedAt: nnum(r, "meta_nudged_at"),
+    cascadeReason: nstr(r, "meta_cascade_reason"),
   };
 }
-
 export function mapFinding(r: SqlRow): FindingState {
   return {
     findingKey: str(r, "finding_key"), chainKey: str(r, "chain_key"),
     severity: str(r, "severity") as FindingSeverity, status: str(r, "status") as FindingStatus,
     title: str(r, "title"), detail: str(r, "detail"), file: nstr(r, "file"), line: nnum(r, "line"),
-    proof: nstr(r, "proof"), raisedBy: parseJson<string[]>(r["raised_by_json"], []),
+    proof: nstr(r, "proof"), symbolAnchor: nstr(r, "meta_symbol_anchor"),
+    raisedBy: parseJson<string[]>(r["raised_by_json"], []),
     disputeCount: num(r, "dispute_count"), disputeReason: nstr(r, "dispute_reason"),
     waiveReason: nstr(r, "waive_reason"), closedBy: nstr(r, "closed_by"), updatedAt: num(r, "updated_at"),
   };
 }
-
 export function mapWorktree(r: SqlRow): SessionWorktreeRecord {
+  const backing = nstr(r, "meta_backing");
   return {
     id: str(r, "id"), sessionId: str(r, "session_id"), label: str(r, "label"),
     path: str(r, "path"), branch: str(r, "branch"), state: str(r, "state") as WorktreeState,
-    headSha: nstr(r, "head_sha"), createdAt: num(r, "created_at"), updatedAt: num(r, "updated_at"),
+    headSha: nstr(r, "head_sha"),
+    environmentId: nstr(r, "meta_environment_id"),
+    ...(backing === "bb_environment" || backing === "legacy_host" ? { backing } : {}),
+    createdAt: num(r, "created_at"), updatedAt: num(r, "updated_at"),
   };
 }
-
 export function mapCommit(r: SqlRow): SessionCommitRecord {
   return {
     id: str(r, "id"), sessionId: str(r, "session_id"), sha: str(r, "sha"), message: str(r, "message"),
@@ -109,7 +106,6 @@ export function mapCommit(r: SqlRow): SessionCommitRecord {
     createdAt: num(r, "created_at"),
   };
 }
-
 export function mapEvent(r: SqlRow): SessionEventRecord {
   return {
     seq: num(r, "seq"), sessionId: str(r, "session_id"), eventType: str(r, "event_type"),

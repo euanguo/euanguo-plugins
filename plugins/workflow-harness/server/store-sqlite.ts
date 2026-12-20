@@ -1,60 +1,54 @@
-import type {
-  BlockingSeverity, FindingState, GateLedgerRecord, GateTier, ReviewRoundRecord,
-  ReviewRoundStatus, ReviewSeatRecord, SessionCommitRecord, SessionEventRecord,
-  SessionPhaseView, SessionStatus, SessionWorktreeRecord, TreeFingerprint,
-} from "../lib/domain-types.ts";
-import {
-  bool, mapCommit, mapEvent, mapFinding, mapGate, mapPhase, mapSeat, mapSession,
-  mapWorktree, num, nnum, nstr, parseJson, str, type SessionRecord, type SqlRow as Row,
-} from "./store-mappers.ts";
-
+import type { BlockingSeverity, FindingState, GateLedgerRecord, GateTier, ReviewRoundRecord, ReviewRoundStatus, ReviewSeatRecord, SessionCommitRecord, SessionEventRecord, SessionPhaseView, SessionStatus, SessionWorktreeRecord, TreeFingerprint } from "../lib/domain-types.ts";
+import { bool, mapCommit, mapEvent, mapFinding, mapGate, mapPhase, mapSeat, mapSession, mapWorktree, num, nnum, nstr, parseJson, str, type SessionRecord, type SqlRow as Row } from "./store-mappers.ts";
 /** Typed SQLite repository for v2 session, gate, review, finding, commit, and worktree tables. */
-
 export type { SessionRecord } from "./store-mappers.ts";
-
 export interface SqlStatementLike {
-  get(...params: unknown[]): unknown;
-  all(...params: unknown[]): unknown[];
+  get(...params: unknown[]): unknown; all(...params: unknown[]): unknown[];
   run(...params: unknown[]): { changes: number | bigint; lastInsertRowid?: number | bigint };
 }
-
-export interface SqlDatabaseLike {
-  prepare(sql: string): SqlStatementLike;
-  exec(sql: string): void;
-}
-
+export interface SqlDatabaseLike { prepare(sql: string): SqlStatementLike; exec(sql: string): void; }
 const GATE_SELECT = `SELECT g.*, m.caller_thread_id AS meta_caller_thread_id, m.log_path AS meta_log_path, e.command_results_json AS evidence_command_results_json, e.reused_from_ledger_id AS evidence_reused_from_ledger_id FROM wh_gate_ledgers g LEFT JOIN wh_gate_ledger_meta m ON m.ledger_id = g.id LEFT JOIN wh_gate_ledger_evidence e ON e.ledger_id = g.id`;
-const ROUND_SELECT = `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id`;
-
+const ROUND_SELECT = `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json, rt.instructions AS rt_instructions, rt.isolation_mode AS rt_isolation_mode, rt.snapshot_path AS rt_snapshot_path, rt.snapshot_tree_sha AS rt_snapshot_tree_sha, rt.prev_round_id AS rt_prev_round_id, rt.prev_round_tree_sha AS rt_prev_round_tree_sha, rt.diff_spill_path AS rt_diff_spill_path, rt.soft_timeout_min AS rt_soft_timeout_min, rt.hard_timeout_min AS rt_hard_timeout_min, rt.round_hard_cap_at AS rt_round_hard_cap_at FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id LEFT JOIN wh_review_round_runtime rt ON rt.round_id = r.id`;
+const SEAT_SELECT = `SELECT s.*, sm.soft_deadline_at AS meta_soft_deadline_at, sm.hard_deadline_at AS meta_hard_deadline_at, sm.nudged_at AS meta_nudged_at, sm.cascade_reason AS meta_cascade_reason FROM wh_review_seats s LEFT JOIN wh_review_seat_meta sm ON sm.seat_id = s.id`;
+const WORKTREE_SELECT = `SELECT w.*, wm.environment_id AS meta_environment_id, wm.host_id AS meta_host_id, wm.backing AS meta_backing FROM wh_session_worktrees w LEFT JOIN wh_worktree_meta wm ON wm.worktree_id = w.id`;
+export interface ReviewRoundRuntimeInput {
+  readonly instructions: string | null; readonly isolationMode: "snapshot" | "inplace";
+  readonly snapshotPath: string | null; readonly snapshotTreeSha: string | null;
+  readonly prevRoundId: string | null; readonly prevRoundTreeSha: string | null;
+  readonly diffSpillPath: string | null; readonly softTimeoutMin: number | null;
+  readonly hardTimeoutMin: number | null; readonly roundHardCapAt: number | null;
+}
 export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
   function listSeatsForRound(roundId: string): ReviewSeatRecord[] {
-    const rows = db.prepare(`SELECT * FROM wh_review_seats WHERE round_id = ? ORDER BY started_at ASC, seat_key ASC`).all(roundId) as Row[];
+    const rows = db.prepare(`${SEAT_SELECT} WHERE s.round_id = ? ORDER BY s.started_at ASC, s.seat_key ASC`).all(roundId) as Row[];
     return rows.map(mapSeat);
   }
-
+  function putReviewRoundRuntime(roundId: string, runtime: ReviewRoundRuntimeInput): void {
+    db.prepare(
+      `INSERT INTO wh_review_round_runtime (round_id, instructions, isolation_mode, snapshot_path, snapshot_tree_sha, prev_round_id, prev_round_tree_sha, diff_spill_path, soft_timeout_min, hard_timeout_min, round_hard_cap_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(round_id) DO UPDATE SET instructions = excluded.instructions, isolation_mode = excluded.isolation_mode, snapshot_path = excluded.snapshot_path, snapshot_tree_sha = excluded.snapshot_tree_sha, prev_round_id = excluded.prev_round_id, prev_round_tree_sha = excluded.prev_round_tree_sha, diff_spill_path = excluded.diff_spill_path, soft_timeout_min = excluded.soft_timeout_min, hard_timeout_min = excluded.hard_timeout_min, round_hard_cap_at = excluded.round_hard_cap_at`,
+    ).run(roundId, runtime.instructions, runtime.isolationMode, runtime.snapshotPath, runtime.snapshotTreeSha, runtime.prevRoundId, runtime.prevRoundTreeSha, runtime.diffSpillPath, runtime.softTimeoutMin, runtime.hardTimeoutMin, runtime.roundHardCapAt);
+  }
   function mapRound(r: Row): ReviewRoundRecord {
     const id = str(r, "id");
     return {
-      id,
-      sessionId: str(r, "session_id"),
-      status: str(r, "status") as ReviewRoundStatus,
-      diffBaseRef: str(r, "diff_base_ref"),
-      repoPath: nstr(r, "meta_repo_path"),
-      profileId: nstr(r, "meta_profile_id"),
+      id, sessionId: str(r, "session_id"), status: str(r, "status") as ReviewRoundStatus,
+      diffBaseRef: str(r, "diff_base_ref"), repoPath: nstr(r, "meta_repo_path"), profileId: nstr(r, "meta_profile_id"),
       heterogeneity: nstr(r, "meta_heterogeneity") as ReviewRoundRecord["heterogeneity"],
       skillNames: parseJson<string[] | null>(r["meta_skill_names_json"], null),
       minBlockingSeverity: str(r, "min_blocking_severity") as BlockingSeverity,
       beforeFingerprint: parseJson<TreeFingerprint | null>(r["before_fingerprint_json"], null),
-      readonlyDigest: nstr(r, "meta_readonly_digest"),
-      summary: nstr(r, "summary"),
-      spillPath: nstr(r, "spill_path"),
-      notified: bool(r, "notified"),
-      createdAt: num(r, "created_at"),
-      finishedAt: nnum(r, "finished_at"),
+      readonlyDigest: nstr(r, "meta_readonly_digest"), summary: nstr(r, "summary"), spillPath: nstr(r, "spill_path"),
+      notified: bool(r, "notified"), createdAt: num(r, "created_at"), finishedAt: nnum(r, "finished_at"),
+      instructions: nstr(r, "rt_instructions"), isolationMode: nstr(r, "rt_isolation_mode") as ReviewRoundRecord["isolationMode"],
+      snapshotPath: nstr(r, "rt_snapshot_path"), snapshotTreeSha: nstr(r, "rt_snapshot_tree_sha"),
+      prevRoundId: nstr(r, "rt_prev_round_id"), prevRoundTreeSha: nstr(r, "rt_prev_round_tree_sha"),
+      diffSpillPath: nstr(r, "rt_diff_spill_path"), softTimeoutMin: nnum(r, "rt_soft_timeout_min"),
+      hardTimeoutMin: nnum(r, "rt_hard_timeout_min"), roundHardCapAt: nnum(r, "rt_round_hard_cap_at"),
       seats: listSeatsForRound(id),
     };
   }
-
   return {
     getConfigSync(key: string): unknown {
       const row = db.prepare(`SELECT value_json FROM wh_config WHERE key = ?`).get(key) as Row | undefined;
@@ -246,7 +240,27 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
         round.id, round.repoPath, round.readonlyDigest, round.profileId, round.heterogeneity,
         round.skillNames ? JSON.stringify(round.skillNames) : null,
       );
+      const hasRuntime = round.instructions !== undefined || round.isolationMode !== undefined
+        || round.snapshotPath !== undefined || round.snapshotTreeSha !== undefined
+        || round.prevRoundId !== undefined || round.prevRoundTreeSha !== undefined
+        || round.diffSpillPath !== undefined || round.softTimeoutMin !== undefined
+        || round.hardTimeoutMin !== undefined || round.roundHardCapAt !== undefined;
+      if (hasRuntime) {
+        putReviewRoundRuntime(round.id, {
+          instructions: round.instructions ?? null,
+          isolationMode: round.isolationMode ?? "inplace",
+          snapshotPath: round.snapshotPath ?? null,
+          snapshotTreeSha: round.snapshotTreeSha ?? null,
+          prevRoundId: round.prevRoundId ?? null,
+          prevRoundTreeSha: round.prevRoundTreeSha ?? null,
+          diffSpillPath: round.diffSpillPath ?? null,
+          softTimeoutMin: round.softTimeoutMin ?? null,
+          hardTimeoutMin: round.hardTimeoutMin ?? null,
+          roundHardCapAt: round.roundHardCapAt ?? null,
+        });
+      }
     },
+    putReviewRoundRuntime,
     getReviewRound(roundId: string): ReviewRoundRecord | null {
       const row = db.prepare(`${ROUND_SELECT} WHERE r.id = ?`).get(roundId) as Row | undefined;
       return row ? mapRound(row) : null;
@@ -274,15 +288,26 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
         seat.verdict ? JSON.stringify(seat.verdict) : null, seat.error, seat.startedAt, seat.finishedAt,
       );
     },
+    putReviewSeatMeta(meta: { readonly seatId: string; readonly softDeadlineAt: number | null; readonly hardDeadlineAt: number | null; readonly nudgedAt?: number | null; readonly cascadeReason?: string | null }): void {
+      db.prepare(
+        `INSERT INTO wh_review_seat_meta (seat_id, soft_deadline_at, hard_deadline_at, nudged_at, cascade_reason)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(seat_id) DO UPDATE SET
+           soft_deadline_at = excluded.soft_deadline_at,
+           hard_deadline_at = excluded.hard_deadline_at,
+           nudged_at = COALESCE(excluded.nudged_at, wh_review_seat_meta.nudged_at),
+           cascade_reason = COALESCE(excluded.cascade_reason, wh_review_seat_meta.cascade_reason)`,
+      ).run(meta.seatId, meta.softDeadlineAt, meta.hardDeadlineAt, meta.nudgedAt ?? null, meta.cascadeReason ?? null);
+    },
     findActiveSeatByThread(threadId: string): ReviewSeatRecord | null {
       const row = db.prepare(
-        `SELECT * FROM wh_review_seats WHERE thread_id = ? AND status IN ('pending', 'running') ORDER BY started_at DESC LIMIT 1`,
+        `${SEAT_SELECT} WHERE s.thread_id = ? AND s.status IN ('pending', 'running') ORDER BY s.started_at DESC LIMIT 1`,
       ).get(threadId) as Row | undefined;
       return row ? mapSeat(row) : null;
     },
     findAnySeatByThread(threadId: string): ReviewSeatRecord | null {
       const row = db.prepare(
-        `SELECT * FROM wh_review_seats WHERE thread_id = ? ORDER BY started_at DESC LIMIT 1`,
+        `${SEAT_SELECT} WHERE s.thread_id = ? ORDER BY s.started_at DESC LIMIT 1`,
       ).get(threadId) as Row | undefined;
       return row ? mapSeat(row) : null;
     },
@@ -304,12 +329,16 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
         JSON.stringify(finding.raisedBy), finding.disputeCount, finding.disputeReason ?? null,
         finding.waiveReason ?? null, finding.closedBy, finding.updatedAt,
       );
+      const anchor = finding.symbolAnchor?.trim();
+      if (anchor && anchor.length > 0) {
+        db.prepare(`INSERT INTO wh_finding_meta (session_id, finding_key, symbol_anchor) VALUES (?, ?, ?) ON CONFLICT(session_id, finding_key) DO UPDATE SET symbol_anchor = excluded.symbol_anchor`).run(sessionId, finding.findingKey, anchor.slice(0, 160));
+      }
     },
     listFindings(sessionId: string): FindingState[] {
-      const rows = db.prepare(`SELECT * FROM wh_findings WHERE session_id = ? ORDER BY updated_at DESC`).all(sessionId) as Row[];
+      const rows = db.prepare(`SELECT f.*, fm.symbol_anchor AS meta_symbol_anchor FROM wh_findings f LEFT JOIN wh_finding_meta fm ON fm.session_id = f.session_id AND fm.finding_key = f.finding_key WHERE f.session_id = ? ORDER BY f.updated_at DESC`).all(sessionId) as Row[];
       return rows.map(mapFinding);
     },
-    putWorktree(wt: SessionWorktreeRecord): void {
+    putWorktree(wt: SessionWorktreeRecord, hostId?: string | null): void {
       db.prepare(
         `INSERT INTO wh_session_worktrees (
            id, session_id, label, path, branch, state, head_sha, created_at, updated_at
@@ -317,9 +346,18 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
          ON CONFLICT(id) DO UPDATE SET
            state = excluded.state, head_sha = excluded.head_sha, updated_at = excluded.updated_at`,
       ).run(wt.id, wt.sessionId, wt.label, wt.path, wt.branch, wt.state, wt.headSha, wt.createdAt, wt.updatedAt);
+      db.prepare(`INSERT INTO wh_worktree_meta (worktree_id, environment_id, host_id, backing) VALUES (?, ?, ?, ?) ON CONFLICT(worktree_id) DO UPDATE SET environment_id = excluded.environment_id, host_id = COALESCE(excluded.host_id, wh_worktree_meta.host_id), backing = excluded.backing`).run(wt.id, wt.environmentId ?? null, hostId ?? null, wt.backing ?? "legacy_host");
     },
     listWorktrees(sessionId: string): SessionWorktreeRecord[] {
-      const rows = db.prepare(`SELECT * FROM wh_session_worktrees WHERE session_id = ? ORDER BY created_at DESC`).all(sessionId) as Row[];
+      const rows = db.prepare(`${WORKTREE_SELECT} WHERE w.session_id = ? ORDER BY w.created_at DESC`).all(sessionId) as Row[];
+      return rows.map(mapWorktree);
+    },
+    findWorktreeByEnvironmentId(environmentId: string): SessionWorktreeRecord | null {
+      const row = db.prepare(`${WORKTREE_SELECT} WHERE wm.environment_id = ? LIMIT 1`).get(environmentId) as Row | undefined;
+      return row ? mapWorktree(row) : null;
+    },
+    listOpenWorktrees(): SessionWorktreeRecord[] {
+      const rows = db.prepare(`${WORKTREE_SELECT} WHERE w.state IN ('creating', 'active', 'kept') ORDER BY w.updated_at DESC LIMIT 200`).all() as Row[];
       return rows.map(mapWorktree);
     },
     putCommit(commit: SessionCommitRecord): void {
@@ -350,5 +388,4 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
     },
   };
 }
-
 export type WorkflowSqliteStore = ReturnType<typeof createWorkflowSqliteStore>;

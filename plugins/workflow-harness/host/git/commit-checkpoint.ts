@@ -136,7 +136,7 @@ async function stageThenCommit(options: {
  * working tree, the index, or the stash stack. `rollbackCheckpoint` resets the
  * branch to that object, which restores the snapshotted tracked content.
  * Untracked content is covered by `captureScopedFileHashes` /
- * `restoreScopedFiles`, not by this commit.
+ * `scoped restore`, not by this commit.
  */
 export async function createCheckpoint(
   input: { readonly repoPath: string; readonly runId: RunId; readonly label: string },

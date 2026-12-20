@@ -3,37 +3,31 @@ import {
   type FindingState, type ReviewVerdictOutput,
 } from "../lib/domain-types.ts";
 import type { GlobalPolicy } from "../lib/policy-schema.ts";
-
 /**
  * Pure finding ledger reducer supporting `P0 | P1 | P2 | P3`.
  * `P3` is informational/non-blocking; default blocking threshold is `P1`.
  */
-
 export const SEVERITY_RANK: Readonly<Record<FindingSeverity, number>> = {
   P0: 0,
   P1: 1,
   P2: 2,
   P3: 3,
 };
-
 export interface SeatVerdict {
   readonly seatKey: string;
   readonly verdict: ReviewVerdictOutput;
 }
-
 export interface ReduceVerdictInput {
   readonly existing: readonly FindingState[];
   readonly verdicts: readonly SeatVerdict[];
   readonly minBlockingSeverity?: BlockingSeverity;
   readonly now: number;
 }
-
 export interface RejectedClosure {
   readonly findingKey: string;
   readonly seatKey: string;
   readonly reason: string;
 }
-
 export interface ReduceVerdictResult {
   readonly findings: readonly FindingState[];
   readonly upserts: readonly FindingState[];
@@ -46,16 +40,13 @@ export interface ReduceVerdictResult {
   readonly rejectedClosures: readonly RejectedClosure[];
   readonly revokedWaivers: readonly string[];
 }
-
 export function normalizeFindingKey(raw: string): string {
   const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9._:/-]+/gu, "-").replace(/^-+|-+$/gu, "");
   return (cleaned || "finding").slice(0, 128);
 }
-
 function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 80);
 }
-
 /** Dedupe chain key: explicit `chainKey` wins, else `file:line:title`. */
 export function deriveChainKey(input: {
   readonly chainKey?: string | undefined;
@@ -67,7 +58,6 @@ export function deriveChainKey(input: {
   if (explicit) return normalizeFindingKey(explicit);
   return `${slug(input.file ?? "global")}:${input.line ?? 0}:${slug(input.title)}`.slice(0, 128);
 }
-
 function sameLocation(
   left: { readonly file: string | null; readonly line: number | null },
   right: { readonly file: string | null; readonly line: number | null },
@@ -75,7 +65,21 @@ function sameLocation(
   if (!left.file || !right.file || left.line === null || right.line === null) return false;
   return left.file.toLowerCase() === right.file.toLowerCase() && Math.abs(left.line - right.line) <= 5;
 }
-
+function sameFile(left: string | null | undefined, right: string | null | undefined): boolean {
+  return Boolean(left && right && left.toLowerCase() === right.toLowerCase());
+}
+function sameSymbolAnchor(
+  left: { readonly file?: string | null | undefined; readonly symbolAnchor?: string | null | undefined },
+  right: { readonly file?: string | null | undefined; readonly symbolAnchor?: string | null | undefined },
+  leftTitle: string,
+  rightTitle: string,
+): boolean {
+  const leftAnchor = left.symbolAnchor?.trim();
+  const rightAnchor = right.symbolAnchor?.trim();
+  if (!leftAnchor || !rightAnchor || leftAnchor !== rightAnchor) return false;
+  if (!sameFile(left.file ?? null, right.file ?? null)) return false;
+  return titleSimilarity(leftTitle, rightTitle) >= 0.45;
+}
 function tokens(value: string): ReadonlySet<string> {
   const out = new Set<string>();
   const lower = value.toLowerCase();
@@ -92,7 +96,6 @@ function tokens(value: string): ReadonlySet<string> {
   }
   return out;
 }
-
 function titleSimilarity(left: string, right: string): number {
   const a = tokens(left);
   const b = tokens(right);
@@ -101,11 +104,9 @@ function titleSimilarity(left: string, right: string): number {
   for (const token of a) if (b.has(token)) shared += 1;
   return shared / (a.size + b.size - shared);
 }
-
 export function strongerSeverity(left: FindingSeverity, right: FindingSeverity): FindingSeverity {
   return SEVERITY_RANK[left] <= SEVERITY_RANK[right] ? left : right;
 }
-
 /** `P3` is never blocking; blocking checks `status === "open"` and rank <= `minBlockingSeverity`. */
 export function isBlockingFinding(
   finding: Pick<FindingState, "status" | "severity">,
@@ -114,7 +115,6 @@ export function isBlockingFinding(
   if (finding.status !== "open" || finding.severity === "P3") return false;
   return SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[minBlockingSeverity];
 }
-
 export function countOpenBySeverity(findings: readonly Pick<FindingState, "status" | "severity">[]) {
   let openP0 = 0;
   let openP1 = 0;
@@ -129,18 +129,30 @@ export function countOpenBySeverity(findings: readonly Pick<FindingState, "statu
   }
   return { openP0, openP1, openP2, openP3 };
 }
-
 export function canOpenDispute(finding: FindingState): boolean {
   return finding.disputeCount < 1 && finding.status !== "closed";
 }
-
 function findMatch(
   ledger: ReadonlyMap<string, FindingState>,
-  incoming: { readonly chainKey?: string | undefined; readonly file?: string | undefined; readonly line?: number | undefined; readonly title: string },
+  incoming: {
+    readonly chainKey?: string | undefined;
+    readonly file?: string | undefined;
+    readonly line?: number | undefined;
+    readonly title: string;
+    readonly symbolAnchor?: string | null | undefined;
+  },
 ): FindingState | undefined {
   const key = deriveChainKey(incoming);
   for (const existing of ledger.values()) {
     if (existing.chainKey === key) return existing;
+  }
+  for (const existing of ledger.values()) {
+    if (sameSymbolAnchor(
+      { file: incoming.file, symbolAnchor: incoming.symbolAnchor },
+      { file: existing.file, symbolAnchor: existing.symbolAnchor },
+      existing.title,
+      incoming.title,
+    )) return existing;
   }
   for (const existing of ledger.values()) {
     if (
@@ -152,7 +164,6 @@ function findMatch(
   }
   return undefined;
 }
-
 function mergeSeatVerdicts(
   ledger: Map<string, FindingState>,
   seats: readonly SeatVerdict[],
@@ -175,6 +186,7 @@ function mergeSeatVerdicts(
           file: incoming.file ?? null,
           line: incoming.line ?? null,
           proof: incoming.proof ?? null,
+          symbolAnchor: incoming.symbolAnchor ?? null,
           raisedBy: [seat.seatKey],
           disputeCount: 0,
           closedBy: null,
@@ -195,6 +207,7 @@ function mergeSeatVerdicts(
         status: cleared || match.status === "open" ? "open" : match.status,
         file: incoming.file ?? match.file,
         line: incoming.line ?? match.line,
+        symbolAnchor: incoming.symbolAnchor ?? match.symbolAnchor ?? null,
         raisedBy: match.raisedBy.includes(seat.seatKey) ? match.raisedBy : [...match.raisedBy, seat.seatKey],
         proof: cleared ? null : match.proof,
         closedBy: cleared ? null : match.closedBy,
@@ -206,15 +219,28 @@ function mergeSeatVerdicts(
   }
   return { touched, revokedWaivers };
 }
-
 function payloadMatchesTarget(
-  incoming: { readonly findingKey: string; readonly chainKey?: string | undefined; readonly file?: string | undefined; readonly line?: number | undefined; readonly title: string },
+  incoming: {
+    readonly findingKey: string;
+    readonly chainKey?: string | undefined;
+    readonly file?: string | undefined;
+    readonly line?: number | undefined;
+    readonly title: string;
+    readonly symbolAnchor?: string | null | undefined;
+  },
   target: FindingState,
 ): boolean {
   if (normalizeFindingKey(incoming.findingKey) === target.findingKey) return true;
-  return deriveChainKey(incoming) === target.chainKey;
+  if (deriveChainKey(incoming) === target.chainKey) return true;
+  if (sameSymbolAnchor(
+    { file: incoming.file, symbolAnchor: incoming.symbolAnchor },
+    { file: target.file, symbolAnchor: target.symbolAnchor },
+    target.title,
+    incoming.title,
+  )) return true;
+  return sameLocation(target, { file: incoming.file ?? null, line: incoming.line ?? null }) &&
+    titleSimilarity(target.title, incoming.title) >= 0.5;
 }
-
 export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictResult {
   const minBlockingSeverity = input.minBlockingSeverity ?? "P1";
   const ledger = new Map<string, FindingState>(
@@ -223,7 +249,6 @@ export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictRes
   const { touched, revokedWaivers } = mergeSeatVerdicts(ledger, input.verdicts, input.now);
   const rejectedClosures: RejectedClosure[] = [];
   const handledClosures = new Set<string>();
-
   for (const seat of input.verdicts) {
     for (const closure of seat.verdict.closures) {
       const normalized = normalizeFindingKey(closure.findingKey);
@@ -254,7 +279,6 @@ export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictRes
       touched.add(target.findingKey);
     }
   }
-
   const findings = [...ledger.values()];
   const counts = countOpenBySeverity(findings);
   const openBlocking = findings.filter((finding) => isBlockingFinding(finding, minBlockingSeverity)).length;
@@ -268,11 +292,9 @@ export function reduceReviewVerdict(input: ReduceVerdictInput): ReduceVerdictRes
     revokedWaivers,
   };
 }
-
 export type WaiveDecision =
   | { readonly allowed: true; readonly code: "allowed"; readonly message: string }
   | { readonly allowed: false; readonly code: "not_found" | "pending_p0_waiver"; readonly message: string };
-
 /** P0 waivers strictly require a verified UI client when `p0_waiver` is in `policy.uiOnlyLocks`. */
 export function guardFindingWaive(input: {
   readonly finding: FindingState | null;

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  CheckLedgerEntrySchema, EpochMsSchema, GateCommandResultSchema, GateTierSchema,
+  EpochMsSchema, GateCommandResultSchema, GateTierSchema,
   GitObjectIdSchema, GitRefSchema, RepoScopePatternSchema, Sha256HexSchema,
   WorkspaceModeSchema, WorktreeStateSchema,
 } from "./domain-types.ts";
@@ -66,9 +66,6 @@ export const captureWorkspaceFingerprintInputSchema = z.strictObject({ repoPath:
 export const captureScopedFileHashesInputSchema = z.strictObject({ repoPath: RepoPathSchema, scopes: z.array(RepoScopePatternSchema).min(1).max(64), includeUntracked: z.boolean() });
 export const scopedFileHashSchema = z.strictObject({ path: RelativePathSchema, sha256: Sha256HexSchema, sizeBytes: z.number().int().nonnegative() });
 export const captureScopedFileHashesOutputSchema = z.strictObject({ files: z.array(scopedFileHashSchema).max(100_000), digest: Sha256HexSchema });
-export const snapshotFileSchema = z.strictObject({ path: RelativePathSchema, sha256: Sha256HexSchema, contentBase64: z.string().max(20_000_000) });
-export const restoreScopedFilesInputSchema = z.strictObject({ repoPath: RepoPathSchema, snapshot: z.array(snapshotFileSchema).max(100_000) });
-export const restoreScopedFilesOutputSchema = z.strictObject({ restored: z.array(RelativePathSchema).max(100_000), skipped: z.array(RelativePathSchema).max(100_000) });
 export const createCheckpointInputSchema = z.strictObject({ repoPath: RepoPathSchema, runId: RunIdSchema, label: z.string().trim().min(1).max(120) });
 export const createCheckpointOutputSchema = z.strictObject({ sha: GitObjectIdSchema });
 export const rollbackCheckpointInputSchema = z.strictObject({ repoPath: RepoPathSchema, sha: GitObjectIdSchema });
@@ -113,10 +110,72 @@ export const mergeWorktreeInputSchema = z.strictObject({
   selectionKey: z.string().trim().min(1).max(200),
   strategy: z.enum(["reverse_merge_self_heal", "fail_fast"]),
   message: z.string().trim().min(1).max(4000),
+  expectedBranch: BranchSchema.optional(),
+  backing: z.enum(["bb_environment", "legacy_host"]).optional(),
 });
         export const mergeWorktreeOutputSchema = z.strictObject({ merged: z.boolean(), headSha: GitObjectIdSchema.nullable(), conflicts: z.array(RelativePathSchema).max(10_000) });
         export const cleanupWorktreeInputSchema = z.strictObject({ repoPath: RepoPathSchema, worktreePath: WorktreePathSchema, deleteBranch: z.boolean() });
         export const cleanupWorktreeOutputSchema = z.strictObject({ cleaned: z.boolean(), branchDeleted: z.boolean() });
+export const prepareNativeWorktreeInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  worktreePath: WorktreePathSchema,
+  expectedBranch: BranchSchema,
+  baseRef: z.string().trim().min(1).max(200),
+  seedMode: z.enum(["head", "working_tree_snapshot"]),
+});
+export const prepareNativeWorktreeOutputSchema = z.strictObject({
+  worktreePath: WorktreePathSchema,
+  branch: BranchSchema,
+  headSha: GitObjectIdSchema,
+});
+export const deleteWorktreeBranchInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  branch: BranchSchema,
+  protectedBranch: BranchSchema.optional(),
+});
+export const deleteWorktreeBranchOutputSchema = z.strictObject({ deleted: z.boolean() });
+export const createReviewSnapshotInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  roundId: z.string().trim().min(1).max(96),
+  sessionId: z.string().trim().min(1).max(96).optional(),
+  maxUntrackedFileBytes: z.number().int().positive().max(100_000_000).optional(),
+  maxUntrackedTotalBytes: z.number().int().positive().max(500_000_000).optional(),
+});
+export const createReviewSnapshotOutputSchema = z.strictObject({
+  snapshotPath: WorktreePathSchema,
+  headSha: GitObjectIdSchema,
+  snapshotTreeSha: GitObjectIdSchema,
+  snapshotDigest: Sha256HexSchema,
+  skippedUntrackedCount: z.number().int().nonnegative(),
+});
+export const cleanupReviewSnapshotInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  snapshotPath: WorktreePathSchema,
+  sessionId: z.string().trim().min(1).max(96).optional(),
+  roundId: z.string().trim().min(1).max(96).optional(),
+  deleteRef: z.boolean().optional(),
+});
+export const cleanupReviewSnapshotOutputSchema = z.strictObject({ cleaned: z.boolean() });
+export const pruneReviewSnapshotsInputSchema = z.strictObject({
+  maxAgeMs: z.number().int().nonnegative(),
+  activeRoundIds: z.array(z.string().trim().min(1).max(96)).max(5000),
+});
+export const pruneReviewSnapshotsOutputSchema = z.strictObject({ prunedCount: z.number().int().nonnegative() });
+export const readTreeDiffInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  fromTreeSha: GitObjectIdSchema,
+  toTreeSha: GitObjectIdSchema,
+});
+export const extractSymbolAnchorsInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  locations: z.array(z.strictObject({
+    file: z.string().trim().min(1).max(1024),
+    line: z.number().int().min(1).max(10_000_000),
+  })).max(2000),
+});
+export const extractSymbolAnchorsOutputSchema = z.strictObject({
+  anchors: z.record(z.string().min(1).max(1200), z.string().max(160).nullable()),
+});
         export const runWorktreeRecordSchema = z.strictObject({ path: WorktreePathSchema, branch: BranchSchema, state: WorktreeStateSchema, runId: RunIdSchema.optional(), nodeExecId: OpaqueIdSchema.optional(), itemKey: z.string().trim().min(1).max(120).optional(), headSha: GitObjectIdSchema.optional() });
         export const listPluginWorktreesInputSchema = z.strictObject({ repoPath: RepoPathSchema, runId: RunIdSchema.optional() });
         export const listPluginWorktreesOutputSchema = z.strictObject({ worktrees: z.array(runWorktreeRecordSchema).max(10_000) });
@@ -138,12 +197,6 @@ export const evaluateAntiGoodhartInputSchema = z.strictObject({
         export const detectedGateSchema = z.strictObject({ tier: GateTierSchema, commands: CommandListSchema, source: z.string().trim().min(1).max(120) });
         export const detectProjectGatesInputSchema = z.strictObject({ repoPath: RepoPathSchema });
         export const detectProjectGatesOutputSchema = z.strictObject({ gates: z.array(detectedGateSchema).max(16) });
-        export const executeProjectGatesInputSchema = z.strictObject({ repoPath: RepoPathSchema, runId: RunIdSchema, nodeExecId: OpaqueIdSchema, tier: GateTierSchema, commands: CommandListSchema, timeoutSec: z.number().int().positive().max(86_400) });
-        export const executeProjectGatesOutputSchema = z.strictObject({ ledger: CheckLedgerEntrySchema, outputTail: OutputTailSchema });
-        export const readOnlyProbeSchema = z.strictObject({ probeKey: z.string().trim().min(1).max(120), command: CommandSchema, timeoutSec: z.number().int().positive().max(3600).optional() });
-        export const probeResultSchema = z.strictObject({ probeKey: z.string().trim().min(1).max(120), exitCode: z.number().int(), durationMs: z.number().int().nonnegative(), timedOut: z.boolean(), outputDigest: Sha256HexSchema, outputTail: OutputTailSchema, error: z.string().trim().min(1).max(200).optional() });
-        export const executeReadOnlyProbesInputSchema = z.strictObject({ repoPath: RepoPathSchema, worktreePath: WorktreePathSchema, probes: z.array(readOnlyProbeSchema).min(1).max(64) });
-        export const executeReadOnlyProbesOutputSchema = z.strictObject({ probes: z.array(probeResultSchema).max(64) });
 export const hostJobStartInputSchema = z.strictObject({
   repoPath: RepoPathSchema,
   runId: RunIdSchema,
@@ -197,18 +250,6 @@ export const jobProgressSignalSchema = z.strictObject({
   status: JobStatusSchema.optional(),
   at: EpochMsSchema,
 });
-export const gateProgressSignalSchema = z.strictObject({
-  runId: RunIdSchema,
-  nodeExecId: OpaqueIdSchema,
-  tier: GateTierSchema,
-  phase: z.enum(["started", "command", "finished"]),
-  commandIndex: z.number().int().nonnegative(),
-  commandCount: z.number().int().positive(),
-  command: CommandSchema.optional(),
-  exitCode: z.number().int().optional(),
-  at: EpochMsSchema,
-});
 export const workflowHarnessHostSignals = {
-  jobProgress: { payload: jobProgressSignalSchema },
-  gateProgress: { payload: gateProgressSignalSchema } } as const;
+  jobProgress: { payload: jobProgressSignalSchema } } as const;
 export type WorkflowHarnessHostSignals = typeof workflowHarnessHostSignals;

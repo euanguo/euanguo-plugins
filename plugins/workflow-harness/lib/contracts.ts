@@ -13,11 +13,8 @@ import {
   CapabilityProfileIdSchema, PhaseIdSchema, PlaybookIdSchema, SessionIdSchema,
 } from "./ids.ts";
 import { PlaybookSpecSchema } from "./playbook.ts";
-
 /** Single-source v2 action registry powering RPC, CLI, agent tools, and Wave-2 UI hooks. */
-
 export { toRpcMethodName, type ActionAccess, type ActionSpec } from "./action-types.ts";
-
 const TargetOverrideFields = {
   projectId: z.string().trim().min(1).max(160).optional(),
   projectKey: z.string().trim().min(1).max(160).optional(),
@@ -27,7 +24,6 @@ const TargetOverrideFields = {
   baseBranch: z.string().trim().min(1).max(180).optional(),
   threadId: z.string().trim().min(1).max(160).optional(),
 };
-
 export const SessionDetailSchema = z.strictObject({
   session: SessionSummarySchema,
   phases: z.array(SessionPhaseViewSchema).max(32),
@@ -41,7 +37,6 @@ export const SessionDetailSchema = z.strictObject({
   audit: SessionAuditSchema,
   siblingActiveSessions: z.array(SessionSummarySchema).max(16).optional(),
 });
-
 export const WORKFLOW_ACTIONS = {
   "session.start": defineAction({
     input: z.strictObject({
@@ -245,6 +240,8 @@ export const WORKFLOW_ACTIONS = {
       skills: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
       instructions: z.string().trim().max(4000).optional(),
       softTimeoutMin: z.number().int().min(1).max(240).optional(),
+      hardTimeoutMin: z.number().int().min(1).max(240).optional(),
+      isolationMode: z.enum(["snapshot", "inplace"]).optional(),
       ...TargetOverrideFields,
     }),
     output: z.strictObject({
@@ -400,6 +397,8 @@ export const WORKFLOW_ACTIONS = {
       sessionId: SessionIdSchema,
       worktreeId: z.string().trim().min(1).max(96),
       deleteBranch: z.boolean().optional(),
+      archiveThreads: z.boolean().optional(),
+      force: z.boolean().optional(),
     }),
     output: z.strictObject({ cleaned: z.boolean(), branchDeleted: z.boolean() }),
     access: "agent",
@@ -441,10 +440,8 @@ export const WORKFLOW_ACTIONS = {
   }),
   ...RESOURCE_ACTIONS,
 } as const;
-
 export type WorkflowActionName = keyof typeof WORKFLOW_ACTIONS;
 export const WORKFLOW_ACTION_NAMES = Object.keys(WORKFLOW_ACTIONS) as readonly WorkflowActionName[];
-
 export const workflowHarnessRpcContract = Object.fromEntries(
   WORKFLOW_ACTION_NAMES.map((name) => [
     toRpcMethodName(name),

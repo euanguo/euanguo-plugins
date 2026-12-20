@@ -27,6 +27,7 @@ export interface GitInvocation {
   readonly args: readonly string[];
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly env?: Readonly<Record<string, string>>;
 }
 
 export interface GitResult {
@@ -146,7 +147,7 @@ export function runGit(invocation: GitInvocation): Promise<GitResult> {
   ];
   const options = {
     cwd: invocation.cwd,
-    env: gitEnvironment(),
+    env: { ...gitEnvironment(), ...(invocation.env ?? {}) },
     encoding: "utf8" as const,
     maxBuffer: MAX_BUFFER_BYTES,
     timeout: invocation.timeoutMs ?? DEFAULT_TIMEOUT_MS,

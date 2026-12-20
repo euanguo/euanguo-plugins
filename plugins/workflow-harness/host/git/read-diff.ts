@@ -178,4 +178,42 @@ export async function readDiff(options: ReadDiffOptions): Promise<ReadDiffResult
   };
 }
 
+/** Pure content-tree diff between two immutable tree SHAs (incremental review). */
+export async function readTreeDiff(input: {
+  readonly repoPath: string;
+  readonly fromTreeSha: string;
+  readonly toTreeSha: string;
+}): Promise<ReadDiffResult> {
+  const range = [input.fromTreeSha, input.toTreeSha];
+  const [statResult, namesResult, patchResult] = await Promise.all([
+    requireGit(
+      { cwd: input.repoPath, args: ["diff", "--stat", ...range], timeoutMs: 120_000 },
+      "git diff --stat",
+    ),
+    requireGit(
+      { cwd: input.repoPath, args: ["diff", "--name-only", "-z", "--no-renames", ...range], timeoutMs: 120_000 },
+      "git diff --name-only",
+    ),
+    runGit({
+      cwd: input.repoPath,
+      args: ["diff", "--no-ext-diff", ...range],
+      timeoutMs: 180_000,
+    }),
+  ]);
+  const files = new Set<string>();
+  for (const raw of namesResult.stdout.split("\u0000")) {
+    const relative = safeRelativePath(raw);
+    if (relative !== null) files.add(relative);
+  }
+  const sorted = [...files].sort();
+  const statClip = clip(statResult.stdout, MAX_STAT_CHARS);
+  const patchClip = clip(patchResult.ok ? patchResult.stdout : "", MAX_PATCH_CHARS);
+  return {
+    stat: statClip.text,
+    patch: patchClip.text,
+    filesChanged: sorted.slice(0, MAX_FILES),
+    truncated: statClip.clipped || patchClip.clipped || sorted.length > MAX_FILES,
+  };
+}
+
 export { EMPTY_TREE_SHA };

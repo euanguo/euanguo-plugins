@@ -3,7 +3,6 @@
  * Statement index is the migration id, so never reorder or edit a shipped
  * statement: append new ones at the end.
  */
-
 export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS wh_runs (
      id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project_key TEXT NOT NULL,
@@ -182,4 +181,37 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS wh_gate_ledger_evidence (
      ledger_id TEXT PRIMARY KEY,
      command_results_json TEXT,
-     reused_from_ledger_id TEXT)` ];
+     reused_from_ledger_id TEXT)`,
+  // [48] Pillar 1: Native BB Environment backing for worktrees.
+  `CREATE TABLE IF NOT EXISTS wh_worktree_meta (
+     worktree_id TEXT PRIMARY KEY,
+     environment_id TEXT,
+     host_id TEXT,
+     backing TEXT NOT NULL DEFAULT 'legacy_host')`,
+  `CREATE INDEX IF NOT EXISTS idx_wh_worktree_meta_env ON wh_worktree_meta(environment_id)`,
+  // [50] Pillar 4: Review round runtime config, snapshot, & content-tree incremental diff.
+  `CREATE TABLE IF NOT EXISTS wh_review_round_runtime (
+     round_id TEXT PRIMARY KEY,
+     instructions TEXT,
+     isolation_mode TEXT NOT NULL DEFAULT 'inplace',
+     snapshot_path TEXT,
+     snapshot_tree_sha TEXT,
+     prev_round_id TEXT,
+     prev_round_tree_sha TEXT,
+     diff_spill_path TEXT,
+     soft_timeout_min INTEGER,
+     hard_timeout_min INTEGER,
+     round_hard_cap_at INTEGER)`,
+  // [51] Pillar 4: Per-seat persistent timeout state.
+  `CREATE TABLE IF NOT EXISTS wh_review_seat_meta (
+     seat_id TEXT PRIMARY KEY,
+     soft_deadline_at INTEGER,
+     hard_deadline_at INTEGER,
+     nudged_at INTEGER,
+     cascade_reason TEXT)`,
+  // [52] Pillar 4: Finding symbol anchor metadata.
+  `CREATE TABLE IF NOT EXISTS wh_finding_meta (
+     session_id TEXT NOT NULL,
+     finding_key TEXT NOT NULL,
+     symbol_anchor TEXT,
+     PRIMARY KEY(session_id, finding_key))` ];

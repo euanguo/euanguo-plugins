@@ -9,28 +9,23 @@ import type {
   WorkflowSkillPort,
 } from "./ports.ts";
 import { resolveEnvironmentIdForRepo } from "./run-target.ts";
-
 /** BB SDK adapters for v2 host RPC, read-only blind-review seats, skills, clock, hash, and logs. */
-
 export interface SpawnNonceBinding {
   readonly sessionId: string;
   readonly roundId: string;
   readonly seatKey: string;
   readonly fence: number;
 }
-
 export interface SpawnNonceRegistry {
   issue(binding: SpawnNonceBinding, nonce?: string): string;
   consume(nonce: string, binding: SpawnNonceBinding): boolean;
   revoke(nonce: string): void;
   size(): number;
 }
-
 function sameBinding(left: SpawnNonceBinding, right: SpawnNonceBinding): boolean {
   return left.sessionId === right.sessionId && left.roundId === right.roundId &&
     left.seatKey === right.seatKey && left.fence === right.fence;
 }
-
 export function createSpawnNonceRegistry(maxEntries = 2048): SpawnNonceRegistry {
   const entries = new Map<string, SpawnNonceBinding>();
   return {
@@ -57,12 +52,10 @@ export function createSpawnNonceRegistry(maxEntries = 2048): SpawnNonceRegistry 
     size: () => entries.size,
   };
 }
-
 type HostMethodName = keyof typeof workflowHarnessHostContract & string;
-
 function hostTimeoutMs(method: HostMethodName, input: unknown): number {
   const record = typeof input === "object" && input !== null ? (input as Record<string, unknown>) : {};
-  if (method === "executeProjectGates" || method === "hostJobStart") {
+  if (method === "hostJobStart") {
     const seconds = typeof record["timeoutSec"] === "number" ? record["timeoutSec"] : 600;
     return Math.min(1_800_000, Math.max(30_000, seconds * 1000 + 30_000));
   }
@@ -70,15 +63,15 @@ function hostTimeoutMs(method: HostMethodName, input: unknown): number {
     method === "localCommitOnly" || method === "createCheckpoint" ||
     method === "createWorktree" || method === "prepareAndReverseMerge" ||
     method === "mergeWorktree" || method === "cleanupWorktree" ||
-    method === "writeRepoPreset"
+    method === "prepareNativeWorktree" || method === "deleteWorktreeBranch" ||
+    method === "createReviewSnapshot" || method === "cleanupReviewSnapshot" ||
+    method === "pruneReviewSnapshots" || method === "writeRepoPreset"
   ) {
     return 180_000;
   }
   return 30_000;
 }
-
 type HostClient = ReturnType<BbPluginApi["hosts"]["experimental_client"]>;
-
 function createPortForHost(client: HostClient, hostId: string): WorkflowHostPort {
   const call = async (method: HostMethodName, input: unknown): Promise<unknown> =>
     client.call(method, input as never, {
@@ -91,12 +84,10 @@ function createPortForHost(client: HostClient, hostId: string): WorkflowHostPort
   ]);
   return Object.fromEntries(entries) as unknown as WorkflowHostPort;
 }
-
 interface HostListEntry {
   readonly id: string;
   readonly lifecycle?: { readonly phase?: string };
 }
-
 async function listActiveHosts(bb: BbPluginApi): Promise<readonly HostListEntry[]> {
   const sdk = (bb as unknown as {
     readonly sdk?: { readonly hosts?: { readonly list?: () => Promise<readonly HostListEntry[]> } };
@@ -108,11 +99,9 @@ async function listActiveHosts(bb: BbPluginApi): Promise<readonly HostListEntry[
     ? listed.filter((host) => host.lifecycle?.phase === "active")
     : listed;
 }
-
 function isResolvedHostId(value: string | null | undefined): value is string {
   return typeof value === "string" && value.trim().length > 0 && value !== "host_unresolved";
 }
-
 export function createHostRouter(
   bb: BbPluginApi,
   options: { readonly defaultHostId?: string } = {},
@@ -167,7 +156,6 @@ export function createHostRouter(
     },
   };
 }
-
 export function createSingleHostRouter(
   host: WorkflowHostPort,
   defaultHostId = "host_local",
@@ -182,14 +170,12 @@ export function createSingleHostRouter(
     onWorkerExit: () => () => undefined,
   };
 }
-
 function mapThreadStatus(status: string, deletedAt: number | null | undefined): ThreadSnapshot["status"] {
   if (deletedAt !== null && deletedAt !== undefined) return "missing";
   if (status === "idle") return "idle";
   if (status === "error") return "error";
   return "running";
 }
-
 function isThreadMissing(error: unknown): boolean {
   const code = (error as { status?: number; statusCode?: number } | null)?.status ??
     (error as { statusCode?: number } | null)?.statusCode;
@@ -197,15 +183,12 @@ function isThreadMissing(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /thread_not_found|thread[^\n]*(?:not found|does not exist|deleted)/iu.test(message);
 }
-
 interface ProviderCatalog {
   readonly list?: (args?: { readonly hostId?: string }) => Promise<readonly { readonly id: string; readonly available?: boolean }[]>;
   readonly models?: (args: { readonly providerId: string; readonly hostId?: string; readonly preferCached?: boolean }) => Promise<{ readonly models?: readonly { readonly model: string }[] }>;
 }
-
 const CANDIDATE_CACHE_MS = 60_000;
 type ProviderModels = Map<string, { available: boolean; models: string[] }>;
-
 function createCandidateResolver(bb: BbPluginApi) {
   const cache = new Map<string, { at: number; providers: ProviderModels }>();
   async function providersFor(rawHostId: string | undefined): Promise<ProviderModels> {
@@ -247,7 +230,6 @@ function createCandidateResolver(bb: BbPluginApi) {
     return matches.length === 1 ? { ...candidate, model: matches[0]! } : null;
   };
 }
-
 export function createReviewThreadPort(
   bb: BbPluginApi,
   options: { readonly spawnNonces: SpawnNonceRegistry },
@@ -326,7 +308,6 @@ export function createReviewThreadPort(
     },
   };
 }
-
 export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
   return {
     async resolveSkills(request): Promise<readonly ResolvedSkill[]> {
@@ -355,7 +336,6 @@ export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
     },
   };
 }
-
 export function createClockPort(): ClockPort {
   return {
     nowMs: () => Date.now(),
@@ -363,14 +343,12 @@ export function createClockPort(): ClockPort {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 }
-
 export function createHashPort(): HashPort {
   return {
     sha256Hex: (value) => createHash("sha256").update(value).digest("hex"),
     randomNonce: () => randomBytes(16).toString("hex"),
   };
 }
-
 export function createLoggerPort(bb: BbPluginApi): LoggerPort {
   const write = (level: "debug" | "info" | "warn" | "error", message: string, fields?: Readonly<Record<string, unknown>>) => {
     const text = fields && Object.keys(fields).length > 0 ? `${message} ${JSON.stringify(fields)}` : message;
