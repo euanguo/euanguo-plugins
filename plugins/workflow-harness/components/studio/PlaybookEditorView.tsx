@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import { Input } from "@bb-ui/input";
 import { Pill } from "@bb-ui/pill";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
@@ -298,23 +299,23 @@ export function PlaybookEditorView({
                   </div>
                 ) : null}
 
-                <div className="flex min-w-0 flex-wrap gap-3 text-[11px] text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5">
+                <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                  <label className={`${COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS} inline-flex cursor-pointer items-center gap-1.5`}>
                     <Switch checked={phase.optional} aria-label="可选阶段" onCheckedChange={(c) => patchPhase(idx, { optional: c })} />
-                    可选
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
+                    <span>可选</span>
+                  </label>
+                  <label className={`${COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS} inline-flex cursor-pointer items-center gap-1.5`}>
                     <Switch checked={phase.requireZeroBlockingFindings} aria-label="要求阻断清零" onCheckedChange={(c) => patchPhase(idx, { requireZeroBlockingFindings: c })} />
-                    阻断清零
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
+                    <span>阻断清零</span>
+                  </label>
+                  <label className={`${COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS} inline-flex cursor-pointer items-center gap-1.5`}>
                     <Switch checked={phase.requireHumanSignoff} aria-label="需界面签收" onCheckedChange={(c) => patchPhase(idx, { requireHumanSignoff: c })} />
-                    需签收
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
+                    <span>需签收</span>
+                  </label>
+                  <label className={`${COARSE_POINTER_COMPACT_ROW_HEIGHT_CLASS} inline-flex cursor-pointer items-center gap-1.5`}>
                     <Switch checked={phase.allowMultiCommit} aria-label="允许多次提交" onCheckedChange={(c) => patchPhase(idx, { allowMultiCommit: c })} />
-                    多提交
-                  </span>
+                    <span>多提交</span>
+                  </label>
                 </div>
 
                 <div className="space-y-1">
@@ -334,17 +335,15 @@ export function PlaybookEditorView({
         </div>
 
         <aside className="min-w-0 space-y-2 lg:sticky lg:top-0 lg:self-start">
-          <div className="space-y-2 rounded-lg border border-border bg-card p-3">
+          <div className="space-y-2.5 rounded-lg border border-border bg-card p-3">
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
               <span className="text-xs font-semibold text-foreground">Routing Skill 实时预览</span>
-              <Badge variant={truncated ? "destructive" : "secondary"}>
-                {preview.bytes} / {preview.maxBytes} B
-              </Badge>
+              <Badge variant={truncated ? "destructive" : "secondary"}>{preview.bytes} / {preview.maxBytes} B</Badge>
             </div>
             <pre className="wh-scroll max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
               {preview.markdown}
             </pre>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="pt-0.5 text-[11px] leading-relaxed text-muted-foreground">
               {truncated ? "内容已按 1400 B 预算自动裁剪，建议精简阶段标题或路由规则。" : "编译结果与服务端下发给父线程的 Routing Skill 完全一致。"}
             </p>
           </div>

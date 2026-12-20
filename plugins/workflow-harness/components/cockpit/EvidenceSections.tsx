@@ -4,6 +4,7 @@ import { Button } from "@bb-ui/button";
 import { Card } from "@bb-ui/card";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-ui/collapsible";
 import { EmptyState } from "@bb-ui/empty-state";
+import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { FindingState, SessionWorktreeRecord } from "../../lib/domain-types.ts";
@@ -40,7 +41,8 @@ function ReviewsBlock({
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {round.status === "running" ? (
-                  <Button type="button" size="sm" variant="destructive"
+                  <Button type="button" size="sm" variant="outline"
+                    className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                     disabled={actions.pending !== null}
                     onClick={() => setCancelRoundId(round.id)}>
                     取消轮次
@@ -120,35 +122,31 @@ function GatesBlock({
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <Badge variant={meta.variant}>{meta.label}</Badge>
                   <Pill variant="outline" size="sm">{ledger.tier}</Pill>
-                  <span className="text-[11px] text-muted-foreground">
-                    exit {ledger.exitCode ?? "—"} · {formatDurationMs(ledger.durationMs)}
-                  </span>
+                  <span className="text-[11px] text-muted-foreground">exit {ledger.exitCode ?? "—"} · {formatDurationMs(ledger.durationMs)}</span>
+                  <span className="font-mono text-[11px] text-muted-foreground">fp {shortDigest(ledger.treeFingerprint)}</span>
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex shrink-0 items-center gap-1">
                   {ledger.status === "running" ? (
-                    <Button type="button" size="sm" variant="destructive"
+                    <Button type="button" size="sm" variant="outline"
+                      className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                       disabled={actions.pending !== null}
                       onClick={() => setCancelLedgerId(ledger.id)}>
                       取消门禁
                     </Button>
                   ) : null}
-                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                    fp {shortDigest(ledger.treeFingerprint)}
-                  </span>
+                  <CollapsibleTrigger asChild>
+                    <Button type="button" size="sm" variant="ghost" className="gap-1 [&[data-state=open]>svg]:rotate-180">
+                      <span>日志</span>
+                      <Icon name="ChevronDown" className="size-3.5 transition-transform" aria-hidden="true" />
+                    </Button>
+                  </CollapsibleTrigger>
                 </div>
               </div>
               {protectedCount > 0 ? (
-                <p className="break-words text-[11px] text-destructive">
-                  Anti-Goodhart / 受保护路径告警：{protectedCount} 处越界
-                </p>
+                <p className="break-words text-[11px] text-destructive">Anti-Goodhart / 受保护路径告警：{protectedCount} 处越界</p>
               ) : ledger.status === "passed" ? (
                 <p className="text-[11px] text-muted-foreground">Anti-Goodhart / 受保护路径：当前无越界</p>
               ) : null}
-              <CollapsibleTrigger asChild>
-                <Button type="button" size="sm" variant="ghost">
-                  展开日志输出
-                </Button>
-              </CollapsibleTrigger>
               <CollapsibleContent className="space-y-1 pt-1">
                 {ledger.spillPath ? (
                   <p className="break-all font-mono text-[11px] text-muted-foreground">spill: {ledger.spillPath}</p>
@@ -227,7 +225,10 @@ function FindingsBlock({
               ) : null}
             </div>
             <CollapsibleTrigger asChild>
-              <Button type="button" size="sm" variant="ghost">详情与证据</Button>
+              <Button type="button" size="sm" variant="ghost" className="gap-1 [&[data-state=open]>svg]:rotate-180">
+                <span>详情与证据</span>
+                <Icon name="ChevronDown" className="size-3.5 transition-transform" aria-hidden="true" />
+              </Button>
             </CollapsibleTrigger>
             <CollapsibleContent className="space-y-1 pt-1 text-[11px] text-muted-foreground">
               <p className="break-words text-foreground">{item.detail}</p>

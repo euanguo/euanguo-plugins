@@ -1,6 +1,7 @@
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@bb-ui/collapsible";
+import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { WaveLaneSummary } from "../../lib/domain-types.ts";
@@ -22,7 +23,10 @@ export function WaveLanesPanel({
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
         <p className="text-xs font-semibold text-foreground">子泳道总览（{lanes.length}）</p>
         <CollapsibleTrigger asChild>
-          <Button type="button" size="sm" variant="ghost">展开 / 收起</Button>
+          <Button type="button" size="sm" variant="ghost" className="gap-1 [&[data-state=open]>svg]:rotate-180">
+            <span>明细</span>
+            <Icon name="ChevronDown" className="size-3.5 transition-transform" aria-hidden="true" />
+          </Button>
         </CollapsibleTrigger>
       </div>
       <CollapsibleContent className="space-y-1.5 pt-1.5">

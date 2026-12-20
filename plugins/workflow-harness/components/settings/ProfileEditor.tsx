@@ -95,17 +95,17 @@ export function ProfilesEditor({
             画像只有全局一层；项目差异靠硬策略收紧，不靠第二份画像。
           </p>
           <div className="grid min-w-0 grid-cols-1 gap-2 @min-[32rem]:grid-cols-3">
-            <Input value={draft.label} aria-label="画像名称" onChange={(event) => update({ label: event.target.value })} />
-            <Input value={draft.quotaPoolKey ?? ""} aria-label="配额池" placeholder="配额池（可选）" onChange={(event) => update({ ...(event.target.value ? { quotaPoolKey: event.target.value } : { quotaPoolKey: undefined }) })} />
-            <Input value={draft.maxConcurrency === undefined ? "" : String(draft.maxConcurrency)}
-              aria-label="最大并发" inputMode="numeric" placeholder="最大并发（可选）"
-              onChange={(event) => {
-        const value = Number.parseInt(event.target.value, 10);
-        update({ ...(Number.isFinite(value) && value >= 1 ? { maxConcurrency: value } : { maxConcurrency: undefined }) });
-        }} />
+            <div className="min-w-0 space-y-1"><span className="block text-[11px] text-muted-foreground">画像名称</span>
+              <Input value={draft.label} aria-label="画像名称" onChange={(event) => update({ label: event.target.value })} /></div>
+            <div className="min-w-0 space-y-1"><span className="block text-[11px] text-muted-foreground">配额池（可选）</span>
+              <Input value={draft.quotaPoolKey ?? ""} aria-label="配额池" placeholder="例如 default" onChange={(event) => update({ ...(event.target.value ? { quotaPoolKey: event.target.value } : { quotaPoolKey: undefined }) })} /></div>
+            <div className="min-w-0 space-y-1"><span className="block text-[11px] text-muted-foreground">最大并发（可选）</span>
+              <Input value={draft.maxConcurrency === undefined ? "" : String(draft.maxConcurrency)} aria-label="最大并发" inputMode="numeric" placeholder="不限"
+                onChange={(event) => { const value = Number.parseInt(event.target.value, 10); update({ ...(Number.isFinite(value) && value >= 1 ? { maxConcurrency: value } : { maxConcurrency: undefined }) }); }} /></div>
           </div>
-          <Input value={draft.description ?? ""} aria-label="画像备注" placeholder="备注：说明这个能力画像用于什么场景（可选）"
-            onChange={(event) => update({ ...(event.target.value.trim() ? { description: event.target.value } : { description: undefined }) })} />
+          <div className="min-w-0 space-y-1"><span className="block text-[11px] text-muted-foreground">画像备注（可选）</span>
+            <Input value={draft.description ?? ""} aria-label="画像备注" placeholder="说明适用场景"
+              onChange={(event) => update({ ...(event.target.value.trim() ? { description: event.target.value } : { description: undefined }) })} /></div>
 
           <div className="space-y-1">
             <p className="text-xs font-medium text-foreground">模型级联（按序回退）</p>

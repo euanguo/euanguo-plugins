@@ -6,6 +6,7 @@ import { EmptyState } from "@bb-ui/empty-state";
 import { Input } from "@bb-ui/input";
 import { Pill } from "@bb-ui/pill";
 import type { TierScope } from "../../lib/domain-types.ts";
+import { groupTierOfScope, type ComposerGroupTier } from "../../hooks/composer-picker-logic.ts";
 import {
   createEmptyPlaybookDraft, createEmptySkillPackDraft, draftFromPlaybook, draftFromSkillPack,
   filterStudioCatalog, writableScopeOf, type PlaybookDraft, type SkillPackDraft,
@@ -27,10 +28,11 @@ type EditorState =
   | { readonly kind: "playbook"; readonly draft: PlaybookDraft; readonly originalScope: TierScope; readonly isNew: boolean }
   | { readonly kind: "pack"; readonly draft: SkillPackDraft; readonly originalScope: TierScope; readonly isNew: boolean };
 
+const TIER_GROUPS: readonly { tier: ComposerGroupTier; label: string }[] = [
+  { tier: "project", label: "当前项目" }, { tier: "global", label: "全局" }, { tier: "builtin", label: "内置" },
+];
 const FILTERS: readonly { id: StudioFilterKind; label: string }[] = [
-  { id: "all", label: "全部" },
-  { id: "playbook", label: "路由工作流" },
-  { id: "pack", label: "单节点包" },
+  { id: "all", label: "全部" }, { id: "playbook", label: "路由工作流" }, { id: "pack", label: "单节点包" },
 ];
 
 export function StudioView({
@@ -194,43 +196,49 @@ export function StudioView({
       ) : filtered.playbooks.length === 0 && filtered.packs.length === 0 ? (
         <EmptyState message="没有匹配的路由工作流或单节点包。" />
       ) : (
-        <div className="grid min-w-0 grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-          {filtered.playbooks.map((pb) => (
-            <Card key={`pb:${pb.scope}:${pb.id}`} className="flex min-w-0 flex-col justify-between gap-2 p-3">
-              <div className="min-w-0 space-y-1">
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-                  <span className="min-w-0 truncate text-xs font-semibold text-foreground">{pb.title}</span>
-                  <Badge variant={TIER_SCOPE_LABELS[pb.scope].variant}>{TIER_SCOPE_LABELS[pb.scope].label}</Badge>
+        <div className="space-y-4">
+          {TIER_GROUPS.map(({ tier, label }) => {
+            const groupPlaybooks = filtered.playbooks.filter((pb) => groupTierOfScope(pb.scope) === tier);
+            const groupPacks = filtered.packs.filter((pk) => groupTierOfScope(pk.scope) === tier);
+            if (groupPlaybooks.length === 0 && groupPacks.length === 0) return null;
+            const cards = [
+              ...groupPlaybooks.map((pb) => ({
+                key: `pb:${pb.scope}:${pb.id}`, title: pb.title, description: pb.description, scope: pb.scope,
+                kindLabel: "路由工作流", countLabel: `${pb.phaseCount} 阶段`, onOpen: () => void openPlaybook(pb),
+              })),
+              ...groupPacks.map((pack) => ({
+                key: `pk:${pack.scope}:${pack.id}`, title: pack.title, description: pack.description, scope: pack.scope,
+                kindLabel: "单节点包", countLabel: `${pack.skills.length} 技能`, onOpen: () => void openPack(pack),
+              })),
+            ];
+            return (
+              <section key={tier} className="space-y-2">
+                <h3 className="text-xs font-medium text-muted-foreground">{label}（{cards.length}）</h3>
+                <div className="grid min-w-0 grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+                  {cards.map((card) => (
+                    <Card key={card.key} className="flex min-w-0 flex-col justify-between gap-2.5 p-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex min-w-0 items-center justify-between gap-1.5">
+                          <span className="min-w-0 truncate text-xs font-semibold text-foreground">{card.title}</span>
+                          <Badge variant={TIER_SCOPE_LABELS[card.scope].variant} className="shrink-0">{TIER_SCOPE_LABELS[card.scope].label}</Badge>
+                        </div>
+                        {card.description ? <p className="line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">{card.description}</p> : null}
+                      </div>
+                      <div className="flex min-w-0 items-center justify-between gap-2 pt-0.5">
+                        <div className="flex min-w-0 flex-wrap gap-1">
+                          <Pill variant="outline" size="sm">{card.kindLabel}</Pill>
+                          <Pill variant="secondary" size="sm">{card.countLabel}</Pill>
+                        </div>
+                        <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 px-2.5" onClick={card.onOpen}>
+                          {card.scope === "builtin" ? "查看 / Fork" : "编辑"}
+                        </Button>
+                      </div>
+                    </Card>
+                  ))}
                 </div>
-                {pb.description ? <p className="line-clamp-2 text-[11px] text-muted-foreground">{pb.description}</p> : null}
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  <Pill variant="outline" size="sm">路由工作流</Pill>
-                  <Pill variant="secondary" size="sm">{pb.phaseCount} 阶段</Pill>
-                </div>
-              </div>
-              <Button type="button" size="sm" variant="outline" onClick={() => void openPlaybook(pb)}>
-                {pb.scope === "builtin" ? "查看 / Fork" : "编辑"}
-              </Button>
-            </Card>
-          ))}
-          {filtered.packs.map((pack) => (
-            <Card key={`pk:${pack.scope}:${pack.id}`} className="flex min-w-0 flex-col justify-between gap-2 p-3">
-              <div className="min-w-0 space-y-1">
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
-                  <span className="min-w-0 truncate text-xs font-semibold text-foreground">{pack.title}</span>
-                  <Badge variant={TIER_SCOPE_LABELS[pack.scope].variant}>{TIER_SCOPE_LABELS[pack.scope].label}</Badge>
-                </div>
-                {pack.description ? <p className="line-clamp-2 text-[11px] text-muted-foreground">{pack.description}</p> : null}
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  <Pill variant="outline" size="sm">单节点包</Pill>
-                  <Pill variant="secondary" size="sm">{pack.skills.length} 技能</Pill>
-                </div>
-              </div>
-              <Button type="button" size="sm" variant="outline" onClick={() => void openPack(pack)}>
-                {pack.scope === "builtin" ? "查看 / Fork" : "编辑"}
-              </Button>
-            </Card>
-          ))}
+              </section>
+            );
+          })}
         </div>
       )}
     </div>

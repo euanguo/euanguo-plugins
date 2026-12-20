@@ -1,6 +1,6 @@
 import type {
   AuditStatus, FindingState, GateLedgerStatus, PhaseKind, PhaseStatus,
-  ReviewCoverage, ReviewRoundStatus, ReviewSeatStatus, SessionStatus, TreeFingerprint, WorktreeState,
+  ReviewCoverage, ReviewRoundStatus, ReviewSeatStatus, SessionAudit, SessionStatus, TreeFingerprint, WorktreeState,
 } from "../lib/domain-types.ts";
 import type { SessionSummaryView } from "./use-workflow-data.ts";
 
@@ -55,6 +55,32 @@ export const AUDIT_STATUS_META: Readonly<Record<AuditStatus, AuditStatusMeta>> =
 export function auditBannerHeading(status: AuditStatus, openBlocking: number): string {
   if (status === "open_blocking_findings") return `仍有 ${openBlocking} 条阻断 Finding 未闭环`;
   return AUDIT_STATUS_META[status].label;
+}
+
+export function auditBannerCopy(audit: SessionAudit): { readonly heading: string; readonly detail: string } {
+  if (audit.auditStatus === "stale_gate") {
+    if (!audit.latestGreenGateSha) {
+      return { heading: "尚未执行宿主机门禁", detail: "请先运行 wh_gate 验证当前工作树。" };
+    }
+    if (audit.missingGateTiers.length > 0 && audit.verifiedTreeMatches) {
+      return {
+        heading: "缺少必需绿灯门禁档位",
+        detail: `工作树与最近绿灯一致（${shortSha(audit.latestGreenGateSha)}），尚缺：${audit.missingGateTiers.join("、")}。`,
+      };
+    }
+    return { heading: AUDIT_STATUS_META.stale_gate.label, detail: "工作树自上次绿灯门禁后已有改动，请重新运行 wh_gate。" };
+  }
+  const map: Partial<Record<AuditStatus, string>> = {
+    verified: audit.reviewCoverage === "none" ? "工作树已匹配最新绿灯门禁，尚未发起独立盲审。"
+      : audit.reviewCoverage === "running" ? "工作树已匹配最新绿灯门禁，独立盲审进行中。"
+        : audit.reviewCoverage === "passed" ? "工作树已匹配最新绿灯门禁且无阻断项。"
+          : `工作树已匹配最新绿灯门禁；最近盲审状态：${REVIEW_COVERAGE_META[audit.reviewCoverage].label}。`,
+    gate_failed: `当前工作树门禁失败：${audit.failedGateTiers.join("、") || "请查看门禁日志"}。`,
+    unverified_commit: audit.latestGreenGateSha ? "当前 HEAD 已超出上次绿灯门禁，请重新运行 wh_gate。" : "当前 HEAD 超出基线且尚无绿灯门禁记录。",
+    open_blocking_findings: `P0 ${audit.openP0} · P1 ${audit.openP1} · P2 ${audit.openP2}，请修复或豁免后继续。`,
+    protected_violation: "检测到受保护路径被改动，请检查下方越界路径。",
+  };
+  return { heading: auditBannerHeading(audit.auditStatus, audit.openBlocking), detail: map[audit.auditStatus] ?? audit.reason };
 }
 
 export const SESSION_STATUS_LABELS: Readonly<Record<SessionStatus, string>> = {

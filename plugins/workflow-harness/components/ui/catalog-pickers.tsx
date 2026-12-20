@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { Button } from "@bb-ui/button";
 import { EmptyState } from "@bb-ui/empty-state";
+import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
-import { Pill } from "@bb-ui/pill";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import type {
   CatalogProjectView, CatalogProviderView, CatalogSkillView,
@@ -255,10 +255,11 @@ export function SkillPicker({
       <div className="flex min-w-0 flex-wrap items-center gap-1">
         {selected.length === 0 ? <span className="text-[11px] text-muted-foreground">还没有挂载技能。</span> : null}
         {selected.map((name) => (
-          <span key={name} className="inline-flex max-w-full min-w-0 items-center gap-0.5">
-            <Pill variant="outline" size="sm" className="min-w-0 max-w-full truncate">{name}</Pill>
-            <Button type="button" size="sm" variant="ghost" className="shrink-0" aria-label={`移除技能 ${name}`} disabled={disabled} onClick={() => onChange(selected.filter((entry) => entry !== name))}>
-              移除
+          <span key={name} className="inline-flex max-w-full min-w-0 items-center rounded border border-border bg-background pl-2 pr-0.5 text-xs">
+            <span className="min-w-0 truncate">{name}</span>
+            <Button type="button" size="icon" variant="ghost" className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+              aria-label={`移除技能 ${name}`} disabled={disabled} onClick={() => onChange(selected.filter((entry) => entry !== name))}>
+              <Icon name="X" className="size-3" aria-hidden="true" />
             </Button>
           </span>
         ))}

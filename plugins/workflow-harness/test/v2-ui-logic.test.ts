@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { UI_ONLY_LOCK_LABELS } from "../hooks/catalog-logic.ts";
 import {
   AUDIT_STATUS_META, REVIEW_COVERAGE_META, REVIEW_ROUND_META, REVIEW_SEAT_META,
-  auditBannerHeading, filterSessions, parseWorkbenchSubPath,
+  auditBannerCopy, auditBannerHeading, filterSessions, parseWorkbenchSubPath,
   selectThreadSession, selectThreadSessions, summarizeFindings,
 } from "../hooks/cockpit-logic.ts";
 import {
@@ -182,6 +182,25 @@ describe("cockpit logic & UI-only lock labels", () => {
     assert.equal(AUDIT_STATUS_META.stale_gate.tone, "amber");
     assert.equal(AUDIT_STATUS_META.protected_violation.tone, "destructive");
     assert.equal(auditBannerHeading("open_blocking_findings", 3), "仍有 3 条阻断 Finding 未闭环");
+    const baseAudit = {
+      headSha: "6fdf25e000000000000000000000000000000000",
+      baseSha: "6fdf25e000000000000000000000000000000000",
+      latestGreenGateSha: "6fdf25e000000000000000000000000000000000",
+      verifiedTreeMatches: true,
+      openP0: 0, openP1: 0, openP2: 0, openP3: 0, openBlocking: 0,
+      missingGateTiers: ["milestone" as const],
+      failedGateTiers: [],
+      reviewCoverage: "running" as const,
+      protectedViolations: [],
+      signoffRequired: false,
+      signoffApproved: false,
+      reason: "Missing green gate tier(s): milestone.",
+    };
+    const missingCopy = auditBannerCopy({ ...baseAudit, auditStatus: "stale_gate" });
+    assert.equal(missingCopy.heading, "缺少必需绿灯门禁档位");
+    assert.match(missingCopy.detail, /6fdf25e.*milestone/u);
+    assert.equal(auditBannerCopy({ ...baseAudit, auditStatus: "stale_gate", latestGreenGateSha: null, verifiedTreeMatches: false }).heading, "尚未执行宿主机门禁");
+    assert.equal(auditBannerCopy({ ...baseAudit, auditStatus: "stale_gate", missingGateTiers: [], verifiedTreeMatches: false }).heading, AUDIT_STATUS_META.stale_gate.label);
     for (const cov of ["none", "running", "incomplete", "failed", "passed", "cancelled"] as const) {
       assert.ok(REVIEW_COVERAGE_META[cov].label.length > 0);
     }

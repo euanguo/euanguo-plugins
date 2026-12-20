@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
-import { Pill } from "@bb-ui/pill";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
@@ -232,7 +232,7 @@ export function PolicyEditor({
           {detectedFrom.length > 0 ? <p className="text-[11px] text-muted-foreground">来源：{detectedFrom.join("、")}</p> : null}
         </div>
 
-        <div className="grid min-w-0 grid-cols-1 gap-2 @min-[34rem]:grid-cols-3">
+        <div className="grid min-w-0 grid-cols-1 gap-2 @min-[28rem]:grid-cols-2 @min-[48rem]:grid-cols-4">
           {CAP_FIELDS.map((field) => (
             <div key={field.key} className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
               <span className="block truncate">{field.label}</span>
@@ -275,11 +275,15 @@ export function PolicyEditor({
 
         <div className="space-y-1">
           <p className="text-[11px] text-muted-foreground">受保护路径 glob</p>
-          <div className="flex min-w-0 flex-wrap gap-1">
+          <div className="flex min-w-0 flex-wrap gap-1.5">
             {active.protectedGlobs.map((entry) => (
-              <span key={entry} className="inline-flex max-w-full min-w-0 items-center gap-0.5">
-                <Pill variant="outline" size="sm" className="min-w-0 max-w-full truncate">{entry}</Pill>
-                <Button type="button" size="sm" variant="ghost" onClick={() => patchActive({ protectedGlobs: active.protectedGlobs.filter((x) => x !== entry) })}>移除</Button>
+              <span key={entry} className="inline-flex max-w-full min-w-0 items-center rounded border border-border bg-background pl-2 pr-0.5 text-xs">
+                <span className="min-w-0 truncate">{entry}</span>
+                <Button type="button" size="icon" variant="ghost" className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+                  aria-label={`移除受保护路径 ${entry}`}
+                  onClick={() => patchActive({ protectedGlobs: active.protectedGlobs.filter((x) => x !== entry) })}>
+                  <Icon name="X" className="size-3" aria-hidden="true" />
+                </Button>
               </span>
             ))}
           </div>

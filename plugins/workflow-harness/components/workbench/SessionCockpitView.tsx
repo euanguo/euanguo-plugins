@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { EmptyState, EmptyStatePanel } from "@bb-ui/empty-state";
+import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Pill } from "@bb-ui/pill";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
@@ -42,6 +43,7 @@ export function SessionCockpitView({
   const [waiveTarget, setWaiveTarget] = useState<FindingState | null>(null);
   const [signoffOpen, setSignoffOpen] = useState(false);
   const [finishTarget, setFinishTarget] = useState<"completed" | "abandoned" | null>(null);
+  const isCompact = useIsCompactViewport();
 
   const sessionsQuery = useWorkflowSessions({ ...(projectId ? { projectId } : {}), limit: 100 });
   const visibleSessions = useMemo(
@@ -59,80 +61,78 @@ export function SessionCockpitView({
   const detail = detailQuery.data ?? null;
   const actions = useWorkflowActions();
   const isTerminal = detail?.session.status === "completed" || detail?.session.status === "abandoned";
+  const activeWorktreeCount = detail ? detail.worktrees.filter((w) => w.state !== "cleaned").length : 0;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 md:flex-row">
-      {/* Desktop rail */}
-      <aside className="hidden min-h-0 shrink-0 flex-col gap-2 md:flex md:w-64">
-        <div className="flex flex-wrap gap-1">
-          {FILTERS.map((entry) => (
-            <Button key={entry.id} type="button" size="sm"
-              variant={filter === entry.id ? "secondary" : "ghost"}
-              onClick={() => setFilter(entry.id)}>
-              {entry.label}
-            </Button>
-          ))}
+    <div className={`flex min-h-0 min-w-0 flex-1 gap-3 ${isCompact ? "flex-col" : "flex-row"}`}>
+      {!isCompact ? (
+        <aside className="flex min-h-0 w-72 shrink-0 flex-col gap-2">
+          <div className="wh-scroll flex items-center gap-0.5 overflow-x-auto pb-0.5">
+            {FILTERS.map((entry) => (
+              <Button key={entry.id} type="button" size="sm" className="h-7 shrink-0 px-2 text-xs"
+                variant={filter === entry.id ? "secondary" : "ghost"}
+                onClick={() => setFilter(entry.id)}>
+                {entry.label}
+              </Button>
+            ))}
+          </div>
+          <div className="wh-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
+            {sessionsQuery.loading && visibleSessions.length === 0 ? (
+              <EmptyState message="正在加载会话…" className="p-2" />
+            ) : visibleSessions.length === 0 ? (
+              <EmptyState message="没有匹配的会话。" className="p-2" />
+            ) : visibleSessions.map((session) => (
+              <Button
+                key={session.sessionId}
+                type="button"
+                variant={session.sessionId === activeId ? "secondary" : "ghost"}
+                className="h-auto w-full flex-col items-start gap-1 whitespace-normal px-2.5 py-2 text-left"
+                onClick={() => onSelectSession(session.sessionId)}
+              >
+                <span className="line-clamp-2 w-full text-xs font-medium text-foreground">{session.title}</span>
+                <span className="flex w-full min-w-0 flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                  <Badge variant={SESSION_STATUS_BADGE[session.status]}>{SESSION_STATUS_LABELS[session.status]}</Badge>
+                  <span className="truncate">{session.playbookId ?? "自由模式"}</span>
+                </span>
+              </Button>
+            ))}
+          </div>
+        </aside>
+      ) : (
+        <div className="space-y-1.5">
+          <div className="wh-scroll flex min-w-0 items-center gap-1 overflow-x-auto pb-0.5">
+            {FILTERS.map((entry) => (
+              <Button key={entry.id} type="button" size="sm" className="shrink-0 px-2.5"
+                variant={filter === entry.id ? "secondary" : "ghost"}
+                onClick={() => setFilter(entry.id)}>
+                {entry.label}
+              </Button>
+            ))}
+          </div>
+          {visibleSessions.length > 0 ? (
+            <Select value={activeId ?? ""} onValueChange={onSelectSession}>
+              <SelectTrigger aria-label="选择会话" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue placeholder="选择会话" />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                {visibleSessions.map((session) => (
+                  <SelectItem key={session.sessionId} value={session.sessionId}>
+                    {session.title} · {SESSION_STATUS_LABELS[session.status]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
         </div>
-        <div className="wh-scroll min-h-0 flex-1 space-y-1 overflow-y-auto pr-1">
-          {sessionsQuery.loading && visibleSessions.length === 0 ? (
-            <EmptyState message="正在加载会话…" className="p-2" />
-          ) : visibleSessions.length === 0 ? (
-            <EmptyState message="没有匹配的会话。" className="p-2" />
-          ) : visibleSessions.map((session) => (
-            <Button
-              key={session.sessionId}
-              type="button"
-              variant={session.sessionId === activeId ? "secondary" : "ghost"}
-              className="h-auto w-full flex-col items-start gap-1 whitespace-normal px-2.5 py-2 text-left"
-              onClick={() => onSelectSession(session.sessionId)}
-            >
-              <span className="line-clamp-2 w-full text-xs font-medium text-foreground">{session.title}</span>
-              <span className="flex w-full min-w-0 flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
-                <Badge variant={SESSION_STATUS_BADGE[session.status]}>{SESSION_STATUS_LABELS[session.status]}</Badge>
-                <span className="truncate">{session.playbookId ?? "自由模式"}</span>
-              </span>
-            </Button>
-          ))}
-        </div>
-      </aside>
+      )}
 
-      {/* Mobile switcher */}
-      <div className="space-y-1.5 md:hidden">
-        <div className="flex min-w-0 flex-wrap gap-1">
-          {FILTERS.map((entry) => (
-            <Button key={entry.id} type="button" size="sm"
-              variant={filter === entry.id ? "secondary" : "ghost"}
-              onClick={() => setFilter(entry.id)}>
-              {entry.label}
-            </Button>
-          ))}
-        </div>
-        {visibleSessions.length > 0 ? (
-          <Select value={activeId ?? ""} onValueChange={onSelectSession}>
-            <SelectTrigger aria-label="选择会话" className={SELECT_TRIGGER_CLASS}>
-              <SelectValue placeholder="选择会话" />
-            </SelectTrigger>
-            <SelectContent className={SELECT_CONTENT_CLASS}>
-              {visibleSessions.map((session) => (
-                <SelectItem key={session.sessionId} value={session.sessionId}>
-                  {session.title} · {SESSION_STATUS_LABELS[session.status]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-      </div>
-
-      {/* Main cockpit panel */}
       <div className="wh-scroll min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto">
         {sessionsQuery.error ? (
           <EmptyState message={sessionsQuery.error} />
         ) : activeId === null ? (
           <EmptyStatePanel className="space-y-1.5 text-left">
             <p className="text-sm font-medium text-foreground">暂无 Workflow 会话</p>
-            <p className="text-xs text-muted-foreground">
-              在任意线程按 ⌘⇧W 插入 Playbook / Skill Pack，或让 Agent 调用 wh_gate / wh_review 自动创建会话。
-            </p>
+            <p className="text-xs text-muted-foreground">在任意线程按 ⌘⇧W 插入 Playbook / Skill Pack，或让 Agent 调用 wh_gate / wh_review 自动创建会话。</p>
           </EmptyStatePanel>
         ) : detailQuery.loading && !detail ? (
           <EmptyState message="正在读取会话详情…" />
@@ -144,56 +144,38 @@ export function SessionCockpitView({
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <h2 className="min-w-0 break-words text-sm font-semibold text-foreground">{detail.session.title}</h2>
-                  <Badge variant={SESSION_STATUS_BADGE[detail.session.status]}>
-                    {SESSION_STATUS_LABELS[detail.session.status]}
-                  </Badge>
+                  <Badge variant={SESSION_STATUS_BADGE[detail.session.status]}>{SESSION_STATUS_LABELS[detail.session.status]}</Badge>
                   <Pill variant="outline" size="sm">{detail.session.playbookId ?? "自由模式"}</Pill>
                 </div>
-                <p className="break-all font-mono text-[11px] text-muted-foreground">
-                  {detail.session.baseBranch} · base {shortSha(detail.session.baseSha)} → head {shortSha(detail.audit.headSha)}
+                <p className="truncate font-mono text-[11px] text-muted-foreground" title={`${detail.session.baseBranch} · base ${shortSha(detail.session.baseSha)} → head ${shortSha(detail.audit.headSha)}`}>
+                  {detail.session.baseBranch} · {shortSha(detail.session.baseSha)} → {shortSha(detail.audit.headSha)}
                 </p>
               </div>
               {!isTerminal ? (
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <Button type="button" size="sm" variant="default" disabled={actions.pending !== null} onClick={() => setFinishTarget("completed")}>完成</Button>
                   <Button type="button" size="sm" variant="outline" disabled={actions.pending !== null}
-                    onClick={() => void actions.call("session.finish", { sessionId: detail.session.sessionId, status: "paused" })}>
-                    暂停
-                  </Button>
-                  <Button type="button" size="sm" variant="secondary" disabled={actions.pending !== null}
-                    onClick={() => setFinishTarget("completed")}>
-                    完成
-                  </Button>
-                  <Button type="button" size="sm" variant="destructive" disabled={actions.pending !== null}
-                    onClick={() => setFinishTarget("abandoned")}>
-                    放弃
-                  </Button>
+                    onClick={() => void actions.call("session.finish", { sessionId: detail.session.sessionId, status: "paused" })}>暂停</Button>
+                  <Button type="button" size="sm" variant="ghost" className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={actions.pending !== null} onClick={() => setFinishTarget("abandoned")}>放弃</Button>
                 </div>
               ) : null}
             </div>
 
             <AuditStatusBanner audit={detail.audit} onRequestSignoff={() => setSignoffOpen(true)} />
-            <WaveLanesPanel
-              lanes={detail.waveLanes ?? []}
-              currentSessionId={detail.session.sessionId}
-              onSelectSession={onSelectSession}
-            />
+            <WaveLanesPanel lanes={detail.waveLanes ?? []} currentSessionId={detail.session.sessionId} onSelectSession={onSelectSession} />
 
             <section className="space-y-1.5">
               <h3 className="text-xs font-semibold text-foreground">阶段流水线</h3>
-              <div className="hidden md:block">
-                <PhasePipeline phases={detail.phases} layout="horizontal" />
-              </div>
-              <div className="md:hidden">
-                <PhasePipeline phases={detail.phases} layout="vertical" />
-              </div>
+              <PhasePipeline phases={detail.phases} layout={isCompact ? "vertical" : "horizontal"} />
             </section>
 
             <Tabs value={evidenceTab} onValueChange={(v) => setEvidenceTab(v as typeof evidenceTab)}>
               <TabsList className="wh-scroll w-full justify-start overflow-x-auto">
-                <TabsTrigger value="gates" className="shrink-0">概览与门禁</TabsTrigger>
-                <TabsTrigger value="reviews" className="shrink-0">盲审与 Findings</TabsTrigger>
-                <TabsTrigger value="git" className="shrink-0">提交与 Worktree</TabsTrigger>
-                <TabsTrigger value="events" className="shrink-0">事件流</TabsTrigger>
+                <TabsTrigger value="gates" className="shrink-0 data-[state=active]:border data-[state=active]:border-border">门禁 ({detail.gateLedgers.length})</TabsTrigger>
+                <TabsTrigger value="reviews" className="shrink-0 data-[state=active]:border data-[state=active]:border-border">盲审 ({detail.reviewRounds.length}/{detail.findings.length})</TabsTrigger>
+                <TabsTrigger value="git" className="shrink-0 data-[state=active]:border data-[state=active]:border-border">提交 ({detail.commits.length + activeWorktreeCount})</TabsTrigger>
+                <TabsTrigger value="events" className="shrink-0 data-[state=active]:border data-[state=active]:border-border">事件 ({detail.events.length})</TabsTrigger>
               </TabsList>
               <TabsContent value="gates" className="min-w-0">
                 <EvidenceSections detail={detail} actions={actions} onWaive={setWaiveTarget} scope="gates" />

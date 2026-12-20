@@ -7,7 +7,7 @@ import { notifyWorkflowChanged, useWorkflowCatalog } from "../../hooks/use-workf
 import { WorkflowSettingsSection } from "../settings/WorkflowSettingsSection.tsx";
 import { StudioView } from "../studio/StudioView.tsx";
 import { ProjectSelect, projectById } from "../ui/catalog-pickers.tsx";
-import { WORKFLOW_MARK_ICON, WORKFLOW_RETRY_ICON } from "../ui/workflow-glyphs.tsx";
+import { WORKFLOW_RETRY_ICON } from "../ui/workflow-glyphs.tsx";
 import { SessionCockpitView } from "./SessionCockpitView.tsx";
 
 /** Full 3-space Workbench: 任务总览 (sessions) | 工作室 (studio) | 配置 (config). */
@@ -53,26 +53,20 @@ export function WorkflowWorkbenchPage({ subPath }: PluginNavPanelProps) {
   };
 
   return (
-    <div className="wh-root flex h-full min-h-0 min-w-0 flex-col gap-3 p-3 md:p-4">
-      <header className="flex shrink-0 min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Icon name={WORKFLOW_MARK_ICON} className="size-4 text-foreground" aria-hidden="true" />
-            <h1 className="text-sm font-semibold text-foreground">Workflow Harness</h1>
-          </div>
-          <nav className="flex shrink-0 items-center gap-1" aria-label="工作台导航">
-            {SPACES.map((entry) => (
-              <Button key={entry.id} type="button" size="sm"
-                variant={space === entry.id ? "secondary" : "ghost"}
-                onClick={() => switchSpace(entry.id)}>
-                {entry.label}
-              </Button>
-            ))}
-          </nav>
-        </div>
+    <div className="wh-root flex h-full min-h-0 min-w-0 flex-col gap-2.5 p-2.5 md:gap-3 md:p-4">
+      <header className="flex shrink-0 min-w-0 flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+        <nav className="flex shrink-0 items-center gap-1" aria-label="工作台导航">
+          {SPACES.map((entry) => (
+            <Button key={entry.id} type="button" size="sm"
+              variant={space === entry.id ? "secondary" : "ghost"}
+              onClick={() => switchSpace(entry.id)}>
+              {entry.label}
+            </Button>
+          ))}
+        </nav>
 
-        <div className="flex min-w-0 items-center gap-1.5">
-          <div className="w-44 min-w-0 max-w-full sm:w-56">
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:flex-none">
+          <div className="min-w-0 flex-1 sm:w-56 sm:flex-none">
             <ProjectSelect
               projects={projects}
               value={projectId}
