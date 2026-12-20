@@ -1,4 +1,4 @@
-import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
+import { experimental_defineHostEntry, type ExperimentalHostRpcContext } from "@get-bb/plugin-sdk/host";
 import {
   workflowHarnessHostContract,
   workflowHarnessHostSignals } from "./lib/host-contract.ts";
@@ -15,7 +15,9 @@ import {
   executeReadOnlyProbes,
   fingerprintForGate,
   toCheckLedgerEntry } from "./host/gates/gate-runner.ts";
-import { disposeAllJobs, hostJobCancel, hostJobPoll, hostJobStart } from "./host/gates/host-job-manager.ts";
+import {
+  disposeAllJobs, hostJobCancel, hostJobPoll, hostJobStart, type HostJobProgressEvent,
+} from "./host/gates/host-job-manager.ts";
 import { deleteRepoPreset, readRepoPresets, writeRepoPreset } from "./host/presets/repo-presets.ts";
 import { executeOpenSpecOp } from "./host/openspec/index.ts";
 
@@ -27,6 +29,27 @@ import { executeOpenSpecOp } from "./host/openspec/index.ts";
  * default external root keeps a delivery run from ever writing `openspec/`
  * into the checkout it is delivering.
  */
+
+function emitJobProgress(
+  context: ExperimentalHostRpcContext<typeof workflowHarnessHostSignals>,
+  event: HostJobProgressEvent,
+): void {
+  void context
+    .experimental_emitSignal("jobProgress", {
+      jobId: event.jobId,
+      runId: event.runId,
+      nodeExecId: event.nodeExecId,
+      phase: event.phase,
+      at: event.at,
+      ...(event.outputTail === undefined ? {} : { outputTail: event.outputTail }),
+      ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }),
+      ...(event.status === undefined ? {} : { status: event.status }),
+      ...(event.timedOut === undefined ? {} : { timedOut: event.timedOut }),
+      ...(event.commandResults === undefined ? {} : { commandResults: [...event.commandResults] }),
+      ...(event.logPath === undefined ? {} : { logPath: event.logPath }),
+    })
+    .catch(() => undefined);
+}
 
 export default experimental_defineHostEntry({
   contract: workflowHarnessHostContract,
@@ -126,24 +149,15 @@ export default experimental_defineHostEntry({
     hostJobStart: (input, context) =>
       hostJobStart(input, {
         hostDataDir: context.experimental_paths.dataDir,
-        onProgress: (event) => {
-          void context
-            .experimental_emitSignal("jobProgress", {
-              jobId: event.jobId,
-              runId: event.runId,
-              nodeExecId: event.nodeExecId,
-              phase: event.phase,
-              at: event.at,
-              ...(event.outputTail === undefined
-                ? {}
-                : { outputTail: event.outputTail }),
-              ...(event.exitCode === undefined
-                ? {}
-                : { exitCode: event.exitCode }) })
-            .catch(() => undefined);
-        } }),
-    hostJobPoll: (input) => hostJobPoll(input),
-    hostJobCancel: (input) => hostJobCancel(input),
+        retainWorker: () => context.experimental_retainWorker(),
+        onProgress: (event) => emitJobProgress(context, event) }),
+    hostJobPoll: (input, context) =>
+      hostJobPoll(input, {
+        hostDataDir: context.experimental_paths.dataDir,
+        retainWorker: () => context.experimental_retainWorker(),
+        onProgress: (event) => emitJobProgress(context, event) }),
+    hostJobCancel: (input, context) =>
+      hostJobCancel(input, { hostDataDir: context.experimental_paths.dataDir }),
     readRepoPresets: (input) => readRepoPresets(input),
     writeRepoPreset: (input) => writeRepoPreset(input),
     deleteRepoPreset: (input) => deleteRepoPreset(input),

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import {
-  CheckLedgerEntrySchema, EpochMsSchema, GateTierSchema, GitObjectIdSchema, GitRefSchema,
-  RepoScopePatternSchema, Sha256HexSchema, WorkspaceModeSchema, WorktreeStateSchema,
+  CheckLedgerEntrySchema, EpochMsSchema, GateCommandResultSchema, GateTierSchema,
+  GitObjectIdSchema, GitRefSchema, RepoScopePatternSchema, Sha256HexSchema,
+  WorkspaceModeSchema, WorktreeStateSchema,
 } from "./domain-types.ts";
 import {
   OpaqueIdSchema, PresetIdSchema, RunIdSchema,
@@ -152,7 +153,7 @@ export const hostJobStartInputSchema = z.strictObject({
 });
         export const hostJobStartOutputSchema = z.strictObject({ jobId: JobIdSchema });
         export const hostJobPollInputSchema = z.strictObject({ jobId: JobIdSchema });
-        export const hostJobPollOutputSchema = z.strictObject({ jobId: JobIdSchema, status: JobStatusSchema, progressPct: z.number().int().min(0).max(100).optional(), exitCode: z.number().int().nullable(), outputTail: OutputTailSchema, logPath: z.string().min(1).max(4096).optional(), startedAt: EpochMsSchema, finishedAt: EpochMsSchema.optional() });
+        export const hostJobPollOutputSchema = z.strictObject({ jobId: JobIdSchema, status: JobStatusSchema, progressPct: z.number().int().min(0).max(100).optional(), exitCode: z.number().int().nullable(), outputTail: OutputTailSchema, logPath: z.string().min(1).max(4096).optional(), timedOut: z.boolean().optional(), commandResults: z.array(GateCommandResultSchema).max(32).optional(), startedAt: EpochMsSchema, finishedAt: EpochMsSchema.optional() });
         export const hostJobCancelInputSchema = z.strictObject({ jobId: JobIdSchema });
         export const hostJobCancelOutputSchema = z.strictObject({ cancelled: z.boolean() });
         export const repoPresetEntrySchema = z.strictObject({ id: PresetIdSchema, path: z.string().min(1).max(4096), json: z.string().max(2_000_000) });
@@ -190,6 +191,10 @@ export const jobProgressSignalSchema = z.strictObject({
   phase: z.enum(["started", "output", "finished"]),
   outputTail: OutputTailSchema.optional(),
   exitCode: z.number().int().nullable().optional(),
+  timedOut: z.boolean().optional(),
+  commandResults: z.array(GateCommandResultSchema).max(32).optional(),
+  logPath: z.string().min(1).max(4096).optional(),
+  status: JobStatusSchema.optional(),
   at: EpochMsSchema,
 });
 export const gateProgressSignalSchema = z.strictObject({

@@ -26,6 +26,7 @@ export interface SessionServiceDeps {
   readonly getEffectivePolicy: (projectId?: string | null) => EffectivePolicy;
   readonly notify: (sessionId?: string | null) => void;
   readonly cancelRunningReviews?: (sessionId: string, reason: string) => Promise<readonly string[]>;
+  readonly cancelRunningGates?: (sessionId: string, reason: string) => Promise<readonly string[]>;
 }
 
 export interface TargetInput {
@@ -347,17 +348,26 @@ export function createSessionService(deps: SessionServiceDeps) {
     return { session: toSummary(updated) };
   }
 
-  async function finish(input: { readonly sessionId: string; readonly status: "completed" | "abandoned" | "paused"; readonly summary?: string | undefined }, actor = "agent") {
+  async function finish(input: {
+    readonly sessionId: string;
+    readonly status: "completed" | "abandoned" | "paused";
+    readonly summary?: string | undefined;
+    readonly cancelRunningGates?: boolean | undefined;
+  }, actor = "agent") {
     const session = getOrThrow(input.sessionId);
     const isTerminal = input.status === "completed" || input.status === "abandoned";
     const cancelledReviewRoundIds = isTerminal && deps.cancelRunningReviews
       ? [...await deps.cancelRunningReviews(session.sessionId, `Session finished (${input.status})`)]
+      : [];
+    const cancelledGateLedgerIds = isTerminal && input.cancelRunningGates === true && deps.cancelRunningGates
+      ? [...await deps.cancelRunningGates(session.sessionId, `Session finished (${input.status})`)]
       : [];
     const updated: SessionRecord = { ...session, status: input.status, updatedAt: deps.clock.nowMs() };
     deps.store.putSession(updated);
     recordEvent(session.sessionId, "session_finished", actor, {
       status: input.status, summary: input.summary ?? null,
       ...(cancelledReviewRoundIds.length > 0 ? { cancelledReviewRoundIds } : {}),
+      ...(cancelledGateLedgerIds.length > 0 ? { cancelledGateLedgerIds } : {}),
     });
     const uncleanedWorktrees = isTerminal
       ? deps.store.listWorktrees(session.sessionId).filter((w) => w.state !== "cleaned")
@@ -374,7 +384,11 @@ export function createSessionService(deps: SessionServiceDeps) {
     const playbook = await loadPlaybookFor(updated);
     const audit = await computeLiveAudit(updated, phases, playbook);
     deps.notify(session.sessionId);
-    return { session: toSummary(updated), audit, uncleanedWorktrees, cancelledReviewRoundIds, warnings };
+    return {
+      session: toSummary(updated), audit, uncleanedWorktrees, cancelledReviewRoundIds,
+      ...(input.cancelRunningGates === true ? { cancelledGateLedgerIds } : {}),
+      warnings,
+    };
   }
 
   async function approveSignoff(input: { readonly sessionId: string; readonly note?: string | undefined }, callerVerifiedUi: boolean) {

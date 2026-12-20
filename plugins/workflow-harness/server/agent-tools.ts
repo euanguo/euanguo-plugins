@@ -124,13 +124,15 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
             const res = await executeAction(runtime, "session.finish", {
               sessionId: input.sessionId, status: input.finishStatus,
               ...(input.note ? { summary: input.note } : {}),
+              ...(input.cancelRunningGates !== undefined ? { cancelRunningGates: input.cancelRunningGates } : {}),
             }, caller) as {
               session: { sessionId: string; status: string }; audit: { auditStatus: string };
-              cancelledReviewRoundIds?: string[]; warnings?: string[];
+              cancelledReviewRoundIds?: string[]; cancelledGateLedgerIds?: string[]; warnings?: string[];
             };
             return [
               `session: ${res.session.sessionId} [${res.session.status}] audit=${res.audit.auditStatus}`,
               ...(res.cancelledReviewRoundIds?.length ? [`cancelled_reviews: ${res.cancelledReviewRoundIds.join(", ")}`] : []),
+              ...(res.cancelledGateLedgerIds?.length ? [`cancelled_gates: ${res.cancelledGateLedgerIds.join(", ")}`] : []),
               ...(res.warnings?.length ? res.warnings.map((w) => `warn: ${w}`) : []),
             ].join("\n");
           }
@@ -201,9 +203,20 @@ export function createWorkflowActionExecutor(runtime: WorkflowActionRuntime) {
               tier: input.tier,
               ...(input.waitSec ? { waitSec: input.waitSec } : {}),
               ...(input.timeoutSec ? { timeoutSec: input.timeoutSec } : {}),
+              ...(input.force !== undefined ? { force: input.force } : {}),
+              ...(input.reuseIfFresh !== undefined ? { reuseIfFresh: input.reuseIfFresh } : {}),
               ...target,
-            }, caller) as { sessionId: string; ledger: Parameters<typeof formatGateLedger>[0]; waited: boolean };
+            }, caller) as { sessionId: string; ledger: Parameters<typeof formatGateLedger>[0]; waited: boolean; reused?: boolean };
             return `session: ${res.sessionId} waited=${res.waited}\n${formatGateLedger(res.ledger, format, dataDir)}${!res.waited ? "\nhint: background gate running; end turn and wait for [wh_gate] wakeup (no need to poll)" : ""}`;
+          }
+          case "cancel": {
+            if (!input.ledgerId) return "Error (MISSING_LEDGER): cancel requires ledgerId.";
+            const res = await executeAction(runtime, "gate.cancel", {
+              ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+              ledgerId: input.ledgerId,
+              ...(input.reason ? { reason: input.reason } : {}),
+            }, caller) as { sessionId: string; ledger: Parameters<typeof formatGateLedger>[0]; cancelled: boolean };
+            return `session: ${res.sessionId} cancelled=${res.cancelled}\n${formatGateLedger(res.ledger, format, dataDir)}`;
           }
           case "status": {
             if (!input.sessionId && !input.ledgerId) return "Error (MISSING_ARGS): pass sessionId or ledgerId.";

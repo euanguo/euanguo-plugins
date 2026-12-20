@@ -106,6 +106,7 @@ const ACTION_HANDLERS: Record<WorkflowActionName, ActionHandler> = {
   "gate.run": (runtime, { input, callerTarget }) =>
     runtime.gates.run({ ...input, ...callerTarget } as never),
   "gate.status": (runtime, { input }) => runtime.gates.status(input as never),
+  "gate.cancel": (runtime, { input }) => runtime.gates.cancel(input as never),
   "gate.detect": (runtime, { input }) => runtime.gates.detect(input as never),
   "review.start": (runtime, { input, callerTarget }) =>
     runtime.reviews.start({ ...input, ...callerTarget } as never),

@@ -25,6 +25,7 @@ export const GlobalPolicySchema = z.strictObject({
   maxReviewSeats: z.number().int().min(1).max(16),
   maxOpenWorktrees: z.number().int().min(1).max(32),
   maxActiveDurationMin: z.number().int().min(1).max(100_000),
+  gateReuseMaxAgeMin: z.number().int().min(0).max(1440).default(60),
 });
 export type GlobalPolicy = z.infer<typeof GlobalPolicySchema>;
 
@@ -35,6 +36,7 @@ export const ProjectPolicySchema = z.strictObject({
   maxReviewSeats: z.number().int().min(1).max(16).optional(),
   maxOpenWorktrees: z.number().int().min(1).max(32).optional(),
   maxActiveDurationMin: z.number().int().min(1).max(100_000).optional(),
+  gateReuseMaxAgeMin: z.number().int().min(0).max(1440).optional(),
   allowRelaxation: z.boolean().optional(),
 });
 export type ProjectPolicy = z.infer<typeof ProjectPolicySchema>;
@@ -52,6 +54,7 @@ export const DEFAULT_GLOBAL_POLICY: GlobalPolicy = GlobalPolicySchema.parse({
   maxReviewSeats: 6,
   maxOpenWorktrees: 6,
   maxActiveDurationMin: 240,
+  gateReuseMaxAgeMin: 60,
 });
 
 export const DEFAULT_PROJECT_POLICY: ProjectPolicy = {};
@@ -85,7 +88,7 @@ function warning(
   };
 }
 
-const CAP_KEYS = ["maxReviewSeats", "maxOpenWorktrees", "maxActiveDurationMin"] as const;
+const CAP_KEYS = ["maxReviewSeats", "maxOpenWorktrees", "maxActiveDurationMin", "gateReuseMaxAgeMin"] as const;
 
 export function mergePoliciesMonotonic(
   globalPolicy: GlobalPolicy,
@@ -99,6 +102,7 @@ export function mergePoliciesMonotonic(
     maxReviewSeats: globalPolicy.maxReviewSeats,
     maxOpenWorktrees: globalPolicy.maxOpenWorktrees,
     maxActiveDurationMin: globalPolicy.maxActiveDurationMin,
+    gateReuseMaxAgeMin: globalPolicy.gateReuseMaxAgeMin,
   };
   if (!projectPolicy) return { ...effective, relaxationWarnings: warnings };
 

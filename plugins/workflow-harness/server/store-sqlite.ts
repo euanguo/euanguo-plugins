@@ -23,7 +23,7 @@ export interface SqlDatabaseLike {
   exec(sql: string): void;
 }
 
-const GATE_SELECT = `SELECT g.*, m.caller_thread_id AS meta_caller_thread_id, m.log_path AS meta_log_path FROM wh_gate_ledgers g LEFT JOIN wh_gate_ledger_meta m ON m.ledger_id = g.id`;
+const GATE_SELECT = `SELECT g.*, m.caller_thread_id AS meta_caller_thread_id, m.log_path AS meta_log_path, e.command_results_json AS evidence_command_results_json, e.reused_from_ledger_id AS evidence_reused_from_ledger_id FROM wh_gate_ledgers g LEFT JOIN wh_gate_ledger_meta m ON m.ledger_id = g.id LEFT JOIN wh_gate_ledger_evidence e ON e.ledger_id = g.id`;
 const ROUND_SELECT = `SELECT r.*, m.repo_path AS meta_repo_path, m.readonly_digest AS meta_readonly_digest, m.profile_id AS meta_profile_id, m.heterogeneity AS meta_heterogeneity, m.skill_names_json AS meta_skill_names_json FROM wh_review_rounds r LEFT JOIN wh_review_round_meta m ON m.round_id = r.id`;
 
 export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
@@ -194,6 +194,17 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
            caller_thread_id = COALESCE(excluded.caller_thread_id, wh_gate_ledger_meta.caller_thread_id),
            log_path = COALESCE(excluded.log_path, wh_gate_ledger_meta.log_path)`,
       ).run(entry.id, entry.callerThreadId ?? null, entry.spillPath ?? null);
+      db.prepare(
+        `INSERT INTO wh_gate_ledger_evidence (ledger_id, command_results_json, reused_from_ledger_id)
+         VALUES (?, ?, ?)
+         ON CONFLICT(ledger_id) DO UPDATE SET
+           command_results_json = COALESCE(excluded.command_results_json, wh_gate_ledger_evidence.command_results_json),
+           reused_from_ledger_id = COALESCE(excluded.reused_from_ledger_id, wh_gate_ledger_evidence.reused_from_ledger_id)`,
+      ).run(
+        entry.id,
+        entry.commandResults ? JSON.stringify(entry.commandResults) : null,
+        entry.reusedFromLedgerId ?? null,
+      );
     },
     getGateLedger(id: string): GateLedgerRecord | null {
       const row = db.prepare(`${GATE_SELECT} WHERE g.id = ?`).get(id) as Row | undefined;

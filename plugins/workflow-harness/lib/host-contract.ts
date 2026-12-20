@@ -108,7 +108,7 @@ export const workflowHarnessHostContract = {
     experimental_retryable: false,
     experimental_description: "Start a long host job that outlives one RPC." },
   hostJobPoll: { input: hostSchemas.hostJobPollInputSchema, output: hostSchemas.hostJobPollOutputSchema, experimental_retryable: true, experimental_description: "Poll a long host job." },
-  hostJobCancel: { input: hostSchemas.hostJobCancelInputSchema, output: hostSchemas.hostJobCancelOutputSchema, experimental_retryable: true, experimental_description: "Cancel a long host job." },
+  hostJobCancel: { input: hostSchemas.hostJobCancelInputSchema, output: hostSchemas.hostJobCancelOutputSchema, experimental_retryable: false, experimental_description: "Cancel a long host job." },
   readRepoPresets: {
     input: hostSchemas.readRepoPresetsInputSchema,
     output: hostSchemas.readRepoPresetsOutputSchema,

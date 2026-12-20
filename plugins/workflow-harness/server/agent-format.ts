@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { z } from "zod";
 import type { WORKFLOW_ACTIONS } from "../lib/contracts.ts";
-import type { FindingState, GateLedgerRecord, ReviewRoundRecord } from "../lib/domain-types.ts";
+import type { FindingState, GateCommandResult, GateLedgerRecord, ReviewRoundRecord } from "../lib/domain-types.ts";
 
 /** Compact TOON/plain-text ACI formatters plus bounded spill-to-file handles. */
 
@@ -44,7 +44,23 @@ export function extractFailureLines(text: string, maxChars = 420): string {
 }
 
 /** Merge failure lines from full log head (<=256 KB) and outputTail so neither hides the other. */
-export function extractGateFailureSummary(outputTail: string, logPath?: string | null, maxChars = 460): string {
+export function extractGateFailureSummary(
+  outputTail: string,
+  logPath?: string | null,
+  maxChars = 460,
+  commandResults?: readonly GateCommandResult[],
+): string {
+  if (commandResults && commandResults.length > 0) {
+    const failed = commandResults
+      .filter((result) => result.timedOut || result.exitCode !== 0)
+      .slice(0, 4)
+      .map((result) => {
+        const status = result.timedOut ? "timeout" : `exit=${result.exitCode ?? "-"}`;
+        const excerpt = result.failureExcerpt ? `: ${oneLine(result.failureExcerpt, 180)}` : "";
+        return `${oneLine(result.command, 120)} (${status})${excerpt}`;
+      });
+    if (failed.length > 0) return capText(failed.join(" | "), maxChars);
+  }
   const seen = new Set<string>();
   let headHits: string[] = [];
   if (logPath) {
@@ -167,7 +183,7 @@ export function formatSessionList(out: Out<"session.list">): string {
 
 export function formatGateLedger(ledger: GateLedgerRecord, format: OutputFormat = "concise", dataDir?: string): string {
   const header = [
-    `gate: ${ledger.id} tier=${ledger.tier} status=${ledger.status} exit=${ledger.exitCode ?? "-"} dur=${ledger.durationMs}ms${ledger.jobId ? ` job=${ledger.jobId}` : ""}`,
+    `gate: ${ledger.id} tier=${ledger.tier} status=${ledger.status} exit=${ledger.exitCode ?? "-"} dur=${ledger.durationMs}ms${ledger.jobId ? ` job=${ledger.jobId}` : ""}${ledger.reusedFromLedgerId ? " reused=true" : ""}`,
     `head: ${shortSha(ledger.headSha)} | commands(${ledger.commands.length}): ${cell(ledger.commands.join(" && "), 120)}`,
   ];
   if (ledger.spillPath) header.push(`log: ${ledger.spillPath}`);
@@ -176,7 +192,7 @@ export function formatGateLedger(ledger: GateLedgerRecord, format: OutputFormat 
   }
   const tail = ledger.outputTail.trim();
   if (ledger.status === "failed") {
-    const summary = extractGateFailureSummary(ledger.outputTail, ledger.spillPath, 420);
+    const summary = extractGateFailureSummary(ledger.outputTail, ledger.spillPath, 420, ledger.commandResults);
     if (summary) header.push(`summary: ${summary}`);
   } else if (tail) {
     header.push(`tail: ${oneLine(tail.slice(-300), 260)}`);

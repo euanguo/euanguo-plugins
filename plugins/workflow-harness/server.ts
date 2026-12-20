@@ -152,13 +152,34 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   }
 
   let cancelReviews: ((sessionId: string, reason: string) => Promise<readonly string[]>) | null = null;
+  let cancelGates: ((sessionId: string, reason: string) => Promise<readonly string[]>) | null = null;
   const sessions = createSessionService({
     bb, store, hosts, playbookStore, skillPackStore, clock, hash, getEffectivePolicy, notify,
     cancelRunningReviews: (sessionId, reason) => cancelReviews ? cancelReviews(sessionId, reason) : Promise.resolve([]),
+    cancelRunningGates: (sessionId, reason) => cancelGates ? cancelGates(sessionId, reason) : Promise.resolve([]),
   });
   const gates = createGateService({
     store, hosts, threads, sessions, clock, hash, logger, getEffectivePolicy, getDataDir: () => dataDir, notify,
   });
+  cancelGates = async (sessionId, reason) => {
+    const running = store.listGateLedgers(sessionId).filter((entry) => entry.status === "running");
+    const cancelled: string[] = [];
+    for (const ledger of running) {
+      const ok = await gates.cancel({ sessionId, ledgerId: ledger.id, reason })
+        .then((result) => result.cancelled, () => false);
+      if (ok) cancelled.push(ledger.id);
+    }
+    return cancelled;
+  };
+  const unsubJobProgress = hosts.onSignal("jobProgress", (event) => {
+    if (event.payload.phase !== "finished") return undefined;
+    return gates.handleJobFinished(event.hostId, event.payload).catch((error: unknown) => {
+      logger.warn("workflow-harness gate finished handler failed", { error: String(error) });
+    });
+  });
+  const unsubWorkerExit = hosts.onWorkerExit(({ hostId }) => gates.reconcileHost(hostId).catch((error: unknown) => {
+    logger.warn("workflow-harness worker exit reconcile failed", { hostId, error: String(error) });
+  }));
   const reviews = createReviewService({
     store, hosts, threads, skills, spawnNonces, clock, hash, logger, sessions, skillPackStore, getEffectivePolicy, getDataDir: () => dataDir, notify,
     ...(options.softTimeoutMsFor ? { softTimeoutMsFor: options.softTimeoutMsFor } : {}),
@@ -229,6 +250,8 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     configureAgent,
     issueSpawnNonce: (binding, nonce) => spawnNonces.issue(binding, nonce),
     dispose() {
+      unsubJobProgress();
+      unsubWorkerExit();
       gates.dispose();
       reviews.dispose();
       if (reconcileTimer !== null) { clearTimeout(reconcileTimer); reconcileTimer = null; }

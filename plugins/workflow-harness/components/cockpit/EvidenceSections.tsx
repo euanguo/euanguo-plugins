@@ -100,7 +100,13 @@ function ReviewsBlock({
   );
 }
 
-function GatesBlock({ detail }: { readonly detail: SessionDetailView }) {
+function GatesBlock({
+  detail, actions,
+}: {
+  readonly detail: SessionDetailView;
+  readonly actions: WorkflowActionState;
+}) {
+  const [cancelLedgerId, setCancelLedgerId] = useState<string | null>(null);
   if (detail.gateLedgers.length === 0) return <EmptyState message="尚未执行宿主机门禁。" />;
   const protectedCount = detail.audit.protectedViolations.length;
   return (
@@ -118,9 +124,18 @@ function GatesBlock({ detail }: { readonly detail: SessionDetailView }) {
                     exit {ledger.exitCode ?? "—"} · {formatDurationMs(ledger.durationMs)}
                   </span>
                 </div>
-                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                  fp {shortDigest(ledger.treeFingerprint)}
-                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {ledger.status === "running" ? (
+                    <Button type="button" size="sm" variant="destructive"
+                      disabled={actions.pending !== null}
+                      onClick={() => setCancelLedgerId(ledger.id)}>
+                      取消门禁
+                    </Button>
+                  ) : null}
+                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    fp {shortDigest(ledger.treeFingerprint)}
+                  </span>
+                </div>
               </div>
               {protectedCount > 0 ? (
                 <p className="break-words text-[11px] text-destructive">
@@ -146,6 +161,22 @@ function GatesBlock({ detail }: { readonly detail: SessionDetailView }) {
           </Collapsible>
         );
       })}
+      <ConfirmActionDialog
+        open={cancelLedgerId !== null}
+        title="取消门禁"
+        description="立即中止当前运行中的宿主机门禁进程组并将该账目标记为已取消。"
+        confirmLabel="确认取消"
+        pending={actions.pending === "gate.cancel"}
+        onOpenChange={(open) => { if (!open) setCancelLedgerId(null); }}
+        onConfirm={() => {
+          if (!cancelLedgerId) return;
+          void actions.call("gate.cancel", {
+            sessionId: detail.session.sessionId,
+            ledgerId: cancelLedgerId,
+            reason: "Cancelled from BB UI",
+          }).then((ok) => { if (ok) setCancelLedgerId(null); });
+        }}
+      />
     </div>
   );
 }
@@ -336,7 +367,7 @@ export function EvidenceSections({
       {scope === "all" || scope === "gates" ? (
         <section className="space-y-1.5">
           <h3 className="text-xs font-semibold text-foreground">宿主机门禁</h3>
-          <GatesBlock detail={detail} />
+          <GatesBlock detail={detail} actions={actions} />
         </section>
       ) : null}
       {scope === "all" || scope === "reviews" ? (

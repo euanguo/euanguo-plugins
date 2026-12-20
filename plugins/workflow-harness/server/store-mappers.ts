@@ -1,5 +1,5 @@
 import type {
-  FindingSeverity, FindingState, FindingStatus, GateLedgerRecord,
+  FindingSeverity, FindingState, FindingStatus, GateCommandResult, GateLedgerRecord,
   GateLedgerStatus, GateTier, PhaseKind, PhaseStatus, ReviewSeatRecord,
   ReviewSeatStatus, ReviewVerdictOutput, SessionCommitRecord, SessionEventRecord,
   SessionPhaseView, SessionStatus, SessionSummary, SessionWorktreeRecord,
@@ -53,6 +53,8 @@ export function mapPhase(r: SqlRow): SessionPhaseView {
 
 export function mapGate(r: SqlRow): GateLedgerRecord {
   const callerThreadId = nstr(r, "meta_caller_thread_id");
+  const commandResultsJson = nstr(r, "evidence_command_results_json");
+  const reusedFromLedgerId = nstr(r, "evidence_reused_from_ledger_id");
   return {
     id: str(r, "id"), sessionId: str(r, "session_id"), tier: str(r, "tier") as GateTier,
     status: str(r, "status") as GateLedgerStatus, commands: parseJson<string[]>(r["commands_json"], []),
@@ -61,6 +63,10 @@ export function mapGate(r: SqlRow): GateLedgerRecord {
     headSha: nstr(r, "head_sha"), exitCode: nnum(r, "exit_code"), timedOut: bool(r, "timed_out"),
     durationMs: num(r, "duration_ms"), outputTail: str(r, "output_tail"),
     spillPath: nstr(r, "spill_path") ?? nstr(r, "meta_log_path"), jobId: nstr(r, "job_id"),
+    ...(commandResultsJson !== null
+      ? { commandResults: parseJson<GateCommandResult[]>(commandResultsJson, []) }
+      : {}),
+    ...(reusedFromLedgerId !== null ? { reusedFromLedgerId } : {}),
     ...(callerThreadId !== null ? { callerThreadId } : {}),
     createdAt: num(r, "created_at"), finishedAt: nnum(r, "finished_at"),
   };

@@ -204,6 +204,7 @@ export const RELAXATION_WARNING_FIELDS = [
   "maxReviewSeats",
   "maxOpenWorktrees",
   "maxActiveDurationMin",
+  "gateReuseMaxAgeMin",
   "protectedGlobs",
   "uiOnlyLocks",
   "gates",
@@ -216,6 +217,15 @@ export const RelaxationWarningSchema = z.strictObject({
   message: z.string().min(1).max(2000),
 });
 export type RelaxationWarning = z.infer<typeof RelaxationWarningSchema>;
+
+export const GateCommandResultSchema = z.strictObject({
+  command: z.string().min(1).max(1000),
+  exitCode: z.number().int().nullable(),
+  durationMs: z.number().int().nonnegative(),
+  timedOut: z.boolean(),
+  failureExcerpt: z.string().max(1000).nullable().optional(),
+});
+export type GateCommandResult = z.infer<typeof GateCommandResultSchema>;
 
 export const GateLedgerRecordSchema = z.strictObject({
   id: z.string().min(1).max(96),
@@ -232,6 +242,8 @@ export const GateLedgerRecordSchema = z.strictObject({
   outputTail: z.string().max(200_000),
   spillPath: z.string().max(4096).nullable(),
   jobId: z.string().max(120).nullable(),
+  commandResults: z.array(GateCommandResultSchema).max(32).optional(),
+  reusedFromLedgerId: z.string().max(96).nullable().optional(),
   callerThreadId: z.string().max(160).nullable().optional(),
   createdAt: EpochMsSchema,
   finishedAt: EpochMsSchema.nullable(),

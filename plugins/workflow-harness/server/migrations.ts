@@ -177,4 +177,9 @@ export const WORKFLOW_HARNESS_MIGRATIONS: readonly string[] = [
      profile_id TEXT, heterogeneity TEXT, skill_names_json TEXT)`,
   // Sidecar metadata for gate ledgers (append-only, avoids ALTER TABLE).
   `CREATE TABLE IF NOT EXISTS wh_gate_ledger_meta (
-     ledger_id TEXT PRIMARY KEY, caller_thread_id TEXT, log_path TEXT)` ];
+     ledger_id TEXT PRIMARY KEY, caller_thread_id TEXT, log_path TEXT)`,
+  // [47] Pillar 3: Gate structured command evidence & reuse provenance.
+  `CREATE TABLE IF NOT EXISTS wh_gate_ledger_evidence (
+     ledger_id TEXT PRIMARY KEY,
+     command_results_json TEXT,
+     reused_from_ledger_id TEXT)` ];

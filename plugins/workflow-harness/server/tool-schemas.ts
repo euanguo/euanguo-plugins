@@ -26,6 +26,7 @@ export const whSessionToolSchema = z.strictObject({
   decisionKey: z.string().trim().min(1).max(120).optional(),
   decisionValue: z.string().trim().max(4000).optional(),
   finishStatus: z.enum(["completed", "abandoned", "paused"]).optional(),
+  cancelRunningGates: z.boolean().optional(),
   sessionStatus: SessionStatusSchema.optional(),
   sections: z.array(z.enum(["projects", "providers", "skills", "openspec"])).max(4).optional(),
   query: z.string().trim().max(120).optional(),
@@ -35,12 +36,15 @@ export const whSessionToolSchema = z.strictObject({
 });
 
 export const whGateToolSchema = z.strictObject({
-  action: z.enum(["run", "status", "detect", "set_project_gates"]),
+  action: z.enum(["run", "status", "cancel", "detect", "set_project_gates"]),
   sessionId: z.string().trim().min(1).max(64).optional(),
   ledgerId: z.string().trim().min(1).max(96).optional(),
   tier: GateTierSchema.optional(),
   waitSec: z.number().int().min(1).max(60).optional(),
   timeoutSec: z.number().int().min(10).max(21_600).optional(),
+  force: z.boolean().optional(),
+  reuseIfFresh: z.boolean().optional(),
+  reason: z.string().trim().max(500).optional(),
   gates: GateCommandsSchema.optional(),
   format: FormatSchema,
   ...TargetFields,

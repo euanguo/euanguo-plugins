@@ -23,6 +23,7 @@ const CAP_FIELDS = [
   { key: "maxReviewSeats", label: "盲审席位上限" },
   { key: "maxOpenWorktrees", label: "并发 Worktree 上限" },
   { key: "maxActiveDurationMin", label: "活跃时长上限（分钟）" },
+  { key: "gateReuseMaxAgeMin", label: "同指纹复用上限（分钟）" },
 ] as const;
 
 type NumberDraft = Readonly<Record<string, string>>;
@@ -95,6 +96,7 @@ function globalOf(draft: Draft, fallback: GlobalPolicy): GlobalPolicy | null {
     maxReviewSeats: numbers["maxReviewSeats"] ?? fallback.maxReviewSeats,
     maxOpenWorktrees: numbers["maxOpenWorktrees"] ?? fallback.maxOpenWorktrees,
     maxActiveDurationMin: numbers["maxActiveDurationMin"] ?? fallback.maxActiveDurationMin,
+    gateReuseMaxAgeMin: numbers["gateReuseMaxAgeMin"] ?? fallback.gateReuseMaxAgeMin,
     protectedGlobs: [...draft.protectedGlobs],
     uiOnlyLocks: [...draft.uiOnlyLocks],
     gates: gatesOf(draft.gates),
