@@ -276,8 +276,31 @@ button[data-mpp-kb-active="true"] .bb-mpp-star {
 
 /* Mobile sheet & coarse-pointer adaptations matching BB's native mobile drawer. */
 @media (max-width: 767px) {
+  /* Cap the mobile model-picker bottom sheet like workflow-harness (62dvh) so
+     one-handed browsing and pull-to-dismiss stay comfortable, while still
+     shrinking when the on-screen keyboard is open. */
+  [data-persistent-drawer-content][data-mpp-drawer="true"] {
+    max-height: min(62vh, calc(92vh - var(--bb-drawer-keyboard-inset, 0px) - 4rem));
+    max-height: min(62dvh, calc(92dvh - var(--bb-drawer-keyboard-inset, 0px) - 4rem));
+  }
+
+  [data-persistent-drawer-content][data-mpp-drawer="true"]
+    [role="listbox"]:not([data-mpp-list]) {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
   .bb-mpp-list {
     max-height: none;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .model-picker-popover .bb-mpp-list {
+    max-height: min(46vh, calc(92vh - var(--bb-drawer-keyboard-inset, 0px) - 10rem));
+    max-height: min(46dvh, calc(92dvh - var(--bb-drawer-keyboard-inset, 0px) - 10rem));
   }
 }
 

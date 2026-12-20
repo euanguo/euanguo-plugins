@@ -35,6 +35,7 @@ export const HEADER_ROW_ATTR = "data-mpp-header-row";
 export const KB_ACTIVE_ATTR = "data-mpp-kb-active";
 export const MODE_CLASS = "bb-mpp-dedicated-mode";
 export const DEDICATED_ATTR = "data-mpp-dedicated";
+export const DRAWER_ATTR = "data-mpp-drawer";
 
 const ROW_SELECTOR = 'button[id*="-opt-"]';
 const SEARCH_SELECTOR = 'input[placeholder="Search models"]';
@@ -303,6 +304,7 @@ export class PickerProMenu {
   private readonly options: PickerProMenuOptions;
 
   private root: HTMLElement | null = null;
+  private drawer: HTMLElement | null = null;
   private provider: PickerProvider | null = null;
   private rows = new Map<HTMLButtonElement, PickerModel>();
   private stars = new Map<HTMLButtonElement, HTMLElement>();
@@ -456,6 +458,7 @@ export class PickerProMenu {
       this.clearNativeDecorations();
       this.deactivateDedicated();
       this.removeTab();
+      this.clearDrawerMark();
       this.provider = null;
       this.rows = new Map();
       return;
@@ -467,6 +470,7 @@ export class PickerProMenu {
       this.clearNativeDecorations();
       this.deactivateDedicated();
       this.removeTab();
+      this.clearDrawerMark();
       this.provider = null;
       this.rows = new Map();
       return;
@@ -477,6 +481,7 @@ export class PickerProMenu {
     this.searchTerm = searchInput(root)?.value.trim() ?? "";
 
     this.withMutedObserver(() => {
+      this.markDrawer(root);
       this.ensureTab(root, state);
 
       if (!this.openSessionDone) {
@@ -519,11 +524,26 @@ export class PickerProMenu {
     this.clearRecentOrder();
   }
 
+  private markDrawer(root: HTMLElement): void {
+    const drawer = root.closest<HTMLElement>("[data-persistent-drawer-content]");
+    if (this.drawer && this.drawer !== drawer) {
+      this.drawer.removeAttribute(DRAWER_ATTR);
+    }
+    this.drawer = drawer;
+    this.drawer?.setAttribute(DRAWER_ATTR, "true");
+  }
+
+  private clearDrawerMark(): void {
+    this.drawer?.removeAttribute(DRAWER_ATTR);
+    this.drawer = null;
+  }
+
   private restore(): void {
     this.withMutedObserver(() => {
       this.clearNativeDecorations();
       this.removeTab();
       this.deactivateDedicated();
+      this.clearDrawerMark();
     });
     this.rows = new Map();
     this.provider = null;

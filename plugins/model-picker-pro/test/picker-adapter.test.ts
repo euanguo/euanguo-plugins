@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 import {
   BADGE_ATTR,
   DEDICATED_ATTR,
+  DRAWER_ATTR,
   HEADER_ROW_ATTR,
   KB_ACTIVE_ATTR,
   LIST_ATTR,
@@ -596,7 +597,7 @@ describe("PickerProMenu", () => {
         <button id="trigger" aria-expanded="true" aria-haspopup="dialog">Model</button>
         <span ${BRIDGE_ATTR} hidden></span>
       </div>
-      <div id="mobile-drawer" role="dialog" data-state="open">
+      <div id="mobile-drawer" role="dialog" data-persistent-drawer-content="" data-state="open">
         <div class="overflow-y-auto px-4 pt-2 pb-4 flex min-h-0 flex-col p-0 flex-1 overflow-y-hidden">
           <div role="group" aria-label="Providers" class="flex shrink-0 items-center gap-0.5 border-b border-border bg-background px-2.5 pt-1">
             <button type="button" title="Provider A" aria-pressed="true" class="flex items-center justify-center border-b-2 border-foreground text-foreground"><span>A</span></button>
@@ -640,8 +641,9 @@ describe("PickerProMenu", () => {
     const mobileRoot = drawer.firstElementChild as HTMLElement;
     const moreBtn = doc.getElementById(":r1:-opt-99")!;
 
-    // Enabled in mobile viewport: stars, MRU order, and mobile inline More toggle pinned
+    // Enabled in mobile viewport: stars, MRU order, drawer height cap marker, and mobile inline More toggle pinned
     assert.equal(doc.querySelectorAll(`[${STAR_ATTR}]`).length, 3);
+    assert.equal(drawer.getAttribute(DRAWER_ATTR), "true");
     assert.equal(moreBtn.hasAttribute(MORE_ROW_ATTR), true);
     assert.ok(doc.querySelector(`[${TAB_ATTR}]`));
 
@@ -658,6 +660,7 @@ describe("PickerProMenu", () => {
 
     // Closed drawer must be ignored & cleaned up so next open gets a fresh session
     assert.equal(mobileRoot.hasAttribute(DEDICATED_ATTR), false);
+    assert.equal(drawer.hasAttribute(DRAWER_ATTR), false);
     assert.equal(doc.querySelector(`[${LIST_ATTR}]`), null);
 
     // Clear composer model and re-open persistent drawer via attributes only
@@ -668,6 +671,7 @@ describe("PickerProMenu", () => {
     await flushRafs();
 
     assert.equal(mobileRoot.getAttribute(DEDICATED_ATTR), "true");
+    assert.equal(drawer.getAttribute(DRAWER_ATTR), "true");
     assert.ok(doc.querySelector(`[${LIST_ATTR}]`));
   });
 
