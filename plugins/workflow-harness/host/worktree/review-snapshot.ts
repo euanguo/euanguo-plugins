@@ -10,14 +10,12 @@ import { captureScopedFileHashes } from "../git/fingerprint.ts";
 import { inspectWorkspace } from "../git/inspect.ts";
 import { requireGit, runGit } from "../git/run-git.ts";
 import { isInsideRoot, resolveRealPathWithAncestor, safeRelativePath } from "../support/fs-safe.ts";
-import { reviewSnapshotRoot, sanitizeSegment } from "./paths.ts";
+import { knownWorkspaceRoots, registerWorkspaceRoot, resolveWorkspaceRootForRepo, sanitizeSegment, type WorkspaceRootPreference } from "./paths.ts";
 
 /** Hard read-only blind-review snapshots: detached worktree + seeded tracked/untracked
  * content, pinned content-tree ref, and symlink-safe `0o444` read-only hints. */
 const DEFAULT_MAX_UNTRACKED_FILE_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_UNTRACKED_TOTAL_BYTES = 32 * 1024 * 1024;
-const snapshotRoot = (hostDataDir: string): string => reviewSnapshotRoot(hostDataDir);
-const legacySnapshotRoot = (hostDataDir: string): string => path.join(path.resolve(hostDataDir), "review-snapshots");
 const reviewRefName = (sessionId: string, roundId: string): string =>
   `refs/wh-review/${sanitizeSegment(sessionId)}/${sanitizeSegment(roundId)}`;
 
@@ -124,6 +122,7 @@ export async function createReviewSnapshot(
   input: {
     readonly repoPath: string; readonly roundId: string; readonly sessionId?: string | undefined;
     readonly maxUntrackedFileBytes?: number | undefined; readonly maxUntrackedTotalBytes?: number | undefined;
+    readonly workspaceRoot?: WorkspaceRootPreference | undefined;
   },
   options: { readonly hostDataDir: string },
 ): Promise<ReviewSnapshotResult> {
@@ -132,8 +131,12 @@ export async function createReviewSnapshot(
     throw new Error("REVIEW_SNAPSHOT_UNAVAILABLE: repository needs a git checkout with an initial commit");
   }
   const repoRoot = inspected.repositoryRoot ?? input.repoPath;
-  const root = snapshotRoot(options.hostDataDir);
+  const root = resolveWorkspaceRootForRepo({
+    hostDataDir: options.hostDataDir, kind: "review-snapshots", repoRoot,
+    commonDir: inspected.commonDir, preference: input.workspaceRoot,
+  });
   mkdirSync(root, { recursive: true, mode: 0o700 });
+  registerWorkspaceRoot(options.hostDataDir, "review-snapshots", root);
   const snapshotPath = path.join(root, sanitizeSegment(input.roundId));
   if (existsSync(snapshotPath)) {
     restoreWritableModes(snapshotPath);
@@ -171,13 +174,10 @@ export async function cleanupReviewSnapshot(
   },
   options: { readonly hostDataDir: string },
 ): Promise<{ cleaned: boolean }> {
-  const root = snapshotRoot(options.hostDataDir);
-  const legacy = legacySnapshotRoot(options.hostDataDir);
+  const roots = knownWorkspaceRoots(options.hostDataDir, "review-snapshots");
   const resolved = path.resolve(input.snapshotPath);
-  const inRoot = resolved !== path.resolve(root) && isInsideRoot(root, resolved);
-  const inLegacy = resolved !== path.resolve(legacy) && isInsideRoot(legacy, resolved);
-  if (!inRoot && !inLegacy) {
-    throw new Error(`SNAPSHOT_OUTSIDE_ROOT: ${input.snapshotPath} is not under ${root}`);
+  if (!roots.some((root) => resolved !== path.resolve(root) && isInsideRoot(root, resolved))) {
+    throw new Error(`SNAPSHOT_OUTSIDE_ROOT: ${input.snapshotPath} is not under ${roots[0]}`);
   }
   if (existsSync(resolved)) {
     restoreWritableModes(resolved);
@@ -204,7 +204,7 @@ export async function pruneReviewSnapshots(
   input: { readonly maxAgeMs: number; readonly activeRoundIds: readonly string[] },
   options: { readonly hostDataDir: string },
 ): Promise<{ prunedCount: number }> {
-  const roots = [...new Set([snapshotRoot(options.hostDataDir), legacySnapshotRoot(options.hostDataDir)])];
+  const roots = knownWorkspaceRoots(options.hostDataDir, "review-snapshots");
   const activeNames = new Set<string>();
   for (const roundId of input.activeRoundIds) { activeNames.add(roundId); activeNames.add(sanitizeSegment(roundId)); }
   const now = Date.now();

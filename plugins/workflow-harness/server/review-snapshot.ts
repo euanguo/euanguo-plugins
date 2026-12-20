@@ -1,4 +1,5 @@
 import type { ReviewRoundRecord } from "../lib/domain-types.ts";
+import type { WorkspaceRootMode } from "../lib/policy-schema.ts";
 import type { LoggerPort, WorkflowHostPort } from "./ports.ts";
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
 
@@ -34,12 +35,14 @@ export async function prepareReviewWorkspace(
   input: {
     readonly session: SessionRecord; readonly roundId: string;
     readonly reviewRepoPath: string; readonly isolationMode?: "snapshot" | "inplace" | undefined;
+    readonly workspaceRoot?: { readonly mode?: WorkspaceRootMode | undefined; readonly siblingDirName?: string | undefined; readonly customRoot?: string | null | undefined } | undefined;
   },
 ): Promise<PreparedReviewWorkspace> {
   if ((input.isolationMode ?? "snapshot") === "snapshot") {
     try {
       const snapshot = await deps.host.createReviewSnapshot({
         repoPath: input.reviewRepoPath, roundId: input.roundId, sessionId: input.session.sessionId,
+        ...(input.workspaceRoot ? { workspaceRoot: input.workspaceRoot } : {}),
       });
       const previous = deps.store.listReviewRounds(input.session.sessionId).find((round) =>
         round.id !== input.roundId

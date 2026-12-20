@@ -61,7 +61,9 @@ function gitSucceeds(cwd: string, ...args: string[]): boolean {
 }
 
 function makeRepo(): string {
-  const repo = tempDir("wh-host-integration-");
+  const parent = tempDir("wh-host-integration-");
+  const repo = path.join(parent, "acme-app");
+  mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
   git(repo, "config", "user.email", "harness@example.invalid");
   git(repo, "config", "user.name", "Harness Test");

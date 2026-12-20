@@ -30,6 +30,7 @@ import {
 import { mergeWorktree } from "../host/worktree/seed-and-merge.ts";
 import { reduceReviewVerdict } from "../kernel/finding-reducer.ts";
 import type { FindingState } from "../lib/domain-types.ts";
+import { DEFAULT_GLOBAL_POLICY, mergePoliciesMonotonic } from "../lib/policy-schema.ts";
 import { createWorkflowServerRuntime } from "../server.ts";
 import { agentCallerContext } from "../server/action-router.ts";
 import type { ReviewSeatSpawnRequest, ReviewThreadPort, WorkflowHostPort, WorkflowSkillPort } from "../server/ports.ts";
@@ -59,7 +60,9 @@ async function waitFor<T>(probe: () => Promise<T> | T, accept: (value: T) => boo
 }
 
 function makeRepo(appContent = "export function computeValue(input: number): number {\n  return input + 1;\n}\n"): string {
-  const repo = tempDir("wh-wave2-repo-");
+  const parent = tempDir("wh-wave2-parent-");
+  const repo = path.join(parent, "acme-app");
+  mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
   git(repo, "config", "user.name", "Sample Dev");
   git(repo, "config", "user.email", "dev@example.invalid");
@@ -506,6 +509,7 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
       assert.equal(pruned.prunedCount, 1);
       assert.equal(existsSync(oldSnap.snapshotPath), false);
       assert.equal(existsSync(activeSnap.snapshotPath), true);
+      await cleanupReviewSnapshot({ repoPath: repo, snapshotPath: activeSnap.snapshotPath }, { hostDataDir: dataDir });
     } finally {
       runtime.dispose();
       db.close();
@@ -838,20 +842,33 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
     }
   });
 
-  it("routes review snapshots and legacy worktrees outside BB-managed storage (preventing BB HTTP 409) and preserves spawn errors", async () => {
+  it("defaults to main-repo sibling .wh-workspaces (even from BB worktrees), supports cache/custom policy modes, and blocks BB-managed custom paths", async () => {
     const repo = makeRepo();
+    const repoParent = path.dirname(repo);
     const fakeHomeBb = path.join(tempDir("wh-wave2-bb-managed-"), ".bb", "plugins", "workflow-harness", "host-data");
     mkdirSync(fakeHomeBb, { recursive: true });
     assert.equal(isInsideBbManagedStorage(fakeHomeBb), true);
-    const defaultSnapRoot = reviewSnapshotRoot(fakeHomeBb);
-    const defaultWtRoot = worktreeRoot(fakeHomeBb);
-    assert.equal(isInsideBbManagedStorage(defaultSnapRoot), false, `default snapshot root must be outside BB storage: ${defaultSnapRoot}`);
-    assert.equal(isInsideBbManagedStorage(defaultWtRoot), false, `default worktree root must be outside BB storage: ${defaultWtRoot}`);
+    assert.equal(isInsideBbManagedStorage(reviewSnapshotRoot(fakeHomeBb)), false);
+    assert.equal(isInsideBbManagedStorage(worktreeRoot(fakeHomeBb)), false);
 
-    // Use WH_WORKSPACE_ROOT to keep test artifacts in an isolated temp dir while still exercising BB-managed hostDataDir.
-    const cacheOverride = tempDir("wh-wave2-cache-override-");
-    const prevOverride = process.env["WH_WORKSPACE_ROOT"];
-    process.env["WH_WORKSPACE_ROOT"] = cacheOverride;
+    // Policy defaults to repo_sibling and allows project override without security relaxation warnings.
+    assert.equal(DEFAULT_GLOBAL_POLICY.workspaceRootMode, "repo_sibling");
+    assert.equal(DEFAULT_GLOBAL_POLICY.workspaceSiblingDirName, ".wh-workspaces");
+    const mergedCustom = mergePoliciesMonotonic(DEFAULT_GLOBAL_POLICY, {
+      workspaceRootMode: "custom", workspaceSiblingDirName: ".custom-wh", workspaceCustomRoot: "/repos/.wh-custom",
+    });
+    assert.equal(mergedCustom.workspaceRootMode, "custom");
+    assert.equal(mergedCustom.workspaceSiblingDirName, ".custom-wh");
+    assert.equal(mergedCustom.workspaceCustomRoot, "/repos/.wh-custom");
+    assert.equal(mergedCustom.relaxationWarnings.length, 0);
+
+    // 1. Default repo_sibling places snapshots beside main repo, EVEN when review runs from a worktree inside ~/.bb/.
+    const bbNativeWtParent = path.join(tempDir("wh-wave2-bb-wt-"), ".bb", "plugins", "environment-git-worktree", "host-data", "worktrees", "thr_lane1");
+    mkdirSync(bbNativeWtParent, { recursive: true });
+    const bbNativeWt = path.join(bbNativeWtParent, "acme-app");
+    git(repo, "worktree", "add", "-b", "feat/lane-in-bb", bbNativeWt, "HEAD");
+    writeFileSync(path.join(bbNativeWt, "src", "app.ts"), "export function computeValue(input: number): number {\n  return input + 9;\n}\n");
+
     const threads = makeThreads();
     const { runtime, db } = makeRuntime({
       dataDir: fakeHomeBb, host: makeHostPort(fakeHomeBb), threads: threads.port, seatSpawnStaggerMs: 0,
@@ -859,7 +876,7 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
     const agent = agentCallerContext({ threadId: "thr_parent_409", projectId: "proj_sample0001" });
     try {
       const started = await runtime.executeAction("session.start", {
-        task: "bb-409 guard", projectId: "proj_sample0001", repoPath: repo, threadId: "thr_parent_409",
+        task: "repo-sibling default", projectId: "proj_sample0001", repoPath: bbNativeWt, threadId: "thr_parent_409",
       }, agent) as { session: { sessionId: string } };
       const sessionId = started.session.sessionId;
       const roundRes = await runtime.executeAction("review.start", {
@@ -867,21 +884,44 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
       }, agent) as { round: { id: string; isolationMode: string; snapshotPath: string } };
       assert.equal(roundRes.round.isolationMode, "snapshot");
       assert.equal(isInsideBbManagedStorage(roundRes.round.snapshotPath), false);
-      assert.ok(roundRes.round.snapshotPath.startsWith(path.resolve(cacheOverride)) || roundRes.round.snapshotPath.includes("review-snapshots"));
+      assert.ok(roundRes.round.snapshotPath.includes(path.join(path.basename(repoParent), ".wh-workspaces", "acme-app", "review-snapshots")));
       assert.equal(existsSync(roundRes.round.snapshotPath), true);
+
+      // Even after policy switches to cache mid-round, cleanup still succeeds via registered roots.
+      await runtime.executeAction("policy.update", {
+        scope: "project", projectId: "proj_sample0001", project: { workspaceRootMode: "cache" },
+      }, agent);
       await runtime.executeAction("review.cancel", { sessionId, roundId: roundRes.round.id, reason: "cleanup" }, agent);
       assert.equal(existsSync(roundRes.round.snapshotPath), false);
 
-      // Legacy worktree also resolves outside BB-managed storage.
+      // 2. Custom mode with custom directory works and rejects BB-managed storage paths.
+      const customRoot = tempDir("wh-wave2-custom-root-");
+      const customSnap = await createReviewSnapshot({
+        repoPath: bbNativeWt, roundId: "rev_custom_ok",
+        workspaceRoot: { mode: "custom", customRoot },
+      }, { hostDataDir: fakeHomeBb });
+      assert.ok(customSnap.snapshotPath.includes(path.join(path.basename(customRoot), "acme-app", "review-snapshots")));
+      await cleanupReviewSnapshot({ repoPath: bbNativeWt, snapshotPath: customSnap.snapshotPath }, { hostDataDir: fakeHomeBb });
+      await assert.rejects(
+        () => createReviewSnapshot({
+          repoPath: bbNativeWt, roundId: "rev_custom_bad",
+          workspaceRoot: { mode: "custom", customRoot: fakeHomeBb },
+        }, { hostDataDir: fakeHomeBb }),
+        /WORKSPACE_ROOT_INVALID/u,
+      );
+
+      // 3. Legacy worktree also defaults to main-repo sibling outside BB-managed storage.
       const createdWt = await createWorktree({
-        repoPath: repo, runId: sessionId, nodeExecId: "n1", itemKey: "lane1",
+        repoPath: bbNativeWt, runId: sessionId, nodeExecId: "n1", itemKey: "lane1",
         branch: `wh/${sessionId}/lane1`, baseRef: "HEAD", seedMode: "head",
+        workspaceRoot: { mode: "repo_sibling", siblingDirName: ".custom-sib" },
       }, { hostDataDir: fakeHomeBb });
       assert.equal(isInsideBbManagedStorage(createdWt.worktreePath), false);
-      await cleanupWorktree({ repoPath: repo, worktreePath: createdWt.worktreePath, deleteBranch: true }, { hostDataDir: fakeHomeBb });
+      assert.ok(createdWt.worktreePath.includes(path.join(".custom-sib", "acme-app", "worktrees")));
+      await cleanupWorktree({ repoPath: bbNativeWt, worktreePath: createdWt.worktreePath, deleteBranch: true }, { hostDataDir: fakeHomeBb });
       assert.equal(existsSync(createdWt.worktreePath), false);
 
-      // Spawn failure preserves real error message in cancelled round summary.
+      // 4. Spawn failure preserves real error message in cancelled round summary.
       const failThreads = makeThreads({ onSpawn: () => { throw new Error("HTTP 409: simulated host rejection"); } });
       const failRt = makeRuntime({
         dataDir: fakeHomeBb, host: makeHostPort(fakeHomeBb), threads: failThreads.port, seatSpawnStaggerMs: 0,
@@ -904,8 +944,7 @@ describe("Wave 2 · Pillar 4 snapshot isolation, timeouts, queue, incremental di
     } finally {
       runtime.dispose();
       db.close();
-      if (prevOverride === undefined) delete process.env["WH_WORKSPACE_ROOT"];
-      else process.env["WH_WORKSPACE_ROOT"] = prevOverride;
+      git(repo, "worktree", "remove", "--force", bbNativeWt);
     }
   });
 });

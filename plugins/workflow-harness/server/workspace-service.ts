@@ -1,7 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { evaluateCommitEligibility } from "../kernel/commit-guard.ts";
 import type { GateTier, SessionWorktreeRecord } from "../lib/domain-types.ts";
-import type { EffectivePolicy } from "../lib/policy-schema.ts";
+import { workspaceRootConfigOf, type EffectivePolicy } from "../lib/policy-schema.ts";
 import { globMatches } from "../lib/scope-glob.ts";
 import { WorkflowActionError } from "./action-errors.ts";
 import type { ClockPort, HashPort, WorkflowHostPort, WorkflowHostRouter } from "./ports.ts";
@@ -154,7 +154,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
         throw error;
       }
     } else {
-      created = await host.createWorktree({ repoPath: session.repoPath, runId: session.sessionId, nodeExecId: id, itemKey: slug, branch, baseRef, seedMode });
+      created = await host.createWorktree({ repoPath: session.repoPath, runId: session.sessionId, nodeExecId: id, itemKey: slug, branch, baseRef, seedMode, workspaceRoot: workspaceRootConfigOf(policy) });
     }
     const now = deps.clock.nowMs();
     const worktree: SessionWorktreeRecord = {

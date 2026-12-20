@@ -7,6 +7,7 @@ import {
 import {
   OpaqueIdSchema, PresetIdSchema, RunIdSchema,
 } from "./ids.ts";
+import { WorkspaceCustomRootSchema, WorkspaceRootModeSchema, WorkspaceSiblingDirNameSchema } from "./policy-schema.ts";
 /**
  * Host RPC contract: every filesystem, git, worktree, gate, and long-job
  * operation the server may request from the machine that owns the workspace.
@@ -92,14 +93,15 @@ export const readDiffInputSchema = z.strictObject({
   scopes: z.array(RepoScopePatternSchema).max(64).optional(),
 });
         export const readDiffOutputSchema = z.strictObject({ stat: z.string().max(200_000), patch: z.string().max(4_000_000), filesChanged: z.array(RelativePathSchema).max(100_000), truncated: z.boolean() });
+export const workspaceRootConfigSchema = z.strictObject({
+  mode: WorkspaceRootModeSchema.optional(),
+  siblingDirName: WorkspaceSiblingDirNameSchema.optional(),
+  customRoot: WorkspaceCustomRootSchema.nullable().optional(),
+});
 export const createWorktreeInputSchema = z.strictObject({
-  repoPath: RepoPathSchema,
-  runId: RunIdSchema,
-  nodeExecId: OpaqueIdSchema,
-  itemKey: z.string().trim().min(1).max(120),
-  branch: BranchSchema,
-  baseRef: z.string().trim().min(1).max(200),
-  seedMode: z.enum(["head", "working_tree_snapshot"]),
+  repoPath: RepoPathSchema, runId: RunIdSchema, nodeExecId: OpaqueIdSchema,
+  itemKey: z.string().trim().min(1).max(120), branch: BranchSchema, baseRef: z.string().trim().min(1).max(200),
+  seedMode: z.enum(["head", "working_tree_snapshot"]), workspaceRoot: workspaceRootConfigSchema.optional(),
 });
         export const createWorktreeOutputSchema = z.strictObject({ worktreePath: WorktreePathSchema, branch: BranchSchema, headSha: GitObjectIdSchema });
 export const mergeWorktreeInputSchema = z.strictObject({
@@ -133,11 +135,10 @@ export const deleteWorktreeBranchInputSchema = z.strictObject({
 });
 export const deleteWorktreeBranchOutputSchema = z.strictObject({ deleted: z.boolean() });
 export const createReviewSnapshotInputSchema = z.strictObject({
-  repoPath: RepoPathSchema,
-  roundId: z.string().trim().min(1).max(96),
-  sessionId: z.string().trim().min(1).max(96).optional(),
+  repoPath: RepoPathSchema, roundId: z.string().trim().min(1).max(96), sessionId: z.string().trim().min(1).max(96).optional(),
   maxUntrackedFileBytes: z.number().int().positive().max(100_000_000).optional(),
   maxUntrackedTotalBytes: z.number().int().positive().max(500_000_000).optional(),
+  workspaceRoot: workspaceRootConfigSchema.optional(),
 });
 export const createReviewSnapshotOutputSchema = z.strictObject({
   snapshotPath: WorktreePathSchema,

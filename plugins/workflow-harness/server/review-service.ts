@@ -3,7 +3,7 @@ import { assignHeterogeneousSeats, FAILURE_COOLDOWN_MS, selectSeatModel, type He
 import { MAX_DIFF_CHARS } from "../kernel/review-prompt.ts";
 import { writeSpillFile } from "./agent-format.ts";
 import { CapabilityProfileSchema, ReviewVerdictOutputSchema, type BlockingSeverity, type FindingSeverity, type FindingState, type ModelCandidate, type ReviewRoundRecord, type ReviewSeatRecord } from "../lib/domain-types.ts";
-import type { EffectivePolicy } from "../lib/policy-schema.ts";
+import { workspaceRootConfigOf, type EffectivePolicy } from "../lib/policy-schema.ts";
 import { WorkflowActionError } from "./action-errors.ts";
 import type { SpawnNonceRegistry } from "./bb-adapters.ts";
 import type { ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostPort, WorkflowHostRouter, WorkflowSkillPort } from "./ports.ts";
@@ -102,7 +102,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
     if (!assignments.ok) throw new WorkflowActionError("NO_HEALTHY_REVIEW_MODEL", assignments.reasons.join("; "));
     const reviewRepoPath = input.repoPath?.trim() || session.repoPath;
     const roundId = `rev_${deps.hash.randomNonce().slice(0, 12)}`;
-    const prepared = await prepareReviewWorkspace({ store: deps.store, host, logger: deps.logger }, { session, roundId, reviewRepoPath, ...(input.isolationMode ? { isolationMode: input.isolationMode } : {}) });
+    const prepared = await prepareReviewWorkspace({ store: deps.store, host, logger: deps.logger }, { session, roundId, reviewRepoPath, ...(input.isolationMode ? { isolationMode: input.isolationMode } : {}), workspaceRoot: workspaceRootConfigOf(policy) });
     if (input.repoPath?.trim() && prepared.readonlyDigest === null) throw new WorkflowActionError("REVIEW_REPO_UNAVAILABLE", `cannot snapshot git working tree at "${reviewRepoPath}" for read-only review`);
     const diffBaseRef = input.diffBaseRef ?? session.baseSha ?? "HEAD";
     const diff = await readRoundDiff(host, session, diffBaseRef, prepared.reviewRepoPath);

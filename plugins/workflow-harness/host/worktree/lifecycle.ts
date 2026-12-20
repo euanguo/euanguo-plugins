@@ -9,8 +9,9 @@ import { commitIdentityArgs } from "../git/commit-checkpoint.ts";
 import { inspectWorkspace } from "../git/inspect.ts";
 import { requireGit, runGit } from "../git/run-git.ts";
 import {
-  assertManagedWorktreePath, isManagedWorktreeBranch, listRegisteredWorktrees, managedBranchFor,
-  pruneEmptyRunDirectory, resolveManagedWorktreePath, sanitizeSegment, worktreeRoot,
+  assertManagedWorktreePath, isManagedWorktreeBranch, knownWorkspaceRoots, listRegisteredWorktrees, managedBranchFor,
+  pruneEmptyRunDirectory, registerWorkspaceRoot, resolveManagedWorktreePath, resolveWorkspaceRootForRepo, sanitizeSegment,
+  type WorkspaceRootPreference,
 } from "./paths.ts";
 
 /**
@@ -23,29 +24,15 @@ import {
  */
 
 export interface CreateWorktreeInput {
-  readonly repoPath: string;
-  readonly runId: string;
-  readonly nodeExecId: string;
-  readonly itemKey: string;
-  readonly branch: string;
-  readonly baseRef: string;
+  readonly repoPath: string; readonly runId: string; readonly nodeExecId: string;
+  readonly itemKey: string; readonly branch: string; readonly baseRef: string;
   readonly seedMode: "head" | "working_tree_snapshot";
+  readonly workspaceRoot?: WorkspaceRootPreference | undefined;
 }
-
-export interface CreatedWorktree {
-  readonly worktreePath: string;
-  readonly branch: string;
-  readonly headSha: string;
-}
-
+export interface CreatedWorktree { readonly worktreePath: string; readonly branch: string; readonly headSha: string }
 export interface RunWorktreeRecord {
-  readonly path: string;
-  readonly branch: string;
-  readonly state: "creating" | "active" | "kept" | "merged" | "cleaned";
-  readonly runId?: string;
-  readonly nodeExecId?: string;
-  readonly itemKey?: string;
-  readonly headSha?: string;
+  readonly path: string; readonly branch: string; readonly state: "creating" | "active" | "kept" | "merged" | "cleaned";
+  readonly runId?: string; readonly nodeExecId?: string; readonly itemKey?: string; readonly headSha?: string;
 }
 
 async function copyUntrackedFiles(
@@ -173,73 +160,35 @@ async function branchExists(repoPath: string, branch: string): Promise<boolean> 
   return result.ok;
 }
 
-export async function createWorktree(
-  input: CreateWorktreeInput,
-  options: { readonly hostDataDir: string },
-): Promise<CreatedWorktree> {
+export async function createWorktree(input: CreateWorktreeInput, options: { readonly hostDataDir: string }): Promise<CreatedWorktree> {
   const inspected = await inspectWorkspace({ repoPath: input.repoPath });
-  if (!inspected.isGitRepo || inspected.headSha === null) {
-    throw new Error(
-      "NOT_GIT_REPOSITORY: worktrees need a git checkout with an initial commit",
-    );
-  }
-
+  if (!inspected.isGitRepo || inspected.headSha === null) throw new Error("NOT_GIT_REPOSITORY: worktrees need a git checkout with an initial commit");
   const branch = input.branch.trim();
   const expectedBranch = managedBranchFor(input.runId, input.itemKey);
-  if (branch !== expectedBranch || !isManagedWorktreeBranch(branch)) {
-    throw new Error(
-      `BRANCH_NOT_MANAGED: ${branch} is not the managed branch for this item (expected ${expectedBranch})`,
-    );
-  }
-
-  const baseResult = await runGit({
-    cwd: input.repoPath,
-    args: ["rev-parse", "--verify", `${input.baseRef.trim()}^{commit}`],
-  });
-  if (!baseResult.ok) {
-    throw new Error(`INVALID_BASE_REF: ${input.baseRef}`);
-  }
+  if (branch !== expectedBranch || !isManagedWorktreeBranch(branch)) throw new Error(`BRANCH_NOT_MANAGED: ${branch} is not the managed branch for this item (expected ${expectedBranch})`);
+  const baseResult = await runGit({ cwd: input.repoPath, args: ["rev-parse", "--verify", `${input.baseRef.trim()}^{commit}`] });
+  if (!baseResult.ok) throw new Error(`INVALID_BASE_REF: ${input.baseRef}`);
   const baseSha = baseResult.stdout.trim();
-
-  const worktreePath = resolveManagedWorktreePath(
-    options.hostDataDir,
-    input.runId,
-    input.itemKey,
-  );
-  if (existsSync(worktreePath)) {
-    throw new Error(`WORKTREE_PATH_OCCUPIED: ${worktreePath}`);
-  }
-  if (await branchExists(input.repoPath, branch)) {
-    throw new Error(`BRANCH_EXISTS: ${branch}`);
-  }
-
+  const wtRoot = resolveWorkspaceRootForRepo({
+    hostDataDir: options.hostDataDir, kind: "worktrees",
+    repoRoot: inspected.repositoryRoot ?? input.repoPath,
+    commonDir: inspected.commonDir, preference: input.workspaceRoot,
+  });
+  registerWorkspaceRoot(options.hostDataDir, "worktrees", wtRoot);
+  const worktreePath = resolveManagedWorktreePath(options.hostDataDir, input.runId, input.itemKey, wtRoot);
+  if (existsSync(worktreePath)) throw new Error(`WORKTREE_PATH_OCCUPIED: ${worktreePath}`);
+  if (await branchExists(input.repoPath, branch)) throw new Error(`BRANCH_EXISTS: ${branch}`);
   mkdirSync(path.dirname(worktreePath), { recursive: true, mode: 0o700 });
   try {
-    await requireGit(
-      {
-        cwd: input.repoPath,
-        args: ["worktree", "add", "-b", branch, worktreePath, baseSha],
-        timeoutMs: 180_000,
-      },
-      "git worktree add",
-    );
+    await requireGit({ cwd: input.repoPath, args: ["worktree", "add", "-b", branch, worktreePath, baseSha], timeoutMs: 180_000 }, "git worktree add");
     if (input.seedMode === "working_tree_snapshot") {
-      await seedWorkingTreeSnapshot(
-        inspected.repositoryRoot ?? input.repoPath,
-        worktreePath,
-        input.runId,
-        input.itemKey,
-      );
+      await seedWorkingTreeSnapshot(inspected.repositoryRoot ?? input.repoPath, worktreePath, input.runId, input.itemKey);
     }
   } catch (error) {
     await discardFailedWorktree(input.repoPath, worktreePath, branch);
     throw error;
   }
-
-  const head = await requireGit({
-    cwd: worktreePath,
-    args: ["rev-parse", "HEAD"],
-  });
+  const head = await requireGit({ cwd: worktreePath, args: ["rev-parse", "HEAD"] });
   return { worktreePath, branch, headSha: head.stdout.trim() };
 }
 
@@ -381,16 +330,13 @@ export async function listPluginWorktrees(
   input: { readonly repoPath: string; readonly runId?: string },
   options: { readonly hostDataDir: string },
 ): Promise<{ worktrees: RunWorktreeRecord[] }> {
-  const root = worktreeRoot(options.hostDataDir);
-  const legacyRoot = path.join(path.resolve(options.hostDataDir), "worktrees");
+  const roots = knownWorkspaceRoots(options.hostDataDir, "worktrees");
   const registered = await listRegisteredWorktrees(input.repoPath);
-  const wantedRun =
-    input.runId === undefined ? undefined : sanitizeSegment(input.runId);
-
+  const wantedRun = input.runId === undefined ? undefined : sanitizeSegment(input.runId);
   const worktrees: RunWorktreeRecord[] = [];
   for (const entry of registered) {
     if (entry.branch === null || !isManagedWorktreeBranch(entry.branch)) continue;
-    if (!isInsideRoot(root, entry.path) && !isInsideRoot(legacyRoot, entry.path)) continue;
+    if (!roots.some((root) => isInsideRoot(root, entry.path))) continue;
     const segments = entry.branch.split("/");
     const runId = segments[1];
     const itemKey = segments[2];

@@ -4,12 +4,14 @@ import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Input } from "@bb-ui/input";
 import { Pill } from "@bb-ui/pill";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@bb-ui/select";
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import type { GateTier, UiOnlyLockKind } from "../../lib/domain-types.ts";
-import type { GateCommands, GlobalPolicy, ProjectPolicy } from "../../lib/policy-schema.ts";
+import { DEFAULT_WORKSPACE_SIBLING_DIR, type GateCommands, type GlobalPolicy, type ProjectPolicy, type WorkspaceRootMode } from "../../lib/policy-schema.ts";
 import type { PolicyBundle, WorkflowActionState } from "../../hooks/use-workflow-data.ts";
 import { gateCommandsText, parseGateCommands, UI_ONLY_LOCK_LABELS } from "../../hooks/catalog-logic.ts";
+import { NO_VALUE, SELECT_CONTENT_CLASS, SELECT_TRIGGER_CLASS } from "../ui/catalog-pickers.tsx";
 
 /** Hard policy editor adapted to v2 monotonic floor + opt-in UI-only locks. */
 
@@ -26,6 +28,11 @@ const CAP_FIELDS = [
   { key: "gateReuseMaxAgeMin", label: "同指纹复用上限（分钟）" },
 ] as const;
 
+const WORKSPACE_ROOT_OPTIONS: readonly { value: WorkspaceRootMode; label: string }[] = [
+  { value: "repo_sibling", label: "仓库同级目录（默认，按主仓自动定位）" },
+  { value: "cache", label: "系统用户缓存目录" },
+  { value: "custom", label: "自定义绝对路径" },
+];
 type NumberDraft = Readonly<Record<string, string>>;
 interface GateDraft { readonly fast: string; readonly milestone: string; readonly holdout: string }
 interface Draft {
@@ -34,6 +41,9 @@ interface Draft {
   readonly uiOnlyLocks: readonly UiOnlyLockKind[];
   readonly allowRelaxation: boolean;
   readonly gates: GateDraft;
+  readonly workspaceRootMode: WorkspaceRootMode | "";
+  readonly workspaceSiblingDirName: string;
+  readonly workspaceCustomRoot: string;
 }
 
 function draftGates(gates: GateCommands | undefined): GateDraft {
@@ -76,6 +86,9 @@ function draftOf(policy: ProjectPolicy | GlobalPolicy | null): Draft {
     uiOnlyLocks: [...(policy?.uiOnlyLocks ?? [])],
     allowRelaxation: policy !== null && "allowRelaxation" in policy && policy.allowRelaxation === true,
     gates: draftGates(policy?.gates),
+    workspaceRootMode: policy?.workspaceRootMode ?? "",
+    workspaceSiblingDirName: policy?.workspaceSiblingDirName ?? "",
+    workspaceCustomRoot: policy?.workspaceCustomRoot ?? "",
   };
 }
 function overlayOf(draft: Draft): ProjectPolicy {
@@ -84,6 +97,9 @@ function overlayOf(draft: Draft): ProjectPolicy {
   if (draft.uiOnlyLocks.length > 0) overlay["uiOnlyLocks"] = [...draft.uiOnlyLocks];
   const gates = gatesOf(draft.gates);
   if (Object.keys(gates).length > 0) overlay["gates"] = gates;
+  if (draft.workspaceRootMode) overlay["workspaceRootMode"] = draft.workspaceRootMode;
+  if (draft.workspaceSiblingDirName.trim()) overlay["workspaceSiblingDirName"] = draft.workspaceSiblingDirName.trim();
+  if (draft.workspaceRootMode === "custom" && draft.workspaceCustomRoot.trim()) overlay["workspaceCustomRoot"] = draft.workspaceCustomRoot.trim();
   if (draft.allowRelaxation) overlay["allowRelaxation"] = true;
   return overlay as ProjectPolicy;
 }
@@ -92,6 +108,9 @@ function globalOf(draft: Draft, fallback: GlobalPolicy): GlobalPolicy | null {
   for (const field of CAP_FIELDS) {
     if (typeof numbers[field.key] !== "number") return null;
   }
+  const mode: WorkspaceRootMode = draft.workspaceRootMode || fallback.workspaceRootMode;
+  const customRoot = draft.workspaceCustomRoot.trim();
+  if (mode === "custom" && !customRoot) return null;
   return {
     maxReviewSeats: numbers["maxReviewSeats"] ?? fallback.maxReviewSeats,
     maxOpenWorktrees: numbers["maxOpenWorktrees"] ?? fallback.maxOpenWorktrees,
@@ -101,6 +120,9 @@ function globalOf(draft: Draft, fallback: GlobalPolicy): GlobalPolicy | null {
     uiOnlyLocks: [...draft.uiOnlyLocks],
     blockTestDeletion: fallback.blockTestDeletion,
     gates: gatesOf(draft.gates),
+    workspaceRootMode: mode,
+    workspaceSiblingDirName: draft.workspaceSiblingDirName.trim() || fallback.workspaceSiblingDirName || DEFAULT_WORKSPACE_SIBLING_DIR,
+    workspaceCustomRoot: mode === "custom" ? customRoot : (customRoot || null),
   };
 }
 
@@ -137,8 +159,12 @@ export function PolicyEditor({
     setNotice(null);
     if (editingGlobal) {
       const next = globalOf(globalDraft, bundle.global);
-      if (!next) { setNotice("三项上限都要填写有效数字"); return; }
+      if (!next) { setNotice("请填写有效的上限数字（自定义目录模式需填写绝对路径）"); return; }
       if (await actions.updateGlobalPolicy(next)) setNotice("全局底线已保存");
+      return;
+    }
+    if (draft.workspaceRootMode === "custom" && !draft.workspaceCustomRoot.trim()) {
+      setNotice("自定义目录模式需填写绝对路径");
       return;
     }
     const result = await actions.updatePolicy(projectId, overlayOf(draft));
@@ -215,6 +241,36 @@ export function PolicyEditor({
                 onChange={(e) => patchActive({ numbers: { ...active.numbers, [field.key]: e.target.value } })} />
             </div>
           ))}
+        </div>
+
+        <div className="space-y-1.5 rounded-md border border-border px-2 py-1.5">
+          <p className="text-[11px] font-medium text-foreground">隔离快照与降级 Worktree 目录（须在 BB 托管存储外）</p>
+          <div className="grid min-w-0 grid-cols-1 gap-2 @min-[34rem]:grid-cols-2">
+            <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+              <span className="block truncate">目录模式</span>
+              <Select value={active.workspaceRootMode || NO_VALUE}
+                onValueChange={(value) => patchActive({ workspaceRootMode: value === NO_VALUE ? "" : (value as WorkspaceRootMode) })}>
+                <SelectTrigger aria-label="隔离工作区目录模式" className={SELECT_TRIGGER_CLASS}><SelectValue placeholder="选择目录模式" /></SelectTrigger>
+                <SelectContent className={SELECT_CONTENT_CLASS}>
+                  {editingGlobal ? null : <SelectItem value={NO_VALUE}>继承全局（{bundle.global.workspaceRootMode}）</SelectItem>}
+                  {WORKSPACE_ROOT_OPTIONS.map((opt) => <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>
+            {(active.workspaceRootMode || bundle.effective.workspaceRootMode) === "custom" ? (
+              <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+                <span className="block truncate">自定义根目录（绝对路径，勿放 ~/.bb 内）</span>
+                <Input value={active.workspaceCustomRoot} aria-label="自定义隔离目录路径" placeholder="/repos/.wh-workspaces"
+                  onChange={(e) => patchActive({ workspaceCustomRoot: e.target.value })} />
+              </div>
+            ) : (active.workspaceRootMode || bundle.effective.workspaceRootMode) === "repo_sibling" ? (
+              <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+                <span className="block truncate">主仓同级文件夹名</span>
+                <Input value={active.workspaceSiblingDirName} aria-label="主仓同级文件夹名" placeholder={DEFAULT_WORKSPACE_SIBLING_DIR}
+                  onChange={(e) => patchActive({ workspaceSiblingDirName: e.target.value })} />
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div className="space-y-1">
