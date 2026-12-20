@@ -86,6 +86,18 @@ export function createWorkflowSqliteStore(db: SqlDatabaseLike) {
         JSON.stringify(session.decisions), session.createdAt, session.updatedAt,
       );
     },
+    updateSessionHostId(sessionId: string, hostId: string, environmentId?: string): void {
+      db.prepare(
+        `UPDATE wh_sessions
+         SET host_id = ?, environment_id = COALESCE(?, environment_id), updated_at = ?
+         WHERE id = ?`,
+      ).run(hostId, environmentId ?? null, Date.now(), sessionId);
+    },
+    rebindSessionOriginThread(sessionId: string, originThreadId: string, updatedAt: number): void {
+      db.prepare(
+        `UPDATE wh_sessions SET origin_thread_id = ?, updated_at = ? WHERE id = ?`,
+      ).run(originThreadId, updatedAt, sessionId);
+    },
     getSession(sessionId: string): SessionRecord | null {
       const row = db.prepare(`SELECT * FROM wh_sessions WHERE id = ?`).get(sessionId) as Row | undefined;
       return row ? mapSession(row) : null;

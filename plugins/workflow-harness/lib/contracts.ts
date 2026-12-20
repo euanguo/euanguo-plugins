@@ -75,6 +75,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "Inspect full session cockpit state and honest live git audit",
     cliPath: "workflow-harness session status",
     agentTool: "wh_session",
+    cliPositional: (token) => ({ sessionId: token }),
   }),
   "session.list": defineAction({
     input: z.strictObject({
@@ -109,6 +110,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "Move, jump, skip, or revisit any playbook phase with a reason",
     cliPath: "workflow-harness session advance",
     agentTool: "wh_session",
+    cliPositional: (token) => ({ sessionId: token }),
   }),
   "session.decision": defineAction({
     input: z.strictObject({
@@ -123,6 +125,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "Record an explicit architecture or routing decision",
     cliPath: "workflow-harness session decision",
     agentTool: "wh_session",
+    cliPositional: (token) => ({ sessionId: token }),
   }),
   "session.finish": defineAction({
     input: z.strictObject({
@@ -142,6 +145,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "Complete, pause, or abandon a session",
     cliPath: "workflow-harness session finish",
     agentTool: "wh_session",
+    cliPositional: (token) => ({ sessionId: token }),
   }),
   "session.approve_signoff": defineAction({
     input: z.strictObject({
@@ -153,6 +157,7 @@ export const WORKFLOW_ACTIONS = {
     retryable: false,
     summary: "Grant human UI delivery sign-off for a session",
     cliPath: "workflow-harness session approve-signoff",
+    cliPositional: (token) => ({ sessionId: token }),
   }),
   "gate.run": defineAction({
     input: z.strictObject({
@@ -188,6 +193,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "Check gate ledger status and poll running background jobs",
     cliPath: "workflow-harness gate status",
     agentTool: "wh_gate",
+    cliPositional: (token) => (token.startsWith("gate_") ? { ledgerId: token } : { sessionId: token }),
   }),
   "gate.detect": defineAction({
     input: z.strictObject({
@@ -242,6 +248,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "Check review round and seat status",
     cliPath: "workflow-harness review status",
     agentTool: "wh_review",
+    cliPositional: (token) => (token.startsWith("rev_") ? { roundId: token } : { sessionId: token }),
   }),
   "review.cancel": defineAction({
     input: z.strictObject({
@@ -255,6 +262,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "Cancel a running blind-review round and stop active seats",
     cliPath: "workflow-harness review cancel",
     agentTool: "wh_review",
+    cliPositional: (token) => ({ roundId: token }),
   }),
   "review.findings": defineAction({
     input: z.strictObject({
@@ -278,6 +286,7 @@ export const WORKFLOW_ACTIONS = {
     summary: "List reduced findings for a session",
     cliPath: "workflow-harness review findings",
     agentTool: "wh_review",
+    cliPositional: (token) => ({ sessionId: token }),
   }),
   "review.dispute": defineAction({
     input: z.strictObject({

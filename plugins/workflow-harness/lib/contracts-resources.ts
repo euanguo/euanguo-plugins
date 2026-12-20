@@ -13,6 +13,7 @@ import { SkillPackSpecSchema, SkillPackSummarySchema } from "./skill-pack.ts";
 const LocationFields = {
   projectKey: z.string().trim().min(1).max(160).optional(),
   repoPath: z.string().trim().min(1).max(4096).optional(),
+  hostId: z.string().trim().min(1).max(160).optional(),
 };
 
 export const PlaybookDetailSchema = PlaybookSummarySchema.extend({
@@ -81,6 +82,7 @@ export const RESOURCE_ACTIONS = {
     summary: "Read one playbook definition",
     cliPath: "workflow-harness playbook get",
     agentTool: "wh_session",
+    cliPositional: (token) => ({ id: token }),
   }),
   "playbook.save": defineAction({
     input: z.strictObject({
@@ -103,6 +105,7 @@ export const RESOURCE_ACTIONS = {
     retryable: false,
     summary: "Delete a playbook from a writable tier",
     cliPath: "workflow-harness playbook delete",
+    cliPositional: (token) => ({ id: token }),
   }),
   "skill_pack.list": defineAction({
     input: z.strictObject(LocationFields),
@@ -121,6 +124,7 @@ export const RESOURCE_ACTIONS = {
     summary: "Read one skill pack definition",
     cliPath: "workflow-harness skill-pack get",
     agentTool: "wh_session",
+    cliPositional: (token) => ({ id: token }),
   }),
   "skill_pack.save": defineAction({
     input: z.strictObject({
@@ -143,6 +147,7 @@ export const RESOURCE_ACTIONS = {
     retryable: false,
     summary: "Delete a skill pack from a writable tier",
     cliPath: "workflow-harness skill-pack delete",
+    cliPositional: (token) => ({ id: token }),
   }),
   "profile.list": defineAction({
     input: z.strictObject({}),

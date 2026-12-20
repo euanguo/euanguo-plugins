@@ -94,10 +94,16 @@ export function flattenPickerItems(groups: readonly ComposerPickerGroup[]): read
   return groups.flatMap((group) => group.items);
 }
 
-export function buildPlaybookMention(playbook: Pick<PlaybookSummaryView, "id" | "scope" | "title">): WorkflowMentionPart {
+export function buildPlaybookMention(
+  playbook: Pick<PlaybookSummaryView, "id" | "scope" | "title">,
+  projectKey?: string | null,
+): WorkflowMentionPart {
   return {
     provider: "workflow-harness",
-    id: encodeWorkflowMentionId({ kind: "playbook", scope: playbook.scope, id: playbook.id }),
+    id: encodeWorkflowMentionId({
+      kind: "playbook", scope: playbook.scope, id: playbook.id,
+      ...(projectKey ? { projectKey } : {}),
+    }),
     label: `路由 · ${playbook.title}`,
   };
 }
@@ -106,6 +112,7 @@ export function buildPhaseMention(
   playbook: Pick<PlaybookSummaryView, "id" | "scope" | "title">,
   phase: Pick<PlaybookPhase, "id" | "title">,
   mode: "single" | "resume",
+  projectKey?: string | null,
 ): WorkflowMentionPart {
   const prefix = mode === "single" ? "单步" : "接续";
   return {
@@ -116,15 +123,22 @@ export function buildPhaseMention(
       playbookId: playbook.id,
       phaseId: phase.id,
       mode,
+      ...(projectKey ? { projectKey } : {}),
     }),
     label: `${prefix} · ${playbook.title} / ${phase.title}`,
   };
 }
 
-export function buildPackMention(pack: Pick<SkillPackSummaryView, "id" | "scope" | "title">): WorkflowMentionPart {
+export function buildPackMention(
+  pack: Pick<SkillPackSummaryView, "id" | "scope" | "title">,
+  projectKey?: string | null,
+): WorkflowMentionPart {
   return {
     provider: "workflow-harness",
-    id: encodeWorkflowMentionId({ kind: "pack", scope: pack.scope, id: pack.id }),
+    id: encodeWorkflowMentionId({
+      kind: "pack", scope: pack.scope, id: pack.id,
+      ...(projectKey ? { projectKey } : {}),
+    }),
     label: `单节点 · ${pack.title}`,
   };
 }

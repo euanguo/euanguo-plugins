@@ -8,8 +8,8 @@ import { maybe } from "./server/action-errors.ts";
 import type { ActionCallerContext, WorkflowActionRuntime } from "./server/action-router.ts";
 import { createWorkflowActionExecutor } from "./server/agent-tools.ts";
 import {
-  createClockPort, createHashPort, createHostPort, createLoggerPort,
-  createReviewThreadPort, createSkillPort, createSpawnNonceRegistry,
+  createClockPort, createHashPort, createHostRouter, createLoggerPort,
+  createReviewThreadPort, createSingleHostRouter, createSkillPort, createSpawnNonceRegistry,
   type SpawnNonceBinding, type SpawnNonceRegistry,
 } from "./server/bb-adapters.ts";
 import { readBbCatalog, type BbCatalogInput } from "./server/bb-catalog.ts";
@@ -18,7 +18,10 @@ import { createGateService, type GateService } from "./server/gate-service.ts";
 import { createWorkflowMentionProvider } from "./server/mention-provider.ts";
 import { WORKFLOW_HARNESS_MIGRATIONS } from "./server/migrations.ts";
 import { createPlaybookStore, type PlaybookStore } from "./server/playbook-store.ts";
-import type { ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostPort, WorkflowSkillPort } from "./server/ports.ts";
+import type {
+  ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostPort, WorkflowHostRouter,
+  WorkflowSkillPort,
+} from "./server/ports.ts";
 import { createReviewService, type ReviewService } from "./server/review-service.ts";
 import { createSessionService, type SessionService } from "./server/session-service.ts";
 import { createSkillPackStore, type SkillPackStore } from "./server/skill-pack-store.ts";
@@ -36,6 +39,7 @@ export interface CreateWorkflowServerRuntimeOptions {
   readonly db?: SqlDatabaseLike;
   readonly dataDir?: string;
   readonly host?: WorkflowHostPort;
+  readonly hosts?: WorkflowHostRouter;
   readonly threads?: ReviewThreadPort;
   readonly skills?: WorkflowSkillPort;
   readonly clock?: ClockPort;
@@ -116,19 +120,18 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   bb.storage.migrate(db as never, [...WORKFLOW_HARNESS_MIGRATIONS]);
   const store = createWorkflowSqliteStore(db);
   const dataDir = options.dataDir ?? bb.storage.experimental_directory();
-  let hostId = options.defaultHostId ?? "host_unresolved";
-  let hostResolved = options.defaultHostId !== undefined;
-  let lastProjectKey: string | null = null;
 
   const spawnNonces = createSpawnNonceRegistry();
-  const host = options.host ?? createHostPort(bb, { getHostId: () => hostId });
-  const threads = options.threads ?? createReviewThreadPort(bb, { spawnNonces, getHostId: () => hostId });
+  const hosts: WorkflowHostRouter = options.hosts ?? (options.host
+    ? createSingleHostRouter(options.host, options.defaultHostId ?? "host_local")
+    : createHostRouter(bb, options.defaultHostId === undefined ? {} : { defaultHostId: options.defaultHostId }));
+  const threads = options.threads ?? createReviewThreadPort(bb, { spawnNonces });
   const skills = options.skills ?? createSkillPort(bb);
   const clock = options.clock ?? createClockPort();
   const hash = options.hash ?? createHashPort();
   const logger = options.logger ?? createLoggerPort(bb);
-  const playbookStore = createPlaybookStore({ dataDir, host, nowMs: () => clock.nowMs() });
-  const skillPackStore = createSkillPackStore({ dataDir, host, nowMs: () => clock.nowMs() });
+  const playbookStore = createPlaybookStore({ dataDir, hosts, nowMs: () => clock.nowMs() });
+  const skillPackStore = createSkillPackStore({ dataDir, hosts, nowMs: () => clock.nowMs() });
   seedDefaults(store);
 
   const authorizedReviewSeats = new Map<string, SpawnNonceBinding>();
@@ -144,35 +147,20 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   function getEffectivePolicy(projectId?: string | null): EffectivePolicy {
     return mergePoliciesMonotonic(getGlobalPolicy(), projectId ? getProjectPolicy(projectId) : null);
   }
-  async function resolveHostId(preferred?: string | null): Promise<string> {
-    if (preferred) { hostId = preferred; hostResolved = true; return hostId; }
-    if (hostResolved) return hostId;
-    try {
-      const sdk = (bb as unknown as { sdk?: { hosts?: { list?: () => Promise<readonly { id: string; lifecycle?: { phase?: string } }[]> } } }).sdk;
-      const hosts = (await sdk?.hosts?.list?.()) ?? [];
-      const active = hosts.find((h) => h.lifecycle?.phase === "active") ?? hosts[0];
-      if (active) { hostId = active.id; hostResolved = true; }
-    } catch { /* best effort */ }
-    return hostId;
-  }
   function notify(sessionId?: string | null): void {
-    if (sessionId) {
-      const session = store.getSession(sessionId);
-      if (session) lastProjectKey = session.projectKey;
-    }
     try { bb.realtime?.publish("workflow-harness", { kind: "state_changed", sessionId: sessionId ?? null, at: clock.nowMs() }); } catch { /* ephemeral */ }
   }
 
   let cancelReviews: ((sessionId: string, reason: string) => Promise<readonly string[]>) | null = null;
   const sessions = createSessionService({
-    bb, store, host, playbookStore, skillPackStore, clock, hash, getEffectivePolicy, resolveHostId, notify,
+    bb, store, hosts, playbookStore, skillPackStore, clock, hash, getEffectivePolicy, notify,
     cancelRunningReviews: (sessionId, reason) => cancelReviews ? cancelReviews(sessionId, reason) : Promise.resolve([]),
   });
   const gates = createGateService({
-    store, host, threads, sessions, clock, hash, logger, getEffectivePolicy, getDataDir: () => dataDir, notify,
+    store, hosts, threads, sessions, clock, hash, logger, getEffectivePolicy, getDataDir: () => dataDir, notify,
   });
   const reviews = createReviewService({
-    store, host, threads, skills, spawnNonces, clock, hash, logger, sessions, skillPackStore, getEffectivePolicy, getDataDir: () => dataDir, notify,
+    store, hosts, threads, skills, spawnNonces, clock, hash, logger, sessions, skillPackStore, getEffectivePolicy, getDataDir: () => dataDir, notify,
     ...(options.softTimeoutMsFor ? { softTimeoutMsFor: options.softTimeoutMsFor } : {}),
   });
   cancelReviews = async (sessionId, reason) => {
@@ -185,7 +173,7 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     return cancelled;
   };
   const workspace = createWorkspaceService({
-    store, host, sessions, clock, hash, getEffectivePolicy, notify,
+    store, hosts, sessions, clock, hash, getEffectivePolicy, notify,
   });
 
   function configureAgent(ctx: PluginAgentConfigurationContext): PluginAgentConfiguration {
@@ -223,11 +211,10 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   }
 
   const baseRuntime: WorkflowActionRuntime = {
-    store, sessions, gates, reviews, workspace, playbookStore, skillPackStore,
+    store, sessions, gates, reviews, workspace, playbookStore, skillPackStore, hosts,
     getGlobalPolicy, getProjectPolicy, getEffectivePolicy,
-    readCatalog: (input: BbCatalogInput) => readBbCatalog(bb, { host }, input),
+    readCatalog: (input: BbCatalogInput) => readBbCatalog(bb, { hosts }, input),
     getDataDir: () => dataDir,
-    getDefaultProjectKey: () => lastProjectKey,
     notify,
   };
   const executor = createWorkflowActionExecutor(baseRuntime);
@@ -249,7 +236,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
   };
 
   if (options.registerSurfaces !== false) {
-    void resolveHostId();
     bb.agents.configure(configureAgent);
     executor.registerRpc(bb);
     executor.registerTools(bb);
@@ -265,7 +251,6 @@ export function createWorkflowServerRuntime(options: CreateWorkflowServerRuntime
     if (typeof bb.ui?.registerMentionProvider === "function") {
       bb.ui.registerMentionProvider(createWorkflowMentionProvider({
         bb, playbookStore, skillPackStore, skills,
-        getDefaultProjectKey: () => lastProjectKey,
         getEffectivePolicy: (projectId) => getEffectivePolicy(projectId),
       }));
     }

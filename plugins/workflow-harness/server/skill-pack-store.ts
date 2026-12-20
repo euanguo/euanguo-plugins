@@ -5,7 +5,7 @@ import potetoSimplifyPack from "../node-packs/poteto-simplify.json" with { type:
 import researchPack from "../node-packs/research.json" with { type: "json" };
 import type { TierScope, WritableScope } from "../lib/domain-types.ts";
 import { assertAtomicSkills, SkillPackSpecSchema, type SkillPackSpec } from "../lib/skill-pack.ts";
-import type { WorkflowHostPort } from "./ports.ts";
+import type { WorkflowHostRouter } from "./ports.ts";
 import { createTieredStore, type TieredScope } from "./tiered-store.ts";
 
 /** Four-tier Skill Pack store: builtin < global < project_external < project_repo. */
@@ -21,8 +21,11 @@ export interface SkillPackRecord {
 }
 
 export interface SkillPackStore {
-  list(projectKey?: string, repoPath?: string): Promise<readonly SkillPackRecord[]>;
-  get(id: string, lookup?: { readonly scope?: TierScope; readonly projectKey?: string; readonly repoPath?: string }): Promise<SkillPackRecord | null>;
+  list(projectKey?: string, repoPath?: string, hostId?: string): Promise<readonly SkillPackRecord[]>;
+  get(id: string, lookup?: {
+    readonly scope?: TierScope; readonly projectKey?: string;
+    readonly repoPath?: string; readonly hostId?: string;
+  }): Promise<SkillPackRecord | null>;
   save(input: {
     readonly id: string;
     readonly scope: WritableScope;
@@ -30,12 +33,14 @@ export interface SkillPackStore {
     readonly overwrite?: boolean;
     readonly projectKey?: string;
     readonly repoPath?: string;
+    readonly hostId?: string;
   }): Promise<{ readonly id: string; readonly scope: WritableScope; readonly savedAt: number }>;
   remove(input: {
     readonly id: string;
     readonly scope: WritableScope;
     readonly projectKey?: string;
     readonly repoPath?: string;
+    readonly hostId?: string;
   }): Promise<{ readonly deleted: boolean }>;
 }
 
@@ -76,14 +81,14 @@ function builtinTier(): readonly SkillPackRecord[] {
 
 export function createSkillPackStore(options: {
   readonly dataDir: string;
-  readonly host: Pick<WorkflowHostPort, "readRepoPresets" | "writeRepoPreset" | "deleteRepoPreset">;
+  readonly hosts: WorkflowHostRouter;
   readonly nowMs?: () => number;
 }): SkillPackStore {
   const store = createTieredStore<SkillPackRecord>({
     dataDir: options.dataDir,
     folder: "node-packs",
     repoSubdir: "node-packs",
-    host: options.host,
+    hosts: options.hosts,
     nowMs: options.nowMs ?? Date.now,
     idErrorCode: "INVALID_SKILL_PACK_ID",
     readOnlyError,
@@ -109,6 +114,7 @@ export function createSkillPackStore(options: {
         ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
         ...(input.projectKey === undefined ? {} : { projectKey: input.projectKey }),
         ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
+        ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
       });
     },
     remove: async (input) => store.remove({
@@ -116,6 +122,7 @@ export function createSkillPackStore(options: {
       scope: assertWritableScope(input.scope),
       ...(input.projectKey === undefined ? {} : { projectKey: input.projectKey }),
       ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
+      ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
     }),
   };
 }

@@ -251,7 +251,7 @@ export function WorkflowComposerPopup() {
                 </p>
               </div>
 
-              <Button type="button" size="sm" className="w-full" onClick={() => insertAndClose(buildPlaybookMention(activePlaybook))}>
+              <Button type="button" size="sm" className="w-full" onClick={() => insertAndClose(buildPlaybookMention(activePlaybook, bbContext.projectId))}>
                 插入整套路由
               </Button>
 
@@ -269,11 +269,11 @@ export function WorkflowComposerPopup() {
                     </div>
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <Button type="button" size="sm" variant="outline"
-                        onClick={() => insertAndClose(buildPhaseMention(activePlaybook, phase, "single"))}>
+                        onClick={() => insertAndClose(buildPhaseMention(activePlaybook, phase, "single", bbContext.projectId))}>
                         只跑这一步
                       </Button>
                       <Button type="button" size="sm" variant="ghost"
-                        onClick={() => insertAndClose(buildPhaseMention(activePlaybook, phase, "resume"))}>
+                        onClick={() => insertAndClose(buildPhaseMention(activePlaybook, phase, "resume", bbContext.projectId))}>
                         从此步接续
                       </Button>
                     </div>
@@ -306,7 +306,7 @@ export function WorkflowComposerPopup() {
               <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/40 p-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
                 {activePack.spec.instructions}
               </pre>
-              <Button type="button" size="sm" className="w-full" onClick={() => insertAndClose(buildPackMention(activePack))}>
+              <Button type="button" size="sm" className="w-full" onClick={() => insertAndClose(buildPackMention(activePack, bbContext.projectId))}>
                 插入技能包
               </Button>
             </div>

@@ -30,20 +30,19 @@ const PRODUCTION_EXTENSIONS = new Set([".ts", ".tsx"]);
 
 export const MAX_FILE_LINES = 500;
 
-/** Entry shells share the core budget: they are wiring, not host physics. */
-const CORE_FILES = ["server.ts", "host.ts", "app.tsx"];
-
 /**
- * v2 ratcheted budgets for Routing Playbook + 4+1 deterministic primitives.
- * Wave 1 leaves ample room in `core` for Wave 2 Cockpit/Studio/Composer UI.
+ * v2 ratcheted 4-partition budgets for Routing Playbook + 4+1 deterministic
+ * primitives: control plane, host physics, UI surfaces, and total.
  */
 export const BUDGETS = {
-  core: 12_500,
+  controlPlane: 9_800,
   host: 5_500,
-  total: 18_500,
+  ui: 5_000,
+  total: 19_500,
 };
 
-const CORE_DIRS = ["lib/", "kernel/", "server/", "components/"];
+const CONTROL_PLANE_DIRS = ["lib/", "kernel/", "server/"];
+const UI_DIRS = ["hooks/", "components/"];
 
 function parseArgs(argv) {
   const args = { root: DEFAULT_ROOT };
@@ -103,9 +102,21 @@ function collectProductionFiles(root) {
 }
 
 export function partitionOf(relativePath) {
-  if (CORE_FILES.includes(relativePath)) return "core";
+  if (
+    relativePath === "server.ts" ||
+    relativePath === "host.ts" ||
+    CONTROL_PLANE_DIRS.some((prefix) => relativePath.startsWith(prefix))
+  ) {
+    return "controlPlane";
+  }
   if (relativePath.startsWith("host/")) return "host";
-  if (CORE_DIRS.some((prefix) => relativePath.startsWith(prefix))) return "core";
+  if (
+    relativePath === "app.tsx" ||
+    UI_DIRS.some((prefix) => relativePath.startsWith(prefix)) ||
+    (!relativePath.includes("/") && relativePath.endsWith(".d.ts"))
+  ) {
+    return "ui";
+  }
   return "other";
 }
 
@@ -115,7 +126,7 @@ export function partitionOf(relativePath) {
  */
 export function inspect(root) {
   const files = collectProductionFiles(root);
-  const totals = { core: 0, host: 0, other: 0, total: 0 };
+  const totals = { controlPlane: 0, host: 0, ui: 0, other: 0, total: 0 };
   const oversized = [];
   const rows = [];
 
@@ -162,6 +173,13 @@ function main() {
     );
   }
 
+  if (report.totals.other > 0) {
+    const stray = report.rows.filter((row) => row.partition === "other").map((row) => row.path);
+    violations.push(
+      `partition "other": ${report.totals.other} line(s) in ${stray.join(", ")} belong to no semantic partition.`,
+    );
+  }
+
   if (violations.length > 0) {
     console.error(
       `[check-structure] ${violations.length} structural violation(s):`,
@@ -176,8 +194,9 @@ function main() {
   console.log(
     `[check-structure] Passed (${report.files} production file(s); ` +
       `max file ${Math.max(0, ...report.rows.map((row) => row.lines))} lines; ` +
-      `core ${report.totals.core}/${BUDGETS.core}, ` +
+      `controlPlane ${report.totals.controlPlane}/${BUDGETS.controlPlane}, ` +
       `host ${report.totals.host}/${BUDGETS.host}, ` +
+      `ui ${report.totals.ui}/${BUDGETS.ui}, ` +
       `total ${report.totals.total}/${BUDGETS.total}).`,
   );
 }

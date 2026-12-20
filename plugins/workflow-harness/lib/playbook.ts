@@ -139,32 +139,43 @@ export function compilePlaybookToRoutingSkill(
   return out;
 }
 
-/** Composer `@` mention wire codecs: `playbook:<scope>:<id>`, `phase:<scope>:<playbookId>:<phaseId>:<single|resume>`, `pack:<scope>:<id>`. */
+/** Composer `@` mention wire codecs: `playbook:<scope>:<id>[@<projectKey>]`, `phase:<scope>:<playbookId>:<phaseId>:<single|resume>[@<projectKey>]`, `pack:<scope>:<id>[@<projectKey>]`. */
 export type WorkflowMentionRef =
-  | { readonly kind: "playbook"; readonly scope: TierScope; readonly id: string }
-  | { readonly kind: "phase"; readonly scope: TierScope; readonly playbookId: string; readonly phaseId: string; readonly mode: "single" | "resume" }
-  | { readonly kind: "pack"; readonly scope: TierScope; readonly id: string };
+  | { readonly kind: "playbook"; readonly scope: TierScope; readonly id: string; readonly projectKey?: string }
+  | { readonly kind: "phase"; readonly scope: TierScope; readonly playbookId: string; readonly phaseId: string; readonly mode: "single" | "resume"; readonly projectKey?: string }
+  | { readonly kind: "pack"; readonly scope: TierScope; readonly id: string; readonly projectKey?: string };
 
 const SAFE_SCOPE = /^(?:builtin|global|project_external|project_repo)$/u;
 const SAFE_PLAYBOOK_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 const SAFE_ITEM_ID = /^[a-z][a-z0-9_-]{0,47}$/u;
+const SAFE_PROJECT_KEY = /^[a-zA-Z0-9._-]{1,128}$/u;
 
 export function encodeWorkflowMentionId(ref: WorkflowMentionRef): string {
-  if (ref.kind === "playbook") return `playbook:${ref.scope}:${ref.id}`;
-  if (ref.kind === "pack") return `pack:${ref.scope}:${ref.id}`;
-  return `phase:${ref.scope}:${ref.playbookId}:${ref.phaseId}:${ref.mode}`;
+  const suffix = (ref.scope === "project_external" || ref.scope === "project_repo") &&
+    ref.projectKey && SAFE_PROJECT_KEY.test(ref.projectKey)
+    ? `@${ref.projectKey}`
+    : "";
+  if (ref.kind === "playbook") return `playbook:${ref.scope}:${ref.id}${suffix}`;
+  if (ref.kind === "pack") return `pack:${ref.scope}:${ref.id}${suffix}`;
+  return `phase:${ref.scope}:${ref.playbookId}:${ref.phaseId}:${ref.mode}${suffix}`;
 }
 
 export function parseWorkflowMentionId(raw: string): WorkflowMentionRef | null {
-  const parts = raw.trim().split(":");
+  const trimmed = raw.trim();
+  const atIndex = trimmed.indexOf("@");
+  const base = atIndex === -1 ? trimmed : trimmed.slice(0, atIndex);
+  const projectKey = atIndex === -1 ? undefined : trimmed.slice(atIndex + 1);
+  if (projectKey !== undefined && !SAFE_PROJECT_KEY.test(projectKey)) return null;
+  const parts = base.split(":");
   const kind = parts[0];
   const scope = parts[1];
   if (!scope || !SAFE_SCOPE.test(scope)) return null;
+  const projectPart = projectKey ? { projectKey } : {};
   if (kind === "playbook" && parts.length === 3 && parts[2] && SAFE_PLAYBOOK_ID.test(parts[2])) {
-    return { kind: "playbook", scope: scope as TierScope, id: parts[2] };
+    return { kind: "playbook", scope: scope as TierScope, id: parts[2], ...projectPart };
   }
   if (kind === "pack" && parts.length === 3 && parts[2] && SAFE_ITEM_ID.test(parts[2])) {
-    return { kind: "pack", scope: scope as TierScope, id: parts[2] };
+    return { kind: "pack", scope: scope as TierScope, id: parts[2], ...projectPart };
   }
   if (
     kind === "phase" &&
@@ -179,6 +190,7 @@ export function parseWorkflowMentionId(raw: string): WorkflowMentionRef | null {
       playbookId: parts[2],
       phaseId: parts[3],
       mode: parts[4],
+      ...projectPart,
     };
   }
   return null;

@@ -2,9 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { ModelCandidate } from "../lib/domain-types.ts";
 import { workflowHarnessHostContract, workflowHarnessHostSignals } from "../lib/host-contract.ts";
+import { WorkflowActionError } from "./action-errors.ts";
 import type {
   ClockPort, HashPort, LoggerPort, ResolvedSkill, ReviewSeatSpawnRequest,
-  ReviewThreadPort, ThreadHandle, ThreadSnapshot, WorkflowHostPort, WorkflowSkillPort,
+  ReviewThreadPort, ThreadHandle, ThreadSnapshot, WorkflowHostPort, WorkflowHostRouter,
+  WorkflowSkillPort,
 } from "./ports.ts";
 import { resolveEnvironmentIdForRepo } from "./run-target.ts";
 
@@ -75,17 +77,12 @@ function hostTimeoutMs(method: HostMethodName, input: unknown): number {
   return 30_000;
 }
 
-export function createHostPort(
-  bb: BbPluginApi,
-  options: { readonly getHostId: () => string },
-): WorkflowHostPort {
-  const client = bb.hosts.experimental_client({
-    contract: workflowHarnessHostContract,
-    experimental_signals: workflowHarnessHostSignals,
-  });
+type HostClient = ReturnType<BbPluginApi["hosts"]["experimental_client"]>;
+
+function createPortForHost(client: HostClient, hostId: string): WorkflowHostPort {
   const call = async (method: HostMethodName, input: unknown): Promise<unknown> =>
     client.call(method, input as never, {
-      hostId: options.getHostId(),
+      hostId,
       timeoutMs: hostTimeoutMs(method, input),
     }) as unknown;
   const entries = Object.keys(workflowHarnessHostContract).map((method) => [
@@ -93,6 +90,97 @@ export function createHostPort(
     (input: unknown) => call(method as HostMethodName, input),
   ]);
   return Object.fromEntries(entries) as unknown as WorkflowHostPort;
+}
+
+interface HostListEntry {
+  readonly id: string;
+  readonly lifecycle?: { readonly phase?: string };
+}
+
+async function listActiveHosts(bb: BbPluginApi): Promise<readonly HostListEntry[]> {
+  const sdk = (bb as unknown as {
+    readonly sdk?: { readonly hosts?: { readonly list?: () => Promise<readonly HostListEntry[]> } };
+  }).sdk;
+  let listed: readonly HostListEntry[] = [];
+  try { listed = (await sdk?.hosts?.list?.()) ?? []; } catch { return []; }
+  const hasLifecycle = listed.some((host) => host.lifecycle?.phase !== undefined);
+  return hasLifecycle
+    ? listed.filter((host) => host.lifecycle?.phase === "active")
+    : listed;
+}
+
+function isResolvedHostId(value: string | null | undefined): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value !== "host_unresolved";
+}
+
+export function createHostRouter(
+  bb: BbPluginApi,
+  options: { readonly defaultHostId?: string } = {},
+): WorkflowHostRouter {
+  const client = bb.hosts.experimental_client({
+    contract: workflowHarnessHostContract,
+    experimental_signals: workflowHarnessHostSignals,
+  });
+  const ports = new Map<string, WorkflowHostPort>();
+  const forHost = (hostId: string): WorkflowHostPort => {
+    const existing = ports.get(hostId);
+    if (existing) return existing;
+    const created = createPortForHost(client, hostId);
+    ports.set(hostId, created);
+    return created;
+  };
+  return {
+    forHost,
+    async resolveDefaultHostId(preferredHostId?: string | null): Promise<string> {
+      if (isResolvedHostId(preferredHostId)) return preferredHostId;
+      if (isResolvedHostId(options.defaultHostId)) return options.defaultHostId;
+      const active = await listActiveHosts(bb);
+      if (active.length === 1) return active[0]!.id;
+      if (active.length > 1) {
+        throw new WorkflowActionError(
+          "HOST_AMBIGUOUS",
+          "multiple active hosts connected; specify hostId or bind a thread/environment",
+        );
+      }
+      throw new WorkflowActionError("HOST_UNAVAILABLE", "no active host available");
+    },
+    onSignal(signal, handler) {
+      const subscribe = (client as unknown as {
+        readonly experimental_onSignal?: (
+          name: string,
+          cb: (event: { readonly hostId: string; readonly payload: never }) => void | Promise<void>,
+        ) => () => void;
+      }).experimental_onSignal;
+      if (typeof subscribe !== "function") return () => undefined;
+      const unsubscribe = subscribe.call(client, signal, handler as never);
+      return typeof unsubscribe === "function" ? unsubscribe : () => undefined;
+    },
+    onWorkerExit(handler) {
+      const subscribe = (client as unknown as {
+        readonly experimental_onWorkerExit?: (
+          cb: (event: { readonly hostId: string }) => void | Promise<void>,
+        ) => () => void;
+      }).experimental_onWorkerExit;
+      if (typeof subscribe !== "function") return () => undefined;
+      const unsubscribe = subscribe.call(client, handler);
+      return typeof unsubscribe === "function" ? unsubscribe : () => undefined;
+    },
+  };
+}
+
+export function createSingleHostRouter(
+  host: WorkflowHostPort,
+  defaultHostId = "host_local",
+): WorkflowHostRouter {
+  return {
+    forHost: () => host,
+    async resolveDefaultHostId(preferredHostId?: string | null): Promise<string> {
+      if (isResolvedHostId(preferredHostId)) return preferredHostId;
+      return defaultHostId;
+    },
+    onSignal: () => () => undefined,
+    onWorkerExit: () => () => undefined,
+  };
 }
 
 function mapThreadStatus(status: string, deletedAt: number | null | undefined): ThreadSnapshot["status"] {
@@ -121,7 +209,7 @@ type ProviderModels = Map<string, { available: boolean; models: string[] }>;
 function createCandidateResolver(bb: BbPluginApi) {
   const cache = new Map<string, { at: number; providers: ProviderModels }>();
   async function providersFor(rawHostId: string | undefined): Promise<ProviderModels> {
-    const hostId = rawHostId && rawHostId !== "host_unresolved" ? rawHostId : undefined;
+    const hostId = isResolvedHostId(rawHostId) ? rawHostId : undefined;
     const key = hostId ?? "";
     const hit = cache.get(key);
     if (hit && Date.now() - hit.at < CANDIDATE_CACHE_MS) return hit.providers;
@@ -162,18 +250,22 @@ function createCandidateResolver(bb: BbPluginApi) {
 
 export function createReviewThreadPort(
   bb: BbPluginApi,
-  options: { readonly spawnNonces: SpawnNonceRegistry; readonly getHostId: () => string },
+  options: { readonly spawnNonces: SpawnNonceRegistry },
 ): ReviewThreadPort {
   const resolveCandidate = createCandidateResolver(bb);
   return {
-    resolveCandidate: (candidate, hostId) => resolveCandidate(candidate, hostId ?? options.getHostId()),
+    resolveCandidate: (candidate, hostId) => resolveCandidate(candidate, hostId),
     resolveEnvironmentId: (projectId, repoPath) => resolveEnvironmentIdForRepo(bb, projectId, repoPath),
     async spawnSeat(request: ReviewSeatSpawnRequest): Promise<ThreadHandle> {
       const nonce = options.spawnNonces.issue(
         { sessionId: request.sessionId, roundId: request.roundId, seatKey: request.seatKey, fence: request.fence },
         request.nonce,
       );
-      const hostId = request.hostId.length > 0 ? request.hostId : options.getHostId();
+      const hostId = request.hostId;
+      if (!isResolvedHostId(hostId)) {
+        options.spawnNonces.revoke(nonce);
+        throw new WorkflowActionError("HOST_ID_REQUIRED", "review seat spawn requires an explicit hostId");
+      }
       const environment = request.environmentId.length > 0
         ? { type: "reuse" as const, environmentId: request.environmentId }
         : { type: "host" as const, hostId, workspace: { type: "unmanaged" as const, path: request.repoPath } };
@@ -238,13 +330,7 @@ export function createReviewThreadPort(
 export function createSkillPort(bb: BbPluginApi): WorkflowSkillPort {
   return {
     async resolveSkills(request): Promise<readonly ResolvedSkill[]> {
-      let projectId = request.projectId;
-      if (!projectId) {
-        try {
-          const sdk = (bb as unknown as { sdk?: { projects?: { list?: (args?: { limit?: number }) => Promise<readonly { readonly id: string }[]> } } }).sdk;
-          projectId = (await sdk?.projects?.list?.({ limit: 1 }))?.[0]?.id ?? "";
-        } catch { /* fall through */ }
-      }
+      const projectId = request.projectId;
       if (!projectId) return [];
       const environmentId = request.environmentId && request.environmentId.length > 0 ? request.environmentId : null;
       const listed = await bb.sdk.skills.list({ projectId, environmentId } as never);

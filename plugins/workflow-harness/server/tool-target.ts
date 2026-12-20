@@ -17,7 +17,7 @@ export async function resolveImplicitTarget(
   override: { readonly projectId?: string | undefined; readonly repoPath?: string | undefined; readonly sessionId?: string | undefined },
 ) {
   const threadEnv = await resolveThreadEnvironment(bb, ctx.threadId);
-  const projectId = override.projectId ?? ctx.projectId ?? threadEnv.projectId ?? runtime.getDefaultProjectKey() ?? undefined;
+  const projectId = override.projectId ?? ctx.projectId ?? threadEnv.projectId ?? undefined;
   if (override.sessionId && !override.repoPath) return projectId ? { projectId, projectKey: projectId } : {};
   const keepThreadEnv = !override.repoPath || Boolean(threadEnv.repoPath && override.repoPath === threadEnv.repoPath);
   let repoPath = override.repoPath ?? threadEnv.repoPath ?? undefined;
@@ -26,12 +26,22 @@ export async function resolveImplicitTarget(
   let baseBranch = keepThreadEnv ? threadEnv.baseBranch : undefined;
   if (!repoPath && projectId) {
     try {
-      const target = await resolveRunTarget(bb, { projectId, ...(environmentId ? { environmentId } : {}) }, async () => "host_unresolved");
+      const target = await resolveRunTarget(
+        bb,
+        {
+          projectId,
+          ...(hostId ? { hostId } : {}),
+          ...(environmentId ? { environmentId } : {}),
+        },
+        () => runtime.hosts.resolveDefaultHostId(),
+      );
       repoPath = target.environmentPath ?? repoPath;
       environmentId = environmentId ?? (target.environmentId || undefined);
-      hostId = hostId ?? (target.hostId !== "host_unresolved" ? target.hostId : undefined);
+      hostId = hostId ?? (target.hostId || undefined);
       baseBranch = baseBranch ?? (target.baseBranch || undefined);
-    } catch { /* let service return a clean hint */ }
+    } catch (error) {
+      if (error instanceof WorkflowActionError) throw error;
+    }
   }
   return {
     ...(projectId ? { projectId, projectKey: projectId } : {}),
@@ -45,14 +55,21 @@ export async function resolveImplicitTarget(
 export async function formatResourceCatalog(
   runtime: WorkflowActionRuntime,
   kind: "playbooks" | "packs",
-  target: { readonly projectKey?: string | undefined; readonly repoPath?: string | undefined },
+  target: {
+    readonly projectKey?: string | undefined; readonly repoPath?: string | undefined;
+    readonly hostId?: string | undefined;
+  },
   query: string | undefined,
   format: OutputFormat,
   caller: ActionCallerContext,
   dataDir: string,
 ): Promise<string> {
   const needle = query?.toLowerCase();
-  const baseArgs = { ...(target.projectKey ? { projectKey: target.projectKey } : {}), ...(target.repoPath ? { repoPath: target.repoPath } : {}) };
+  const baseArgs = {
+    ...(target.projectKey ? { projectKey: target.projectKey } : {}),
+    ...(target.repoPath ? { repoPath: target.repoPath } : {}),
+    ...(target.hostId ? { hostId: target.hostId } : {}),
+  };
   const isPb = kind === "playbooks";
   const listed = await executeAction(runtime, isPb ? "playbook.list" : "skill_pack.list", baseArgs, caller) as Record<string, { id: string; title: string; scope: string }[]>;
   const items = listed[isPb ? "playbooks" : "packs"] ?? [];

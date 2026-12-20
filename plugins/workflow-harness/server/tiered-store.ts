@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import type { WritableScope } from "../lib/domain-types.ts";
-import type { WorkflowHostPort } from "./ports.ts";
+import type { WorkflowHostPort, WorkflowHostRouter } from "./ports.ts";
 import { writeJsonAtomic } from "./atomic-json.ts";
 import { assertProjectKey, assertStoreId, STORE_ID_PATTERN } from "./store-paths.ts";
 
@@ -10,11 +10,13 @@ export type TieredScope = "builtin" | "global" | "project_external" | "project_r
 
 const MAX_DOC_BYTES = 2_000_000;
 
+type RepoPresetHost = Pick<WorkflowHostPort, "readRepoPresets" | "writeRepoPreset" | "deleteRepoPreset">;
+
 export interface TieredStoreConfig<T extends { readonly id: string; readonly scope: TieredScope }> {
   readonly dataDir: string;
   readonly folder: "playbooks" | "node-packs";
   readonly repoSubdir?: "playbooks" | "node-packs";
-  readonly host: Pick<WorkflowHostPort, "readRepoPresets" | "writeRepoPreset" | "deleteRepoPreset">;
+  readonly hosts: WorkflowHostRouter;
   readonly nowMs: () => number;
   readonly idErrorCode: string;
   readonly readOnlyError: (id: string) => Error;
@@ -28,7 +30,9 @@ export interface TieredStoreConfig<T extends { readonly id: string; readonly sco
 export function createTieredStore<T extends { readonly id: string; readonly scope: TieredScope }>(
   config: TieredStoreConfig<T>,
 ) {
-  const { dataDir, folder, repoSubdir, host, nowMs } = config;
+  const { dataDir, folder, repoSubdir, hosts, nowMs } = config;
+  const hostForRepo = async (hostId?: string): Promise<RepoPresetHost> =>
+    hosts.forHost(await hosts.resolveDefaultHostId(hostId));
   const assertId = (id: string) => assertStoreId(id, STORE_ID_PATTERN, config.idErrorCode);
   const filePath = (id: string, scope: "global" | "project_external", projectKey?: string) =>
     scope === "global"
@@ -54,9 +58,10 @@ export function createTieredStore<T extends { readonly id: string; readonly scop
     return loaded;
   }
 
-  async function repoTier(repoPath: string | undefined): Promise<readonly T[]> {
+  async function repoTier(repoPath: string | undefined, hostId?: string): Promise<readonly T[]> {
     if (!repoPath) return [];
-    let entries: Awaited<ReturnType<typeof host.readRepoPresets>>["presets"];
+    const host = await hostForRepo(hostId);
+    let entries: Awaited<ReturnType<RepoPresetHost["readRepoPresets"]>>["presets"];
     try {
       entries = (await host.readRepoPresets({
         repoPath, ...(repoSubdir === undefined ? {} : { subdir: repoSubdir }),
@@ -72,14 +77,14 @@ export function createTieredStore<T extends { readonly id: string; readonly scop
     return loaded;
   }
 
-  async function list(projectKey?: string, repoPath?: string): Promise<readonly T[]> {
+  async function list(projectKey?: string, repoPath?: string, hostId?: string): Promise<readonly T[]> {
     const tiers: readonly { scope: TieredScope; entries: readonly T[] }[] = [
       { scope: "builtin", entries: config.builtins() },
       { scope: "global", entries: readDirectoryTier(path.join(dataDir, folder), "global") },
       { scope: "project_external", entries: projectKey
         ? readDirectoryTier(path.join(dataDir, "projects", assertProjectKey(projectKey), folder), "project_external")
         : [] },
-      { scope: "project_repo", entries: await repoTier(repoPath) },
+      { scope: "project_repo", entries: await repoTier(repoPath, hostId) },
     ];
     const byId = new Map<string, { entry: T; scopes: TieredScope[] }>();
     for (const tier of tiers) {
@@ -97,15 +102,18 @@ export function createTieredStore<T extends { readonly id: string; readonly scop
 
   async function get(
     id: string,
-    lookup: { readonly scope?: TieredScope; readonly projectKey?: string; readonly repoPath?: string } = {},
+    lookup: {
+      readonly scope?: TieredScope; readonly projectKey?: string;
+      readonly repoPath?: string; readonly hostId?: string;
+    } = {},
   ): Promise<T | null> {
     assertId(id);
     if (lookup.scope === undefined) {
-      return (await list(lookup.projectKey, lookup.repoPath)).find((entry) => entry.id === id) ?? null;
+      return (await list(lookup.projectKey, lookup.repoPath, lookup.hostId)).find((entry) => entry.id === id) ?? null;
     }
     if (lookup.scope === "builtin") return config.builtins().find((entry) => entry.id === id) ?? null;
     if (lookup.scope === "project_repo") {
-      return (await repoTier(lookup.repoPath)).find((entry) => entry.id === id) ?? null;
+      return (await repoTier(lookup.repoPath, lookup.hostId)).find((entry) => entry.id === id) ?? null;
     }
     const target = filePath(id, lookup.scope, lookup.projectKey);
     if (!existsSync(target)) return null;
@@ -115,13 +123,15 @@ export function createTieredStore<T extends { readonly id: string; readonly scop
   async function write(input: {
     readonly id: string; readonly scope: WritableScope; readonly json: string;
     readonly overwrite?: boolean; readonly projectKey?: string; readonly repoPath?: string;
+    readonly hostId?: string;
   }): Promise<{ readonly id: string; readonly scope: WritableScope; readonly savedAt: number }> {
     const id = assertId(input.id);
     if (input.scope === "project_repo") {
       if (!input.repoPath) throw new Error(`REPO_PATH_REQUIRED: project_repo ${config.entityLabel}s need a repository path`);
-      if ((await repoTier(input.repoPath)).some((entry) => entry.id === id) && input.overwrite !== true) {
+      if ((await repoTier(input.repoPath, input.hostId)).some((entry) => entry.id === id) && input.overwrite !== true) {
         throw new Error(`${config.existsErrorCode}: ${config.entityLabel} ${JSON.stringify(id)} already exists in project_repo`);
       }
+      const host = await hostForRepo(input.hostId);
       await host.writeRepoPreset({
         repoPath: input.repoPath, id, json: input.json,
         ...(repoSubdir === undefined ? {} : { subdir: repoSubdir }),
@@ -138,11 +148,12 @@ export function createTieredStore<T extends { readonly id: string; readonly scop
 
   async function remove(input: {
     readonly id: string; readonly scope: WritableScope;
-    readonly projectKey?: string; readonly repoPath?: string;
+    readonly projectKey?: string; readonly repoPath?: string; readonly hostId?: string;
   }): Promise<{ readonly deleted: boolean }> {
     const id = assertId(input.id);
     if (input.scope === "project_repo") {
       if (!input.repoPath) throw new Error(`REPO_PATH_REQUIRED: project_repo ${config.entityLabel}s need a repository path`);
+      const host = await hostForRepo(input.hostId);
       return host.deleteRepoPreset({
         repoPath: input.repoPath, id,
         ...(repoSubdir === undefined ? {} : { subdir: repoSubdir }),

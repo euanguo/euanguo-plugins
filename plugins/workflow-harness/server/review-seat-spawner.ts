@@ -15,6 +15,7 @@ export interface SpawnSeatParams {
   readonly vendorFamily: string;
   readonly degraded: boolean;
   readonly repoPath: string;
+  readonly hostId: string;
   readonly environmentId?: string | undefined;
   readonly diffBaseRef: string;
   readonly diffStat: string;
@@ -74,7 +75,7 @@ export function createReviewSeatSpawner(deps: {
       parentThreadId: params.session.originThreadId,
       projectId: params.session.projectId,
       environmentId,
-      hostId: params.session.hostId,
+      hostId: params.hostId,
       repoPath: params.repoPath,
       nonce,
     });

@@ -86,17 +86,21 @@ export async function resolveRunTarget(
       const ready = listed.filter(
         (env) => (env.status === undefined || env.status === null || env.status === "ready") && env.path,
       );
-      const exactMatch = resolvedPath ? ready.find((env) => env.path === resolvedPath) : undefined;
-      const match = exactMatch ?? (resolvedPath
-        ? undefined
-        : ready.find((env) => !resolvedHostId || env.hostId === resolvedHostId) ?? ready[0]);
+      let match: EnvLike | undefined;
+      if (resolvedPath) {
+        const exact = ready.filter((env) => env.path === resolvedPath);
+        const scoped = resolvedHostId ? exact.filter((env) => env.hostId === resolvedHostId) : exact;
+        match = new Set(scoped.map((env) => env.hostId)).size <= 1 ? scoped[0] : undefined;
+      } else if (resolvedHostId) {
+        match = ready.find((env) => env.hostId === resolvedHostId);
+      } else {
+        match = new Set(ready.map((env) => env.hostId)).size <= 1 ? ready[0] : undefined;
+      }
       if (match) {
         resolvedHostId ??= match.hostId;
         resolvedEnvironmentId ??= match.id;
         resolvedPath ??= match.path ?? null;
         resolvedBaseBranch ??= match.baseBranch ?? null;
-      } else if (!resolvedHostId && ready[0]) {
-        resolvedHostId = ready[0].hostId;
       }
     } catch { /* sdk may be unavailable in harness tests */ }
   }

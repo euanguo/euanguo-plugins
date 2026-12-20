@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { isClassBOrchestratorSkill } from "../lib/policy.ts";
-import type { WorkflowHostPort } from "./ports.ts";
+import type { WorkflowHostRouter } from "./ports.ts";
 
 /** One defensive read of the live BB catalog for the UI pickers and agent tools. */
 export interface BbCatalogInput {
@@ -62,7 +62,7 @@ function reasoningLevelsOf(raw: readonly unknown[] | undefined): string[] {
   return [...new Set(levels)].slice(0, 16);
 }
 
-export async function readBbCatalog(bb: BbPluginApi, ports: { readonly host: WorkflowHostPort }, input: BbCatalogInput) {
+export async function readBbCatalog(bb: BbPluginApi, ports: { readonly hosts: WorkflowHostRouter }, input: BbCatalogInput) {
   const compact = input.compact === true;
   const wants = (section: "projects" | "providers" | "skills" | "openspec") =>
     input.sections === undefined || input.sections.includes(section);
@@ -91,8 +91,15 @@ export async function readBbCatalog(bb: BbPluginApi, ports: { readonly host: Wor
     ? (compact && input.projectId !== undefined ? mappedProjects.filter((project) => project.id === input.projectId) : mappedProjects)
     : [];
 
-  const hosts = wantsProviders && !input.hostId ? await attempt(() => sdk.hosts?.list?.(), []) : [];
-  const hostId = input.hostId ?? hosts.find((entry) => entry.lifecycle?.phase === "active")?.id ?? hosts[0]?.id ?? null;
+  const needsHostList = !input.hostId && (
+    wantsProviders || (wants("openspec") && input.repoPath !== undefined && input.includeOpenSpec !== false)
+  );
+  const listedHosts = needsHostList ? await attempt(() => sdk.hosts?.list?.(), []) : [];
+  const hasLifecycle = listedHosts.some((entry) => entry.lifecycle?.phase !== undefined);
+  const activeHosts = hasLifecycle
+    ? listedHosts.filter((entry) => entry.lifecycle?.phase === "active")
+    : listedHosts;
+  const hostId = input.hostId ?? (activeHosts.length === 1 ? activeHosts[0]!.id : null);
   const providers = wantsProviders ? await attempt(() => sdk.providers?.list?.(hostId === null ? undefined : { hostId }), []) : [];
   const needle = input.skillQuery?.toLowerCase();
   const providerEntries = [] as {
@@ -134,9 +141,9 @@ export async function readBbCatalog(bb: BbPluginApi, ports: { readonly host: Wor
     : [];
 
   let openspecRoot: string | null = null;
-  const openspecChanges = wants("openspec") && input.repoPath !== undefined && input.includeOpenSpec !== false
+  const openspecChanges = wants("openspec") && hostId !== null && input.repoPath !== undefined && input.includeOpenSpec !== false
     ? await attempt(async () => {
-      const result = await ports.host.openspecOp({ op: "list", repoPath: String(input.repoPath) });
+      const result = await ports.hosts.forHost(hostId).openspecOp({ op: "list", repoPath: String(input.repoPath) });
       openspecRoot = result.openspecRoot ?? null;
       return (result.changes ?? []).filter((change) => !change.archived).map((change) => change.id).slice(0, 512);
     }, [])

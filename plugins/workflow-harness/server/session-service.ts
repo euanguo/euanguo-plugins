@@ -1,15 +1,15 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { evaluateSessionAudit } from "../kernel/commit-guard.ts";
 import type {
-  PhaseStatus, SessionAudit, SessionPhaseView, SessionStatus, SessionSummary, TierScope,
+  PhaseStatus, SessionPhaseView, SessionStatus, SessionSummary, TierScope,
 } from "../lib/domain-types.ts";
 import { compilePlaybookToRoutingSkill, type PlaybookSpec } from "../lib/playbook.ts";
 import type { EffectivePolicy } from "../lib/policy-schema.ts";
-import { globMatches } from "../lib/scope-glob.ts";
 import { WorkflowActionError } from "./action-errors.ts";
 import type { PlaybookStore } from "./playbook-store.ts";
-import type { ClockPort, HashPort, WorkflowHostPort } from "./ports.ts";
+import type { ClockPort, HashPort, WorkflowHostRouter } from "./ports.ts";
 import { resolveRunTarget } from "./run-target.ts";
+import { createSessionAuditor } from "./session-audit.ts";
+import { resolveSessionHostIdFor } from "./session-host.ts";
 import type { SkillPackStore } from "./skill-pack-store.ts";
 import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
 
@@ -18,13 +18,12 @@ import type { SessionRecord, WorkflowSqliteStore } from "./store-sqlite.ts";
 export interface SessionServiceDeps {
   readonly bb: BbPluginApi;
   readonly store: WorkflowSqliteStore;
-  readonly host: WorkflowHostPort;
+  readonly hosts: WorkflowHostRouter;
   readonly playbookStore: PlaybookStore;
   readonly skillPackStore: SkillPackStore;
   readonly clock: ClockPort;
   readonly hash: HashPort;
   readonly getEffectivePolicy: (projectId?: string | null) => EffectivePolicy;
-  readonly resolveHostId: (preferred?: string | null) => Promise<string>;
   readonly notify: (sessionId?: string | null) => void;
   readonly cancelRunningReviews?: (sessionId: string, reason: string) => Promise<readonly string[]>;
 }
@@ -45,78 +44,27 @@ function toSummary(record: SessionRecord): SessionSummary {
 }
 
 export function createSessionService(deps: SessionServiceDeps) {
+  const resolveSessionHostId = (session: SessionRecord): Promise<string> =>
+    resolveSessionHostIdFor({ bb: deps.bb, store: deps.store, hosts: deps.hosts }, session);
+
   async function loadPlaybookFor(session: SessionRecord): Promise<PlaybookSpec | null> {
     if (!session.playbookId) return null;
+    const hostId = await resolveSessionHostId(session);
     const found = await deps.playbookStore.get(session.playbookId, {
       ...(session.playbookScope ? { scope: session.playbookScope } : {}),
       projectKey: session.projectKey,
       repoPath: session.repoPath,
+      hostId,
     });
     return found?.spec ?? null;
   }
 
-  async function computeLiveAudit(session: SessionRecord, phases: readonly SessionPhaseView[], playbook: PlaybookSpec | null): Promise<SessionAudit> {
-    const policy = deps.getEffectivePolicy(session.projectId);
-    const gateLedgers = deps.store.listGateLedgers(session.sessionId);
-    const reviewRounds = deps.store.listReviewRounds(session.sessionId);
-    const findings = deps.store.listFindings(session.sessionId);
-    const activePhase = phases.find((p) => p.phaseId === session.activePhaseId) ?? null;
-    const activeDef = playbook?.phases.find((p) => p.id === session.activePhaseId) ?? null;
-
-    let headSha: string | null = session.baseSha;
-    let currentFingerprint = null;
-    let protectedViolations: string[] = [];
-    let workingTreeClean = false;
-
-    try {
-      const inspected = await deps.host.inspectWorkspace({ repoPath: session.repoPath });
-      if (inspected.isGitRepo) {
-        headSha = inspected.headSha;
-        workingTreeClean = inspected.dirtyPaths.length === 0;
-        currentFingerprint = await deps.host.captureWorkspaceFingerprint({
-          repoPath: session.repoPath,
-          workspaceMode: "scoped_inplace",
-        });
-        const touched = new Set<string>(inspected.dirtyPaths);
-        if (session.baseSha && inspected.headSha && inspected.headSha !== session.baseSha) {
-          try {
-            const diff = await deps.host.readDiff({
-              repoPath: session.repoPath,
-              base: "run_base",
-              baseSha: session.baseSha,
-              mode: "stat",
-            });
-            for (const file of diff.filesChanged) touched.add(file);
-          } catch { /* keep dirtyPaths */ }
-        }
-        protectedViolations = [...touched].filter((file) =>
-          policy.protectedGlobs.some((glob) => globMatches(glob, file)));
-      }
-    } catch { /* non-git or offline host reports null fingerprint -> stale_gate */ }
-
-    const requireHumanSignoff = Boolean(activePhase?.requireHumanSignoff || phases.some((p) => p.requireHumanSignoff && p.status === "active"));
-    const minBlockingSeverity = activeDef?.reviewPreset?.minBlockingSeverity ?? "P1";
-    const verifiedCommitShas = deps.store.listCommits(session.sessionId)
-      .filter((c) => c.gateLedgerId !== null)
-      .map((c) => c.sha);
-
-    return evaluateSessionAudit({
-      baseSha: session.baseSha,
-      headSha,
-      currentFingerprint,
-      gateLedgers,
-      findings,
-      protectedViolations,
-      policy,
-      ...(activePhase?.requireGateTier ? { requiredGateTiers: [activePhase.requireGateTier] } : {}),
-      minBlockingSeverity,
-      requireHumanSignoff,
-      signoffApproved: session.signoffApprovedAt !== null,
-      verifiedCommitShas,
-      workingTreeClean,
-      reviewRounds,
-    });
-  }
+  const computeLiveAudit = createSessionAuditor({
+    store: deps.store,
+    hosts: deps.hosts,
+    getEffectivePolicy: deps.getEffectivePolicy,
+    resolveSessionHostId,
+  });
 
   function recordEvent(sessionId: string, eventType: string, actor: string, payload: Readonly<Record<string, unknown>>): void {
     deps.store.appendEvent({
@@ -140,7 +88,7 @@ export function createSessionService(deps: SessionServiceDeps) {
         ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
         ...(input.baseBranch === undefined ? {} : { baseBranch: input.baseBranch }),
       },
-      () => deps.resolveHostId(input.hostId),
+      () => deps.hosts.resolveDefaultHostId(input.hostId),
     );
     if (!target.environmentPath) {
       throw new WorkflowActionError("REPO_PATH_REQUIRED", "provide repoPath or run from a project thread with a ready environment");
@@ -148,7 +96,8 @@ export function createSessionService(deps: SessionServiceDeps) {
     let baseSha: string | null = null;
     let baseBranch = target.baseBranch;
     try {
-      const inspected = await deps.host.inspectWorkspace({ repoPath: target.environmentPath });
+      const host = deps.hosts.forHost(target.hostId);
+      const inspected = await host.inspectWorkspace({ repoPath: target.environmentPath });
       if (inspected.isGitRepo) {
         baseSha = inspected.headSha;
         if (inspected.branch) baseBranch = inspected.branch;
@@ -183,9 +132,10 @@ export function createSessionService(deps: SessionServiceDeps) {
         ...(input.playbookScope ? { scope: input.playbookScope } : {}),
         projectKey: target.projectKey,
         repoPath: target.repoPath,
+        hostId: target.hostId,
       });
       if (!found) {
-        const all = await deps.playbookStore.list(target.projectKey, target.repoPath);
+        const all = await deps.playbookStore.list(target.projectKey, target.repoPath, target.hostId);
         throw new WorkflowActionError(
           "PLAYBOOK_NOT_FOUND",
           `playbook "${input.playbookId}" not found; available: ${all.map((p) => p.id).join(", ")}`,
@@ -252,7 +202,7 @@ export function createSessionService(deps: SessionServiceDeps) {
 
     let routingSkill: string | null = null;
     if (playbook) {
-      const packs = await deps.skillPackStore.list(target.projectKey, target.repoPath);
+      const packs = await deps.skillPackStore.list(target.projectKey, target.repoPath, target.hostId);
       routingSkill = compilePlaybookToRoutingSkill(playbook, {
         packs: packs.map((p) => p.spec),
         policy: deps.getEffectivePolicy(session.projectId),
@@ -320,10 +270,11 @@ export function createSessionService(deps: SessionServiceDeps) {
     const commits = deps.store.listCommits(session.sessionId);
     const events = deps.store.listEvents(session.sessionId, 100);
     const audit = await computeLiveAudit(session, phases, playbook);
-    const siblingActiveSessions = session.originThreadId
-      ? deps.store.listActiveSessionsByThread(session.originThreadId, session.sessionId).map(toSummary)
+    const latest = deps.store.getSession(session.sessionId) ?? session;
+    const siblingActiveSessions = latest.originThreadId
+      ? deps.store.listActiveSessionsByThread(latest.originThreadId, latest.sessionId).map(toSummary)
       : [];
-    return { session: toSummary(session), phases, playbook, gateLedgers, reviewRounds, findings, worktrees, commits, events, audit, siblingActiveSessions };
+    return { session: toSummary(latest), phases, playbook, gateLedgers, reviewRounds, findings, worktrees, commits, events, audit, siblingActiveSessions };
   }
 
   function list(filter?: { readonly projectId?: string | undefined; readonly status?: SessionStatus | undefined; readonly limit?: number | undefined }) {
@@ -450,7 +401,7 @@ export function createSessionService(deps: SessionServiceDeps) {
 
   return {
     start, ensureForCall, getOrThrow, status, list, advance, decision, finish, approveSignoff,
-    computeLiveAudit, loadPlaybookFor, recordEvent, toSummary,
+    computeLiveAudit, loadPlaybookFor, recordEvent, toSummary, resolveSessionHostId,
   };
 }
 

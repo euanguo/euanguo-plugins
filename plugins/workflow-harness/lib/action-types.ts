@@ -15,6 +15,8 @@ export interface ActionSpec<
   readonly summary: string;
   readonly cliPath: string;
   readonly agentTool?: string;
+  /** Maps the first positional CLI token to the target action field(s). */
+  readonly cliPositional?: (token: string) => Readonly<Record<string, unknown>>;
 }
 
 export function defineAction<I extends z.ZodType, O extends z.ZodType>(

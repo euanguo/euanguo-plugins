@@ -5,7 +5,7 @@ import securityHardeningPlaybook from "../playbooks/security-hardening.json" wit
 import tddBugfixPlaybook from "../playbooks/tdd-bugfix.json" with { type: "json" };
 import type { TierScope, WritableScope } from "../lib/domain-types.ts";
 import { PlaybookSpecSchema, type PlaybookSpec } from "../lib/playbook.ts";
-import type { WorkflowHostPort } from "./ports.ts";
+import type { WorkflowHostRouter } from "./ports.ts";
 import { createTieredStore, type TieredScope } from "./tiered-store.ts";
 
 /** Four-tier Playbook store: builtin < global < project_external < project_repo. */
@@ -21,8 +21,11 @@ export interface PlaybookRecord {
 }
 
 export interface PlaybookStore {
-  list(projectKey?: string, repoPath?: string): Promise<readonly PlaybookRecord[]>;
-  get(id: string, lookup?: { readonly scope?: TierScope; readonly projectKey?: string; readonly repoPath?: string }): Promise<PlaybookRecord | null>;
+  list(projectKey?: string, repoPath?: string, hostId?: string): Promise<readonly PlaybookRecord[]>;
+  get(id: string, lookup?: {
+    readonly scope?: TierScope; readonly projectKey?: string;
+    readonly repoPath?: string; readonly hostId?: string;
+  }): Promise<PlaybookRecord | null>;
   save(input: {
     readonly id: string;
     readonly scope: WritableScope;
@@ -30,12 +33,14 @@ export interface PlaybookStore {
     readonly overwrite?: boolean;
     readonly projectKey?: string;
     readonly repoPath?: string;
+    readonly hostId?: string;
   }): Promise<{ readonly id: string; readonly scope: WritableScope; readonly savedAt: number }>;
   remove(input: {
     readonly id: string;
     readonly scope: WritableScope;
     readonly projectKey?: string;
     readonly repoPath?: string;
+    readonly hostId?: string;
   }): Promise<{ readonly deleted: boolean }>;
 }
 
@@ -75,14 +80,14 @@ function builtinTier(): readonly PlaybookRecord[] {
 
 export function createPlaybookStore(options: {
   readonly dataDir: string;
-  readonly host: Pick<WorkflowHostPort, "readRepoPresets" | "writeRepoPreset" | "deleteRepoPreset">;
+  readonly hosts: WorkflowHostRouter;
   readonly nowMs?: () => number;
 }): PlaybookStore {
   const store = createTieredStore<PlaybookRecord>({
     dataDir: options.dataDir,
     folder: "playbooks",
     repoSubdir: "playbooks",
-    host: options.host,
+    hosts: options.hosts,
     nowMs: options.nowMs ?? Date.now,
     idErrorCode: "INVALID_PLAYBOOK_ID",
     readOnlyError,
@@ -107,6 +112,7 @@ export function createPlaybookStore(options: {
         ...(input.overwrite === undefined ? {} : { overwrite: input.overwrite }),
         ...(input.projectKey === undefined ? {} : { projectKey: input.projectKey }),
         ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
+        ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
       });
     },
     remove: async (input) => store.remove({
@@ -114,6 +120,7 @@ export function createPlaybookStore(options: {
       scope: assertWritableScope(input.scope),
       ...(input.projectKey === undefined ? {} : { projectKey: input.projectKey }),
       ...(input.repoPath === undefined ? {} : { repoPath: input.repoPath }),
+      ...(input.hostId === undefined ? {} : { hostId: input.hostId }),
     }),
   };
 }

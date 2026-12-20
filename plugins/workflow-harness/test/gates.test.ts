@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+// @ts-expect-error - gate script is plain ESM without type declarations
+import { inspect } from "../scripts/check-structure.mjs";
 
 /**
  * The two permanent gates are only worth their salt if they reject the things
@@ -64,15 +66,43 @@ describe("check-structure.mjs", () => {
     assert.match(result.stderr, /lib\/oversized\.ts/u);
   });
 
-  it("rejects a core partition over its budget even when every file is legal", () => {
+  it("rejects a controlPlane partition over its budget even when every file is legal", () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 36; index += 1) {
       files[`lib/slice-${index}.ts`] = `${lines(500)}\n`;
     }
     const result = runGate("check-structure.mjs", makeFixture(files));
     assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, /partition "core": 18000 lines exceeds/u);
+    assert.match(result.stderr, /partition "controlPlane": 18000 lines exceeds/u);
     assert.doesNotMatch(result.stderr, /per-file wall/u);
+  });
+
+  it("rejects a host partition over its budget even when every file is legal", () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 12; index += 1) {
+      files[`host/slice-${index}.ts`] = `${lines(500)}\n`;
+    }
+    const result = runGate("check-structure.mjs", makeFixture(files));
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /partition "host": 6000 lines exceeds/u);
+    assert.doesNotMatch(result.stderr, /per-file wall/u);
+  });
+
+  it("rejects a ui partition over its budget even when every file is legal", () => {
+    const files: Record<string, string> = { "app.tsx": `${lines(500)}\n` };
+    for (let index = 0; index < 10; index += 1) {
+      files[`hooks/slice-${index}.ts`] = `${lines(500)}\n`;
+    }
+    const result = runGate("check-structure.mjs", makeFixture(files));
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /partition "ui": 5500 lines exceeds/u);
+    assert.doesNotMatch(result.stderr, /per-file wall/u);
+  });
+
+  it("keeps the other partition at zero on the real plugin", () => {
+    const report = inspect(PLUGIN_ROOT);
+    assert.equal(report.totals.other, 0);
+    assert.ok(report.rows.every((row: { partition: string }) => row.partition !== "other"));
   });
 
   it("does not count mirrors, build output, or tests against the wall", () => {

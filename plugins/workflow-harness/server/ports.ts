@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { ModelCandidate } from "../lib/domain-types.ts";
+import type { workflowHarnessHostSignals } from "../lib/host-contract.ts";
 import type * as HostSchemas from "../lib/host-schemas.ts";
 import type { ResolvedSkillText } from "../lib/skill-pack.ts";
 
@@ -56,6 +57,23 @@ export interface WorkflowHostPort {
     Promise<In<typeof HostSchemas.writeRepoPresetOutputSchema>>;
   deleteRepoPreset(input: In<typeof HostSchemas.deleteRepoPresetInputSchema>):
     Promise<In<typeof HostSchemas.deleteRepoPresetOutputSchema>>;
+}
+
+export interface WorkflowHostRouter {
+  /** Return a pure host port bound to `hostId`; never mutates global state. */
+  forHost(hostId: string): WorkflowHostPort;
+  /** Explicit preference wins; otherwise fail-closed unless exactly one active host exists. */
+  resolveDefaultHostId(preferredHostId?: string | null): Promise<string>;
+  /** Subscribe to validated host signals from any host daemon. */
+  onSignal<K extends keyof typeof workflowHarnessHostSignals>(
+    signal: K,
+    handler: (event: {
+      readonly hostId: string;
+      readonly payload: z.infer<(typeof workflowHarnessHostSignals)[K]["payload"]>;
+    }) => void | Promise<void>,
+  ): () => void;
+  /** Subscribe to unexpected plugin worker exits on any host daemon. */
+  onWorkerExit(handler: (event: { readonly hostId: string }) => void | Promise<void>): () => void;
 }
 
 export interface ReviewSeatSpawnRequest {

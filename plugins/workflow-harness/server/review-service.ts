@@ -1,5 +1,5 @@
 import {
-  canOpenDispute, guardFindingWaive, reduceReviewVerdict,
+  canOpenDispute, guardFindingWaive,
 } from "../kernel/finding-reducer.ts";
 import {
   assignHeterogeneousSeats, FAILURE_COOLDOWN_MS, selectSeatModel, type HeterogeneityMode,
@@ -9,22 +9,22 @@ import { writeSpillFile } from "./agent-format.ts";
 import {
   CapabilityProfileSchema, ReviewVerdictOutputSchema,
   type BlockingSeverity, type FindingSeverity, type FindingState, type ModelCandidate,
-  type ReviewRoundRecord,
 } from "../lib/domain-types.ts";
 import type { EffectivePolicy } from "../lib/policy-schema.ts";
 import { WorkflowActionError } from "./action-errors.ts";
 import type { SpawnNonceRegistry } from "./bb-adapters.ts";
 import type {
-  ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostPort, WorkflowSkillPort,
+  ClockPort, HashPort, LoggerPort, ReviewThreadPort, WorkflowHostRouter, WorkflowSkillPort,
 } from "./ports.ts";
 import {
   cancelReviewRound, captureReadonlyDigest, createReviewTimers, formatZodIssue,
-  liveSeatsOf, loadActiveCooldowns, loadReviewProfile, maybeSpillReviewReport,
+  liveSeatsOf, loadActiveCooldowns, loadReviewProfile,
   parseRawVerdictOutput, persistFailureCooldown, queryFindings, readRoundDiff,
   resolveProfileCandidates, seatSlug,
 } from "./review-helpers.ts";
 import { resolveReviewSkillNames, resolveReviewStartOptions } from "./review-defaults.ts";
 import { createReviewSeatSpawner } from "./review-seat-spawner.ts";
+import { createReviewSettler } from "./review-settle.ts";
 import type { SessionService, TargetInput } from "./session-service.ts";
 import type { SkillPackStore } from "./skill-pack-store.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
@@ -38,7 +38,7 @@ import type { WorkflowSqliteStore } from "./store-sqlite.ts";
 
 export interface ReviewServiceDeps {
   readonly store: WorkflowSqliteStore;
-  readonly host: WorkflowHostPort;
+  readonly hosts: WorkflowHostRouter;
   readonly threads: ReviewThreadPort;
   readonly skills: WorkflowSkillPort;
   readonly spawnNonces: SpawnNonceRegistry;
@@ -74,6 +74,10 @@ export function createReviewService(deps: ReviewServiceDeps) {
     clock: deps.clock,
     hash: deps.hash,
   });
+  const trySettleRound = createReviewSettler({
+    store: deps.store, threads: deps.threads, sessions: deps.sessions, clock: deps.clock,
+    logger: deps.logger, getDataDir: deps.getDataDir, notify: deps.notify, clearTimer: timers.clear,
+  });
 
   async function start(input: TargetInput & {
     readonly sessionId?: string | undefined;
@@ -90,6 +94,8 @@ export function createReviewService(deps: ReviewServiceDeps) {
     readonly softTimeoutMin?: number | undefined;
   }) {
     const session = await deps.sessions.ensureForCall(input, "Blind review");
+    const sessionHostId = await deps.sessions.resolveSessionHostId(session);
+    const host = deps.hosts.forHost(sessionHostId);
     const policy = deps.getEffectivePolicy(session.projectId);
     const playbook = await deps.sessions.loadPlaybookFor(session);
     const activePhase = playbook?.phases.find((phase) => phase.id === session.activePhaseId) ?? null;
@@ -104,7 +110,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
     const profile = await resolveProfileCandidates(
       loadReviewProfile(deps.store, profileId),
       deps.threads,
-      session.hostId,
+      sessionHostId,
     );
     const seatKeys = requestedSeats.map((raw, idx) => seatSlug(raw, idx));
     const assignments = assignHeterogeneousSeats({
@@ -128,7 +134,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
     }
 
     const reviewRepoPath = input.repoPath?.trim() || session.repoPath;
-    const readonlyDigest = await captureReadonlyDigest(deps.host, reviewRepoPath);
+    const readonlyDigest = await captureReadonlyDigest(host, reviewRepoPath);
     if (input.repoPath?.trim() && readonlyDigest === null) {
       throw new WorkflowActionError(
         "REVIEW_REPO_UNAVAILABLE",
@@ -136,7 +142,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
       );
     }
     const diffBaseRef = input.diffBaseRef ?? session.baseSha ?? "HEAD";
-    const diff = await readRoundDiff(deps.host, session, diffBaseRef, reviewRepoPath);
+    const diff = await readRoundDiff(host, session, diffBaseRef, reviewRepoPath);
     const openFindings = deps.store.listFindings(session.sessionId);
     const now = deps.clock.nowMs();
     const roundId = `rev_${deps.hash.randomNonce().slice(0, 12)}`;
@@ -145,6 +151,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
       skillPackStore: deps.skillPackStore,
       projectKey: session.projectKey,
       repoPath: session.repoPath,
+      hostId: sessionHostId,
       packId: activePhase?.skillPackId,
       profileSkills: profile.skills,
       extraSkills: input.skills,
@@ -163,7 +170,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
     for (let i = 0; i < assignments.seats.length; i += 1) {
       const a = assignments.seats[i]!;
       await spawnOneSeat({
-        session, roundId, seatKey: a.seatKey, angle: requestedSeats[i] ?? a.seatKey, fence: 1,
+        session, hostId: sessionHostId, roundId, seatKey: a.seatKey, angle: requestedSeats[i] ?? a.seatKey, fence: 1,
         candidate: a.candidate, vendorFamily: a.vendorFamily, degraded: a.degraded,
         repoPath: reviewRepoPath, environmentId: reviewEnvironmentId, diffBaseRef,
         diffStat: diff.stat, diffPatch: diff.patch, diffSpillPath, openFindings, skillNames,
@@ -177,80 +184,6 @@ export function createReviewService(deps: ReviewServiceDeps) {
     });
     deps.notify(session.sessionId);
     return { sessionId: session.sessionId, round: deps.store.getReviewRound(roundId)! };
-  }
-
-  async function trySettleRound(roundId: string): Promise<ReviewRoundRecord | null> {
-    const round = deps.store.getReviewRound(roundId);
-    if (!round || round.status !== "running") return round;
-    const live = liveSeatsOf(round);
-    if (live.some((seat) => seat.status === "pending" || seat.status === "running")) {
-      return round;
-    }
-    timers.clear(roundId);
-
-    const now = deps.clock.nowMs();
-    const allSubmitted = live.length > 0 && live.every((seat) => seat.status === "submitted" && seat.verdict !== null);
-    let finalStatus: ReviewRoundRecord["status"] = "incomplete";
-    let summary = "";
-    let reportPayload: unknown = null;
-
-    if (!allSubmitted) {
-      // Fail-closed: missing or failed live seats NEVER silently pass with 0 findings.
-      finalStatus = "incomplete";
-      const missing = live.filter((s) => s.status !== "submitted").map((s) => `${s.seatKey}(${s.status})`);
-      summary = `Incomplete review round: ${missing.join(", ")}`;
-      reportPayload = { roundId, status: finalStatus, summary, seats: live };
-    } else {
-      const reduced = reduceReviewVerdict({
-        existing: deps.store.listFindings(round.sessionId),
-        verdicts: live.map((seat) => ({ seatKey: seat.seatKey, verdict: seat.verdict! })),
-        minBlockingSeverity: round.minBlockingSeverity,
-        now,
-      });
-      for (const finding of reduced.upserts) {
-        deps.store.putFinding(round.sessionId, finding);
-      }
-      finalStatus = reduced.effectivePassed ? "passed" : "failed";
-      const reasonCounts = new Map<string, number>();
-      for (const rejected of reduced.rejectedClosures) {
-        reasonCounts.set(rejected.reason, (reasonCounts.get(rejected.reason) ?? 0) + 1);
-      }
-      const reasons = [...reasonCounts.entries()].map(([reason, count]) => `${reason}:${count}`).join(",");
-      summary = `${finalStatus}: open P0=${reduced.openP0} P1=${reduced.openP1} P2=${reduced.openP2} P3=${reduced.openP3}` +
-        (reduced.rejectedClosures.length ? ` | rejected_closures=${reduced.rejectedClosures.length}${reasons ? ` (${reasons})` : ""}` : "");
-      reportPayload = { roundId, status: finalStatus, summary, reduced, seats: live };
-    }
-
-    const spillPath = maybeSpillReviewReport(reportPayload, deps.getDataDir(), roundId);
-
-    deps.store.putReviewRound({
-      id: round.id, sessionId: round.sessionId, status: finalStatus, diffBaseRef: round.diffBaseRef,
-      repoPath: round.repoPath, profileId: round.profileId, heterogeneity: round.heterogeneity,
-      skillNames: round.skillNames, minBlockingSeverity: round.minBlockingSeverity,
-      beforeFingerprint: round.beforeFingerprint, readonlyDigest: round.readonlyDigest,
-      summary, spillPath, notified: true, createdAt: round.createdAt, finishedAt: now,
-    });
-    deps.sessions.recordEvent(round.sessionId, "review_settled", "host", {
-      roundId: round.id, status: finalStatus, summary,
-    });
-    deps.notify(round.sessionId);
-
-    const session = deps.store.getSession(round.sessionId);
-    if (session?.originThreadId && !round.notified) {
-      const seatRows = live.map((s) => `  ${s.seatKey} | ${s.status} | ${s.vendorFamily ?? "-"} | ${s.model ?? "-"}`);
-      const wakeup = [
-        `[wh_review] ${round.id} status=${finalStatus}`,
-        summary,
-        `seats[${live.length}]{seat,status,vendor,model}:`,
-        ...seatRows,
-        ...(spillPath ? [`report: ${spillPath}`] : []),
-        `next: wh_review(action="findings", sessionId="${session.sessionId}")`,
-      ].join("\n");
-      await deps.threads.send(session.originThreadId, wakeup).catch((error) => {
-        deps.logger.warn("failed to send review wakeup", { roundId: round.id, error: String(error) });
-      });
-    }
-    return deps.store.getReviewRound(round.id);
   }
 
   async function submitReview(input: {
@@ -284,7 +217,8 @@ export function createReviewService(deps: ReviewServiceDeps) {
     const session = deps.store.getSession(round.sessionId);
     if (session && round.readonlyDigest) {
       const reviewRepoPath = round.repoPath ?? session.repoPath;
-      const afterDigest = await captureReadonlyDigest(deps.host, reviewRepoPath);
+      const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
+      const afterDigest = await captureReadonlyDigest(host, reviewRepoPath);
       if (afterDigest && afterDigest !== round.readonlyDigest) {
         deps.store.putReviewSeat({
           ...seat,
@@ -315,6 +249,8 @@ export function createReviewService(deps: ReviewServiceDeps) {
     const session = deps.store.getSession(seat.sessionId);
     if (!round || !session) return;
 
+    const sessionHostId = await deps.sessions.resolveSessionHostId(session);
+    const host = deps.hosts.forHost(sessionHostId);
     const failedReason = input.error ?? "review seat thread failed";
     if (seat.providerId && seat.model) {
       persistFailureCooldown(deps.store, { providerId: seat.providerId, model: seat.model }, deps.clock.nowMs(), FAILURE_COOLDOWN_MS, failedReason);
@@ -328,7 +264,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
       .map((s) => ({ providerId: s.providerId!, model: s.model! }));
 
     if (profile.success) {
-      const resolvedProfile = await resolveProfileCandidates(profile.data, deps.threads, session.hostId);
+      const resolvedProfile = await resolveProfileCandidates(profile.data, deps.threads, sessionHostId);
       const otherVendors = liveSeatsOf(round)
         .filter((s) => s.seatKey !== seat.seatKey && s.vendorFamily)
         .map((s) => s.vendorFamily!);
@@ -347,10 +283,10 @@ export function createReviewService(deps: ReviewServiceDeps) {
         const reviewEnvironmentId = await resolveReviewEnvId(
           session.projectId, session.repoPath, session.environmentId, reviewRepoPath,
         );
-        const diff = await readRoundDiff(deps.host, session, round.diffBaseRef, reviewRepoPath);
+        const diff = await readRoundDiff(host, session, round.diffBaseRef, reviewRepoPath);
         const diffSpillPath = maybeSpillDiff(round.id, diff);
         await spawnOneSeat({
-          session, roundId: round.id, seatKey: seat.seatKey, angle: seat.angle, fence: seat.fence + 1,
+          session, hostId: sessionHostId, roundId: round.id, seatKey: seat.seatKey, angle: seat.angle, fence: seat.fence + 1,
           candidate: next.candidate, vendorFamily: next.vendorFamily, degraded: next.degraded,
           repoPath: reviewRepoPath, environmentId: reviewEnvironmentId, diffBaseRef: round.diffBaseRef,
           diffStat: diff.stat, diffPatch: diff.patch, diffSpillPath,

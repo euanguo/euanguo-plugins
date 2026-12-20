@@ -41,13 +41,14 @@ export async function resolveReviewSkillNames(input: {
   readonly skillPackStore?: SkillPackStore | undefined;
   readonly projectKey: string;
   readonly repoPath: string;
+  readonly hostId?: string | undefined;
   readonly packId?: string | undefined;
   readonly profileSkills: readonly string[];
   readonly extraSkills?: readonly string[] | undefined;
 }): Promise<readonly string[]> {
   const packSkills: string[] = [];
   if (input.packId && input.skillPackStore) {
-    const packs = await input.skillPackStore.list(input.projectKey, input.repoPath).catch(() => []);
+    const packs = await input.skillPackStore.list(input.projectKey, input.repoPath, input.hostId).catch(() => []);
     const pack = packs.find((entry) => entry.id === input.packId);
     if (pack) packSkills.push(...pack.spec.skills);
   }

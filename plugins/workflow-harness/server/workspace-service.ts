@@ -3,7 +3,7 @@ import type { GateTier, SessionWorktreeRecord } from "../lib/domain-types.ts";
 import type { EffectivePolicy } from "../lib/policy-schema.ts";
 import { globMatches } from "../lib/scope-glob.ts";
 import { WorkflowActionError } from "./action-errors.ts";
-import type { ClockPort, HashPort, WorkflowHostPort } from "./ports.ts";
+import type { ClockPort, HashPort, WorkflowHostPort, WorkflowHostRouter } from "./ports.ts";
 import type { SessionService, TargetInput } from "./session-service.ts";
 import type { WorkflowSqliteStore } from "./store-sqlite.ts";
 
@@ -14,7 +14,7 @@ import type { WorkflowSqliteStore } from "./store-sqlite.ts";
 
 export interface WorkspaceServiceDeps {
   readonly store: WorkflowSqliteStore;
-  readonly host: WorkflowHostPort;
+  readonly hosts: WorkflowHostRouter;
   readonly sessions: SessionService;
   readonly clock: ClockPort;
   readonly hash: HashPort;
@@ -25,7 +25,8 @@ export interface WorkspaceServiceDeps {
 export function createWorkspaceService(deps: WorkspaceServiceDeps) {
   async function checkpoint(input: TargetInput & { readonly sessionId?: string | undefined; readonly label?: string | undefined }) {
     const session = await deps.sessions.ensureForCall(input, input.label ?? "Checkpoint");
-    const result = await deps.host.createCheckpoint({
+    const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
+    const result = await host.createCheckpoint({
       repoPath: session.repoPath,
       runId: session.sessionId,
       label: input.label ?? "checkpoint",
@@ -40,7 +41,8 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     const session = deps.sessions.getOrThrow(input.sessionId);
     const sha = input.targetSha ?? session.checkpointSha ?? session.baseSha;
     if (!sha) throw new WorkflowActionError("NO_ROLLBACK_TARGET", "no checkpoint or baseSha recorded for this session");
-    const result = await deps.host.rollbackCheckpoint({ repoPath: session.repoPath, sha });
+    const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
+    const result = await host.rollbackCheckpoint({ repoPath: session.repoPath, sha });
     deps.sessions.recordEvent(session.sessionId, "checkpoint_rolled_back", "agent", { headSha: result.headSha });
     deps.notify(session.sessionId);
     return { headSha: result.headSha };
@@ -62,7 +64,8 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     const slug = input.label.toLowerCase().replace(/[^a-z0-9_-]+/gu, "-").replace(/^-+|-+$/gu, "").slice(0, 40) || "wt";
     const id = `wt_${deps.hash.randomNonce().slice(0, 12)}`;
     const branch = `wh/${session.sessionId}/${slug}`;
-    const created = await deps.host.createWorktree({
+    const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
+    const created = await host.createWorktree({
       repoPath: session.repoPath,
       runId: session.sessionId,
       nodeExecId: id,
@@ -89,8 +92,8 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     return { sessionId: session.sessionId, worktree };
   }
 
-  async function scanAntiGoodhart(repoPath: string, baseSha: string | null, policy: EffectivePolicy) {
-    return deps.host.evaluateAntiGoodhart({
+  async function scanAntiGoodhart(repoPath: string, baseSha: string | null, policy: EffectivePolicy, host: WorkflowHostPort) {
+    return host.evaluateAntiGoodhart({
       repoPath,
       base: "run_base",
       ...(baseSha ? { baseSha } : {}),
@@ -130,11 +133,12 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     readonly strategy?: "reverse_merge_self_heal" | "fail_fast" | undefined;
   }) {
     const session = deps.sessions.getOrThrow(input.sessionId);
+    const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
     const worktree = resolveWorktree(session.sessionId, input.worktreeId);
     const policy = deps.getEffectivePolicy(session.projectId);
 
     // Pre-merge Anti-Goodhart + protectedGlobs check inside the isolated worktree.
-    const preScan = await scanAntiGoodhart(worktree.path, session.baseSha, policy);
+    const preScan = await scanAntiGoodhart(worktree.path, session.baseSha, policy, host);
     const preProtected = preScan.violations.filter((v) => v.ruleId === "protected_path" || v.severity === "P0");
     if (preProtected.length > 0) {
       throw new WorkflowActionError(
@@ -143,8 +147,8 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
       );
     }
 
-    const preHead = (await deps.host.inspectWorkspace({ repoPath: session.repoPath })).headSha;
-    const result = await deps.host.mergeWorktree({
+    const preHead = (await host.inspectWorkspace({ repoPath: session.repoPath })).headSha;
+    const result = await host.mergeWorktree({
       repoPath: session.repoPath,
       worktreePath: worktree.path,
       selectionKey: worktree.id,
@@ -154,10 +158,10 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
 
     if (result.merged) {
       // Post-merge Anti-Goodhart + protectedGlobs check on the target checkout.
-      const postScan = await scanAntiGoodhart(session.repoPath, preHead ?? session.baseSha, policy);
+      const postScan = await scanAntiGoodhart(session.repoPath, preHead ?? session.baseSha, policy, host);
       const postProtected = postScan.violations.filter((v) => v.ruleId === "protected_path");
       if (postProtected.length > 0) {
-        if (preHead) await deps.host.rollbackCheckpoint({ repoPath: session.repoPath, sha: preHead }).catch(() => undefined);
+        if (preHead) await host.rollbackCheckpoint({ repoPath: session.repoPath, sha: preHead }).catch(() => undefined);
         throw new WorkflowActionError(
           "PROTECTED_VIOLATION",
           `post-merge guard rolled back merge touching protected path(s): ${postProtected.map((v) => v.path).join(", ")}`,
@@ -181,8 +185,9 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
 
   async function worktreeCleanup(input: { readonly sessionId: string; readonly worktreeId: string; readonly deleteBranch?: boolean | undefined }) {
     const session = deps.sessions.getOrThrow(input.sessionId);
+    const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
     const worktree = resolveWorktree(session.sessionId, input.worktreeId);
-    const result = await deps.host.cleanupWorktree({
+    const result = await host.cleanupWorktree({
       repoPath: session.repoPath,
       worktreePath: worktree.path,
       deleteBranch: input.deleteBranch ?? true,
@@ -201,17 +206,18 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     readonly requireZeroBlockingFindings?: boolean | undefined;
   }) {
     const session = await deps.sessions.ensureForCall(input, input.message.slice(0, 60));
+    const host = deps.hosts.forHost(await deps.sessions.resolveSessionHostId(session));
     const policy = deps.getEffectivePolicy(session.projectId);
     const phases = deps.store.listPhases(session.sessionId);
     const playbook = await deps.sessions.loadPlaybookFor(session);
     const activePhase = phases.find((p) => p.phaseId === session.activePhaseId) ?? null;
     const activeDef = playbook?.phases.find((p) => p.id === session.activePhaseId) ?? null;
 
-    const inspected = await deps.host.inspectWorkspace({ repoPath: session.repoPath });
+    const inspected = await host.inspectWorkspace({ repoPath: session.repoPath });
     if (!inspected.isGitRepo) {
       throw new WorkflowActionError("NOT_GIT_REPOSITORY", "workspace.commit requires a git repository");
     }
-    const currentFingerprint = await deps.host.captureWorkspaceFingerprint({
+    const currentFingerprint = await host.captureWorkspaceFingerprint({
       repoPath: session.repoPath,
       workspaceMode: "scoped_inplace",
     });
@@ -222,7 +228,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     const protectedViolations = candidatePaths.filter((file) =>
       policy.protectedGlobs.some((glob) => globMatches(glob, file)));
 
-    const agReport = await scanAntiGoodhart(session.repoPath, inspected.headSha ?? session.baseSha, policy).catch(() => null);
+    const agReport = await scanAntiGoodhart(session.repoPath, inspected.headSha ?? session.baseSha, policy, host).catch(() => null);
     const agViolations = agReport
       ? agReport.violations
         .filter((v) => v.severity === "P0")
@@ -252,7 +258,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
       throw new WorkflowActionError(eligibility.code, eligibility.message);
     }
 
-    const committed = await deps.host.localCommitOnly({
+    const committed = await host.localCommitOnly({
       repoPath: session.repoPath,
       runId: session.sessionId,
       message: input.message,
@@ -267,7 +273,7 @@ export function createWorkspaceService(deps: WorkspaceServiceDeps) {
     if (input.paths && input.paths.length > 0) {
       const verifiedLedger = deps.store.getGateLedger(eligibility.gateLedgerId);
       if (verifiedLedger?.status === "passed") {
-        const postFingerprint = await deps.host.captureWorkspaceFingerprint({
+        const postFingerprint = await host.captureWorkspaceFingerprint({
           repoPath: session.repoPath,
           workspaceMode: "scoped_inplace",
         }).catch(() => null);

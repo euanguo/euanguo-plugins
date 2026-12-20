@@ -55,9 +55,153 @@ function helpText(): string {
   ].join("\n") + "\n";
 }
 
-function parseTokens(tokens: readonly string[]): { positionals: string[]; options: Record<string, unknown> } {
+type JsonKind = "string" | "number" | "boolean" | "array" | "object" | "null" | "unknown";
+
+interface ZodDefLike {
+  readonly type?: string;
+  readonly innerType?: unknown;
+  readonly options?: readonly unknown[];
+  readonly shape?: Record<string, unknown> | (() => Record<string, unknown>);
+  readonly values?: readonly unknown[];
+  readonly value?: unknown;
+  readonly in?: unknown;
+  readonly out?: unknown;
+}
+
+function zodDefOf(schema: unknown): ZodDefLike | null {
+  if (typeof schema !== "object" || schema === null) return null;
+  const record = schema as { readonly def?: unknown; readonly _zod?: { readonly def?: unknown } };
+  const def = record.def ?? record._zod?.def;
+  return typeof def === "object" && def !== null ? (def as ZodDefLike) : null;
+}
+
+function collectSchemaKinds(schema: unknown, out: Set<JsonKind>): void {
+  const def = zodDefOf(schema);
+  if (!def) { out.add("unknown"); return; }
+  switch (def.type) {
+    case "optional":
+    case "nullable":
+    case "default":
+    case "prefault":
+    case "readonly":
+    case "nonoptional":
+    case "catch":
+      if (def.innerType !== undefined) collectSchemaKinds(def.innerType, out);
+      else out.add("unknown");
+      break;
+    case "transform":
+      if (def.innerType !== undefined) collectSchemaKinds(def.innerType, out);
+      else out.add("unknown");
+      break;
+    case "pipe":
+      collectSchemaKinds(def.out ?? def.in, out);
+      break;
+    case "string": case "email": case "url": case "uuid": case "cuid": case "cuid2":
+    case "ulid": case "datetime": case "date": case "time": case "duration": case "ipv4":
+    case "ipv6": case "nanoid": case "emoji": case "base64": case "base64url": case "hex":
+    case "jwt": case "regex": case "hash": case "xid": case "ksuid": case "enum":
+      out.add("string");
+      break;
+    case "number": case "int": case "bigint": case "nan":
+      out.add("number");
+      break;
+    case "boolean":
+      out.add("boolean");
+      break;
+    case "array": case "tuple":
+      out.add("array");
+      break;
+    case "object": case "looseObject": case "strictObject": case "record": case "map": case "set":
+      out.add("object");
+      break;
+    case "literal": {
+      const values = Array.isArray(def.values) ? def.values : def.value === undefined ? [] : [def.value];
+      if (values.length === 0) out.add("string");
+      for (const value of values) {
+        if (value === null) out.add("null");
+        else if (typeof value === "string") out.add("string");
+        else if (typeof value === "number") out.add("number");
+        else if (typeof value === "boolean") out.add("boolean");
+      }
+      break;
+    }
+    case "union": case "discriminatedUnion":
+      for (const option of def.options ?? []) collectSchemaKinds(option, out);
+      break;
+    case "any": case "unknown":
+      out.add("unknown");
+      break;
+    case "null":
+      out.add("null");
+      break;
+    case "undefined": case "void": case "never":
+      break;
+    default:
+      out.add("unknown");
+      break;
+  }
+}
+
+function fieldKinds(schema: unknown, key: string): Set<JsonKind> {
+  const out = new Set<JsonKind>();
+  const seen = new Set<unknown>();
+  const walk = (current: unknown): void => {
+    if (typeof current !== "object" || current === null || seen.has(current)) return;
+    seen.add(current);
+    const def = zodDefOf(current);
+    if (!def) { out.add("unknown"); return; }
+    switch (def.type) {
+      case "optional": case "nullable": case "default": case "prefault":
+      case "readonly": case "nonoptional": case "catch": case "transform":
+        if (def.innerType !== undefined) walk(def.innerType);
+        else out.add("unknown");
+        break;
+      case "pipe":
+        walk(def.out ?? def.in);
+        break;
+      case "union": case "discriminatedUnion":
+        for (const option of def.options ?? []) walk(option);
+        break;
+      case "object": case "looseObject": case "strictObject": {
+        const shape = typeof def.shape === "function" ? def.shape() : def.shape;
+        const field = shape?.[key];
+        if (field !== undefined) collectSchemaKinds(field, out);
+        break;
+      }
+      default:
+        break;
+    }
+  };
+  walk(schema);
+  return out;
+}
+
+function jsonKindOf(value: unknown): JsonKind {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  if (typeof value === "number") return "number";
+  if (typeof value === "boolean") return "boolean";
+  if (typeof value === "string") return "string";
+  return "object";
+}
+
+function coerceOptionValue(raw: string, kinds: ReadonlySet<JsonKind>): unknown {
+  const allowsJson = kinds.has("number") || kinds.has("boolean") ||
+    kinds.has("array") || kinds.has("object") || kinds.has("unknown") || kinds.size === 0;
+  if (!allowsJson) return raw;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return raw; }
+  if (kinds.size === 0 || kinds.has("unknown")) return parsed;
+  return kinds.has(jsonKindOf(parsed)) ? parsed : raw;
+}
+
+function parseTokens(
+  tokens: readonly string[],
+  actionName: WorkflowActionName,
+): { positionals: string[]; options: Record<string, unknown> } {
   const positionals: string[] = [];
   const options: Record<string, unknown> = {};
+  const inputSchema = WORKFLOW_ACTIONS[actionName].input;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index] ?? "";
     if (!token.startsWith("--")) { positionals.push(token); continue; }
@@ -68,7 +212,8 @@ function parseTokens(tokens: readonly string[]): { positionals: string[]; option
     else if (index + 1 < tokens.length && !(tokens[index + 1] ?? "").startsWith("--")) raw = tokens[++index];
     if (key === "json") continue;
     if (raw === undefined) { options[key] = true; continue; }
-    try { options[key] = JSON.parse(raw); } catch { options[key] = raw; }
+    if (key === "params") { options[key] = raw; continue; }
+    options[key] = coerceOptionValue(raw, fieldKinds(inputSchema, key));
   }
   return { positionals, options };
 }
@@ -111,22 +256,12 @@ export function registerWorkflowCli(bb: BbPluginApi, runtime: WorkflowActionRunt
       }
       try {
         const { actionName, tokens } = resolveCommand(argv);
-        const { positionals, options } = parseTokens(tokens);
+        const { positionals, options } = parseTokens(tokens, actionName);
         const merged: Record<string, unknown> = { ...options };
-        if (positionals.length > 0) {
-          if (actionName === "playbook.get" || actionName === "playbook.delete" || actionName === "skill_pack.get" || actionName === "skill_pack.delete") {
-            merged["id"] = positionals[0];
-          } else if (actionName.startsWith("session.") && actionName !== "session.list" && actionName !== "session.start") {
-            merged["sessionId"] = positionals[0];
-          } else if (actionName === "review.cancel") {
-            merged["roundId"] = positionals[0];
-          } else if (actionName === "gate.status") {
-            merged[positionals[0]!.startsWith("gate_") ? "ledgerId" : "sessionId"] = positionals[0];
-          } else if (actionName === "review.status") {
-            merged[positionals[0]!.startsWith("rev_") ? "roundId" : "sessionId"] = positionals[0];
-          } else if (actionName === "review.findings") {
-            merged["sessionId"] = positionals[0];
-          }
+        const positional = positionals[0];
+        const positionalRule = WORKFLOW_ACTIONS[actionName].cliPositional;
+        if (positional !== undefined && positionalRule) {
+          Object.assign(merged, positionalRule(positional));
         }
         const result = await executeAction(runtime, actionName, parseParams(merged), cliCallerContext(ctx));
         return { exitCode: 0, stdout: `${JSON.stringify(result, null, 2)}\n` };
