@@ -16,10 +16,29 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
+import { Badge } from "@bb-ui/badge";
+import { Button } from "@bb-ui/button";
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
 } from "@bb-ui/confirm-delete-dialog";
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-ui/dropdown-menu";
+import { Input } from "@bb-ui/input";
+import { Separator } from "@bb-ui/separator";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@bb-ui/tooltip";
 import {
   addMarkupToComposerDraft,
   formatMarkupQuote,
@@ -340,12 +359,7 @@ export function InPlaceMarkupOverlay({
   userNoteRef.current = userNote;
 
   const [moreOpen, setMoreOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState<{ left: number; bottom: number } | null>(
-    null,
-  );
-  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
-  const menuRef = useRef<HTMLDivElement | null>(null);
   const bannerDismissedRef = useRef(false);
 
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -1331,42 +1345,10 @@ export function InPlaceMarkupOverlay({
     noteOpen,
   ]);
 
-  // Close `更多` menu on outside click.
-  useEffect(() => {
-    if (!moreOpen) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (
-        menuRef.current?.contains(target) ||
-        moreBtnRef.current?.contains(target)
-      ) {
-        return;
-      }
-      setMoreOpen(false);
-    };
-    window.addEventListener("pointerdown", onPointerDown, true);
-    return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, [moreOpen]);
-
-  const toggleMore = () => {
-    if (moreOpen) {
-      setMoreOpen(false);
-      return;
-    }
-    const rect = moreBtnRef.current?.getBoundingClientRect();
-    const dockRect = dockRef.current?.getBoundingClientRect();
-    if (rect) {
-      const left = Math.max(
-        8,
-        Math.min(window.innerWidth - 208, rect.right - 196),
-      );
-      // Anchor cleanly above the entire dock (including any open subbar / banner).
-      const anchorTop = dockRect ? Math.min(rect.top, dockRect.top) : rect.top;
-      const bottom = Math.max(8, window.innerHeight - anchorTop + 8);
-      setMenuPos({ left, bottom });
-    }
-    setMoreOpen(true);
-  };
+  const moreSideOffset =
+    18 +
+    (activeTool !== null || noteOpen ? 50 : 0) +
+    (pendingBanner ? 44 : 0);
 
   // Resolve a CORS-safe HTMLImageElement for canvas export.
   const loadExportImage = useCallback(async (): Promise<HTMLImageElement> => {
@@ -1867,382 +1849,368 @@ export function InPlaceMarkupOverlay({
         </div>
       ) : null}
 
-      {/* Centered bottom minimal solid dock */}
-      <div
-        ref={dockRef}
-        className="imk-dock"
-        data-image-markup-bar="true"
-        style={{ bottom: bottomOffset }}
-        onClick={stop}
-        onPointerDown={stop}
-        onWheel={stop}
-      >
-        {/* Optional compact banner (draft / similar / cross-thread / saved) */}
-        {pendingBanner ? (
-          <div className="imk-banner" role="status">
-            <span className="imk-banner-text">{pendingBanner.text}</span>
-            {pendingBanner.kind === "draft" ? (
-              <button
-                type="button"
-                className="imk-btn"
-                onClick={handleBannerDiscardDraft}
-              >
-                丢弃
-              </button>
-            ) : pendingBanner.kind === "similar" ||
-              pendingBanner.kind === "cross-thread" ? (
-              <>
-                <button
-                  type="button"
-                  className="imk-btn imk-btn-primary"
-                  onClick={() => void handleBannerReuse()}
-                >
-                  复用
-                </button>
-                <button
-                  type="button"
-                  className="imk-btn"
-                  onClick={handleBannerIndependent}
-                >
-                  独立
-                </button>
-              </>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Secondary minimal context sub-bar */}
-        {activeTool === "crop" ? (
-          <div className="imk-subbar">
-            <span style={{ fontSize: 12, color: "#d4d4d8", padding: "0 4px" }}>
-              拖拽框选裁剪区域
-            </span>
-            <button
-              type="button"
-              className="imk-btn imk-btn-primary"
-              onClick={handleApplyCrop}
-            >
-              应用
-            </button>
-            <button
-              type="button"
-              className="imk-btn"
-              onClick={() => {
-                setCropDraft(null);
-                setActiveTool(null);
-              }}
-            >
-              取消
-            </button>
-          </div>
-        ) : activeTool !== null || noteOpen ? (
-          <div className="imk-subbar">
-            {PRESET_COLORS.map((swatch) => (
-              <button
-                key={swatch.value}
-                type="button"
-                className="imk-swatch"
-                style={{ backgroundColor: swatch.value }}
-                aria-label={`颜色 ${swatch.label}`}
-                aria-pressed={color === swatch.value}
-                onClick={() => setColor(swatch.value)}
-              />
-            ))}
-            <span className="imk-divider" />
-            {STROKE_SIZES.map((s) => (
-              <button
-                key={s.value}
-                type="button"
-                className="imk-btn"
-                aria-label={`粗细 ${s.label}`}
-                aria-pressed={strokeWidth === s.value}
-                onClick={() => setStrokeWidth(s.value)}
-              >
-                {s.label}
-              </button>
-            ))}
-            {hasSelection ? (
-              <>
-                <span className="imk-divider" />
-                <button
-                  type="button"
-                  className="imk-btn imk-btn-danger"
-                  aria-label="删除选中标注"
-                  onClick={handleDeleteSelected}
-                >
-                  删除
-                </button>
-              </>
-            ) : null}
-            {noteOpen ? (
-              <>
-                <span className="imk-divider" />
-                <input
-                  type="text"
-                  className="imk-note-input"
-                  value={userNote}
-                  placeholder="补充整体修改说明…"
-                  aria-label="整体备注"
-                  autoFocus
-                  onChange={(e) => {
-                    setUserNote(e.target.value);
-                    userNoteRef.current = e.target.value;
-                    persistDraftNow();
-                  }}
-                />
-              </>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Single-row primary solid toolbar */}
-        <div className="imk-bar" role="toolbar" aria-label="图片批注工具栏">
-          <div className="imk-tools-scroll">
-            {TOOL_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className="imk-btn imk-btn-icon"
-                title={item.label}
-                aria-label={item.label}
-                aria-pressed={activeTool === item.id}
-                disabled={Boolean(busy)}
-                onClick={() => void handleSelectTool(item.id)}
-              >
-                {item.icon}
-              </button>
-            ))}
-            <span className="imk-divider" />
-            <button
-              type="button"
-              className="imk-btn imk-btn-icon"
-              title="撤销"
-              aria-label="撤销"
-              disabled={!canUndo || Boolean(busy)}
-              onClick={() => void handleUndo()}
-            >
-              <SvgIcon>
-                <path d="M9 14 4 9l5-5" />
-                <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" />
-              </SvgIcon>
-            </button>
-            <button
-              type="button"
-              className="imk-btn imk-btn-icon"
-              title="重做"
-              aria-label="重做"
-              disabled={!canRedo || Boolean(busy)}
-              onClick={() => void handleRedo()}
-            >
-              <SvgIcon>
-                <path d="m15 14 5-5-5-5" />
-                <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" />
-              </SvgIcon>
-            </button>
-            <button
-              ref={moreBtnRef}
-              type="button"
-              className="imk-btn imk-btn-icon"
-              title="更多"
-              aria-label="更多操作"
-              aria-expanded={moreOpen}
-              disabled={Boolean(busy)}
-              onClick={toggleMore}
-            >
-              <SvgIcon>
-                <circle cx="12" cy="12" r="1" />
-                <circle cx="19" cy="12" r="1" />
-                <circle cx="5" cy="12" r="1" />
-              </SvgIcon>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            className="imk-btn imk-btn-primary"
-            disabled={Boolean(busy)}
-            onClick={() => void handleAddToChat()}
-            aria-label={
-              itemCount > 0
-                ? `添加到聊天（${itemCount} 条批注）`
-                : "添加到聊天"
-            }
-          >
-            <span className="imk-cta-long">
-              {busy === "add" ? "添加中…" : "添加到聊天"}
-            </span>
-            <span className="imk-cta-short">
-              {busy === "add" ? "…" : "添加"}
-            </span>
-            {itemCount > 0 ? (
-              <span className="imk-count-badge">{itemCount}</span>
-            ) : null}
-          </button>
-        </div>
-      </div>
-
-      {/* `更多` minimal solid popover menu */}
-      {moreOpen && menuPos ? (
+      {/* Centered bottom minimal dock built with native @bb-ui/* primitives */}
+      <TooltipProvider delayDuration={250}>
         <div
-          ref={menuRef}
-          className="imk-menu"
-          role="menu"
-          aria-label="更多批注操作"
-          style={{ left: menuPos.left, bottom: menuPos.bottom }}
+          ref={dockRef}
+          className="imk-dock"
+          data-image-markup-bar="true"
+          style={{ bottom: bottomOffset }}
           onClick={stop}
           onPointerDown={stop}
+          onWheel={stop}
         >
-          <div className="imk-menu-label">输出模式</div>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={outputMode === "composited"}
-            className="imk-menu-item"
-            onClick={() => {
-              setOutputMode("composited");
-              setMoreOpen(false);
-            }}
-          >
-            <span className="imk-menu-left">合成单图</span>
-            {outputMode === "composited" ? <span>✓</span> : null}
-          </button>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={outputMode === "layered"}
-            className="imk-menu-item"
-            onClick={() => {
-              setOutputMode("layered");
-              setMoreOpen(false);
-            }}
-          >
-            <span className="imk-menu-left">原图 + 透明层</span>
-            {outputMode === "layered" ? <span>✓</span> : null}
-          </button>
-
-          <div className="imk-menu-sep" />
-          <div className="imk-menu-label">画面调整</div>
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => {
-              setMoreOpen(false);
-              void handleSelectTool("crop");
-            }}
-          >
-            <span>裁剪</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => {
-              setTransform((prev) => ({
-                ...prev,
-                rotation: normalizeRotation(prev.rotation - 90),
-              }));
-              setMoreOpen(false);
-            }}
-          >
-            <span>向左旋转 90°</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => {
-              setTransform((prev) => ({
-                ...prev,
-                rotation: normalizeRotation(prev.rotation + 90),
-              }));
-              setMoreOpen(false);
-            }}
-          >
-            <span>向右旋转 90°</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => {
-              setTransform((prev) => ({ ...prev, flipX: !prev.flipX }));
-              setMoreOpen(false);
-            }}
-          >
-            <span>水平翻转</span>
-          </button>
-          {transformed ? (
-            <button
-              type="button"
-              role="menuitem"
-              className="imk-menu-item"
-              onClick={() => {
-                setTransform(DEFAULT_TRANSFORM_STATE);
-                setMoreOpen(false);
-              }}
-            >
-              <span>重置变换</span>
-            </button>
+          {/* Optional compact banner (draft / similar / cross-thread / saved) */}
+          {pendingBanner ? (
+            <div className="imk-surface imk-banner" role="status">
+              <span className="imk-banner-text">{pendingBanner.text}</span>
+              {pendingBanner.kind === "draft" ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleBannerDiscardDraft}
+                >
+                  丢弃
+                </Button>
+              ) : pendingBanner.kind === "similar" ||
+                pendingBanner.kind === "cross-thread" ? (
+                <>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    onClick={() => void handleBannerReuse()}
+                  >
+                    复用
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleBannerIndependent}
+                  >
+                    独立
+                  </Button>
+                </>
+              ) : null}
+            </div>
           ) : null}
 
-          <div className="imk-menu-sep" />
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => {
-              setMoreOpen(false);
-              setNoteOpen((v) => !v);
-            }}
-          >
-            <span>{noteOpen ? "收起整体备注" : "整体备注"}</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => void handleDownload()}
-          >
-            <span>下载图片</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => void handleCopy()}
-          >
-            <span>复制到剪贴板</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item"
-            onClick={() => void handleSaveOnly()}
-          >
-            <span>保存批注</span>
-          </button>
+          {/* Secondary minimal context sub-bar */}
+          {activeTool === "crop" ? (
+            <div className="imk-surface imk-subbar">
+              <span className="px-1 text-xs text-muted-foreground whitespace-nowrap">
+                拖拽框选裁剪区域
+              </span>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                onClick={handleApplyCrop}
+              >
+                应用
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setCropDraft(null);
+                  setActiveTool(null);
+                }}
+              >
+                取消
+              </Button>
+            </div>
+          ) : activeTool !== null || noteOpen ? (
+            <div className="imk-surface imk-subbar">
+              {PRESET_COLORS.map((swatch) => (
+                <button
+                  key={swatch.value}
+                  type="button"
+                  className="imk-swatch"
+                  style={{ backgroundColor: swatch.value }}
+                  aria-label={`颜色 ${swatch.label}`}
+                  aria-pressed={color === swatch.value}
+                  onClick={() => setColor(swatch.value)}
+                />
+              ))}
+              <Separator orientation="vertical" className="mx-0.5 h-5" />
+              {STROKE_SIZES.map((s) => (
+                <Button
+                  key={s.value}
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`粗细 ${s.label}`}
+                  aria-pressed={strokeWidth === s.value}
+                  onClick={() => setStrokeWidth(s.value)}
+                >
+                  {s.label}
+                </Button>
+              ))}
+              {hasSelection ? (
+                <>
+                  <Separator orientation="vertical" className="mx-0.5 h-5" />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="text-destructive hover:text-destructive"
+                    aria-label="删除选中标注"
+                    onClick={handleDeleteSelected}
+                  >
+                    删除
+                  </Button>
+                </>
+              ) : null}
+              {noteOpen ? (
+                <>
+                  <Separator orientation="vertical" className="mx-0.5 h-5" />
+                  <div className="imk-note-input-wrap">
+                    <Input
+                      value={userNote}
+                      placeholder="补充整体修改说明…"
+                      aria-label="整体备注"
+                      autoFocus
+                      onChange={(e) => {
+                        setUserNote(e.target.value);
+                        userNoteRef.current = e.target.value;
+                        persistDraftNow();
+                      }}
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
+          ) : null}
 
-          <div className="imk-menu-sep" />
-          <button
-            type="button"
-            role="menuitem"
-            className="imk-menu-item imk-menu-item-danger"
-            disabled={itemCount === 0 && !userNote.trim() && !transformed}
-            onClick={() => {
-              setMoreOpen(false);
-              setClearConfirmOpen(true);
-            }}
+          {/* Single-row primary toolbar */}
+          <div
+            className="imk-surface imk-bar"
+            role="toolbar"
+            aria-label="图片批注工具栏"
           >
-            <span>清空标注</span>
-          </button>
+            <div className="imk-tools-scroll">
+              {TOOL_ITEMS.map((item) => (
+                <Tooltip key={item.id}>
+                  <TooltipTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="rounded-full shrink-0"
+                      aria-label={item.label}
+                      aria-pressed={activeTool === item.id}
+                      disabled={Boolean(busy)}
+                      onClick={() => void handleSelectTool(item.id)}
+                    >
+                      {item.icon}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" className="imk-tooltip">
+                    {item.label}
+                  </TooltipContent>
+                </Tooltip>
+              ))}
+              <Separator orientation="vertical" className="mx-1 h-5 shrink-0" />
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="rounded-full shrink-0"
+                    aria-label="撤销"
+                    disabled={!canUndo || Boolean(busy)}
+                    onClick={() => void handleUndo()}
+                  >
+                    <SvgIcon>
+                      <path d="M9 14 4 9l5-5" />
+                      <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" />
+                    </SvgIcon>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="imk-tooltip">
+                  撤销
+                </TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="rounded-full shrink-0"
+                    aria-label="重做"
+                    disabled={!canRedo || Boolean(busy)}
+                    onClick={() => void handleRedo()}
+                  >
+                    <SvgIcon>
+                      <path d="m15 14 5-5-5-5" />
+                      <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" />
+                    </SvgIcon>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="imk-tooltip">
+                  重做
+                </TooltipContent>
+              </Tooltip>
+
+              <DropdownMenu
+                modal={false}
+                open={moreOpen}
+                onOpenChange={setMoreOpen}
+              >
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="rounded-full shrink-0"
+                    aria-label="更多操作"
+                    disabled={Boolean(busy)}
+                  >
+                    <SvgIcon>
+                      <circle cx="12" cy="12" r="1" />
+                      <circle cx="19" cy="12" r="1" />
+                      <circle cx="5" cy="12" r="1" />
+                    </SvgIcon>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  side="top"
+                  align="end"
+                  sideOffset={moreSideOffset}
+                  collisionPadding={12}
+                  className="imk-menu min-w-48"
+                  onClick={stop}
+                  onPointerDown={stop}
+                >
+                  <DropdownMenuLabel>输出模式</DropdownMenuLabel>
+                  <DropdownMenuCheckboxItem
+                    checked={outputMode === "composited"}
+                    onCheckedChange={() => setOutputMode("composited")}
+                  >
+                    合成单图
+                  </DropdownMenuCheckboxItem>
+                  <DropdownMenuCheckboxItem
+                    checked={outputMode === "layered"}
+                    onCheckedChange={() => setOutputMode("layered")}
+                  >
+                    原图 + 透明层
+                  </DropdownMenuCheckboxItem>
+
+                  <DropdownMenuSeparator />
+                  <DropdownMenuLabel>画面调整</DropdownMenuLabel>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      void handleSelectTool("crop");
+                    }}
+                  >
+                    裁剪
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      setTransform((prev) => ({
+                        ...prev,
+                        rotation: normalizeRotation(prev.rotation - 90),
+                      }))
+                    }
+                  >
+                    向左旋转 90°
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      setTransform((prev) => ({
+                        ...prev,
+                        rotation: normalizeRotation(prev.rotation + 90),
+                      }))
+                    }
+                  >
+                    向右旋转 90°
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      setTransform((prev) => ({ ...prev, flipX: !prev.flipX }))
+                    }
+                  >
+                    水平翻转
+                  </DropdownMenuItem>
+                  {transformed ? (
+                    <DropdownMenuItem
+                      onSelect={() => setTransform(DEFAULT_TRANSFORM_STATE)}
+                    >
+                      重置变换
+                    </DropdownMenuItem>
+                  ) : null}
+
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => setNoteOpen((v) => !v)}>
+                    {noteOpen ? "收起整体备注" : "整体备注"}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void handleDownload()}>
+                    下载图片
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void handleCopy()}>
+                    复制到剪贴板
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void handleSaveOnly()}>
+                    保存批注
+                  </DropdownMenuItem>
+
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={
+                      itemCount === 0 && !userNote.trim() && !transformed
+                    }
+                    className="text-destructive focus:text-destructive"
+                    onSelect={() => setClearConfirmOpen(true)}
+                  >
+                    清空标注
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              className="rounded-full shrink-0 gap-1.5"
+              disabled={Boolean(busy)}
+              onClick={() => void handleAddToChat()}
+              aria-label={
+                itemCount > 0
+                  ? `添加到聊天（${itemCount} 条批注）`
+                  : "添加到聊天"
+              }
+            >
+              <span className="imk-cta-long">
+                {busy === "add" ? "添加中…" : "添加到聊天"}
+              </span>
+              <span className="imk-cta-short">
+                {busy === "add" ? "…" : "添加"}
+              </span>
+              {itemCount > 0 ? (
+                <Badge
+                  variant="secondary"
+                  className="imk-cta-badge rounded-full px-1.5 py-0"
+                >
+                  {itemCount}
+                </Badge>
+              ) : null}
+            </Button>
+          </div>
         </div>
-      ) : null}
+      </TooltipProvider>
 
       {/* Clear confirm dialog using @bb-ui/confirm-delete-dialog */}
       <ConfirmDeleteDialog
         open={clearConfirmOpen}
         onOpenChange={setClearConfirmOpen}
+        className="imk-confirm-dialog"
       >
         <ConfirmDeleteDialogContent
           title="清空标注"

@@ -81,7 +81,9 @@ function isOwnMarkupNode(node: Node | null): boolean {
       (node.closest("[data-image-markup-overlay='true']") ||
         node.closest("[data-image-markup-bar='true']") ||
         node.closest("[data-image-markup-editor='true']") ||
+        node.closest(".imk-confirm-dialog") ||
         node.closest(".imk-menu") ||
+        node.closest(".imk-tooltip") ||
         node.closest(".imk-crop-mask")),
   );
 }
@@ -404,6 +406,16 @@ export function LightboxInjector() {
   const scanNow = useCallback(() => {
     const next = findActiveLightbox();
     if (!next) {
+      // Keep the active overlay mounted while one of our own portaled dialogs/menus
+      // temporarily applies aria-hidden/inert to the underlying lightbox dialog.
+      const prevActive = activeRef.current;
+      if (
+        prevActive &&
+        prevActive.dialog.isConnected &&
+        document.querySelector(".imk-confirm-dialog, .imk-menu")
+      ) {
+        return;
+      }
       if (activeKeyRef.current !== null) {
         try {
           flushRef.current?.();

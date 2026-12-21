@@ -1,4 +1,4 @@
-/* Minimal solid toolbar & in-place overlay styles (zero glassmorphism). */
+/* In-place overlay & responsive dock using live BB theme tokens (zero glassmorphism). */
 
 .imk-overlay-root {
   position: fixed;
@@ -29,7 +29,7 @@
   position: fixed;
   z-index: 65;
   pointer-events: none;
-  background: #09090b;
+  background: var(--background);
   overflow: hidden;
 }
 
@@ -51,12 +51,12 @@
 
 .imk-crop-selection {
   position: absolute;
-  border: 1.5px solid #ffffff;
+  border: 1.5px solid var(--primary-foreground, #ffffff);
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
   box-sizing: border-box;
 }
 
-/* Bottom floating dock — crisp solid minimal surface, zero backdrop-filter */
+/* Bottom floating dock — native BB popover surface, zero backdrop-filter */
 .imk-dock {
   position: fixed;
   left: 50%;
@@ -68,18 +68,17 @@
   gap: 8px;
   max-width: calc(100vw - 16px);
   pointer-events: none;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
-.imk-bar,
-.imk-subbar,
-.imk-banner,
-.imk-menu {
+.imk-surface {
   pointer-events: auto;
-  background: #18181b;
-  color: #f4f4f5;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  background: var(--popover, var(--card, var(--background)));
+  color: var(--popover-foreground, var(--foreground));
+  border: 1px solid var(--border);
+  box-shadow: var(
+    --shadow-md,
+    0 8px 24px color-mix(in srgb, var(--foreground) 12%, transparent)
+  );
   box-sizing: border-box;
 }
 
@@ -87,7 +86,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 5px;
+  padding: 4px 6px;
   border-radius: 9999px;
   max-width: 100%;
 }
@@ -108,102 +107,11 @@
   display: none;
 }
 
-.imk-divider {
-  width: 1px;
-  height: 20px;
-  background: rgba(255, 255, 255, 0.14);
-  margin: 0 3px;
-  flex-shrink: 0;
-}
-
-.imk-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: #e4e4e7;
-  height: 32px;
-  min-width: 32px;
-  padding: 0 8px;
-  border-radius: 9999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.imk-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
-  color: #ffffff;
-}
-
-.imk-btn:focus-visible {
-  outline: 2px solid #ffffff;
-  outline-offset: 1px;
-}
-
-.imk-btn:disabled {
-  opacity: 0.36;
-  cursor: not-allowed;
-}
-
-.imk-btn[aria-pressed="true"],
-.imk-btn[data-active="true"] {
-  background: #f4f4f5;
-  color: #09090b;
-}
-
-.imk-btn-icon {
-  padding: 0;
-  width: 32px;
-}
-
-.imk-btn-primary {
-  background: #f4f4f5;
-  color: #09090b;
-  padding: 0 12px;
-  font-weight: 600;
-}
-
-.imk-btn-primary:hover:not(:disabled) {
-  background: #ffffff;
-  color: #09090b;
-}
-
-.imk-btn-danger {
-  color: #fca5a5;
-}
-
-.imk-btn-danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.18);
-  color: #fecaca;
-}
-
-.imk-count-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 9999px;
-  background: #09090b;
-  color: #f4f4f5;
-  font-size: 10px;
-  font-weight: 600;
-}
-
 .imk-subbar {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: 9999px;
   max-width: 100%;
   overflow-x: auto;
@@ -223,44 +131,28 @@
   padding: 0;
   cursor: pointer;
   flex-shrink: 0;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.28);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) 20%, transparent);
 }
 
 .imk-swatch[aria-pressed="true"] {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 1px #09090b;
+  border-color: var(--foreground);
+  box-shadow: 0 0 0 1px var(--background);
 }
 
-.imk-note-input {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: #09090b;
-  color: #f4f4f5;
-  height: 28px;
-  min-width: 160px;
-  max-width: 260px;
-  padding: 0 10px;
-  border-radius: 9999px;
-  font-size: 12px;
-  outline: none;
-}
-
-.imk-note-input::placeholder {
-  color: #71717a;
-}
-
-.imk-note-input:focus {
-  border-color: rgba(255, 255, 255, 0.48);
+.imk-note-input-wrap {
+  min-width: 170px;
+  max-width: 240px;
+  flex-shrink: 0;
 }
 
 .imk-banner {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 4px 10px;
   border-radius: 9999px;
   font-size: 12px;
-  color: #d4d4d8;
+  color: var(--muted-foreground);
   max-width: 100%;
 }
 
@@ -270,71 +162,26 @@
   text-overflow: ellipsis;
 }
 
-.imk-menu {
-  position: fixed;
+/* Ensure portaled BB menus/tooltips stack above ImageLightbox (z-50) and dock (z-80). */
+[data-radix-popper-content-wrapper]:has(.imk-menu),
+[data-radix-popper-content-wrapper]:has(.imk-tooltip) {
+  z-index: 90 !important;
+}
+
+.imk-menu,
+.imk-tooltip {
   z-index: 90;
-  min-width: 196px;
-  padding: 4px;
-  border-radius: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
 }
 
-.imk-menu-label {
-  padding: 6px 10px 3px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #a1a1aa;
+.imk-confirm-dialog {
+  z-index: 95;
 }
 
-.imk-menu-sep {
-  height: 1px;
-  background: rgba(255, 255, 255, 0.1);
-  margin: 4px 6px;
-}
-
-.imk-menu-item {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: #f4f4f5;
-  width: 100%;
-  min-height: 32px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-}
-
-.imk-menu-item:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.imk-menu-item:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.imk-menu-item-danger {
-  color: #fca5a5;
-}
-
-.imk-menu-item-danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.18);
-  color: #fecaca;
-}
-
-.imk-menu-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+/* High-contrast count badge inside the default (bg-foreground / text-background) CTA button. */
+.imk-cta-badge {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--background) 22%, transparent);
+  color: var(--background);
 }
 
 /* Mobile & coarse-pointer responsive dock */
@@ -367,29 +214,9 @@
     align-self: center;
   }
 
-  .imk-btn {
-    height: 38px;
-    min-width: 38px;
-    padding: 0 9px;
-  }
-
-  .imk-btn-icon {
-    width: 38px;
-    padding: 0;
-  }
-
   .imk-swatch {
     width: 24px;
     height: 24px;
-  }
-
-  .imk-menu-item {
-    min-height: 40px;
-    font-size: 13px;
-  }
-
-  .imk-btn-primary {
-    padding: 0 12px;
   }
 
   .imk-cta-long {
