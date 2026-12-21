@@ -352,6 +352,26 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
+function collectCachingEntries(
+  obj: unknown,
+  out: Array<{ obj: { objectCaching?: boolean }; prev: boolean }>,
+): void {
+  if (!obj || typeof obj !== "object") return;
+  const rec = obj as {
+    objectCaching?: boolean;
+    getObjects?: () => unknown[];
+  };
+  if (typeof rec.objectCaching === "boolean") {
+    out.push({ obj: rec, prev: rec.objectCaching });
+    rec.objectCaching = false;
+  }
+  if (typeof rec.getObjects === "function") {
+    for (const child of rec.getObjects()) {
+      collectCachingEntries(child, out);
+    }
+  }
+}
+
 async function renderOverlayCanvas(
   canvas: Canvas,
   outWidth: number,
@@ -364,12 +384,15 @@ async function renderOverlayCanvas(
   const scaleY = outHeight / srcHeight;
 
   const hidden: Array<{ obj: { visible: boolean }; prev: boolean }> = [];
-  if (!includeRedact) {
-    for (const obj of canvas.getObjects()) {
-      if (isRedactObject(obj)) {
-        hidden.push({ obj, prev: obj.visible });
-        obj.visible = false;
-      }
+  const cachingOverrides: Array<{
+    obj: { objectCaching?: boolean };
+    prev: boolean;
+  }> = [];
+  for (const obj of canvas.getObjects()) {
+    collectCachingEntries(obj, cachingOverrides);
+    if (!includeRedact && isRedactObject(obj)) {
+      hidden.push({ obj, prev: obj.visible });
+      obj.visible = false;
     }
   }
 
@@ -403,6 +426,9 @@ async function renderOverlayCanvas(
     canvas.backgroundColor = prevBg;
     for (const entry of hidden) {
       entry.obj.visible = entry.prev;
+    }
+    for (const entry of cachingOverrides) {
+      entry.obj.objectCaching = entry.prev;
     }
     if (prevActive) {
       try {

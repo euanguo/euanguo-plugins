@@ -5,6 +5,12 @@
   pointer-events: none;
   z-index: 70;
   box-sizing: border-box;
+  border-radius: 2px;
+  /* Subtle adaptive frame so light/transparent images stand out from the lightbox backdrop. */
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--foreground) 18%, transparent),
+    0 0 0 2px color-mix(in srgb, var(--background) 42%, transparent),
+    0 10px 32px color-mix(in srgb, var(--foreground) 12%, transparent);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -12,6 +18,10 @@
 .imk-overlay-root[data-active="true"] {
   pointer-events: auto;
   touch-action: none;
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--foreground) 34%, transparent),
+    0 0 0 3px color-mix(in srgb, var(--background) 55%, transparent),
+    0 12px 34px color-mix(in srgb, var(--foreground) 16%, transparent);
 }
 
 .imk-overlay-root .canvas-container {
@@ -23,6 +33,19 @@
 
 .imk-overlay-root canvas {
   display: block;
+}
+
+.imk-hint-pill {
+  pointer-events: none;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .imk-transform-preview {

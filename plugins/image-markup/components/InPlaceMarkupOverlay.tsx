@@ -102,7 +102,169 @@ const STROKE_SIZES = [
   { value: 7, label: "粗" },
 ] as const;
 
+const TEXT_FONT_SIZES: Record<number, number> = {
+  2: 18,
+  4: 26,
+  7: 38,
+};
+
 const SERIALIZE_PROPS = ["data", "selectable", "evented"];
+
+function getObjectKind(obj: FabricObject | null | undefined): string {
+  if (!obj) return "";
+  const rec = obj as unknown as {
+    type?: unknown;
+    data?: { markupKind?: unknown };
+  };
+  if (typeof rec.data?.markupKind === "string") return rec.data.markupKind;
+  const t = typeof rec.type === "string" ? rec.type.toLowerCase() : "";
+  if (t === "i-text" || t === "textbox" || t === "text") return "text";
+  if (t === "ellipse" || t === "circle") return "circle";
+  if (t === "rect") return "rectangle";
+  if (t === "path") return "draw";
+  return t;
+}
+
+/**
+ * Applies crisp, high-contrast circle handles (touch-friendly) and disables
+ * Fabric's low-res offscreen cache on text/step objects so Retina rendering
+ * and scaled text always stay razor-sharp.
+ */
+function applyObjectUX(obj: FabricObject): void {
+  const kind = getObjectKind(obj);
+  const rec = obj as unknown as {
+    objectCaching?: boolean;
+    getObjects?: () => FabricObject[];
+  };
+  obj.set({
+    borderColor: "#2563eb",
+    borderScaleFactor: 1.5,
+    cornerStyle: "circle",
+    cornerSize: 10,
+    touchCornerSize: 26,
+    cornerColor: "#ffffff",
+    cornerStrokeColor: "#2563eb",
+    transparentCorners: false,
+    rotatingPointOffset: 24,
+    padding: kind === "text" ? 8 : 6,
+  });
+  if (kind === "text") {
+    rec.objectCaching = false;
+    obj.setControlsVisibility?.({
+      ml: false,
+      mr: false,
+      mt: false,
+      mb: false,
+    });
+  } else if (kind === "step") {
+    rec.objectCaching = false;
+  }
+  if (typeof rec.getObjects === "function") {
+    for (const child of rec.getObjects()) {
+      const childRec = child as unknown as {
+        type?: unknown;
+        objectCaching?: boolean;
+      };
+      const ct =
+        typeof childRec.type === "string" ? childRec.type.toLowerCase() : "";
+      if (ct === "i-text" || ct === "textbox" || ct === "text" || kind === "step") {
+        childRec.objectCaching = false;
+      }
+    }
+  }
+}
+
+function applyStyleToObject(
+  obj: FabricObject,
+  patch: { color?: string; strokeWidth?: number },
+): boolean {
+  const kind = getObjectKind(obj);
+  const rec = obj as unknown as {
+    set: (props: Record<string, unknown>) => void;
+    initDimensions?: () => void;
+    getObjects?: () => FabricObject[];
+    setCoords: () => void;
+  };
+  let changed = false;
+
+  if (kind === "text") {
+    const props: Record<string, unknown> = {};
+    if (patch.color !== undefined) props.fill = patch.color;
+    if (patch.strokeWidth !== undefined) {
+      props.fontSize = TEXT_FONT_SIZES[patch.strokeWidth] ?? 26;
+    }
+    if (Object.keys(props).length > 0) {
+      rec.set(props);
+      rec.initDimensions?.();
+      rec.setCoords();
+      changed = true;
+    }
+    return changed;
+  }
+
+  if (kind === "arrow" && typeof rec.getObjects === "function") {
+    for (const child of rec.getObjects()) {
+      const ct = (
+        (child as unknown as { type?: string }).type ?? ""
+      ).toLowerCase();
+      if (ct === "line") {
+        const lp: Record<string, unknown> = {};
+        if (patch.color !== undefined) lp.stroke = patch.color;
+        if (patch.strokeWidth !== undefined) lp.strokeWidth = patch.strokeWidth;
+        if (Object.keys(lp).length > 0) {
+          child.set(lp);
+          changed = true;
+        }
+      } else if (ct === "triangle") {
+        const tp: Record<string, unknown> = {};
+        if (patch.color !== undefined) tp.fill = patch.color;
+        if (patch.strokeWidth !== undefined) {
+          const headSize = Math.max(10, patch.strokeWidth * 3.2);
+          tp.width = headSize;
+          tp.height = headSize;
+        }
+        if (Object.keys(tp).length > 0) {
+          child.set(tp);
+          changed = true;
+        }
+      }
+    }
+    if (changed) rec.setCoords();
+    return changed;
+  }
+
+  if (kind === "step" && typeof rec.getObjects === "function") {
+    for (const child of rec.getObjects()) {
+      const ct = (
+        (child as unknown as { type?: string }).type ?? ""
+      ).toLowerCase();
+      if (ct === "circle" && patch.color !== undefined) {
+        child.set({ fill: patch.color });
+        changed = true;
+      } else if (
+        (ct === "text" || ct === "fabrictext") &&
+        patch.color !== undefined
+      ) {
+        child.set({ fill: patch.color === "#ffffff" ? "#09090b" : "#ffffff" });
+        changed = true;
+      }
+    }
+    if (changed) rec.setCoords();
+    return changed;
+  }
+
+  if (kind === "circle" || kind === "rectangle" || kind === "draw") {
+    const props: Record<string, unknown> = {};
+    if (patch.color !== undefined) props.stroke = patch.color;
+    if (patch.strokeWidth !== undefined) props.strokeWidth = patch.strokeWidth;
+    if (Object.keys(props).length > 0) {
+      rec.set(props);
+      rec.setCoords();
+      changed = true;
+    }
+  }
+  return changed;
+}
 
 type FabricModule = typeof import("fabric");
 
@@ -230,11 +392,13 @@ function SvgIcon({
 const TOOL_ITEMS: Array<{
   id: MarkupTool;
   label: string;
+  tooltip?: string;
   icon: ReactNode;
 }> = [
   {
     id: "select",
     label: "选择",
+    tooltip: "选择 / 移动 / 缩放 / 旋转",
     icon: (
       <SvgIcon>
         <path d="m4 4 7 16 2.5-6.5L20 11 4 4Z" />
@@ -375,6 +539,12 @@ export function InPlaceMarkupOverlay({
         : 0),
   );
   const [hasSelection, setHasSelection] = useState(false);
+  const [selectedKind, setSelectedKind] = useState<string | null>(null);
+  const [isEditingText, setIsEditingText] = useState(false);
+  const isEditingTextRef = useRef(false);
+  isEditingTextRef.current = isEditingText;
+  const isInteractingRef = useRef(false);
+  const suppressBackdropClickUntilRef = useRef(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
 
@@ -655,15 +825,20 @@ export function InPlaceMarkupOverlay({
         await canvas.loadFromJSON({ objects });
         const sx = canvas.getWidth() / Math.max(1, designW);
         const sy = canvas.getHeight() / Math.max(1, designH);
-        if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005) {
-          for (const obj of canvas.getObjects()) {
+        const isSelect = activeToolRef.current === "select";
+        for (const obj of canvas.getObjects()) {
+          if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005) {
             obj.scaleX = (obj.scaleX ?? 1) * sx;
             obj.scaleY = (obj.scaleY ?? 1) * sy;
             obj.left = (obj.left ?? 0) * sx;
             obj.top = (obj.top ?? 0) * sy;
-            obj.setCoords();
           }
+          obj.selectable = isSelect;
+          obj.evented = isSelect;
+          applyObjectUX(obj);
+          obj.setCoords();
         }
+        canvas.calcOffset();
         canvas.renderAll();
         const snap = JSON.stringify(canvas.toObject(SERIALIZE_PROPS));
         historyRef.current = [snap];
@@ -698,6 +873,7 @@ export function InPlaceMarkupOverlay({
       const canvas = new fabric.Canvas(el, {
         width: Math.max(1, Math.round(rect.width)),
         height: Math.max(1, Math.round(rect.height)),
+        enableRetinaScaling: true,
         selection: true,
         preserveObjectStacking: true,
         renderOnAddRemove: true,
@@ -711,7 +887,9 @@ export function InPlaceMarkupOverlay({
       syncHistoryFlags();
 
       const syncSel = () => {
-        setHasSelection(Boolean(canvas.getActiveObject()));
+        const active = canvas.getActiveObject();
+        setHasSelection(Boolean(active));
+        setSelectedKind(active ? getObjectKind(active) : null);
       };
       canvas.on("selection:created", syncSel);
       canvas.on("selection:updated", syncSel);
@@ -729,7 +907,45 @@ export function InPlaceMarkupOverlay({
             id: createId("draw"),
             markupKind: "draw",
           };
+          path.selectable = false;
+          path.evented = false;
+          applyObjectUX(path);
         }
+        pushHistory(canvas);
+      });
+
+      // Clean text editing lifecycle (empty auto-remove, IME-safe, crisp handles on finish)
+      canvas.on("text:editing:entered", () => {
+        setIsEditingText(true);
+      });
+      canvas.on("text:editing:exited", (opt) => {
+        setIsEditingText(false);
+        const target = opt.target as
+          | (FabricObject & { text?: string; data?: Record<string, unknown> })
+          | undefined;
+        if (!target) return;
+        const text = typeof target.text === "string" ? target.text.trim() : "";
+        if (!text) {
+          applyingHistoryRef.current = true;
+          try {
+            canvas.remove(target);
+            canvas.discardActiveObject();
+            canvas.renderAll();
+            setItemCount(canvas.getObjects().length);
+            syncSel();
+          } finally {
+            applyingHistoryRef.current = false;
+          }
+          return;
+        }
+        applyObjectUX(target);
+        target.selectable = true;
+        target.evented = true;
+        target.setCoords();
+        canvas.setActiveObject(target);
+        setActiveTool("select");
+        syncSel();
+        canvas.renderAll();
         pushHistory(canvas);
       });
 
@@ -738,8 +954,23 @@ export function InPlaceMarkupOverlay({
       let activeShape: FabricObject | null = null;
 
       canvas.on("mouse:down", (opt) => {
+        isInteractingRef.current = true;
         const tool = activeToolRef.current;
         if (!tool || tool === "select" || tool === "draw" || tool === "crop") {
+          return;
+        }
+        // If clicking an existing object or resize/rotate handle, NEVER spawn a duplicate shape.
+        if (opt.target || (opt as unknown as { transform?: unknown }).transform) {
+          if (tool === "text" && opt.target && getObjectKind(opt.target) === "text") {
+            const existing = opt.target as FabricObject & {
+              enterEditing?: () => void;
+            };
+            existing.selectable = true;
+            existing.evented = true;
+            canvas.setActiveObject(existing);
+            existing.enterEditing?.();
+            canvas.renderAll();
+          }
           return;
         }
         const pt = canvas.getScenePoint(opt.e);
@@ -747,28 +978,29 @@ export function InPlaceMarkupOverlay({
         const sw = strokeWidthRef.current;
 
         if (tool === "text") {
-          if (opt.target) return;
-          const itext = new fabric.IText("输入标注", {
+          const itext = new fabric.IText("", {
             left: pt.x,
             top: pt.y,
-            fontSize: Math.max(14, sw * 4 + 8),
+            fontSize: TEXT_FONT_SIZES[sw] ?? 26,
             fill: col,
             fontFamily:
-              '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+              '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif',
             fontWeight: "600",
+            objectCaching: false,
+            lineHeight: 1.25,
           }) as FabricObject & {
             data?: Record<string, unknown>;
             enterEditing?: () => void;
-            selectAll?: () => void;
           };
           itext.data = { id: createId("text"), markupKind: "text" };
+          applyObjectUX(itext);
+          itext.selectable = true;
+          itext.evented = true;
           canvas.add(itext);
           canvas.setActiveObject(itext);
-          itext.enterEditing?.();
-          itext.selectAll?.();
-          canvas.renderAll();
-          pushHistory(canvas);
           setActiveTool("select");
+          itext.enterEditing?.();
+          canvas.renderAll();
           return;
         }
 
@@ -782,6 +1014,7 @@ export function InPlaceMarkupOverlay({
             strokeWidth: 2,
             originX: "center",
             originY: "center",
+            objectCaching: false,
           });
           const label = new fabric.FabricText(String(stepNum), {
             fontSize: Math.round(radius * 1.1),
@@ -789,6 +1022,7 @@ export function InPlaceMarkupOverlay({
             fill: col === "#ffffff" ? "#09090b" : "#ffffff",
             originX: "center",
             originY: "center",
+            objectCaching: false,
             fontFamily:
               '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
           });
@@ -797,14 +1031,17 @@ export function InPlaceMarkupOverlay({
             top: pt.y,
             originX: "center",
             originY: "center",
+            objectCaching: false,
           }) as FabricObject & { data?: Record<string, unknown> };
           group.data = {
             id: createId("step"),
             markupKind: "step",
             stepNumber: stepNum,
           };
+          applyObjectUX(group);
+          group.selectable = false;
+          group.evented = false;
           canvas.add(group);
-          canvas.setActiveObject(group);
           canvas.renderAll();
           pushHistory(canvas);
           return;
@@ -824,6 +1061,7 @@ export function InPlaceMarkupOverlay({
             originY: "top",
           }) as FabricObject & { data?: Record<string, unknown> };
           ellipse.data = { id: createId("circle"), markupKind: "circle" };
+          applyObjectUX(ellipse);
           activeShape = ellipse;
           canvas.add(ellipse);
         } else if (tool === "rectangle") {
@@ -839,6 +1077,7 @@ export function InPlaceMarkupOverlay({
             strokeWidth: sw,
           }) as FabricObject & { data?: Record<string, unknown> };
           rectObj.data = { id: createId("rect"), markupKind: "rectangle" };
+          applyObjectUX(rectObj);
           activeShape = rectObj;
           canvas.add(rectObj);
         } else if (tool === "redact") {
@@ -853,6 +1092,7 @@ export function InPlaceMarkupOverlay({
             strokeDashArray: [4, 3],
           }) as FabricObject & { data?: Record<string, unknown> };
           mask.data = { id: createId("redact"), markupKind: "redact" };
+          applyObjectUX(mask);
           activeShape = mask;
           canvas.add(mask);
         } else if (tool === "arrow") {
@@ -901,6 +1141,8 @@ export function InPlaceMarkupOverlay({
       });
 
       canvas.on("mouse:up", (opt) => {
+        suppressBackdropClickUntilRef.current = Date.now() + 360;
+        isInteractingRef.current = false;
         if (!startPoint || !activeShape) return;
         const tool = activeToolRef.current;
         const pt = canvas.getScenePoint(opt.e);
@@ -915,6 +1157,7 @@ export function InPlaceMarkupOverlay({
           return;
         }
 
+        let created: FabricObject = activeShape;
         if (tool === "arrow") {
           const sx = startPoint.x;
           const sy = startPoint.y;
@@ -942,16 +1185,24 @@ export function InPlaceMarkupOverlay({
             data?: Record<string, unknown>;
           };
           group.data = { id: createId("arrow"), markupKind: "arrow" };
+          created = group;
           canvas.add(group);
-          canvas.setActiveObject(group);
-          canvas.renderAll();
-        } else {
-          canvas.setActiveObject(activeShape);
-          canvas.renderAll();
         }
+
+        applyObjectUX(created);
+        created.selectable = true;
+        created.evented = true;
+        created.setCoords();
 
         startPoint = null;
         activeShape = null;
+
+        // Auto-switch to select so dragging handles resizes/rotates immediately
+        // instead of spawning overlapping duplicate shapes.
+        setActiveTool("select");
+        canvas.setActiveObject(created);
+        syncSel();
+        canvas.renderAll();
         pushHistory(canvas);
       });
 
@@ -973,7 +1224,7 @@ export function InPlaceMarkupOverlay({
     return task;
   }, [launch.draft, launch.img, loadStateIntoCanvas, pushHistory, syncHistoryFlags]);
 
-  // Apply tool mode to fabric.Canvas whenever activeTool / color / strokeWidth changes.
+  // Apply tool mode to fabric.Canvas whenever activeTool changes.
   useEffect(() => {
     const canvas = fabricCanvasRef.current;
     const fabric = fabricModRef.current;
@@ -981,32 +1232,44 @@ export function InPlaceMarkupOverlay({
 
     const isDraw = activeTool === "draw";
     const isSelect = activeTool === "select";
+    const isText = activeTool === "text";
     canvas.isDrawingMode = isDraw;
     canvas.selection = isSelect;
 
     if (isDraw) {
       const brush = new fabric.PencilBrush(canvas);
-      brush.color = color;
-      brush.width = strokeWidth;
+      brush.color = colorRef.current;
+      brush.width = strokeWidthRef.current;
       canvas.freeDrawingBrush = brush;
     }
 
     for (const obj of canvas.getObjects()) {
-      obj.selectable = isSelect;
-      obj.evented = isSelect;
+      const allowHit = isSelect || (isText && getObjectKind(obj) === "text");
+      obj.selectable = allowHit;
+      obj.evented = allowHit;
     }
-    if (!isSelect) {
+    if (!isSelect && !isEditingTextRef.current) {
       canvas.discardActiveObject();
+      setHasSelection(false);
+      setSelectedKind(null);
     }
     canvas.defaultCursor =
-      activeTool === "select"
+      isSelect
         ? "default"
-        : activeTool === "text"
+        : isText
           ? "text"
           : activeTool
             ? "crosshair"
             : "default";
     canvas.renderAll();
+  }, [activeTool]);
+
+  // Keep live brush color/width synced while drawing.
+  useEffect(() => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas || activeTool !== "draw" || !canvas.freeDrawingBrush) return;
+    canvas.freeDrawingBrush.color = color;
+    canvas.freeDrawingBrush.width = strokeWidth;
   }, [activeTool, color, strokeWidth]);
 
   // Auto-init canvas when initial or async draft/saved overlay arrives so prior annotations appear immediately.
@@ -1108,8 +1371,10 @@ export function InPlaceMarkupOverlay({
           obj.scaleY = (obj.scaleY ?? 1) * sy;
           obj.left = (obj.left ?? 0) * sx;
           obj.top = (obj.top ?? 0) * sy;
+          applyObjectUX(obj);
           obj.setCoords();
         }
+        canvas.calcOffset();
         canvas.renderAll();
       }
     };
@@ -1177,17 +1442,26 @@ export function InPlaceMarkupOverlay({
       // Apply immediately to avoid a render-frame delay on first click.
       const fabric = fabricModRef.current;
       if (fabric) {
-        canvas.isDrawingMode = tool === "draw";
-        canvas.selection = tool === "select";
-        if (tool === "draw") {
+        const isDraw = tool === "draw";
+        const isSelect = tool === "select";
+        const isText = tool === "text";
+        canvas.isDrawingMode = isDraw;
+        canvas.selection = isSelect;
+        if (isDraw) {
           const brush = new fabric.PencilBrush(canvas);
           brush.color = colorRef.current;
           brush.width = strokeWidthRef.current;
           canvas.freeDrawingBrush = brush;
         }
         for (const obj of canvas.getObjects()) {
-          obj.selectable = tool === "select";
-          obj.evented = tool === "select";
+          const allowHit = isSelect || (isText && getObjectKind(obj) === "text");
+          obj.selectable = allowHit;
+          obj.evented = allowHit;
+        }
+        if (!isSelect) {
+          canvas.discardActiveObject();
+          setHasSelection(false);
+          setSelectedKind(null);
         }
         canvas.renderAll();
       }
@@ -1203,8 +1477,18 @@ export function InPlaceMarkupOverlay({
     applyingHistoryRef.current = true;
     try {
       await canvas.loadFromJSON(JSON.parse(snap));
+      const isSelect = activeToolRef.current === "select";
+      for (const obj of canvas.getObjects()) {
+        obj.selectable = isSelect;
+        obj.evented = isSelect;
+        applyObjectUX(obj);
+        obj.setCoords();
+      }
       canvas.renderAll();
       setItemCount(canvas.getObjects().length);
+      const active = canvas.getActiveObject();
+      setHasSelection(Boolean(active));
+      setSelectedKind(active ? getObjectKind(active) : null);
       syncHistoryFlags();
       persistDraftNow();
     } finally {
@@ -1222,14 +1506,67 @@ export function InPlaceMarkupOverlay({
     applyingHistoryRef.current = true;
     try {
       await canvas.loadFromJSON(JSON.parse(snap));
+      const isSelect = activeToolRef.current === "select";
+      for (const obj of canvas.getObjects()) {
+        obj.selectable = isSelect;
+        obj.evented = isSelect;
+        applyObjectUX(obj);
+        obj.setCoords();
+      }
       canvas.renderAll();
       setItemCount(canvas.getObjects().length);
+      const active = canvas.getActiveObject();
+      setHasSelection(Boolean(active));
+      setSelectedKind(active ? getObjectKind(active) : null);
       syncHistoryFlags();
       persistDraftNow();
     } finally {
       applyingHistoryRef.current = false;
     }
   }, [persistDraftNow, syncHistoryFlags]);
+
+  const handleSelectColor = useCallback(
+    (nextColor: string) => {
+      setColor(nextColor);
+      colorRef.current = nextColor;
+      const canvas = fabricCanvasRef.current;
+      const active = canvas?.getActiveObject();
+      if (canvas && active) {
+        if (applyStyleToObject(active, { color: nextColor })) {
+          canvas.renderAll();
+          pushHistory(canvas);
+        }
+      }
+    },
+    [pushHistory],
+  );
+
+  const handleSelectStrokeWidth = useCallback(
+    (nextWidth: number) => {
+      setStrokeWidth(nextWidth);
+      strokeWidthRef.current = nextWidth;
+      const canvas = fabricCanvasRef.current;
+      const active = canvas?.getActiveObject();
+      if (canvas && active) {
+        if (applyStyleToObject(active, { strokeWidth: nextWidth })) {
+          canvas.renderAll();
+          pushHistory(canvas);
+        }
+      }
+    },
+    [pushHistory],
+  );
+
+  const handleEditSelectedText = useCallback(() => {
+    const canvas = fabricCanvasRef.current;
+    const active = canvas?.getActiveObject() as
+      | (FabricObject & { enterEditing?: () => void })
+      | null
+      | undefined;
+    if (!canvas || !active || getObjectKind(active) !== "text") return;
+    active.enterEditing?.();
+    canvas.renderAll();
+  }, []);
 
   const handleDeleteSelected = useCallback(() => {
     const canvas = fabricCanvasRef.current;
@@ -1240,6 +1577,7 @@ export function InPlaceMarkupOverlay({
     canvas.discardActiveObject();
     canvas.renderAll();
     setHasSelection(false);
+    setSelectedKind(null);
     pushHistory(canvas);
   }, [pushHistory]);
 
@@ -1250,6 +1588,9 @@ export function InPlaceMarkupOverlay({
       canvas.renderAll();
       pushHistory(canvas);
     }
+    setHasSelection(false);
+    setSelectedKind(null);
+    setIsEditingText(false);
     setUserNote("");
     userNoteRef.current = "";
     setTransform(DEFAULT_TRANSFORM_STATE);
@@ -1259,6 +1600,70 @@ export function InPlaceMarkupOverlay({
     setClearConfirmOpen(false);
     toast.success("已清空标注（可撤销恢复）");
   }, [pushHistory, removeCurrentDraft]);
+
+  // Prevent releasing a brush stroke, shape drag, or resize handle outside the
+  // image from bubbling as a backdrop click that closes BB's ImageLightbox.
+  useEffect(() => {
+    const endInteraction = () => {
+      if (!isInteractingRef.current) return;
+      isInteractingRef.current = false;
+      suppressBackdropClickUntilRef.current = Date.now() + 360;
+    };
+
+    const onDialogClickCapture = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      // Allow explicit lightbox controls (close, prev/next) and our own UI.
+      if (
+        target.closest(
+          "button, a, [role='button'], [role='menuitem'], [role='menuitemcheckbox'], .imk-dock, .imk-menu, .imk-confirm-dialog, .imk-overlay-root, .imk-crop-mask",
+        )
+      ) {
+        return;
+      }
+
+      if (
+        isInteractingRef.current ||
+        Date.now() < suppressBackdropClickUntilRef.current
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+
+      if (activeToolRef.current !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        const canvas = fabricCanvasRef.current;
+        if (canvas) {
+          const active = canvas.getActiveObject() as
+            | (FabricObject & { isEditing?: boolean; exitEditing?: () => void })
+            | null
+            | undefined;
+          if (active?.isEditing) {
+            active.exitEditing?.();
+            canvas.renderAll();
+          } else if (active) {
+            canvas.discardActiveObject();
+            setHasSelection(false);
+            setSelectedKind(null);
+            canvas.renderAll();
+          }
+        }
+      }
+    };
+
+    window.addEventListener("pointerup", endInteraction, true);
+    window.addEventListener("pointercancel", endInteraction, true);
+    window.addEventListener("mouseup", endInteraction, true);
+    launch.dialog.addEventListener("click", onDialogClickCapture, true);
+    return () => {
+      window.removeEventListener("pointerup", endInteraction, true);
+      window.removeEventListener("pointercancel", endInteraction, true);
+      window.removeEventListener("mouseup", endInteraction, true);
+      launch.dialog.removeEventListener("click", onDialogClickCapture, true);
+    };
+  }, [launch.dialog]);
 
   // Keyboard isolation: ONLY intercepts while actively editing or menu open.
   useEffect(() => {
@@ -1292,7 +1697,18 @@ export function InPlaceMarkupOverlay({
           setActiveTool(null);
           return;
         }
-        if (activeToolRef.current !== null && !editingText) {
+        if (editingText) {
+          event.preventDefault();
+          event.stopPropagation();
+          const active = canvas?.getActiveObject() as
+            | (FabricObject & { exitEditing?: () => void })
+            | null
+            | undefined;
+          active?.exitEditing?.();
+          canvas?.renderAll();
+          return;
+        }
+        if (activeToolRef.current !== null) {
           event.preventDefault();
           event.stopPropagation();
           setActiveTool(null);
@@ -1345,10 +1761,23 @@ export function InPlaceMarkupOverlay({
     noteOpen,
   ]);
 
+  const hintText = isEditingText
+    ? "输入文字后按 Esc 或点空白处完成"
+    : activeTool === "text"
+      ? "点击图片空白处输入文字 · 点击已有文字可修改"
+      : activeTool === "select"
+        ? selectedKind === "text"
+          ? "拖拽移动 · 圆点缩放 · 顶圈旋转 · 双击改字"
+          : hasSelection
+            ? "拖拽移动 · 圆点缩放 · 顶圈旋转 · Delete 删除"
+            : "点击标注选中，拖拽移动 / 缩放 / 旋转"
+        : null;
+
   const moreSideOffset =
     18 +
     (activeTool !== null || noteOpen ? 50 : 0) +
-    (pendingBanner ? 44 : 0);
+    (pendingBanner ? 44 : 0) +
+    (hintText ? 30 : 0);
 
   // Resolve a CORS-safe HTMLImageElement for canvas export.
   const loadExportImage = useCallback(async (): Promise<HTMLImageElement> => {
@@ -1810,7 +2239,12 @@ export function InPlaceMarkupOverlay({
           }}
           onClick={stop}
           onPointerDown={
-            activeTool !== null && activeTool !== "crop" ? stop : undefined
+            activeTool !== null && activeTool !== "crop"
+              ? (e) => {
+                  isInteractingRef.current = true;
+                  e.stopPropagation();
+                }
+              : undefined
           }
           onWheel={
             activeTool !== null && activeTool !== "crop" ? stop : undefined
@@ -1897,6 +2331,13 @@ export function InPlaceMarkupOverlay({
             </div>
           ) : null}
 
+          {/* Contextual concise usage hint (never obscures the image) */}
+          {hintText ? (
+            <div className="imk-surface imk-hint-pill" role="status">
+              {hintText}
+            </div>
+          ) : null}
+
           {/* Secondary minimal context sub-bar */}
           {activeTool === "crop" ? (
             <div className="imk-surface imk-subbar">
@@ -1933,7 +2374,7 @@ export function InPlaceMarkupOverlay({
                   style={{ backgroundColor: swatch.value }}
                   aria-label={`颜色 ${swatch.label}`}
                   aria-pressed={color === swatch.value}
-                  onClick={() => setColor(swatch.value)}
+                  onClick={() => handleSelectColor(swatch.value)}
                 />
               ))}
               <Separator orientation="vertical" className="mx-0.5 h-5" />
@@ -1943,13 +2384,31 @@ export function InPlaceMarkupOverlay({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  aria-label={`粗细 ${s.label}`}
+                  aria-label={
+                    selectedKind === "text" || activeTool === "text"
+                      ? `字号 ${s.label}`
+                      : `粗细 ${s.label}`
+                  }
                   aria-pressed={strokeWidth === s.value}
-                  onClick={() => setStrokeWidth(s.value)}
+                  onClick={() => handleSelectStrokeWidth(s.value)}
                 >
                   {s.label}
                 </Button>
               ))}
+              {hasSelection && selectedKind === "text" ? (
+                <>
+                  <Separator orientation="vertical" className="mx-0.5 h-5" />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-label="编辑文字"
+                    onClick={handleEditSelectedText}
+                  >
+                    改字
+                  </Button>
+                </>
+              ) : null}
               {hasSelection ? (
                 <>
                   <Separator orientation="vertical" className="mx-0.5 h-5" />
@@ -2010,7 +2469,7 @@ export function InPlaceMarkupOverlay({
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent side="top" className="imk-tooltip">
-                    {item.label}
+                    {item.tooltip ?? item.label}
                   </TooltipContent>
                 </Tooltip>
               ))}
