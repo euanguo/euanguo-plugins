@@ -17,6 +17,9 @@ import {
   handlePolicyUpdate,
   handleResetBreaker,
   handleReviewWaive,
+  handleScenarioAdd,
+  handleWorkspaceCheckpoint,
+  handleWorkspaceRollback,
 } from "./action-handlers-high.ts";
 import {
   requireTargetSession,
@@ -242,23 +245,8 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
         runtime.notify(session.sessionId);
         return res;
       }
-      case "scenario.add": {
-        const session = requireTargetSession(runtime, input);
-        const scenario = {
-          scenarioId: String(input.scenarioId),
-          sessionId: session.sessionId,
-          repoPath: session.repoPath,
-          title: String(input.title),
-          expectedProducer: String(input.expectedProducer),
-          requiredChecks: input.requiredChecks as string[],
-          verdict: "BLOCKED" as const,
-          lastReceiptDigest: null,
-          updatedAt: runtime.clock.nowMs(),
-        };
-        runtime.stores.ledger.putScenario(scenario, { authorityGranted: false });
-        runtime.notify(session.sessionId);
-        return { scenario };
-      }
+      case "scenario.add":
+        return handleScenarioAdd(runtime, input);
       case "accept.run":
         return handleAcceptRun(runtime, input);
       case "accept.verify":
@@ -404,32 +392,10 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
         runtime.notify(finding.sessionId);
         return { finding: projectFindingView(finding) };
       }
-      case "workspace.checkpoint": {
-        const session = requireTargetSession(runtime, input);
-        const meta = runtime.metaStore.getSessionMeta(session.sessionId);
-        const label = strArg(input, "label");
-        const cp = await runtime.workspace.checkpoint({
-          sessionId: session.sessionId,
-          repoPath: session.repoPath,
-          ...(meta?.hostId ? { hostId: meta.hostId } : {}),
-          ...(label ? { label } : {}),
-        });
-        runtime.notify(session.sessionId);
-        return cp;
-      }
-      case "workspace.rollback": {
-        const session = requireTargetSession(runtime, input);
-        const meta = runtime.metaStore.getSessionMeta(session.sessionId);
-        const targetSha = strArg(input, "targetSha");
-        const res = await runtime.workspace.rollback({
-          sessionId: session.sessionId,
-          repoPath: session.repoPath,
-          ...(meta?.hostId ? { hostId: meta.hostId } : {}),
-          ...(targetSha ? { targetSha } : {}),
-        });
-        runtime.notify(session.sessionId);
-        return res;
-      }
+      case "workspace.checkpoint":
+        return handleWorkspaceCheckpoint(runtime, input);
+      case "workspace.rollback":
+        return handleWorkspaceRollback(runtime, input);
       case "workspace.worktree_cleanup": {
         const session = requireTargetSession(runtime, input);
         const meta = runtime.metaStore.getSessionMeta(session.sessionId);

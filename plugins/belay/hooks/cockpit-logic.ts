@@ -56,7 +56,7 @@ export const AUDIT_STATUS_META: Readonly<Record<AuditStatus, AuditStatusMeta>> =
   unverified_commit: {
     label: "当前 HEAD 未经宿主机门禁验证",
     tone: "amber",
-    alertVariant: "destructive",
+    alertVariant: "default",
     showOpenBlocking: false,
   },
   open_blocking_findings: {
@@ -78,16 +78,41 @@ export function auditBannerCopy(audit: BelaySessionAudit): {
   readonly detail: string;
 } {
   const { scenarioCounts } = audit;
+  const incomplete = scenarioCounts.blocked + scenarioCounts.fail;
   switch (audit.auditStatus) {
     case "verified":
+      if (incomplete > 0) {
+        return {
+          heading: `宿主机门禁已验 · ${incomplete} 项场景待完成`,
+          detail: `验收场景 ${scenarioCounts.pass}/${scenarioCounts.total} 通过（FAIL ${scenarioCounts.fail} / BLOCKED ${scenarioCounts.blocked}），无阻断发现与未结债务。`,
+        };
+      }
+      if (scenarioCounts.total === 0) {
+        return {
+          heading: "宿主机门禁已验 · 尚未登记验收场景",
+          detail: "宿主机门禁已通过，无阻断发现与未结债务；建议登记验收场景后再完成会话。",
+        };
+      }
       return {
         heading: AUDIT_STATUS_META.verified.label,
         detail: `验收场景 ${scenarioCounts.pass}/${scenarioCounts.total} 通过，无阻断发现与未结债务。`,
       };
     case "verified_with_debt":
+      if (incomplete > 0) {
+        return {
+          heading: `门禁已验 · ${audit.openDebtCount} 项待偿债务 · ${incomplete} 项场景未通过`,
+          detail: `验收场景 ${scenarioCounts.pass}/${scenarioCounts.total} 通过（FAIL ${scenarioCounts.fail} / BLOCKED ${scenarioCounts.blocked}），且当前分支仍绑定 ${audit.openDebtCount} 项跨会话延迟债务，须在债务上限内偿还或界面豁免。`,
+        };
+      }
+      if (scenarioCounts.total === 0) {
+        return {
+          heading: `门禁已验 · ${audit.openDebtCount} 项待偿债务`,
+          detail: `宿主机门禁已通过，尚未登记验收场景，且当前分支仍绑定 ${audit.openDebtCount} 项跨会话延迟债务，须在债务上限内偿还或界面豁免。`,
+        };
+      }
       return {
         heading: `门禁已验 · ${audit.openDebtCount} 项待偿债务`,
-        detail: "核心验收已通过，但当前分支仍绑定跨会话延迟债务，须在债务上限内偿还或界面豁免。",
+        detail: `验收场景 ${scenarioCounts.pass}/${scenarioCounts.total} 已通过，但当前分支仍绑定 ${audit.openDebtCount} 项跨会话延迟债务，须在债务上限内偿还或界面豁免。`,
       };
     case "gate_failed":
       return {
@@ -100,6 +125,18 @@ export function auditBannerCopy(audit: BelaySessionAudit): {
         detail: "工作树指纹已变化或尚未执行门禁，请重新运行 belay_verify(gate_run)。",
       };
     case "unverified_commit":
+      if (incomplete > 0) {
+        return {
+          heading: `待验收 · ${incomplete} 项场景未通过`,
+          detail: `验收场景 ${scenarioCounts.pass}/${scenarioCounts.total} 通过（FAIL ${scenarioCounts.fail} / BLOCKED ${scenarioCounts.blocked}），全部场景转 PASS 且门禁就绪后方可完成会话。`,
+        };
+      }
+      if (scenarioCounts.total === 0) {
+        return {
+          heading: "尚未登记验收场景",
+          detail: "请先登记验收场景并运行宿主机门禁/验收检查，完成后再结束会话。",
+        };
+      }
       return {
         heading: AUDIT_STATUS_META.unverified_commit.label,
         detail: "当前提交超出最近绿灯门禁基线，提交前请先完成宿主机门禁验证。",
@@ -255,14 +292,36 @@ export function deriveProtectedViolations(detail: BelaySessionDetail): number {
   return detail.events.filter((evt) => evt.eventType.includes("protected_violation")).length;
 }
 
+export type BelayAttentionTone = "critical" | "warning" | null;
+
+export function sessionAttentionTone(
+  detail: Pick<BelaySessionDetail, "audit" | "breaker" | "findings" | "meta">,
+  requireSignoff = false,
+): BelayAttentionTone {
+  if (
+    detail.breaker.status === "TRIPPED" ||
+    detail.audit.openBlockingFindings > 0 ||
+    detail.findings.some((f) => f.status === "open" && f.severity === "P0") ||
+    detail.audit.auditStatus === "gate_failed" ||
+    detail.audit.auditStatus === "protected_violation"
+  ) {
+    return "critical";
+  }
+  if (
+    detail.audit.openDebtCount > 0 ||
+    detail.audit.scenarioCounts.fail > 0 ||
+    (requireSignoff && detail.meta.signoff === null)
+  ) {
+    return "warning";
+  }
+  return null;
+}
+
 export function sessionNeedsAttention(
   detail: Pick<BelaySessionDetail, "audit" | "breaker" | "findings" | "meta">,
   requireSignoff = false,
 ): boolean {
-  if (detail.breaker.status === "TRIPPED") return true;
-  if (detail.findings.some((f) => f.status === "open" && f.severity === "P0")) return true;
-  if (requireSignoff && detail.meta.signoff === null) return true;
-  return false;
+  return sessionAttentionTone(detail, requireSignoff) !== null;
 }
 
 export type SessionFilterValue = "all" | SessionStatus;

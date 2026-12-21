@@ -91,12 +91,19 @@ export function SessionCockpitView({
   const headSha = detail ? deriveHeadSha(detail) : null;
   const protectedViolations = detail ? deriveProtectedViolations(detail) : 0;
   const breakerMeta = detail ? BREAKER_STATE_META[detail.breaker.status] : null;
+  const anyDialogOpen =
+    waiveTarget !== null ||
+    waiveDebtTarget !== null ||
+    signoffOpen ||
+    addScenarioOpen ||
+    finishTarget !== null ||
+    resetBreakerOpen;
 
   return (
     <div className={`flex min-h-0 min-w-0 flex-1 gap-3 ${isCompact ? "flex-col" : "flex-row"}`}>
       {!isCompact ? (
-        <aside className="flex min-h-0 w-72 shrink-0 flex-col gap-2">
-          <div className="belay-scroll flex items-center gap-1 overflow-x-auto pb-0.5">
+        <aside className="flex min-h-0 w-80 shrink-0 flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1 pb-0.5">
             {FILTERS.map((entry) => (
               <Button
                 key={entry.id}
@@ -215,11 +222,16 @@ export function SessionCockpitView({
                   ) : null}
                 </div>
                 <p
-                  className="truncate font-mono text-[11px] text-muted-foreground"
+                  className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-[11px] text-muted-foreground"
                   title={`${detail.session.repoPath} · ${detail.session.targetBranch} · base ${shortSha(detail.session.baseSha)} → head ${shortSha(headSha)}`}
                 >
-                  {detail.session.targetBranch} · {shortSha(detail.session.baseSha)} → {shortSha(headSha)} · 迭代{" "}
-                  {detail.breaker.totalIterations}
+                  <span>{detail.session.targetBranch}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {shortSha(detail.session.baseSha)} → {shortSha(headSha)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="shrink-0">迭代 {detail.breaker.totalIterations}</span>
                 </p>
                 {detail.breaker.status === "TRIPPED" && detail.breaker.tripReason ? (
                   <p className="break-words text-[11px] text-destructive">
@@ -288,7 +300,7 @@ export function SessionCockpitView({
               onRequestSignoff={() => { actions.reset(); setSignoffOpen(true); }}
             />
 
-            <ActionErrorBanner error={actions.error} onDismiss={actions.reset} />
+            <ActionErrorBanner error={anyDialogOpen ? null : actions.error} onDismiss={actions.reset} />
 
             <ScenariosAndDebtPanel
               sessionId={detail.session.sessionId}
@@ -363,6 +375,7 @@ export function SessionCockpitView({
                   : "确认放弃当前会话？工作树和历史记录会被保留供审计。"
               }
               confirmLabel={finishTarget === "completed" ? "确认完成" : "确认放弃"}
+              destructive={finishTarget === "abandoned"}
               pending={actions.pending === "session.finish"}
               error={actions.error}
               onResetError={actions.reset}
@@ -382,6 +395,7 @@ export function SessionCockpitView({
               title="重置熔断器（仅限界面）"
               description="仅在人工排查完震荡、无进展或重复错误根因后重置 CircuitBreaker。该操作会写入事件流。"
               confirmLabel="确认重置"
+              destructive
               pending={actions.pending === "loop.reset_breaker"}
               error={actions.error}
               onResetError={actions.reset}

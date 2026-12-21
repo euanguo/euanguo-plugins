@@ -91,6 +91,8 @@ export function SessionThreadTab({ threadId }: ExperimentalThreadTabProps) {
   const actions = useBelayActions();
   const headSha = detail ? deriveHeadSha(detail) : null;
   const protectedViolations = detail ? deriveProtectedViolations(detail) : 0;
+  const anyDialogOpen =
+    waiveTarget !== null || waiveDebtTarget !== null || signoffOpen || addScenarioOpen;
 
   const openFullView = () => {
     navigate.toPluginPanel("belay", {
@@ -151,7 +153,11 @@ export function SessionThreadTab({ threadId }: ExperimentalThreadTabProps) {
           <EmptyState message="正在读取会话列表…" />
         ) : activeSessionId === null ? (
           <EmptyStatePanel className="space-y-2 text-left">
-            <p className="text-xs font-medium text-foreground">当前线程还没有关联的 Belay 会话</p>
+            <p className="text-xs font-medium text-foreground">
+              {scopeMode === "all"
+                ? "当前项目还没有关联的 Belay 会话"
+                : "当前线程还没有关联的 Belay 会话"}
+            </p>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
               可在输入框按 ⌘⇧B 插入校验配方或原子技能，或让 Agent 调用 belay_session(init) / belay_verify 启动验证。
             </p>
@@ -176,7 +182,7 @@ export function SessionThreadTab({ threadId }: ExperimentalThreadTabProps) {
               signoffRequired={policyQuery.data?.effective.requireSignoff ?? false}
               onRequestSignoff={() => { actions.reset(); setSignoffOpen(true); }}
             />
-            <ActionErrorBanner error={actions.error} onDismiss={actions.reset} />
+            <ActionErrorBanner error={anyDialogOpen ? null : actions.error} onDismiss={actions.reset} />
             <ScenariosAndDebtPanel
               sessionId={detail.session.sessionId}
               scenarios={detail.scenarios}

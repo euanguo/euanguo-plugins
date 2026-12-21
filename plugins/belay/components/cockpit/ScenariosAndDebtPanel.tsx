@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card } from "@bb-ui/card";
 import { EmptyState } from "@bb-ui/empty-state";
+import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import type { AcceptanceScenario, DebtRecord } from "../../belay-core/domain/index.ts";
 import {
@@ -31,7 +33,10 @@ export function ScenariosAndDebtPanel({
   readonly onWaiveDebt: (debt: DebtRecord) => void;
 }) {
   const [runningScenarioId, setRunningScenarioId] = useState<string | null>(null);
-  const [lastRunNote, setLastRunNote] = useState<string | null>(null);
+  const [lastRunNote, setLastRunNote] = useState<{
+    readonly text: string;
+    readonly variant: "default" | "destructive";
+  } | null>(null);
   const openDebts = debts.filter((d) => d.resolvedAt === null);
   const resolvedDebts = debts.filter((d) => d.resolvedAt !== null);
 
@@ -46,7 +51,10 @@ export function ScenariosAndDebtPanel({
     setRunningScenarioId((cur) => (cur === scenario.scenarioId ? null : cur));
     if (res) {
       const extra = res.reasons.length > 0 ? ` · ${res.reasons.join(", ")}` : "";
-      setLastRunNote(`${scenario.scenarioId}: ${res.verdict}${extra}`);
+      setLastRunNote({
+        text: `${scenario.scenarioId}: ${res.verdict}${extra}`,
+        variant: res.verdict === "PASS" ? "default" : "destructive",
+      });
     }
   };
 
@@ -59,7 +67,25 @@ export function ScenariosAndDebtPanel({
             + 添加场景
           </Button>
         </div>
-        {lastRunNote ? <p className="break-words text-[11px] text-muted-foreground">{lastRunNote}</p> : null}
+        {lastRunNote ? (
+          <Alert variant={lastRunNote.variant} className="min-w-0 py-2">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <AlertDescription className="min-w-0 flex-1 break-words font-mono text-[11px]">
+                {lastRunNote.text}
+              </AlertDescription>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                className="shrink-0"
+                aria-label="关闭验收结果提示"
+                onClick={() => setLastRunNote(null)}
+              >
+                <Icon name="X" className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </Alert>
+        ) : null}
         {scenarios.length === 0 ? (
           <EmptyState message="尚未登记验收场景。点击「+ 添加场景」定义 PASS / FAIL / BLOCKED 契约。" />
         ) : (

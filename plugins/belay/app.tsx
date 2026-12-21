@@ -6,7 +6,7 @@ import {
   BELAY_PICKER_POPUP_LABEL,
 } from "./components/composer/picker-ids.ts";
 import { BELAY_ICONS, BELAY_MARK_ICON } from "./components/ui/belay-glyphs.tsx";
-import { useBelayAttentionCount } from "./hooks/use-belay-data.ts";
+import { useBelayAttentionSummary } from "./hooks/use-belay-data.ts";
 
 /** Thin app shell registering icons, lazy composer picker, thread cockpit, 3-space workbench, and settings. */
 
@@ -42,9 +42,13 @@ const BelayWorkbenchPage = experimental_lazy(() =>
 );
 
 function useBelayAttentionBadge() {
-  const count = useBelayAttentionCount();
+  const { count, tone } = useBelayAttentionSummary();
   if (count <= 0) return null;
-  return { count, label: `${count} 个会话需人工关注（P0 / 签收 / 熔断）` };
+  return {
+    count,
+    ...(tone ? { tone } : {}),
+    label: `${count} 个会话需人工关注（阻断 / 债务 / 签收 / 熔断）`,
+  };
 }
 
 export default definePluginApp((app) => {

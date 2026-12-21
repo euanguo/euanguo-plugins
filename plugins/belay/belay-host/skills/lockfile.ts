@@ -77,7 +77,10 @@ export function auditSkillsLockfile(input: {
     readonly contentSha256: string;
     readonly auditFindings: readonly SkillAuditFinding[];
   };
-  readonly fallbackFrontmatter: (dirName: string) => SkillFrontmatter;
+  readonly fallbackFrontmatter: (
+    dirName: string,
+    auditFindings?: readonly SkillAuditFinding[],
+  ) => SkillFrontmatter;
 }): void {
   const lockPath = path.join(input.realRepoRoot, "skills-lock.json");
   let lockStat: ReturnType<typeof lstatSync>;
@@ -193,7 +196,7 @@ export function auditSkillsLockfile(input: {
         input.lockfileFindings.push(mismatch);
       }
     }
-    const fallback = input.fallbackFrontmatter(entry.name);
+    const fallback = input.fallbackFrontmatter(entry.name, entryFindings);
     input.bundles.push({
       name: audited.frontmatter?.name ?? fallback.name,
       rootDir: audited.rootDir,

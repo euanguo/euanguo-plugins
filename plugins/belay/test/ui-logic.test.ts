@@ -17,6 +17,7 @@ import {
   parseWorkbenchSubPath,
   selectThreadSession,
   selectThreadSessions,
+  sessionAttentionTone,
   sessionNeedsAttention,
   shortDigest,
   shortSha,
@@ -94,6 +95,72 @@ describe("cockpit-logic", () => {
     assert.equal(SCENARIO_VERDICT_META.BLOCKED.variant, "outline");
     assert.equal(SESSION_STATUS_LABELS.paused, "已暂停");
     assert.equal(BREAKER_STATE_META.TRIPPED.variant, "destructive");
+  });
+
+  it("never claims all contracts passed when BLOCKED, FAIL, or zero scenarios exist", () => {
+    const mkAudit = (
+      auditStatus: "verified" | "verified_with_debt",
+      scenarioCounts: { total: number; pass: number; fail: number; blocked: number },
+      openDebtCount: number,
+    ) =>
+      auditBannerCopy({
+        auditStatus,
+        scenarioCounts,
+        openBlockingFindings: 0,
+        openDebtCount,
+        activeRoundCount: 0,
+        activeWorktreeCount: 0,
+        hasSignoff: false,
+      });
+
+    const debtBlocked = mkAudit("verified_with_debt", { total: 3, pass: 2, fail: 0, blocked: 1 }, 1);
+    assert.match(debtBlocked.heading, /1 项待偿债务.*1 项场景未通过/u);
+    assert.doesNotMatch(debtBlocked.detail, /核心验收已通过/u);
+    assert.match(debtBlocked.detail, /2\/3/u);
+    assert.match(debtBlocked.detail, /BLOCKED 1/u);
+
+    const debtEmpty = mkAudit("verified_with_debt", { total: 0, pass: 0, fail: 0, blocked: 0 }, 2);
+    assert.match(debtEmpty.detail, /尚未登记验收场景/u);
+    assert.doesNotMatch(debtEmpty.detail, /核心验收已通过/u);
+
+    const debtAllPass = mkAudit("verified_with_debt", { total: 2, pass: 2, fail: 0, blocked: 0 }, 1);
+    assert.match(debtAllPass.detail, /验收场景 2\/2 已通过/u);
+
+    const verifiedFail = mkAudit("verified", { total: 2, pass: 1, fail: 1, blocked: 0 }, 0);
+    assert.match(verifiedFail.heading, /1 项场景待完成/u);
+    assert.doesNotMatch(verifiedFail.heading, /全部契约通过/u);
+    assert.match(verifiedFail.detail, /FAIL 1/u);
+
+    const verifiedEmpty = mkAudit("verified", { total: 0, pass: 0, fail: 0, blocked: 0 }, 0);
+    assert.match(verifiedEmpty.heading, /尚未登记验收场景/u);
+    assert.doesNotMatch(verifiedEmpty.heading, /全部契约通过/u);
+
+    const verifiedAllPass = mkAudit("verified", { total: 2, pass: 2, fail: 0, blocked: 0 }, 0);
+    assert.equal(verifiedAllPass.heading, AUDIT_STATUS_META.verified.label);
+
+    const unverifiedBlocked = auditBannerCopy({
+      auditStatus: "unverified_commit",
+      scenarioCounts: { total: 3, pass: 2, fail: 0, blocked: 1 },
+      openBlockingFindings: 0,
+      openDebtCount: 0,
+      activeRoundCount: 0,
+      activeWorktreeCount: 0,
+      hasSignoff: false,
+    });
+    assert.match(unverifiedBlocked.heading, /待验收.*1 项场景未通过/u);
+    assert.doesNotMatch(unverifiedBlocked.heading, /未经宿主机门禁验证/u);
+    assert.match(unverifiedBlocked.detail, /BLOCKED 1/u);
+
+    const unverifiedEmpty = auditBannerCopy({
+      auditStatus: "unverified_commit",
+      scenarioCounts: { total: 0, pass: 0, fail: 0, blocked: 0 },
+      openBlockingFindings: 0,
+      openDebtCount: 0,
+      activeRoundCount: 0,
+      activeWorktreeCount: 0,
+      hasSignoff: false,
+    });
+    assert.match(unverifiedEmpty.heading, /尚未登记验收场景/u);
   });
 
   it("summarizes findings accurately and separates waived findings from closed ones", () => {
@@ -183,8 +250,34 @@ describe("cockpit-logic", () => {
       },
     };
     assert.equal(sessionNeedsAttention(base, false), false);
+    assert.equal(sessionAttentionTone(base, false), null);
     assert.equal(sessionNeedsAttention(base, true), true);
+    assert.equal(sessionAttentionTone(base, true), "warning");
+    assert.equal(
+      sessionAttentionTone({ ...base, audit: { ...base.audit, openDebtCount: 1 } }, false),
+      "warning",
+    );
+    assert.equal(
+      sessionAttentionTone(
+        { ...base, audit: { ...base.audit, scenarioCounts: { total: 2, pass: 1, fail: 1, blocked: 0 } } },
+        false,
+      ),
+      "warning",
+    );
+    assert.equal(
+      sessionAttentionTone({ ...base, audit: { ...base.audit, openBlockingFindings: 1 } }, false),
+      "critical",
+    );
+    assert.equal(
+      sessionAttentionTone({ ...base, audit: { ...base.audit, auditStatus: "gate_failed" } }, false),
+      "critical",
+    );
+    assert.equal(
+      sessionAttentionTone({ ...base, audit: { ...base.audit, auditStatus: "protected_violation" } }, false),
+      "critical",
+    );
     assert.equal(sessionNeedsAttention({ ...base, breaker: { ...base.breaker, status: "TRIPPED" } }, false), true);
+    assert.equal(sessionAttentionTone({ ...base, breaker: { ...base.breaker, status: "TRIPPED" } }, false), "critical");
     assert.equal(
       sessionNeedsAttention(
         {

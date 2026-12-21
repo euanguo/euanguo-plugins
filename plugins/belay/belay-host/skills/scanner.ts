@@ -342,9 +342,23 @@ export function auditSkillDirectory(input: {
   };
 }
 
-function fallbackFrontmatter(dirName: string): SkillFrontmatter {
+function fallbackFrontmatter(
+  dirName: string,
+  auditFindings: readonly SkillAuditFinding[] = [],
+): SkillFrontmatter {
   const safeName = /^[a-z0-9][a-z0-9-]{0,63}$/u.test(dirName) ? dirName : "invalid-skill";
-  return { name: safeName, description: "Invalid or missing SKILL.md frontmatter" };
+  const primary = auditFindings.find((f) => f.severity === "error") ?? auditFindings[0];
+  let description = "Invalid or missing SKILL.md frontmatter";
+  if (primary?.ruleId === "symlink_escape") {
+    description = primary.evidence.startsWith("Dangling symlink")
+      ? "Dangling symlink or missing skill directory target"
+      : "Skill directory escapes allowed root";
+  } else if (primary?.ruleId === "missing_frontmatter") {
+    description = primary.evidence.startsWith("Missing SKILL.md")
+      ? "Missing SKILL.md entry file"
+      : "Invalid or missing SKILL.md frontmatter";
+  }
+  return { name: safeName, description };
 }
 
 function scanSkillsRoot(
@@ -371,7 +385,7 @@ function scanSkillsRoot(
       expectedName: name,
       ...(source === "global_agents" ? { globalSkillsDir: realSkillsRoot } : {}),
     });
-    const fallback = fallbackFrontmatter(name);
+    const fallback = fallbackFrontmatter(name, audited.auditFindings);
     bundles.push({
       name: audited.frontmatter?.name ?? fallback.name,
       rootDir: audited.rootDir,

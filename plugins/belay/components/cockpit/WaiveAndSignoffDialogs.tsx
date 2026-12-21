@@ -1,8 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
-import { ConfirmDeleteDialogContent } from "@bb-ui/confirm-delete-dialog";
 import {
   Dialog,
   DialogContent,
@@ -38,6 +37,7 @@ export function WaiveFindingDialog({
 }) {
   const [reason, setReason] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const reasonId = useId();
   const findingKey = finding?.findingKey ?? null;
 
   const resetAction = actions.reset;
@@ -83,11 +83,13 @@ export function WaiveFindingDialog({
             <p className="text-xs text-muted-foreground">填写可审计的豁免依据；该操作会写入会话事件流。</p>
           )}
           <div className="space-y-1">
-            <span className="block text-xs font-medium text-foreground">豁免原因（至少 8 字）</span>
+            <label htmlFor={reasonId} className="block text-xs font-medium text-foreground">
+              豁免原因（至少 8 字）
+            </label>
             <Textarea
+              id={reasonId}
               rows={3}
               value={reason}
-              aria-label="豁免原因"
               placeholder="说明风险评估、替代保护或误报证据…"
               onChange={(e) => setReason(e.target.value)}
             />
@@ -127,6 +129,7 @@ export function WaiveDebtDialog({
 }) {
   const [reason, setReason] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const reasonId = useId();
   const debtId = debt?.debtId ?? null;
 
   const resetAction = actions.reset;
@@ -172,11 +175,13 @@ export function WaiveDebtDialog({
             </p>
           ) : null}
           <div className="space-y-1">
-            <span className="block text-xs font-medium text-foreground">豁免原因（至少 8 字）</span>
+            <label htmlFor={reasonId} className="block text-xs font-medium text-foreground">
+              豁免原因（至少 8 字）
+            </label>
             <Textarea
+              id={reasonId}
               rows={3}
               value={reason}
-              aria-label="豁免债务原因"
               placeholder="说明为何允许免除此条分支债务…"
               onChange={(e) => setReason(e.target.value)}
             />
@@ -219,6 +224,7 @@ export function SignoffDialog({
   readonly onClose: () => void;
 }) {
   const [note, setNote] = useState("");
+  const noteId = useId();
 
   const resetAction = actions.reset;
   useEffect(() => {
@@ -260,11 +266,13 @@ export function SignoffDialog({
             </div>
           </div>
           <div className="space-y-1">
-            <span className="block text-xs font-medium text-foreground">签收备注（可选）</span>
+            <label htmlFor={noteId} className="block text-xs font-medium text-foreground">
+              签收备注（可选）
+            </label>
             <Textarea
+              id={noteId}
               rows={3}
               value={note}
-              aria-label="签收备注"
               placeholder="记录验收范围或保留意见…"
               onChange={(e) => setNote(e.target.value)}
             />
@@ -300,6 +308,7 @@ export function AddScenarioDialog({
   const [expectedProducer, setExpectedProducer] = useState("");
   const [checksText, setChecksText] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
+  const idPrefix = useId();
 
   const resetAction = actions.reset;
   useEffect(() => {
@@ -341,23 +350,23 @@ export function AddScenarioDialog({
         </DialogHeader>
         <div className="belay-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto py-1">
           <div className="space-y-1">
-            <span className="block text-xs font-medium text-foreground">场景 ID</span>
-            <Input value={scenarioId} aria-label="场景 ID" placeholder="例如 checkout-happy-path" onChange={(e) => setScenarioId(e.target.value)} />
+            <label htmlFor={`${idPrefix}-id`} className="block text-xs font-medium text-foreground">场景 ID</label>
+            <Input id={`${idPrefix}-id`} value={scenarioId} placeholder="例如 checkout-happy-path" onChange={(e) => setScenarioId(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <span className="block text-xs font-medium text-foreground">标题</span>
-            <Input value={title} aria-label="场景标题" placeholder="例如 结算流程端到端验证" onChange={(e) => setTitle(e.target.value)} />
+            <label htmlFor={`${idPrefix}-title`} className="block text-xs font-medium text-foreground">标题</label>
+            <Input id={`${idPrefix}-title`} value={title} placeholder="例如 结算流程端到端验证" onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <span className="block text-xs font-medium text-foreground">Expected Producer</span>
-            <Input value={expectedProducer} aria-label="Expected Producer" placeholder="例如 e2e-smoke" onChange={(e) => setExpectedProducer(e.target.value)} />
+            <label htmlFor={`${idPrefix}-producer`} className="block text-xs font-medium text-foreground">Expected Producer</label>
+            <Input id={`${idPrefix}-producer`} value={expectedProducer} placeholder="例如 e2e-smoke" onChange={(e) => setExpectedProducer(e.target.value)} />
           </div>
           <div className="space-y-1">
-            <span className="block text-xs font-medium text-foreground">Required Checks（逗号或换行分隔）</span>
+            <label htmlFor={`${idPrefix}-checks`} className="block text-xs font-medium text-foreground">Required Checks（逗号或换行分隔）</label>
             <Textarea
+              id={`${idPrefix}-checks`}
               rows={3}
               value={checksText}
-              aria-label="Required Checks"
               placeholder={"build_ok\norder_created"}
               onChange={(e) => setChecksText(e.target.value)}
             />
@@ -384,6 +393,7 @@ export function ConfirmActionDialog({
   title,
   description,
   confirmLabel,
+  destructive = false,
   pending,
   error = null,
   onResetError,
@@ -394,6 +404,7 @@ export function ConfirmActionDialog({
   readonly title: string;
   readonly description: string;
   readonly confirmLabel: string;
+  readonly destructive?: boolean;
   readonly pending: boolean;
   readonly error?: string | null;
   readonly onResetError?: () => void;
@@ -404,27 +415,27 @@ export function ConfirmActionDialog({
     if (open) onResetError?.();
   }, [open, onResetError]);
 
+  const close = () => {
+    onResetError?.();
+    onOpenChange(false);
+  };
+
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) onResetError?.();
-        onOpenChange(next);
-      }}
-    >
+    <Dialog open={open} onOpenChange={(next) => { if (!next) close(); else onOpenChange(true); }}>
       <DialogContent compactContentClassName={COMPACT_DIALOG_SHELL_CLASS} className={DIALOG_CONTENT_CLASS}>
-        <ConfirmDeleteDialogContent
-          title={title}
-          description={description}
-          confirmLabel={confirmLabel}
-          pending={pending}
-          onCancel={() => {
-            onResetError?.();
-            onOpenChange(false);
-          }}
-          onConfirm={onConfirm}
-        />
-        {error ? <p className="mt-2 break-words text-xs text-destructive">{error}</p> : null}
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        {error ? <p className="break-words text-xs text-destructive">{error}</p> : null}
+        <DialogFooter className="shrink-0">
+          <Button type="button" variant="outline" disabled={pending} onClick={close}>
+            取消
+          </Button>
+          <Button type="button" variant={destructive ? "destructive" : "default"} disabled={pending} onClick={onConfirm}>
+            {confirmLabel}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

@@ -163,9 +163,9 @@ export function SkillsAuditView({
           </p>
           <div className="flex min-w-0 flex-wrap items-center gap-1">
             <Pill variant="outline" size="sm">技能 {totals.skills}</Pill>
-            <Badge variant={totals.errors > 0 ? "destructive" : "secondary"}>错误 {totals.errors}</Badge>
-            <Badge variant={totals.warns > 0 ? "outline" : "secondary"}>告警 {totals.warns}</Badge>
-            <Pill variant="secondary" size="sm">纯净 {totals.clean}</Pill>
+            <Badge variant={totals.errors > 0 ? "destructive" : "secondary"}>错误项 {totals.errors}</Badge>
+            <Badge variant={totals.warns > 0 ? "outline" : "secondary"}>告警项 {totals.warns}</Badge>
+            <Pill variant="secondary" size="sm">纯净技能 {totals.clean}</Pill>
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">

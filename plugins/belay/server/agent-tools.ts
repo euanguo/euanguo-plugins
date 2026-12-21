@@ -1,5 +1,10 @@
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  experimental_PluginRpcRefusal,
+  type BbPluginApi,
+  type ExperimentalPluginRpcCaller,
+} from "@get-bb/plugin-sdk";
+import {
+  BelayServiceError,
   formatAciError,
   formatKv,
   type AciFormat,
@@ -79,6 +84,23 @@ export interface BelayExecutorDeps {
   }>;
 }
 
+const FORBIDDEN_ERROR_CODES = new Set([
+  "AUTHORITY_REQUIRED",
+  "CROSS_PROJECT_FORBIDDEN",
+  "ROLE_FORBIDDEN",
+  "POLICY_VIOLATION",
+  "READONLY_VIOLATION",
+]);
+
+function toRpcRefusalCode(code: string): experimental_PluginRpcRefusal["code"] {
+  if (code === "NOT_FOUND" || code === "NO_SESSION" || code.endsWith("_NOT_FOUND")) {
+    return "not_found";
+  }
+  if (FORBIDDEN_ERROR_CODES.has(code)) return "forbidden";
+  if (code === "INVALID_INPUT" || code === "VALIDATION_ERROR") return "invalid";
+  return "conflict";
+}
+
 export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
   const { runtime, executeAction } = deps;
 
@@ -86,8 +108,27 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
     const handlers = Object.fromEntries(
       BELAY_ACTION_NAMES.map((name: BelayActionName) => [
         toBelayRpcMethodName(name),
-        async (input: unknown, ctx: { readonly experimental_caller?: unknown }) =>
-          executeAction(name, input, uiRpcCaller(ctx?.experimental_caller === "client")),
+        async (
+          input: unknown,
+          ctx?: { readonly experimental_caller?: ExperimentalPluginRpcCaller },
+        ) => {
+          // BB SDK's ExperimentalPluginRpcCaller is a discriminated union object:
+          // `{ kind: "client" }` covers app UI, CLI, and direct clients; `{ kind: "plugin", pluginId }`
+          // covers plugin-to-plugin callRpc. Structural omission from server/tool-schemas.ts and
+          // server/cli-register.ts remains the primary agent/CLI vs UI isolation boundary.
+          const isClientCaller = ctx?.experimental_caller?.kind === "client";
+          try {
+            return await executeAction(name, input, uiRpcCaller(isClientCaller));
+          } catch (err) {
+            if (err instanceof BelayServiceError && (err.code as string) !== "HOST_ERROR") {
+              throw new experimental_PluginRpcRefusal({
+                code: toRpcRefusalCode(err.code),
+                message: err.message,
+              });
+            }
+            throw err;
+          }
+        },
       ]),
     );
     bb.rpc.register(belayRpcContract as never, handlers as never);

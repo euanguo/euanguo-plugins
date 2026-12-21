@@ -150,8 +150,9 @@ export function ProviderModelPicker({
             <Button
               type="button"
               size="sm"
-              variant="ghost"
+              variant="outline"
               className="shrink-0"
+              aria-label="从列表选择服务商"
               disabled={disabled}
               onClick={() => {
                 setCustomProvider(false);
@@ -212,8 +213,9 @@ export function ProviderModelPicker({
             <Button
               type="button"
               size="sm"
-              variant="ghost"
+              variant="outline"
               className="shrink-0"
+              aria-label="从列表选择模型"
               disabled={disabled}
               onClick={() => {
                 setCustomModel(false);

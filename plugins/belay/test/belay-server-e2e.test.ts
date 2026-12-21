@@ -5,7 +5,11 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { BbPluginApi, PluginAgentConfigurationContext } from "@get-bb/plugin-sdk";
+import {
+  experimental_PluginRpcRefusal,
+  type BbPluginApi,
+  type PluginAgentConfigurationContext,
+} from "@get-bb/plugin-sdk";
 import {
   createInitialCircuitBreakerState,
   DEFAULT_BELAY_CONFIG,
@@ -22,6 +26,7 @@ import {
   BELAY_ACTION_NAMES,
   BELAY_ACTIONS,
   UI_ONLY_HIGH_AUTHORITY_ACTIONS,
+  toBelayRpcMethodName,
 } from "../lib/rpc-contracts.ts";
 import {
   agentToolCaller,
@@ -1172,6 +1177,213 @@ describe("belay server runtime E2E", () => {
       BELAY_ACTIONS["session.list"].output.parse(
         await runtime.executeAction("session.list", { limit: 10 }, uiRpcCaller(true)),
       );
+      runtime.dispose();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces ExperimentalPluginRpcCaller object checks, maps refusals, and appends mutation audit events", async () => {
+    const dataDir = mkdtempSync(path.join(os.tmpdir(), "belay-rpc-refusal-"));
+    try {
+      const { db } = createMemorySqliteAdapter();
+      const fake = createFakeBb(dataDir);
+      const fp = makeFingerprint();
+      const host = createFakeHost({
+        verifySignedReceipt: async () => ({
+          receipt: {
+            scenarioId: "scn-signed",
+            producer: "e2e-smoke",
+            candidateSha: HEAD_SHA,
+            treeFingerprintDigest: ALT_HASH,
+            artifactDigest: ALT_HASH,
+            controlPassed: true,
+            checks: { "smoke-ok": true },
+            durationMs: 15,
+          },
+          receiptDigest: ALT_HASH,
+          candidateSha: HEAD_SHA,
+          treeFingerprintDigest: ALT_HASH,
+          expectedArtifactDigest: ALT_HASH,
+          signatureValid: true,
+          signatureReason: null,
+        }),
+      });
+      const runtime = createBelayServerRuntime({
+        bb: fake.bb,
+        db,
+        dataDir,
+        host,
+        defaultHostId: "host_local",
+      });
+      const callRpc = (
+        action: (typeof BELAY_ACTION_NAMES)[number],
+        input: unknown,
+        ctx: { experimental_caller?: unknown } = { experimental_caller: { kind: "client" } },
+      ) => {
+        const handler = fake.rpcMethods.get(toBelayRpcMethodName(action));
+        assert.ok(handler, `missing RPC handler for ${action}`);
+        return handler(input, ctx);
+      };
+
+      const initRes = (await callRpc("session.init", {
+        title: "RPC Caller & Events",
+        repoPath: REPO_PATH,
+      })) as { session: { sessionId: string } };
+      const sid = initRes.session.sessionId;
+
+      // P3-4: scenario.add, accept.run, accept.verify, workspace.checkpoint, workspace.rollback append events
+      await callRpc("scenario.add", {
+        sessionId: sid,
+        scenarioId: "scn-blocked",
+        title: "Blocked scenario",
+        expectedProducer: "e2e-smoke",
+        requiredChecks: ["smoke-ok"],
+      });
+      await callRpc("scenario.add", {
+        sessionId: sid,
+        scenarioId: "scn-run",
+        title: "Run scenario",
+        expectedProducer: "e2e-smoke",
+        requiredChecks: ["smoke-ok"],
+      });
+      await callRpc("scenario.add", {
+        sessionId: sid,
+        scenarioId: "scn-signed",
+        title: "Signed scenario",
+        expectedProducer: "e2e-smoke",
+        requiredChecks: ["smoke-ok"],
+      });
+      await callRpc("accept.run", { sessionId: sid, scenarioId: "scn-run" });
+      await callRpc("accept.verify", {
+        sessionId: sid,
+        scenarioId: "scn-signed",
+        receiptPath: "/Users/example/receipt.json",
+      });
+      await callRpc("workspace.checkpoint", { sessionId: sid, label: "pre-qa" });
+      await callRpc("workspace.rollback", { sessionId: sid, targetSha: HEAD_SHA });
+
+      // P3-5: refusal code mapping via experimental_PluginRpcRefusal
+      await assert.rejects(
+        () => callRpc("session.status", { sessionId: "ses_missing0001" }),
+        (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "not_found",
+      );
+      await assert.rejects(
+        () => callRpc("session.init", { repoPath: REPO_PATH }),
+        (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "invalid",
+      );
+      await assert.rejects(
+        () => callRpc("session.finish", { sessionId: sid, status: "completed" }),
+        (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "conflict",
+      );
+      await assert.rejects(
+        () => callRpc("debt.waive", { sessionId: sid, debtId: "dbt_missing", reason: "Missing debt test" }),
+        (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "not_found",
+      );
+      await assert.rejects(
+        () => callRpc("review.waive", { sessionId: sid, findingKey: "missing:key", reason: "Missing finding test" }),
+        (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "not_found",
+      );
+
+      // P0-1: seed finding, debt, and tripped breaker; verify plugin/missing callers denied, client object succeeds
+      const finding: ReviewFindingRecord = {
+        findingKey: "sec:rpc-caller",
+        sessionId: sid,
+        roundId: "rvr_rpc001",
+        defectClass: "auth_scope_escalation",
+        severity: "P1",
+        status: "open",
+        title: "Caller check finding",
+        detail: "Detail",
+        file: "src/app.ts",
+        line: 1,
+        symbol: "fn",
+        evidence: ["ev"],
+        raisedBy: ["seat-a"],
+        disputeCount: 0,
+        disputeReason: null,
+        closureProof: null,
+        closedBy: null,
+        updatedAt: Date.now(),
+      };
+      runtime.stores.review.upsertFindings([finding], Date.now());
+      const debt = await runtime.workspace.debtAdd({
+        sessionId: sid,
+        repoPath: REPO_PATH,
+        kind: "deferred_gate",
+        scopeRef: "milestone",
+        reason: "Temporary CI outage",
+      });
+      runtime.stores.loop.putLoopState({
+        sessionId: sid,
+        stateJson: JSON.stringify({
+          ...createInitialCircuitBreakerState(10),
+          status: "TRIPPED",
+          tripReason: "NO_PROGRESS_LIMIT",
+        }),
+        updatedAt: 10,
+      });
+
+      const highPayloads: Record<(typeof UI_ONLY_HIGH_AUTHORITY_ACTIONS)[number], unknown> = {
+        "debt.waive": { sessionId: sid, debtId: debt.debtId, reason: "Verified live UI debt waiver" },
+        "review.waive": { sessionId: sid, findingKey: "sec:rpc-caller", reason: "Verified UI finding waiver" },
+        "session.approve_signoff": { sessionId: sid, note: "Verified locally" },
+        "loop.reset_breaker": { sessionId: sid },
+        "policy.update": { scope: "global", global: { ...DEFAULT_BELAY_GLOBAL_POLICY, requireSignoff: true } },
+      };
+
+      for (const action of UI_ONLY_HIGH_AUTHORITY_ACTIONS) {
+        for (const deniedCtx of [
+          { experimental_caller: { kind: "plugin", pluginId: "other-plugin" } },
+          {},
+        ]) {
+          await assert.rejects(
+            () => callRpc(action, highPayloads[action], deniedCtx),
+            (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "forbidden",
+            `Expected forbidden refusal for ${action}`,
+          );
+        }
+        await callRpc(action, highPayloads[action], { experimental_caller: { kind: "client" } });
+      }
+
+      const detail = (await callRpc("session.status", { sessionId: sid })) as {
+        events: Array<{ eventType: string }>;
+      };
+      const eventTypes = new Set(detail.events.map((e) => e.eventType));
+      for (const expected of [
+        "scenario_added",
+        "accept_run",
+        "accept_verified",
+        "workspace_checkpoint",
+        "workspace_rollback",
+        "debt_waived",
+        "finding_waived",
+        "session_signoff_approved",
+        "breaker_reset",
+      ]) {
+        assert.ok(eventTypes.has(expected), `missing event ${expected}`);
+      }
+
+      // Unexpected HOST_ERROR must NOT be masked as experimental_PluginRpcRefusal
+      assert.equal(fp.dirty, false);
+      const crashRuntime = createBelayServerRuntime({
+        bb: fake.bb,
+        db,
+        dataDir,
+        host: createFakeHost({
+          prepareCheckpoint: async () => {
+            throw new Error("boom unexpected host crash");
+          },
+        }),
+        defaultHostId: "host_local",
+      });
+      const crashHandler = fake.rpcMethods.get(toBelayRpcMethodName("workspace.checkpoint"));
+      assert.ok(crashHandler);
+      await assert.rejects(
+        () => crashHandler({ sessionId: sid }, { experimental_caller: { kind: "client" } }),
+        (err: unknown) => !(err instanceof experimental_PluginRpcRefusal) && err instanceof Error,
+      );
+      crashRuntime.dispose();
       runtime.dispose();
     } finally {
       rmSync(dataDir, { recursive: true, force: true });

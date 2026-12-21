@@ -3,7 +3,7 @@ import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-
 import type { z } from "zod";
 import { toBelayRpcMethodName, type BELAY_ACTIONS } from "../lib/rpc-contracts.ts";
 import type { BelayGlobalPolicy, BelayProjectPolicy, SeatProfile } from "../lib/bb-policy.ts";
-import { sessionNeedsAttention } from "./cockpit-logic.ts";
+import { sessionAttentionTone, type BelayAttentionTone } from "./cockpit-logic.ts";
 
 /** Single RPC hook surface for Belay Cockpit, Skills Audit, Composer, and Settings UI. */
 
@@ -206,7 +206,12 @@ export function useBelayPolicy(projectId?: string | null): BelayQuery<BelayPolic
   return useBelayQuery("policy.get", { ...(projectId ? { projectId } : {}) });
 }
 
-export function useBelayAttentionCount(): number {
+export interface BelayAttentionSummary {
+  readonly count: number;
+  readonly tone: BelayAttentionTone;
+}
+
+export function useBelayAttentionSummary(): BelayAttentionSummary {
   const rpc = useRpc();
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
@@ -217,7 +222,7 @@ export function useBelayAttentionCount(): number {
     .slice(0, 20)
     .map((s) => `${s.sessionId}:${s.updatedAt}`)
     .join("|");
-  const [count, setCount] = useState(0);
+  const [summary, setSummary] = useState<BelayAttentionSummary>({ count: 0, tone: null });
   const requestIdRef = useRef(0);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -228,7 +233,7 @@ export function useBelayAttentionCount(): number {
       ? liveIdsKey.split("|").map((entry) => entry.split(":")[0] ?? "").filter(Boolean)
       : [];
     if (ids.length === 0) {
-      setCount(0);
+      setSummary({ count: 0, tone: null });
       return;
     }
     try {
@@ -241,7 +246,8 @@ export function useBelayAttentionCount(): number {
         ),
       );
       if (requestId !== requestIdRef.current) return;
-      let next = 0;
+      let nextCount = 0;
+      let nextTone: BelayAttentionTone = null;
       for (const detail of details) {
         if (!detail) continue;
         const pid = detail.meta.projectId;
@@ -256,9 +262,14 @@ export function useBelayAttentionCount(): number {
             policyCache.set(pid, needSignoff);
           }
         }
-        if (sessionNeedsAttention(detail, needSignoff)) next += 1;
+        const tone = sessionAttentionTone(detail, needSignoff);
+        if (tone !== null) {
+          nextCount += 1;
+          if (tone === "critical") nextTone = "critical";
+          else if (nextTone === null) nextTone = "warning";
+        }
       }
-      if (requestId === requestIdRef.current) setCount(next);
+      if (requestId === requestIdRef.current) setSummary({ count: nextCount, tone: nextTone });
     } catch {
       /* keep prior badge value on transient RPC errors */
     }
@@ -289,7 +300,11 @@ export function useBelayAttentionCount(): number {
 
   useRealtime(BELAY_REALTIME_CHANNEL, scheduleRefresh);
 
-  return count;
+  return summary;
+}
+
+export function useBelayAttentionCount(): number {
+  return useBelayAttentionSummary().count;
 }
 
 export interface BelayActionState {

@@ -1,5 +1,5 @@
 {
-  "sourceCommit": "d13bd7333c04eae6f0126ee9c67e0a7ba6165b5c",
+  "sourceCommit": "a2b4c11be94fbe19f667051164db86c180448f22",
   "files": {
     "belay-core/core/format/aci.ts": "ea7fee724efdeb7d946c7ed6312314662aeb1b4730f10b521f34d4b8ade277a6",
     "belay-core/core/index.ts": "0eed7a698c2f19da4ce5acdbf574dcd66ba43402cdf3ae0002676035a27ae4d0",
@@ -53,9 +53,9 @@
     "belay-host/git/read-diff.ts": "6fb11da8406868169a526931f2e5a030b1ae29717b17454f179df33202292f22",
     "belay-host/git/run-git.ts": "298b2516d5c92e905e4cec41d767b051e0a469db3524431e8634ab154d25cb9f",
     "belay-host/skills/frontmatter.ts": "33635d3dd46a40cb882f2e46b82047a0943ab3ff9213abc1a7e1abb86c82c430",
-    "belay-host/skills/lockfile.ts": "7f224f461005033dd8b1f90fded934a2d05e3bc4fdb8176cb440080c3f301896",
+    "belay-host/skills/lockfile.ts": "b786358ca8e20aa411c11fbe0dc91864dd027866be005bea9fb762f3a8bf829f",
     "belay-host/skills/rules.ts": "2da6feabb2c4c61224db7dce4d12a0f1ce3225a8a67f3baefc10f0450438b0d3",
-    "belay-host/skills/scanner.ts": "11227a6ab15391ec3b53d1431ab4df5ea3d9e9e95dd5e0f23f1404146986e0cd",
+    "belay-host/skills/scanner.ts": "6f26eb28ee9248ec20e84036e3c02fdd2fa328dc05ff24f564ff90fe596e459b",
     "belay-host/support/fs-safe.ts": "2b8bac284f631291d34b44f2c2542d6888b2907ae082c037fefcff090b5d5bb4",
     "belay-host/support/hash.ts": "d04e9333cddf617f6b4a975e6b70f8fe7679d34cdafc0cc5bfa2b9d595bf7ad7",
     "belay-host/support/repo-state.ts": "e110afae6e7893899c286631bde4339e0b7e2d56741716420b903bafe7d01544",

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Button } from "@bb-ui/button";
 import { EmptyState } from "@bb-ui/empty-state";
-import { SettingsSection } from "@bb-ui/settings-section";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { useBbContext, useBbNavigate, type PluginSettingsSectionProps } from "@get-bb/plugin-sdk/app";
 import {
@@ -108,14 +107,6 @@ export function BelaySettingsSection({
     </div>
   );
 
-  if (embedded) return body;
-  return (
-    <SettingsSection
-      title="Belay"
-      description="单调安全策略、三档宿主机门禁与异构盲审席位配置。"
-      bodyClassName="min-w-0 overflow-hidden"
-    >
-      {body}
-    </SettingsSection>
-  );
+  // BB Global Settings already renders the outer title/description from app.slots.settingsSection.
+  return body;
 }

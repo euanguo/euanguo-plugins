@@ -28,6 +28,85 @@ function parseBreakerState(raw: string | null): CircuitBreakerState {
   }
 }
 
+export function handleScenarioAdd(runtime: BelayActionRuntime, input: Record<string, unknown>) {
+  const session = requireSession(runtime, input);
+  const now = runtime.clock.nowMs();
+  const requiredChecks = input.requiredChecks as string[];
+  const scenario = {
+    scenarioId: String(input.scenarioId),
+    sessionId: session.sessionId,
+    repoPath: session.repoPath,
+    title: String(input.title),
+    expectedProducer: String(input.expectedProducer),
+    requiredChecks,
+    verdict: "BLOCKED" as const,
+    lastReceiptDigest: null,
+    updatedAt: now,
+  };
+  runtime.stores.ledger.putScenario(scenario, { authorityGranted: false });
+  runtime.stores.ledger.appendEvent({
+    eventId: runtime.hash.randomId("evt"),
+    sessionId: session.sessionId,
+    eventType: "scenario_added",
+    payload: {
+      scenarioId: scenario.scenarioId,
+      expectedProducer: scenario.expectedProducer,
+      requiredChecksCount: requiredChecks.length,
+    },
+    nowMs: now,
+  });
+  runtime.notify(session.sessionId);
+  return { scenario };
+}
+
+export async function handleWorkspaceCheckpoint(
+  runtime: BelayActionRuntime,
+  input: Record<string, unknown>,
+) {
+  const session = requireSession(runtime, input);
+  const meta = runtime.metaStore.getSessionMeta(session.sessionId);
+  const label = strArg(input, "label");
+  const cp = await runtime.workspace.checkpoint({
+    sessionId: session.sessionId,
+    repoPath: session.repoPath,
+    ...(meta?.hostId ? { hostId: meta.hostId } : {}),
+    ...(label ? { label } : {}),
+  });
+  runtime.stores.ledger.appendEvent({
+    eventId: runtime.hash.randomId("evt"),
+    sessionId: session.sessionId,
+    eventType: "workspace_checkpoint",
+    payload: { checkpointId: cp.checkpointId, sha: cp.sha, label: cp.label ?? label ?? null },
+    nowMs: runtime.clock.nowMs(),
+  });
+  runtime.notify(session.sessionId);
+  return cp;
+}
+
+export async function handleWorkspaceRollback(
+  runtime: BelayActionRuntime,
+  input: Record<string, unknown>,
+) {
+  const session = requireSession(runtime, input);
+  const meta = runtime.metaStore.getSessionMeta(session.sessionId);
+  const targetSha = strArg(input, "targetSha");
+  const res = await runtime.workspace.rollback({
+    sessionId: session.sessionId,
+    repoPath: session.repoPath,
+    ...(meta?.hostId ? { hostId: meta.hostId } : {}),
+    ...(targetSha ? { targetSha } : {}),
+  });
+  runtime.stores.ledger.appendEvent({
+    eventId: runtime.hash.randomId("evt"),
+    sessionId: session.sessionId,
+    eventType: "workspace_rollback",
+    payload: { targetSha: targetSha ?? session.checkpointSha ?? null, headSha: res.headSha },
+    nowMs: runtime.clock.nowMs(),
+  });
+  runtime.notify(session.sessionId);
+  return res;
+}
+
 export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record<string, unknown>) {
   const session = requireSession(runtime, input);
   const scenarioId = strArg(input, "scenarioId") ?? "";
@@ -66,6 +145,20 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
       sessionId: session.sessionId,
       scenarioId,
       verdict: "BLOCKED",
+      nowMs: now,
+    });
+    runtime.stores.ledger.appendEvent({
+      eventId: runtime.hash.randomId("evt"),
+      sessionId: session.sessionId,
+      eventType: "accept_run",
+      payload: {
+        scenarioId,
+        producerId,
+        verdict: "BLOCKED",
+        receiptDigest: null,
+        drifted: runRes.drifted,
+        timedOut: runRes.timedOut,
+      },
       nowMs: now,
     });
     runtime.notify(session.sessionId);
@@ -109,6 +202,20 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
     verdict: assessment.verdict,
     nowMs: now,
   });
+  runtime.stores.ledger.appendEvent({
+    eventId: runtime.hash.randomId("evt"),
+    sessionId: session.sessionId,
+    eventType: "accept_run",
+    payload: {
+      scenarioId,
+      producerId,
+      verdict: assessment.verdict,
+      receiptDigest,
+      drifted: false,
+      timedOut: false,
+    },
+    nowMs: now,
+  });
   runtime.notify(session.sessionId);
   return {
     scenario: runtime.stores.ledger.getScenario(session.sessionId, scenarioId) ?? scenario,
@@ -147,13 +254,26 @@ export async function handleAcceptVerify(
     requiredChecks: scenario.requiredChecks,
     trustVerified: verified.signatureValid,
   });
+  const now = runtime.clock.nowMs();
   runtime.stores.ledger.recordReceiptAndVerdict({
     sessionId: session.sessionId,
     scenarioId,
     receiptDigest: verified.receiptDigest,
     receipt: verified.receipt,
     verdict: assessment.verdict,
-    nowMs: runtime.clock.nowMs(),
+    nowMs: now,
+  });
+  runtime.stores.ledger.appendEvent({
+    eventId: runtime.hash.randomId("evt"),
+    sessionId: session.sessionId,
+    eventType: "accept_verified",
+    payload: {
+      scenarioId,
+      verdict: assessment.verdict,
+      signatureValid: verified.signatureValid,
+      receiptDigest: verified.receiptDigest,
+    },
+    nowMs: now,
   });
   runtime.notify(session.sessionId);
   return {
