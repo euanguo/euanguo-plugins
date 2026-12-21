@@ -53,6 +53,7 @@ const FALLBACK_SETTINGS: ImageMarkupSettings = {
   dHashThreshold: 5,
   maxAssets: 300,
   retainUnsentDrafts: true,
+  includeTextQuote: false,
   updatedAt: 0,
 };
 

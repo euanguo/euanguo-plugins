@@ -129,6 +129,7 @@ export const settingsSchema = z.object({
   dHashThreshold: z.number().int().min(0).max(16).default(DEFAULT_DHASH_THRESHOLD),
   maxAssets: z.number().int().min(20).max(2000).default(DEFAULT_MAX_ASSETS),
   retainUnsentDrafts: z.boolean(),
+  includeTextQuote: z.boolean().default(false),
   degraded: z.boolean().optional(),
   updatedAt: z.number().int().nonnegative(),
 });
@@ -139,6 +140,7 @@ export const updateSettingsInputSchema = z.object({
   dHashThreshold: z.number().int().min(0).max(16).optional(),
   maxAssets: z.number().int().min(20).max(2000).optional(),
   retainUnsentDrafts: z.boolean().optional(),
+  includeTextQuote: z.boolean().optional(),
 });
 
 export const matchInputSchema = z.object({

@@ -110,6 +110,7 @@ export interface ImageMarkupSettings {
   dHashThreshold: number;
   maxAssets: number;
   retainUnsentDrafts: boolean;
+  includeTextQuote: boolean;
   /** True when stored settings JSON was corrupt and defaults are active without auto-pruning. */
   degraded?: boolean;
   updatedAt: number;

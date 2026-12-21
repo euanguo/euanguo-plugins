@@ -394,6 +394,12 @@ export async function addMarkupToComposerDraft({
       draft.attachments,
       attachments,
     );
+    if (!quote.trim()) {
+      return {
+        ...draft,
+        attachments: nextAttachments,
+      };
+    }
     return appendQuoteToDraft(
       draft,
       quote,

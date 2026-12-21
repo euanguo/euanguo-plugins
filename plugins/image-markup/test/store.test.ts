@@ -133,6 +133,7 @@ describe("image markup SQLite store", () => {
     assert.equal(settings.dHashThreshold, 5);
     assert.equal(settings.maxAssets, 300);
     assert.equal(settings.retainUnsentDrafts, true);
+    assert.equal(settings.includeTextQuote, false);
     assert.equal(settings.degraded, undefined);
     assert.ok(settings.updatedAt >= 0);
   });
@@ -240,12 +241,14 @@ describe("image markup SQLite store", () => {
       dHashThreshold: 8,
       maxAssets: 40,
       retainUnsentDrafts: false,
+      includeTextQuote: true,
     });
     assert.equal(updated.defaultOutputMode, "layered");
     assert.equal(updated.crossThreadPolicy, "share-project");
     assert.equal(updated.dHashThreshold, 8);
     assert.equal(updated.maxAssets, 40);
     assert.equal(updated.retainUnsentDrafts, false);
+    assert.equal(updated.includeTextQuote, true);
 
     const reopened = createImageMarkupStore(sqlite as unknown as Database);
     assert.deepEqual(reopened.getSettings(), updated);
@@ -254,6 +257,7 @@ describe("image markup SQLite store", () => {
       retainUnsentDrafts: true,
     });
     assert.equal(partial.retainUnsentDrafts, true);
+    assert.equal(partial.includeTextQuote, true);
     assert.equal(partial.defaultOutputMode, "layered");
     assert.equal(partial.maxAssets, 40);
     assert.ok(partial.updatedAt > updated.updatedAt);

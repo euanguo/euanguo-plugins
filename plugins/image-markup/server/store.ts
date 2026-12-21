@@ -562,6 +562,7 @@ export function createDefaultImageMarkupSettings(
     dHashThreshold: DEFAULT_DHASH_THRESHOLD,
     maxAssets: DEFAULT_MAX_ASSETS,
     retainUnsentDrafts: true,
+    includeTextQuote: false,
     updatedAt: now,
   });
 }
@@ -1342,6 +1343,8 @@ export function createImageMarkupStore(
         maxAssets: parsed.maxAssets ?? current.maxAssets,
         retainUnsentDrafts:
           parsed.retainUnsentDrafts ?? current.retainUnsentDrafts,
+        includeTextQuote:
+          parsed.includeTextQuote ?? current.includeTextQuote,
         updatedAt: Math.max(Date.now(), current.updatedAt + 1),
       };
       const saved = saveSettings(next);

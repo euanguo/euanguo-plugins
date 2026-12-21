@@ -1692,16 +1692,18 @@ export function ImageMarkupEditor({
         (launch.match?.asset?.assetKey === targetAssetKey
           ? launch.match.asset
           : null);
-      const quote = formatMarkupQuote({
-        fileName:
-          launch.context.fileName ??
-          renderSource.fingerprint.fileName,
-        aliases: aliasAsset?.aliases ?? [],
-        matchKind: quoteMatchKind,
-        items: snapshot.items,
-        outputMode,
-        userNote: userNoteRef.current,
-      });
+      const quote = launch.settings.includeTextQuote
+        ? formatMarkupQuote({
+            fileName:
+              launch.context.fileName ??
+              renderSource.fingerprint.fileName,
+            aliases: aliasAsset?.aliases ?? [],
+            matchKind: quoteMatchKind,
+            items: snapshot.items,
+            outputMode,
+            userNote: userNoteRef.current,
+          })
+        : userNoteRef.current.trim();
       await addMarkupToComposerDraft({
         composer,
         uploadAttachment,

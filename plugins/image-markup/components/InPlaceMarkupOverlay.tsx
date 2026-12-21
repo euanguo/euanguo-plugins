@@ -2421,14 +2421,16 @@ export function InPlaceMarkupOverlay({
         return;
       }
 
-      const quote = formatMarkupQuote({
-        outputMode,
-        items,
-        fileName: displayName,
-        aliases: activeAssetRef.current?.aliases ?? [],
-        userNote: userNoteRef.current,
-        matchKind: launch.match?.kind ?? "none",
-      });
+      const quote = launch.settings.includeTextQuote
+        ? formatMarkupQuote({
+            outputMode,
+            items,
+            fileName: displayName,
+            aliases: activeAssetRef.current?.aliases ?? [],
+            userNote: userNoteRef.current,
+            matchKind: launch.match?.kind ?? "none",
+          })
+        : userNoteRef.current.trim();
 
       await addMarkupToComposerDraft({
         composer: activeComposer,

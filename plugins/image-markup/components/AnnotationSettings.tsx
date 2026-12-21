@@ -186,6 +186,7 @@ export function AnnotationSettings() {
           | "crossThreadPolicy"
           | "dHashThreshold"
           | "retainUnsentDrafts"
+          | "includeTextQuote"
         >
       >,
     ) => {
@@ -358,6 +359,22 @@ export function AnnotationSettings() {
                   void updateSettings({ retainUnsentDrafts: checked });
                 }}
                 aria-label="自动保留未发送草稿"
+              />
+            </SettingsWithControl>
+          </div>
+
+          <div className="py-2.5 first:pt-0 last:pb-0">
+            <SettingsWithControl
+              label="附带文本批注摘要"
+              description="关闭时仅添加批注图片（若填写了整体备注仍会保留）；开启后同时在输入框附带文件名与标注坐标/列表摘要。"
+            >
+              <Switch
+                checked={settings.includeTextQuote}
+                disabled={pendingSettings}
+                onCheckedChange={(checked) => {
+                  void updateSettings({ includeTextQuote: checked });
+                }}
+                aria-label="附带文本批注摘要"
               />
             </SettingsWithControl>
           </div>

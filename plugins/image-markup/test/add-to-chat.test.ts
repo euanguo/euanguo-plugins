@@ -527,6 +527,44 @@ describe("addMarkupToComposerDraft", () => {
     assert.equal(focused, true);
     assert.equal(submitted, false);
   });
+
+  it("attaches images without inserting a blockquote when quote is empty", async () => {
+    let draft: ComposerDraftSnapshot = {
+      text: "原有内容",
+      attachments: [],
+      mentions: [],
+    };
+    let appendCalled = false;
+    const composer = {
+      replace(
+        updater: (current: ComposerDraftSnapshot) => ComposerDraftSnapshot,
+      ) {
+        draft = updater(draft);
+      },
+      focus() {},
+    };
+    await addMarkupToComposerDraft({
+      composer,
+      uploadAttachment: async ({ fileName, mimeType }) => ({
+        path: `.bb/attachments/${fileName}`,
+        name: fileName,
+        mimeType,
+        sizeBytes: 6,
+      }),
+      projectId: "proj_sample0001",
+      fileName: "hero.png",
+      quote: "   ",
+      blobs: [new Blob(["markup"], { type: "image/png" })],
+      appendQuoteToDraft: () => {
+        appendCalled = true;
+        return draft;
+      },
+    });
+    assert.equal(appendCalled, false);
+    assert.equal(draft.text, "原有内容");
+    assert.equal(draft.attachments.length, 1);
+    assert.equal(draft.attachments[0]?.path, ".bb/attachments/hero-markup.png");
+  });
 });
 
 describe("draft cache", () => {
