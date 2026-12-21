@@ -4,23 +4,24 @@ import {
 import {
   BUILTIN_BELAY_RECIPES,
   findBuiltinRecipe,
-  mergeBelayPoliciesMonotonic,
   SeatProfileSchema,
 } from "../lib/bb-policy.ts";
-import { BELAY_ACTIONS, type BelayActionName } from "../lib/rpc-contracts.ts";
+import type { BelayActionName } from "../lib/rpc-contracts.ts";
 import { toBelayServiceError } from "./action-errors.ts";
 import {
   handleAcceptRun,
   handleAcceptVerify,
+  handleScenarioAdd,
+  handleWorkspaceCheckpoint,
+  handleWorkspaceRollback,
+} from "./action-handlers-accept.ts";
+import {
   handleApproveSignoff,
   handleDebtWaive,
   handlePolicyUpdate,
   handleResetBreaker,
   handleReviewWaive,
-  handleScenarioAdd,
-  handleWorkspaceCheckpoint,
-  handleWorkspaceRollback,
-} from "./action-handlers-high.ts";
+} from "./action-handlers-review.ts";
 import {
   requireTargetSession,
   resolveActionHost as resolveHost,
@@ -28,6 +29,15 @@ import {
   type BelayActionCaller,
   type BelayActionRuntime,
 } from "./action-runtime-types.ts";
+import {
+  parseActionCall,
+  toPolicySnapshot,
+  toRoundDetail,
+  toSessionInitMeta,
+  toSessionListResult,
+  toSkillsAuditResult,
+  toSkillsListResult,
+} from "./action-serializers.ts";
 import type { BelayCatalogInput } from "./bb-catalog.ts";
 import {
   assertCallerProjectAccess,
@@ -38,81 +48,7 @@ import {
 import { projectFindingView, projectGateLedgerView } from "./session-detail.ts";
 
 export type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-types.ts";
-
-export function uiRpcCaller(verifiedUiClient: boolean): BelayActionCaller {
-  return { kind: verifiedUiClient ? "ui_rpc" : "internal", verifiedUiClient };
-}
-
-export function agentToolCaller(ctx: {
-  readonly threadId?: string | null;
-  readonly projectId?: string | null;
-}): BelayActionCaller {
-  return {
-    kind: "agent_tool",
-    verifiedUiClient: false,
-    threadId: ctx.threadId ?? null,
-    projectId: ctx.projectId ?? null,
-  };
-}
-
-export function cliCaller(ctx: {
-  readonly threadId?: string | null;
-  readonly projectId?: string | null;
-}): BelayActionCaller {
-  return {
-    kind: "cli",
-    verifiedUiClient: false,
-    threadId: ctx.threadId ?? null,
-    projectId: ctx.projectId ?? null,
-  };
-}
-
-function assertHighAuthorityAllowed(name: BelayActionName, caller: BelayActionCaller): void {
-  if (
-    BELAY_ACTIONS[name].access === "ui_only_high_authority" &&
-    (caller.kind !== "ui_rpc" || !caller.verifiedUiClient)
-  ) {
-    throw new BelayServiceError(
-      "AUTHORITY_REQUIRED",
-      `Action "${name}" is UI-only and requires a verified BB UI client.`,
-    );
-  }
-}
-
-function toRoundDetail(runtime: BelayActionRuntime, roundId: string) {
-  const round = runtime.stores.review.getRound(roundId);
-  if (!round) throw new BelayServiceError("ROUND_NOT_FOUND", `Review round "${roundId}" not found.`);
-  const seats = runtime.stores.review.listSeats(roundId).map((s) => ({
-    roundId: s.roundId,
-    seatKey: s.seatKey,
-    providerId: s.providerId,
-    model: s.model,
-    status: s.status,
-    actorId: s.actorId,
-    hasActiveToken: s.nonceHash !== null,
-    verdict: s.verdict,
-    summary: s.summary,
-    submittedAt: s.submittedAt,
-  }));
-  return {
-    roundId: round.roundId,
-    sessionId: round.sessionId,
-    repoPath: round.repoPath,
-    status: round.status,
-    isolationMode: round.isolationMode,
-    snapshotPath: round.snapshotPath,
-    snapshotTreeSha: round.snapshotTreeSha,
-    headSha: round.headSha,
-    requiredSeats: [...round.requiredSeats],
-    rubricVersion: round.rubricVersion,
-    softTimeoutMin: round.softTimeoutMin,
-    hardTimeoutMin: round.hardTimeoutMin,
-    summary: round.summary,
-    createdAt: round.createdAt,
-    finishedAt: round.finishedAt,
-    seats,
-  };
-}
+export { agentToolCaller, cliCaller, uiRpcCaller } from "./action-serializers.ts";
 
 export function createBelayActionRouter(runtime: BelayActionRuntime) {
   async function dispatch(
@@ -121,47 +57,16 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
     caller: BelayActionCaller,
   ): Promise<unknown> {
     switch (name) {
-      case "session.list": {
-        const repoPath = strArg(input, "repoPath");
-        const rawSessions = runtime.sessions.list({
-          ...(repoPath ? { repoPath } : {}),
-          ...(typeof input.limit === "number" ? { limit: input.limit } : {}),
-        });
-        const joined = rawSessions.map((session) => {
-          const meta = runtime.metaStore.getSessionMeta(session.sessionId);
-          return {
-            ...session,
-            originThreadId: meta?.originThreadId ?? null,
-            projectId: meta?.projectId ?? null,
-          };
-        });
-        const sessions =
-          caller.kind === "agent_tool" && caller.projectId
-            ? joined.filter((s) => s.projectId === null || s.projectId === caller.projectId)
-            : joined;
-        return { sessions, total: sessions.length };
-      }
+      case "session.list":
+        return toSessionListResult(runtime, input, caller);
       case "session.status":
         return runtime.buildSessionDetail(strArg(input, "sessionId"), strArg(input, "repoPath"));
       case "catalog.list":
         return runtime.readCatalog(input as BelayCatalogInput);
-      case "skills.list": {
-        const repoPath = strArg(input, "repoPath");
-        if (!repoPath) throw new BelayServiceError("INVALID_INPUT", "repoPath is required to list skills.");
-        const { host } = await resolveHost(runtime, input);
-        const skills = await host.listSkills({
-          repoPath,
-          ...(typeof input.includeGlobal === "boolean" ? { includeGlobal: input.includeGlobal } : {}),
-        });
-        return { skills };
-      }
-      case "skills.audit": {
-        const repoPath = strArg(input, "repoPath");
-        if (!repoPath) throw new BelayServiceError("INVALID_INPUT", "repoPath is required to audit skills.");
-        const { host } = await resolveHost(runtime, input);
-        const findings = await host.auditSkillDirectory({ repoPath, dirPath: String(input.dirPath) });
-        return { findings };
-      }
+      case "skills.list":
+        return toSkillsListResult(runtime, input);
+      case "skills.audit":
+        return toSkillsAuditResult(runtime, input);
       case "recipes.list":
         return { recipes: [...BUILTIN_BELAY_RECIPES] };
       case "recipes.get": {
@@ -174,12 +79,8 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
         }
         return { recipe };
       }
-      case "policy.get": {
-        const projectId = strArg(input, "projectId");
-        const global = runtime.getGlobalPolicy();
-        const project = projectId ? runtime.getProjectPolicy(projectId) : null;
-        return { global, project, effective: mergeBelayPoliciesMonotonic(global, project) };
-      }
+      case "policy.get":
+        return toPolicySnapshot(runtime, strArg(input, "projectId"));
       case "profile.list":
         return { profiles: runtime.listProfiles() };
       case "profile.upsert": {
@@ -202,16 +103,13 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
         const targetBranch = strArg(input, "targetBranch") ?? inspected.branch ?? "main";
         const baseSha = input.baseSha !== undefined ? (input.baseSha as string | null) : inspected.headSha;
         const session = runtime.sessions.init({ repoPath, targetBranch, title: String(input.title), baseSha });
-        const meta = {
+        const meta = toSessionInitMeta({
           sessionId: session.sessionId,
-          projectId: strArg(input, "projectId") ?? caller.projectId ?? null,
+          input,
+          caller,
           hostId,
-          environmentId: strArg(input, "environmentId") ?? null,
-          originThreadId: strArg(input, "threadId") ?? caller.threadId ?? null,
-          playbookId: strArg(input, "playbookId") ?? null,
-          signoff: null,
-          updatedAt: runtime.clock.nowMs(),
-        };
+          nowMs: runtime.clock.nowMs(),
+        });
         runtime.metaStore.upsertSessionMeta(meta);
         runtime.notify(session.sessionId);
         return { session, meta };
@@ -427,19 +325,8 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
     rawInput: unknown,
     caller: BelayActionCaller,
   ): Promise<unknown> {
-    if (!(actionName in BELAY_ACTIONS)) {
-      throw new BelayServiceError("INVALID_INPUT", `Unknown action "${actionName}".`);
-    }
-    const name = actionName as BelayActionName;
-    assertHighAuthorityAllowed(name, caller);
-    const parsed = BELAY_ACTIONS[name].input.safeParse(rawInput ?? {});
-    if (!parsed.success) {
-      const issue = parsed.error.issues[0];
-      const where = issue && issue.path.length > 0 ? `${issue.path.map(String).join(".")}: ` : "";
-      throw new BelayServiceError("INVALID_INPUT", `${where}${issue?.message ?? "invalid input"}`);
-    }
+    const { name, data } = parseActionCall(actionName, rawInput, caller);
     try {
-      const data = parsed.data as Record<string, unknown>;
       await assertCallerProjectAccess(runtime, caller, {
         projectId: strArg(data, "projectId"),
         sessionId: strArg(data, "sessionId"),

@@ -1,0 +1,96 @@
+import type {
+  ReviewClosure,
+  ReviewRoundRecord,
+  ReviewSeatRecord,
+  ReviewSubmittedFinding,
+} from "../../domain/index.ts";
+import {
+  ReviewClosureSchema,
+  ReviewRoundRecordSchema,
+  ReviewSeatRecordSchema,
+  ReviewSubmittedFindingSchema,
+  Sha256HexSchema,
+} from "../../domain/index.ts";
+import {
+  nnum,
+  nstr,
+  num,
+  parseJsonArray,
+  parseJsonStringArray,
+  type Row,
+  str,
+} from "./row-helpers.ts";
+
+export interface StoredReviewRound extends ReviewRoundRecord {
+  readonly repoPath: string;
+  readonly treeFingerprintDigest: string | null;
+  readonly rubricVersion: string;
+  readonly softTimeoutMin: number;
+  readonly hardTimeoutMin: number;
+  readonly updatedAt: number;
+}
+
+export interface StoredReviewSeat extends ReviewSeatRecord {
+  readonly actorId: string | null;
+  readonly findings: readonly ReviewSubmittedFinding[];
+  readonly closures: readonly ReviewClosure[];
+  readonly updatedAt: number;
+}
+
+export function normalizeNonceHash(raw: string): string {
+  return Sha256HexSchema.parse(raw).toLowerCase();
+}
+
+export function mapRound(row: Row): StoredReviewRound {
+  const base = ReviewRoundRecordSchema.parse({
+    roundId: str(row, "round_id"),
+    sessionId: str(row, "session_id"),
+    status: str(row, "status"),
+    isolationMode: str(row, "isolation_mode"),
+    snapshotPath: nstr(row, "snapshot_path"),
+    snapshotTreeSha: nstr(row, "snapshot_tree_sha"),
+    headSha: nstr(row, "head_sha"),
+    requiredSeats: parseJsonStringArray(str(row, "required_seats_json")),
+    summary: nstr(row, "summary"),
+    createdAt: num(row, "created_at"),
+    finishedAt: nnum(row, "settled_at"),
+  });
+  return {
+    ...base,
+    repoPath: str(row, "repo_path"),
+    treeFingerprintDigest: nstr(row, "tree_fingerprint_digest"),
+    rubricVersion: str(row, "rubric_version"),
+    softTimeoutMin: num(row, "soft_timeout_min"),
+    hardTimeoutMin: num(row, "hard_timeout_min"),
+    updatedAt: num(row, "updated_at"),
+  };
+}
+
+export function mapSeat(row: Row): StoredReviewSeat {
+  const base = ReviewSeatRecordSchema.parse({
+    roundId: str(row, "round_id"),
+    seatKey: str(row, "seat_key"),
+    providerId: str(row, "provider_id"),
+    model: str(row, "model"),
+    status: str(row, "status"),
+    nonceHash: nstr(row, "nonce_hash"),
+    verdict: nstr(row, "verdict"),
+    summary: nstr(row, "summary"),
+    submittedAt: nnum(row, "submitted_at"),
+  });
+  const findingsRaw = nstr(row, "findings_json");
+  const closuresRaw = nstr(row, "closures_json");
+  return {
+    ...base,
+    actorId: nstr(row, "actor_id"),
+    findings:
+      findingsRaw === null
+        ? []
+        : parseJsonArray(findingsRaw).map((item) => ReviewSubmittedFindingSchema.parse(item)),
+    closures:
+      closuresRaw === null
+        ? []
+        : parseJsonArray(closuresRaw).map((item) => ReviewClosureSchema.parse(item)),
+    updatedAt: num(row, "updated_at"),
+  };
+}

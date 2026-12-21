@@ -1,10 +1,5 @@
-import type {
-  BbPluginApi,
-  PluginAgentConfiguration,
-  PluginAgentConfigurationContext,
-} from "@get-bb/plugin-sdk";
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
-  BelayServiceError,
   createBelayStores,
   createGateService,
   createReviewService,
@@ -19,18 +14,13 @@ import type {
   SpillPort,
   SqlDatabaseLike,
   VerifierPort,
-  VerifierSpawnRequest,
 } from "../belay-core/ports/index.ts";
 import {
   createBelayActionRouter,
   type BelayActionCaller,
   type BelayActionRuntime,
 } from "./action-router.ts";
-import {
-  BELAY_PARENT_TOOLS,
-  BELAY_SEAT_TOOLS,
-  createBelaySurfaceRegistrar,
-} from "./agent-tools.ts";
+import { createBelaySurfaceRegistrar } from "./agent-tools.ts";
 import {
   createBbAuthorityPort,
   createBbClockPort,
@@ -43,7 +33,6 @@ import {
   createSpawnNonceRegistry,
   type BelayBbHostPort,
   type BelayBbHostRouter,
-  type SpawnNonceBinding,
 } from "./bb-adapters.ts";
 import { readBelayCatalog, type BelayCatalogInput } from "./bb-catalog.ts";
 import {
@@ -59,6 +48,12 @@ import {
   assertNoOpenBlockingFindingsForPolicy,
 } from "./policy-guards.ts";
 import { isRepoPathInProjectEnvironments } from "./run-target.ts";
+import { wrapMutatingRuntimeServices } from "./runtime-breaker.ts";
+import {
+  createRuntimeReviewCoordinator,
+  failureDetail,
+  wrapSeatVerifier,
+} from "./runtime-review.ts";
 import {
   createPolicyAndProfileOps,
   createSessionDetailHelpers,
@@ -80,20 +75,6 @@ export interface CreateBelayServerRuntimeOptions {
   readonly logger?: LoggerPort;
   readonly defaultHostId?: string;
   readonly registerSurfaces?: boolean;
-}
-
-const MAX_TRACKED_SEATS = 2_000;
-
-function failureDetail(event: unknown): string {
-  const rec = (event ?? {}) as {
-    readonly error?: unknown;
-    readonly detail?: unknown;
-    readonly errorInfo?: { readonly message?: unknown };
-  };
-  const parts = [rec.error, rec.detail, rec.errorInfo?.message].filter(
-    (v): v is string => typeof v === "string" && v.trim().length > 0,
-  );
-  return parts.length > 0 ? parts.join(" · ").slice(0, 1000) : "review seat failed";
 }
 
 export function createBelayServerRuntime(options: CreateBelayServerRuntimeOptions) {
@@ -162,38 +143,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   }
 
   const baseVerifier = options.verifier ?? createBbVerifierPort(bb);
-  const verifier: VerifierPort = {
-    async spawnSeat(req: VerifierSpawnRequest) {
-      const session = stores.ledger.getSessionById(req.sessionId);
-      const meta = metaStore.getSessionMeta(req.sessionId);
-      // Only reuse `meta.environmentId` when explicitly running inplace against
-      // the live checkout (`req.repoPath === session.repoPath`). Snapshot-isolated
-      // review seats MUST NOT receive the live workspace's environmentId.
-      const isLiveCheckout = session !== null && req.repoPath === session.repoPath;
-      const token = spawnNonces.issue(
-        { sessionId: req.sessionId, roundId: req.roundId, seatKey: req.seatKey, fence: req.fence },
-        req.nonce,
-      );
-      const { environmentId: reqEnvId, ...restReq } = req;
-      const resolvedEnvironmentId = isLiveCheckout ? (reqEnvId ?? meta?.environmentId ?? undefined) : undefined;
-      try {
-        const spawned = await baseVerifier.spawnSeat({
-          ...restReq,
-          ...(meta?.projectId && !req.projectId ? { projectId: meta.projectId } : {}),
-          ...(resolvedEnvironmentId ? { environmentId: resolvedEnvironmentId } : {}),
-          nonce: token,
-        });
-        spawnNonces.bindActor(token, spawned.actorId);
-        return spawned;
-      } catch (err) {
-        spawnNonces.revokeToken(token);
-        throw err;
-      }
-    },
-    send: (actorId, prompt) => baseVerifier.send(actorId, prompt),
-    get: (actorId) => baseVerifier.get(actorId),
-    stop: (actorId) => baseVerifier.stop(actorId),
-  };
+  const verifier = wrapSeatVerifier({ baseVerifier, stores, metaStore, spawnNonces });
 
   const serviceCtx = { stores, hostRouter: hosts, clock, hash, verifier, authority, logger };
   const sessions = createSessionService(serviceCtx);
@@ -240,6 +190,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       return baseWorkspace.worktreeMerge(input);
     },
   };
+  const services = wrapMutatingRuntimeServices({ workspace, reviews, gates });
   const detailOps = createSessionDetailHelpers({
     stores,
     metaStore,
@@ -248,7 +199,6 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     hash,
     getEffectivePolicy: policyOps.getEffectivePolicy,
   });
-  const authorizedSeats = new Map<string, SpawnNonceBinding>();
 
   function notify(sessionId?: string | null): void {
     try {
@@ -262,141 +212,23 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     }
   }
 
-  function configureAgent(ctx: PluginAgentConfigurationContext): PluginAgentConfiguration {
-    const meta = ctx.pluginMetadata ?? {};
-    const metaManaged = meta.managed === true;
-    const sessionId = typeof meta.sessionId === "string" ? meta.sessionId : null;
-    const roundId = typeof meta.roundId === "string" ? meta.roundId : null;
-    const seatKey = typeof meta.seatKey === "string" ? meta.seatKey : null;
-    const fence = typeof meta.fence === "number" && Number.isInteger(meta.fence) ? meta.fence : null;
-    const nonce = typeof meta.spawnNonce === "string" ? meta.spawnNonce : null;
-    const activeByActor = metaStore.findRunningSeatByActorId(ctx.thread.id);
-    if (activeByActor) {
-      if (sessionId && roundId && seatKey && fence !== null && nonce) {
-        spawnNonces.consumeConfigureNonce(nonce, { sessionId, roundId, seatKey, fence });
-      }
-      return { tools: [...BELAY_SEAT_TOOLS], skills: [] };
-    }
-    const prior = authorizedSeats.get(ctx.thread.id);
-    if (
-      prior &&
-      sessionId === prior.sessionId &&
-      roundId === prior.roundId &&
-      seatKey === prior.seatKey &&
-      fence === prior.fence
-    ) {
-      const activeSeat = stores.review.getSeat(prior.roundId, prior.seatKey);
-      return activeSeat?.status === "running"
-        ? { tools: [...BELAY_SEAT_TOOLS], skills: [] }
-        : { tools: [], skills: [] };
-    }
-    if (metaManaged && sessionId && roundId && seatKey && fence !== null && nonce) {
-      const binding: SpawnNonceBinding = { sessionId, roundId, seatKey, fence };
-      const storedSeat = stores.review.getSeat(roundId, seatKey);
-      const actorAllowed = storedSeat?.actorId == null || storedSeat.actorId === ctx.thread.id;
-      if (
-        actorAllowed &&
-        storedSeat?.status === "running" &&
-        spawnNonces.consumeConfigureNonce(nonce, binding) &&
-        stores.review.getRound(roundId)
-      ) {
-        authorizedSeats.set(ctx.thread.id, binding);
-        while (authorizedSeats.size > MAX_TRACKED_SEATS) {
-          const oldest = authorizedSeats.keys().next().value;
-          if (oldest === undefined) break;
-          authorizedSeats.delete(oldest);
-        }
-        return { tools: [...BELAY_SEAT_TOOLS], skills: [] };
-      }
-    }
-    if (metaManaged || metaStore.findAnySeatByActorId(ctx.thread.id)) {
-      return { tools: [], skills: [] };
-    }
-    return { tools: [...BELAY_PARENT_TOOLS], skills: ["belay"] };
-  }
-
-  async function submitSeatFromTool(
-    callerThreadId: string,
-    input: {
-      readonly roundId: string;
-      readonly seatKey: string;
-      readonly verdict: "pass" | "fail";
-      readonly summary: string;
-      readonly findings: readonly unknown[];
-      readonly closures: readonly unknown[];
-    },
-  ) {
-    const seat = stores.review.getSeat(input.roundId, input.seatKey);
-    if (seat?.status !== "running") {
-      throw new BelayServiceError(
-        "SEAT_NOT_RUNNING",
-        `Seat "${input.seatKey}" in round "${input.roundId}" is not running.`,
-      );
-    }
-    const authorized = authorizedSeats.get(callerThreadId);
-    const actorMatches =
-      seat.actorId === callerThreadId ||
-      (authorized !== undefined &&
-        authorized.roundId === input.roundId &&
-        authorized.seatKey === input.seatKey);
-    if (!callerThreadId || !actorMatches) {
-      throw new BelayServiceError(
-        "INVALID_SEAT_TOKEN",
-        "Caller thread does not match the active review seat.",
-      );
-    }
-    const token = spawnNonces.getTokenForActor(callerThreadId, input.roundId, input.seatKey);
-    if (!token) {
-      throw new BelayServiceError(
-        "INVALID_SEAT_TOKEN",
-        "Active seat submission token is missing or already consumed.",
-      );
-    }
-    const round = stores.review.getRound(input.roundId);
-    const meta = round ? metaStore.getSessionMeta(round.sessionId) : null;
-    const res = await reviews.submitSeat({
-      token,
-      submission: input,
-      ...(meta?.hostId ? { hostId: meta.hostId } : {}),
-    });
-    spawnNonces.revokeSeat(input.roundId, input.seatKey);
-    detailOps.revokeEscalatedWaivers(res.round.sessionId);
-    notify(res.round.sessionId);
-    return {
-      roundId: res.round.roundId,
-      seatKey: res.seat.seatKey,
-      roundStatus: res.round.status,
-      openBlocking: res.reduced.openBlocking,
-      warnings: res.warnings,
-    };
-  }
-
-  async function settleOrFailSeat(threadId: string, reason: string): Promise<void> {
-    const active = metaStore.findRunningSeatByActorId(threadId);
-    if (!active) return;
-    stores.review.updateSeatStatus({
-      roundId: active.roundId,
-      seatKey: active.seatKey,
-      status: "failed",
-      summary: reason,
-      clearNonce: true,
-      updatedAt: clock.nowMs(),
-    });
-    spawnNonces.revokeSeat(active.roundId, active.seatKey);
-    const remaining = stores.review.listSeats(active.roundId);
-    if (remaining.every((s) => s.status !== "running")) {
-      stores.review.failRoundAndClearNonces(active.roundId, reason, clock.nowMs());
-    }
-    notify(active.sessionId);
-  }
+  const reviewSeats = createRuntimeReviewCoordinator({
+    stores,
+    metaStore,
+    reviews: services.reviews,
+    clock,
+    spawnNonces,
+    revokeEscalatedWaivers: detailOps.revokeEscalatedWaivers,
+    notify,
+  });
 
   const runtimeCore: BelayActionRuntime = {
     stores,
     metaStore,
     sessions,
-    gates,
-    reviews,
-    workspace,
+    gates: services.gates,
+    reviews: services.reviews,
+    workspace: services.workspace,
     hosts,
     authority,
     clock,
@@ -414,7 +246,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   const registrar = createBelaySurfaceRegistrar({
     runtime: runtimeCore,
     executeAction: router.executeAction,
-    submitSeatFromTool,
+    submitSeatFromTool: reviewSeats.submitSeatFromTool,
   });
 
   const unsubSignal = hosts.onSignal("jobProgress", (event) => {
@@ -443,22 +275,22 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   function dispose(): void {
     unsubSignal();
     unsubExit();
-    authorizedSeats.clear();
+    reviewSeats.dispose();
   }
 
   if (options.registerSurfaces !== false) {
-    bb.agents.configure(configureAgent);
+    bb.agents.configure(reviewSeats.configureAgent);
     registrar.registerRpc(bb);
     registrar.registerTools(bb);
     registerBelayCli(bb, runtimeCore, router.executeAction);
     bb.events.on("thread.idle", (event) => {
-      void settleOrFailSeat(event.thread.id, "seat became idle without submitting review");
+      void reviewSeats.handleThreadIdle(event.thread.id);
     });
     bb.events.on("thread.failed", (event) => {
-      void settleOrFailSeat(event.thread.id, failureDetail(event));
+      void reviewSeats.settleOrFailSeat(event.thread.id, failureDetail(event));
     });
     bb.events.on("turn.failed", (event) => {
-      void settleOrFailSeat(event.threadId, failureDetail(event));
+      void reviewSeats.settleOrFailSeat(event.threadId, failureDetail(event));
     });
     if (typeof bb.ui?.registerMentionProvider === "function") {
       bb.ui.registerMentionProvider(createBelayMentionProvider({ bb, hosts }));
@@ -470,12 +302,10 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     ...runtimeCore,
     executeAction: (name: string, input: unknown, caller: BelayActionCaller) =>
       router.executeAction(name, input, caller),
-    submitSeatFromTool,
-    configureAgent,
-    handleThreadIdle: (threadId: string) =>
-      settleOrFailSeat(threadId, "seat became idle without submitting review"),
-    handleThreadFailed: (threadId: string, error?: string) =>
-      settleOrFailSeat(threadId, error ?? "review seat failed"),
+    submitSeatFromTool: reviewSeats.submitSeatFromTool,
+    configureAgent: reviewSeats.configureAgent,
+    handleThreadIdle: reviewSeats.handleThreadIdle,
+    handleThreadFailed: reviewSeats.handleThreadFailed,
     dispose,
   };
 }

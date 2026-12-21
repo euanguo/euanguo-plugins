@@ -234,6 +234,15 @@ function resolveImportTarget(fromFile, specifier) {
   return { kind: "package", target: specifier };
 }
 
+function isKernelAllowedRelativeTarget(target) {
+  return (
+    target === "belay-core/domain" ||
+    target.startsWith("belay-core/domain/") ||
+    target === "belay-core/kernel" ||
+    target.startsWith("belay-core/kernel/")
+  );
+}
+
 function findCycles(graph) {
   const state = new Map();
   const stack = [];
@@ -316,7 +325,16 @@ export function inspect(root) {
         continue;
       }
 
-      if (rules) {
+      if (
+        file.startsWith("belay-core/kernel/") &&
+        !isKernelAllowedRelativeTarget(resolved.target)
+      ) {
+        violations.push({
+          file,
+          line,
+          message: `belay-core/kernel/ imports ${resolved.target}; kernel may only import belay-core/domain/ or belay-core/kernel/.`,
+        });
+      } else if (rules) {
         const targetLayer = layerOf(resolved.target);
         if (rules.forbiddenLayers.includes(targetLayer)) {
           violations.push({

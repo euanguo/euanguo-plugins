@@ -175,6 +175,19 @@ function transformHostSource(relInHost, content) {
   return out;
 }
 
+function kernelRelativeImportError(destRel, spec) {
+  if (!destRel.startsWith("belay-core/kernel/")) return null;
+  if (!spec.startsWith("./") && !spec.startsWith("../")) return null;
+  const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(destRel), spec));
+  if (resolved === "belay-core/core" || resolved.startsWith("belay-core/core/")) {
+    return "belay-core/core/";
+  }
+  if (resolved === "belay-core/ports" || resolved.startsWith("belay-core/ports/")) {
+    return "belay-core/ports/";
+  }
+  return null;
+}
+
 function validateFileImports(destRel, content) {
   const rules = destRel.startsWith("belay-core/")
     ? CORE_FORBIDDEN_IMPORTS
@@ -185,6 +198,12 @@ function validateFileImports(destRel, content) {
       if (rule.test.test(spec)) {
         errors.push(`${destRel}: forbidden import "${spec}" (${rule.label})`);
       }
+    }
+    const kernelTarget = kernelRelativeImportError(destRel, spec);
+    if (kernelTarget) {
+      errors.push(
+        `${destRel}: forbidden import "${spec}" (kernel may only import belay-core/domain/ or belay-core/kernel/, not ${kernelTarget})`,
+      );
     }
   }
   return errors;
