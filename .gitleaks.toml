@@ -17,3 +17,19 @@ targetRules = ["generic-api-key"]
 paths = ['''^plugins/model-picker-pro/server/store\.ts$''']
 regexTarget = "secret"
 regexes = ['''^mpp_favorites_v1$''']
+
+[[allowlists]]
+description = "Verified non-secret SHA-256 file digests in the belay-core sync manifest (commits 2d7dd32 and 59cf410 false positives under generic-api-key)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^plugins/belay/belay-core/\.sync-manifest\.json$''']
+regexTarget = "secret"
+regexes = ['''^[a-f0-9]{64}$''']
+
+[[allowlists]]
+description = "Verified synthetic thread key in the image-markup store test (commit e9c635a false positive under generic-api-key)"
+condition = "AND"
+targetRules = ["generic-api-key"]
+paths = ['''^plugins/image-markup/test/store\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^thr_legacy[0-9]+$''']
