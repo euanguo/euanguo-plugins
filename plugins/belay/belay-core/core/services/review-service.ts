@@ -1,5 +1,6 @@
 import {
   type FindingSeverity,
+  type LensTag,
   type ReviewFindingStatus,
   ReviewSubmissionSchema,
 } from "../../domain/index.ts";
@@ -62,6 +63,7 @@ export interface ReviewFindingsInput {
   readonly status?: ReviewFindingStatus;
   readonly severity?: FindingSeverity;
   readonly findingKey?: string;
+  readonly lens?: LensTag;
   readonly limit?: number;
 }
 

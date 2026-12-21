@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   BASE_PROTECTED_GLOBS,
   BelayProducerConfigSchema,
+  SeatKeySchema,
 } from "../belay-core/domain/index.ts";
 
 export const BlockingSeveritySchema = z.enum(["P0", "P1", "P2"]);
@@ -168,7 +169,7 @@ export const SeatProfileSchema = z.strictObject({
   id: SeatProfileIdSchema,
   label: z.string().trim().min(1).max(120),
   description: z.string().trim().min(1).max(400),
-  seatKey: z.string().trim().min(1).max(64),
+  seatKey: SeatKeySchema,
   providerId: z.string().trim().min(1).max(120),
   model: z.string().trim().min(1).max(200),
   reasoningLevel: z.string().trim().min(1).max(40).optional(),

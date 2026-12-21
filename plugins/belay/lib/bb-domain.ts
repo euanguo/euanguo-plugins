@@ -57,12 +57,17 @@ export type BelayStoredEventView = z.infer<typeof BelayStoredEventViewSchema>;
 
 export const BelaySeatViewSchema = ReviewSeatRecordSchema.omit({ nonceHash: true }).extend({
   vendorFamily: z.string().trim().min(1).max(64).nullable(),
+  lens: ReviewSeatRecordSchema.shape.lens,
+  guidanceTrust: ReviewSeatRecordSchema.shape.guidanceTrust,
+  instructionsDigest: ReviewSeatRecordSchema.shape.instructionsDigest,
+  skillNames: ReviewSeatRecordSchema.shape.skillNames,
   actorId: z.string().trim().min(1).max(160).nullable(),
   hasActiveToken: z.boolean(),
 });
 export type BelaySeatView = z.infer<typeof BelaySeatViewSchema>;
 
 export const BelayRoundDetailSchema = ReviewRoundRecordSchema.extend({
+  intent: ReviewRoundRecordSchema.shape.intent,
   repoPath: z.string().trim().min(1).max(4096),
   treeContentDigest: Sha256HexSchema.nullable(),
   minBlockingSeverity: MinBlockingSeveritySchema,

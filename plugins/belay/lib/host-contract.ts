@@ -172,6 +172,13 @@ export const belayHostContract = {
     experimental_retryable: true,
     experimental_description: "Read a bounded diff between two tree or commit SHAs.",
   },
+  readBoundedTextFile: {
+    input: hostSchemas.readBoundedTextFileInputSchema,
+    output: hostSchemas.readBoundedTextFileOutputSchema,
+    experimental_retryable: true,
+    experimental_description:
+      "Read a bounded UTF-8 text file strictly inside the repository with path hardening and safe truncation.",
+  },
   detectProjectGates: {
     input: hostSchemas.detectProjectGatesInputSchema,
     output: hostSchemas.detectProjectGatesOutputSchema,

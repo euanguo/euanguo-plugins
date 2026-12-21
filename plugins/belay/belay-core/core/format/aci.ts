@@ -1,30 +1,13 @@
+import { redactSecrets } from "../../domain/index.ts";
 import type { SpillPort } from "../../ports/index.ts";
+
+export { redactSecrets };
 
 export type AciFormat = "concise" | "detailed";
 
 export const DEFAULT_CONCISE_LIMIT = 1500;
 export const DEFAULT_DETAILED_SPILL_LIMIT = 4000;
 const MAX_ERROR_HINT_CHARS = 320;
-
-const PEM_PRIVATE_KEY_BLOCK_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu;
-const PEM_PRIVATE_KEY_UNCLOSED_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*$/gu;
-const SEAT_TOKEN_ASSIGN_RE =
-  /\b(BELAY_SEAT_TOKEN(?:_FILE)?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;"']+)/giu;
-const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu;
-const SK_API_KEY_RE = /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b/gu;
-const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/gu;
-
-/** Masks common secrets (PEM private keys, Bearer tokens, API keys, seat token env vars). */
-export function redactSecrets(text: string): string {
-  return text
-    .replace(PEM_PRIVATE_KEY_BLOCK_RE, "[REDACTED_PRIVATE_KEY]")
-    .replace(PEM_PRIVATE_KEY_UNCLOSED_RE, "[REDACTED_PRIVATE_KEY]")
-    .replace(SEAT_TOKEN_ASSIGN_RE, "$1[REDACTED]")
-    .replace(BEARER_TOKEN_RE, "$1[REDACTED]")
-    .replace(SK_API_KEY_RE, "[REDACTED_API_KEY]")
-    .replace(GITHUB_TOKEN_RE, "[REDACTED_TOKEN]");
-}
 
 export type AciScalar = string | number | boolean | null | undefined;
 

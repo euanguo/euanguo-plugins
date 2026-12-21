@@ -1,13 +1,29 @@
 import {
   CLOSURE_PROOF_MIN_LEN,
-  type FindingSeverity,
+  DEFAULT_LENS_TAG,
+  type LensTag,
+  type LensVerdict,
   type MinBlockingSeverity,
-  type ReviewClosure,
   type ReviewFindingRecord,
   type ReviewRoundStatus,
   type ReviewSeatStatus,
-  type ReviewSubmittedFinding,
 } from "../domain/index.ts";
+import {
+  mergeSeatFindings,
+  resolveSeatLens,
+  type SeatSubmissionInput,
+  sortUniqueLenses,
+} from "./finding-merge.ts";
+import { countOpenBySeverity, isBlockingFinding } from "./finding-severity.ts";
+
+export type { SeatSubmissionInput } from "./finding-merge.ts";
+export {
+  countOpenBySeverity,
+  isBlockingFinding,
+  SEVERITY_RANK,
+  strongerSeverity,
+  tightenMinBlockingSeverity,
+} from "./finding-severity.ts";
 
 /**
  * Pure deterministic review finding reducer.
@@ -17,19 +33,6 @@ import {
  * enforces explicit `closures[]` across rounds (silence never closes a finding),
  * and computes round settlement verdict.
  */
-
-export const SEVERITY_RANK: Readonly<Record<FindingSeverity, number>> = {
-  P0: 0,
-  P1: 1,
-  P2: 2,
-  P3: 3,
-};
-
-export interface SeatSubmissionInput {
-  readonly seatKey: string;
-  readonly findings: readonly ReviewSubmittedFinding[];
-  readonly closures: readonly ReviewClosure[];
-}
 
 export interface RejectedClosure {
   readonly findingKey: string;
@@ -41,7 +44,8 @@ export interface RejectedClosure {
     | "same_round_self_closure"
     | "cross_seat_veto"
     | "insufficient_closure_consensus"
-    | "stale_head_closure";
+    | "stale_head_closure"
+    | "untrusted_seat_closure";
 }
 
 export interface ReduceRoundInput {
@@ -51,10 +55,13 @@ export interface ReduceRoundInput {
   readonly findingCreatedHeadShas?: Readonly<Record<string, string | null>>;
   readonly roundTreeContentDigest?: string | null;
   readonly findingCreatedTreeContentDigests?: Readonly<Record<string, string | null>>;
+  readonly findingCorroborationIdentities?: Readonly<Record<string, readonly string[]>>;
+  readonly findingOriginRaisers?: Readonly<Record<string, readonly string[]>>;
   readonly existing: readonly ReviewFindingRecord[];
   readonly submissions: readonly SeatSubmissionInput[];
   readonly requiredSeats: readonly string[];
   readonly seatStatuses: Readonly<Record<string, ReviewSeatStatus>>;
+  readonly seatLenses?: Readonly<Record<string, LensTag>>;
   readonly minBlockingSeverity?: MinBlockingSeverity;
   readonly now: number;
 }
@@ -68,225 +75,56 @@ export interface ReduceRoundResult {
   readonly openP1: number;
   readonly openP2: number;
   readonly openP3: number;
+  readonly lensVerdicts: readonly LensVerdict[];
   readonly rejectedClosures: readonly RejectedClosure[];
 }
 
 import {
   deriveCanonicalFindingKey,
   matchesNormalizedIdentity,
+  matchesStrictFindingIdentity,
   normalizeFindingKey,
-  normalizeSlug,
 } from "./finding-key.ts";
+import { resolveLensVerdicts, resolveSettlementStatus } from "./finding-verdict.ts";
 
-export { deriveCanonicalFindingKey, normalizeFindingKey };
-
-export function strongerSeverity(left: FindingSeverity, right: FindingSeverity): FindingSeverity {
-  return SEVERITY_RANK[left] <= SEVERITY_RANK[right] ? left : right;
-}
-
-/** Monotonic tightening: higher rank blocks a wider severity range (P2 > P1 > P0). */
-export function tightenMinBlockingSeverity(
-  left: MinBlockingSeverity,
-  right: MinBlockingSeverity,
-): MinBlockingSeverity {
-  return SEVERITY_RANK[left] >= SEVERITY_RANK[right] ? left : right;
-}
-
-function isDisputedBlocking(
-  severity: FindingSeverity,
-  minBlockingSeverity: MinBlockingSeverity,
-): boolean {
-  return severity !== "P3" && SEVERITY_RANK[severity] <= SEVERITY_RANK[minBlockingSeverity];
-}
-
-/**
- * Blocking check: `P3` never blocks.
- * Open findings with rank `<= minBlockingSeverity` block; disputed findings also remain
- * blocking while their severity is at or above `minBlockingSeverity` (e.g. disputed P2
- * blocks when `minBlockingSeverity === "P2"`).
- */
-export function isBlockingFinding(
-  finding: Pick<ReviewFindingRecord, "status" | "severity">,
-  minBlockingSeverity: MinBlockingSeverity = "P1",
-): boolean {
-  if (finding.severity === "P3") return false;
-  const active =
-    finding.status === "open" ||
-    (finding.status === "disputed" && isDisputedBlocking(finding.severity, minBlockingSeverity));
-  if (!active) return false;
-  return SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[minBlockingSeverity];
-}
-
-export function countOpenBySeverity(
-  findings: readonly Pick<ReviewFindingRecord, "status" | "severity">[],
-  minBlockingSeverity: MinBlockingSeverity = "P1",
-): {
-  readonly openP0: number;
-  readonly openP1: number;
-  readonly openP2: number;
-  readonly openP3: number;
-} {
-  let openP0 = 0;
-  let openP1 = 0;
-  let openP2 = 0;
-  let openP3 = 0;
-  for (const finding of findings) {
-    if (
-      finding.status !== "open" &&
-      !(finding.status === "disputed" && isDisputedBlocking(finding.severity, minBlockingSeverity))
-    ) {
-      continue;
-    }
-    if (finding.severity === "P0") openP0 += 1;
-    else if (finding.severity === "P1") openP1 += 1;
-    else if (finding.severity === "P2") openP2 += 1;
-    else openP3 += 1;
-  }
-  return { openP0, openP1, openP2, openP3 };
-}
-
-function mergeUniqueStrings(
-  existing: readonly string[],
-  incoming: readonly string[],
-  limit?: number,
-): string[] {
-  const seen = new Set<string>(existing);
-  const out = [...existing];
-  for (const raw of incoming) {
-    const item = raw.trim();
-    if (item.length === 0 || seen.has(item)) continue;
-    seen.add(item);
-    out.push(item);
-    if (limit !== undefined && out.length >= limit) break;
-  }
-  return out;
-}
-
-const MAX_EVIDENCE_ITEMS = 16;
-
-function findMatchingFinding(
-  ledger: ReadonlyMap<string, ReviewFindingRecord>,
-  incoming: ReviewSubmittedFinding,
-): ReviewFindingRecord | undefined {
-  if (incoming.findingKey !== undefined) {
-    const direct = ledger.get(normalizeFindingKey(incoming.findingKey));
-    if (direct !== undefined) return direct;
-  }
-  const canonicalKey = deriveCanonicalFindingKey(incoming);
-  const byCanonical = ledger.get(canonicalKey);
-  if (byCanonical !== undefined && matchesNormalizedIdentity(byCanonical, incoming)) {
-    return byCanonical;
-  }
-  for (const existing of ledger.values()) {
-    if (matchesNormalizedIdentity(existing, incoming)) {
-      return existing;
-    }
-  }
-  return undefined;
-}
-
-function mergeSeatFindings(
-  ledger: Map<string, ReviewFindingRecord>,
-  input: ReduceRoundInput,
-): { readonly touched: Set<string>; readonly raisedInRound: Map<string, Set<string>> } {
-  const touched = new Set<string>();
-  const raisedInRound = new Map<string, Set<string>>();
-  const recordRaiser = (key: string, seatKey: string): void => {
-    const set = raisedInRound.get(key) ?? new Set<string>();
-    set.add(seatKey);
-    raisedInRound.set(key, set);
-  };
-  for (const seat of input.submissions) {
-    for (const incoming of seat.findings) {
-      const incomingEvidence = incoming.evidence !== undefined ? [incoming.evidence] : [];
-      const match = findMatchingFinding(ledger, incoming);
-      if (match === undefined) {
-        const key =
-          incoming.findingKey !== undefined
-            ? normalizeFindingKey(incoming.findingKey)
-            : deriveCanonicalFindingKey(incoming);
-        const created: ReviewFindingRecord = {
-          findingKey: key,
-          sessionId: input.sessionId,
-          roundId: input.roundId,
-          defectClass: normalizeSlug(incoming.defectClass, 80) || "general",
-          severity: incoming.severity,
-          status: "open",
-          title: incoming.title.trim(),
-          detail: incoming.detail.trim(),
-          file: incoming.file !== undefined ? incoming.file.replaceAll("\\", "/").trim() : null,
-          line: incoming.line ?? null,
-          symbol: incoming.symbol?.trim() ?? null,
-          evidence: mergeUniqueStrings([], incomingEvidence, MAX_EVIDENCE_ITEMS),
-          raisedBy: [seat.seatKey],
-          disputeCount: 0,
-          disputeReason: null,
-          closureProof: null,
-          closedBy: null,
-          updatedAt: input.now,
-        };
-        ledger.set(created.findingKey, created);
-        touched.add(created.findingKey);
-        recordRaiser(created.findingKey, seat.seatKey);
-        continue;
-      }
-
-      const escalated = SEVERITY_RANK[incoming.severity] < SEVERITY_RANK[match.severity];
-      const reopened = match.status === "closed" || match.status === "fixed";
-      const nextStatus = reopened ? "open" : match.status;
-      const nextDetail =
-        incoming.detail.trim().length > match.detail.length ? incoming.detail.trim() : match.detail;
-      const merged: ReviewFindingRecord = {
-        ...match,
-        severity: strongerSeverity(match.severity, incoming.severity),
-        status: escalated && match.status !== "disputed" ? "open" : nextStatus,
-        detail: nextDetail,
-        file: match.file ?? (incoming.file?.replaceAll("\\", "/").trim() || null),
-        line: match.line ?? incoming.line ?? null,
-        symbol: match.symbol ?? incoming.symbol?.trim() ?? null,
-        evidence: mergeUniqueStrings(match.evidence, incomingEvidence, MAX_EVIDENCE_ITEMS),
-        raisedBy: mergeUniqueStrings(match.raisedBy, [seat.seatKey]),
-        closureProof: reopened ? null : match.closureProof,
-        closedBy: reopened ? null : match.closedBy,
-        updatedAt: input.now,
-      };
-      ledger.set(match.findingKey, merged);
-      touched.add(match.findingKey);
-      recordRaiser(match.findingKey, seat.seatKey);
-    }
-  }
-  return { touched, raisedInRound };
-}
-
-function resolveSettlementStatus(input: {
-  readonly requiredSeats: readonly string[];
-  readonly seatStatuses: Readonly<Record<string, ReviewSeatStatus>>;
-  readonly openBlocking: number;
-}): ReviewRoundStatus {
-  if (input.requiredSeats.length === 0) {
-    return "failed";
-  }
-  const statuses = input.requiredSeats.map((seatKey) => input.seatStatuses[seatKey]);
-  if (statuses.some((status) => status === "running" || status === undefined)) {
-    return "running";
-  }
-  if (statuses.some((status) => status === "cancelled")) {
-    return "cancelled";
-  }
-  if (statuses.some((status) => status !== "submitted")) {
-    return "failed";
-  }
-  return input.openBlocking === 0 ? "passed" : "failed";
-}
+export { resolveSeatIdentity } from "./finding-merge.ts";
+export {
+  deriveCanonicalFindingKey,
+  matchesNormalizedIdentity,
+  matchesStrictFindingIdentity,
+  normalizeFindingKey,
+};
 
 /** Reduces cross-seat findings and explicit closures into the updated ledger and round verdict. */
 export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
   const minBlockingSeverity = input.minBlockingSeverity ?? "P1";
   const ledger = new Map<string, ReviewFindingRecord>(
-    input.existing.map((finding) => [finding.findingKey, { ...finding }]),
+    input.existing.map((finding) => {
+      const raisedByLenses = sortUniqueLenses(finding.raisedByLenses ?? [DEFAULT_LENS_TAG]);
+      return [
+        finding.findingKey,
+        {
+          ...finding,
+          raisedByLenses,
+          corroboratedCount: finding.corroboratedCount ?? 1,
+          corroboratedLensCount: finding.corroboratedLensCount ?? raisedByLenses.length,
+        },
+      ];
+    }),
   );
 
   const { touched, raisedInRound } = mergeSeatFindings(ledger, input);
+  const lensBySeat = new Map<string, LensTag>();
+  for (const seat of input.submissions) {
+    lensBySeat.set(seat.seatKey, resolveSeatLens(input, seat));
+  }
+  for (const seatKey of input.requiredSeats) {
+    const lens = input.seatLenses?.[seatKey];
+    if (lens !== undefined && !lensBySeat.has(seatKey)) {
+      lensBySeat.set(seatKey, lens);
+    }
+  }
+
   const rejectedClosures: RejectedClosure[] = [];
   const handledClosures = new Set<string>();
   const validClosersByKey = new Map<string, Set<string>>();
@@ -294,6 +132,14 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
     for (const closure of seat.closures) {
       if (closure.proof.trim().length < CLOSURE_PROOF_MIN_LEN) continue;
       const key = normalizeFindingKey(closure.findingKey);
+      const target = ledger.get(key);
+      const priorBlocking =
+        target !== undefined &&
+        target.roundId !== input.roundId &&
+        (target.severity === "P0" || target.severity === "P1");
+      if (priorBlocking && seat.guidanceTrust === "untrusted_agent") {
+        continue;
+      }
       const set = validClosersByKey.get(key) ?? new Set<string>();
       set.add(seat.seatKey);
       validClosersByKey.set(key, set);
@@ -313,6 +159,16 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
         continue;
       }
       if (target.status === "closed" || handledClosures.has(target.findingKey)) {
+        continue;
+      }
+      const isPrior = target.roundId !== input.roundId;
+      const isPriorBlocking = isPrior && (target.severity === "P0" || target.severity === "P1");
+      if (isPriorBlocking && seat.guidanceTrust === "untrusted_agent") {
+        rejectedClosures.push({
+          findingKey: closure.findingKey,
+          seatKey: seat.seatKey,
+          reason: "untrusted_seat_closure",
+        });
         continue;
       }
       if (closure.proof.trim().length < CLOSURE_PROOF_MIN_LEN) {
@@ -352,16 +208,17 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
         });
         continue;
       }
-      // Prior-round P0/P1 findings require either an original raiser closing it
-      // OR unanimous explicit closure from all seats in a multi-seat round.
-      const isPriorBlocking =
-        target.roundId !== input.roundId && (target.severity === "P0" || target.severity === "P1");
+      const closers = validClosersByKey.get(target.findingKey) ?? new Set<string>();
+      const originMap = input.findingOriginRaisers;
+      const originRaisers =
+        originMap !== undefined && Object.hasOwn(originMap, target.findingKey)
+          ? (originMap[target.findingKey] ?? [])
+          : target.raisedBy.slice(0, 1);
+      const hasOriginalRaiser = [...closers].some((closer) => originRaisers.includes(closer));
+      const hasMultiSeatConsensus =
+        input.requiredSeats.length > 1 &&
+        input.requiredSeats.every((reqSeat) => closers.has(reqSeat));
       if (isPriorBlocking) {
-        const closers = validClosersByKey.get(target.findingKey) ?? new Set<string>();
-        const hasOriginalRaiser = [...closers].some((closer) => target.raisedBy.includes(closer));
-        const hasMultiSeatConsensus =
-          input.requiredSeats.length > 1 &&
-          input.requiredSeats.every((reqSeat) => closers.has(reqSeat));
         if (!hasOriginalRaiser && !hasMultiSeatConsensus) {
           rejectedClosures.push({
             findingKey: closure.findingKey,
@@ -392,6 +249,19 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
           });
           continue;
         }
+      } else if (isPrior) {
+        const targetLenses = target.raisedByLenses ?? [DEFAULT_LENS_TAG];
+        const hasLensCoverage = targetLenses.every((lens) =>
+          [...closers].some((closer) => (lensBySeat.get(closer) ?? DEFAULT_LENS_TAG) === lens),
+        );
+        if (!hasOriginalRaiser && !hasMultiSeatConsensus && !hasLensCoverage) {
+          rejectedClosures.push({
+            findingKey: closure.findingKey,
+            seatKey: seat.seatKey,
+            reason: "insufficient_closure_consensus",
+          });
+          continue;
+        }
       }
       handledClosures.add(target.findingKey);
       ledger.set(target.findingKey, {
@@ -407,13 +277,21 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
 
   const findings = [...ledger.values()].sort((a, b) => a.findingKey.localeCompare(b.findingKey));
   const counts = countOpenBySeverity(findings, minBlockingSeverity);
-  const openBlocking = findings.filter((finding) =>
+  const blockingFindings = findings.filter((finding) =>
     isBlockingFinding(finding, minBlockingSeverity),
-  ).length;
+  );
+  const openBlocking = blockingFindings.length;
+  const lensVerdicts = resolveLensVerdicts({
+    requiredSeats: input.requiredSeats,
+    seatStatuses: input.seatStatuses,
+    seatLensBySeat: lensBySeat,
+    blockingFindings,
+  });
   const roundStatus = resolveSettlementStatus({
     requiredSeats: input.requiredSeats,
     seatStatuses: input.seatStatuses,
     openBlocking,
+    lensVerdicts,
   });
 
   return {
@@ -422,6 +300,7 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
     roundStatus,
     openBlocking,
     ...counts,
+    lensVerdicts,
     rejectedClosures,
   };
 }

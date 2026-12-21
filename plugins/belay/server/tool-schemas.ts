@@ -7,12 +7,14 @@ import {
   GateTierSchema,
   GitCommitShaSchema,
   GitRefSchema,
+  LensTagSchema,
   ReviewClosureSchema,
   ReviewFindingStatusSchema,
   ReviewIsolationModeSchema,
   ReviewRoundIdSchema,
   ReviewSubmittedFindingSchema,
   ScenarioIdSchema,
+  SeatKeySchema,
   SessionIdSchema,
   WorktreeIdSchema,
 } from "../belay-core/domain/index.ts";
@@ -73,10 +75,15 @@ export const belayVerifyToolSchema = z.strictObject({
 });
 
 const SeatSpecSchema = z.strictObject({
-  seatKey: z.string().trim().min(1).max(64),
+  seatKey: SeatKeySchema,
   providerId: z.string().trim().min(1).max(120),
   model: z.string().trim().min(1).max(200),
   reasoningLevel: z.string().trim().min(1).max(40).optional(),
+  lens: LensTagSchema.optional(),
+  reviewGuidanceId: z.string().trim().min(1).max(64).optional(),
+  instructions: z.string().max(4_000).optional(),
+  instructionsFile: z.string().trim().min(1).max(512).optional(),
+  skillNames: z.array(z.string().trim().min(1).max(120)).max(5).optional(),
 });
 
 export const belayReviewToolSchema = z.strictObject({
@@ -88,9 +95,12 @@ export const belayReviewToolSchema = z.strictObject({
   isolationMode: ReviewIsolationModeSchema.optional(),
   softTimeoutMin: z.number().int().min(1).max(240).optional(),
   hardTimeoutMin: z.number().int().min(1).max(240).optional(),
+  intent: z.string().trim().max(500).optional(),
+  diffBaseRef: GitRefSchema.optional(),
   findingKey: FindingKeySchema.optional(),
   statusFilter: ReviewFindingStatusSchema.optional(),
   severity: FindingSeveritySchema.optional(),
+  lensFilter: LensTagSchema.optional(),
   reason: z.string().trim().min(8).max(2000).optional(),
   limit: z.number().int().min(1).max(200).optional(),
   format: FormatSchema,
@@ -131,7 +141,7 @@ export const belayWorkspaceToolSchema = z.strictObject({
 /** Mounted ONLY on active managed blind-review seat threads. */
 export const belaySubmitReviewToolSchema = z.strictObject({
   roundId: ReviewRoundIdSchema,
-  seatKey: z.string().trim().min(1).max(64),
+  seatKey: SeatKeySchema,
   verdict: z.enum(["pass", "fail"]),
   summary: z.string().trim().min(1).max(4000),
   findings: z.array(ReviewSubmittedFindingSchema),

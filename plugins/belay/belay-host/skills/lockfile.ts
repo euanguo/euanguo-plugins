@@ -6,7 +6,7 @@ import type {
   SkillFrontmatter,
 } from "../../belay-core/domain/index.ts";
 import { isInsideRoot } from "../support/fs-safe.ts";
-import { pushSkillFinding } from "./rules.ts";
+import { pushSkillFinding, sortSkillAuditFindings } from "./rules.ts";
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/iu;
 
@@ -206,7 +206,7 @@ export function auditSkillsLockfile(input: {
       assets: audited.assets.slice(0, input.maxFiles),
       contentSha256: audited.contentSha256,
       source: "lockfile",
-      auditFindings: entryFindings.slice(0, input.maxFiles),
+      auditFindings: sortSkillAuditFindings(entryFindings).slice(0, input.maxFiles),
     });
   }
 }

@@ -9,11 +9,14 @@ import {
   GateLedgerIdSchema,
   GateTierSchema,
   GitCommitShaSchema,
+  GitRefSchema,
+  LensTagSchema,
   ReviewFindingRecordSchema,
   ReviewIsolationModeSchema,
   ReviewRoundIdSchema,
   ScenarioIdSchema,
   SessionIdSchema,
+  SeatKeySchema,
   SessionRecordSchema,
   WorktreeIdSchema,
 } from "../belay-core/domain/index.ts";
@@ -59,11 +62,16 @@ export const BelayTargetFields = {
   threadId: z.string().trim().min(1).max(160).optional(),
 };
 
-const ReviewSeatSpecInputSchema = z.strictObject({
-  seatKey: z.string().trim().min(1).max(64),
+export const ReviewSeatSpecInputSchema = z.strictObject({
+  seatKey: SeatKeySchema,
   providerId: z.string().trim().min(1).max(120),
   model: z.string().trim().min(1).max(200),
   reasoningLevel: z.string().trim().min(1).max(40).optional(),
+  lens: LensTagSchema.optional(),
+  reviewGuidanceId: z.string().trim().min(1).max(64).optional(),
+  instructions: z.string().max(4_000).optional(),
+  instructionsFile: z.string().trim().min(1).max(512).optional(),
+  skillNames: z.array(z.string().trim().min(1).max(120)).max(5).optional(),
 });
 
 /** Standard mutation and UI-only high-authority RPC action specs. */
@@ -208,6 +216,8 @@ export const BELAY_MUTATION_ACTIONS = {
       isolationMode: ReviewIsolationModeSchema.optional(),
       softTimeoutMin: z.number().int().min(1).max(240).optional(),
       hardTimeoutMin: z.number().int().min(1).max(240).optional(),
+      intent: z.string().trim().max(500).optional(),
+      diffBaseRef: GitRefSchema.optional(),
       ...BelayTargetFields,
     }),
     output: z.strictObject({ round: BelayRoundDetailSchema }),

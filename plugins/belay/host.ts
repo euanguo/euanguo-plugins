@@ -15,6 +15,7 @@ import {
   rollbackToSha,
 } from "./belay-host/git/commit-checkpoint.ts";
 import { readDiff, readTreeDiff } from "./belay-host/git/read-diff.ts";
+import { readBoundedTextFile } from "./belay-host/support/read-bounded.ts";
 import { auditSkillDirectory, discoverAndAuditSkills } from "./belay-host/skills/scanner.ts";
 import { hashCanonicalJson } from "./belay-host/support/hash.ts";
 import { cleanupWorktree, createWorktree } from "./belay-host/worktree/lifecycle.ts";
@@ -232,6 +233,7 @@ export default experimental_defineHostEntry({
         fileSummaries: [...res.fileSummaries],
       };
     },
+    readBoundedTextFile: (input) => readBoundedTextFile(input),
     detectProjectGates: (input) => detectProjectGates(input),
     runRegisteredProducer: (input) => runRegisteredProducer(input),
     verifySignedReceipt: (input) => verifySignedReceipt(input),

@@ -1,9 +1,10 @@
 import type {
   FindingSeverity,
+  LensTag,
   ReviewFindingRecord,
   ReviewFindingStatus,
 } from "../../domain/index.ts";
-import { ReviewFindingRecordSchema } from "../../domain/index.ts";
+import { DEFAULT_LENS_TAG, LensTagSchema, ReviewFindingRecordSchema } from "../../domain/index.ts";
 import type { SqlDatabaseLike } from "../../ports/index.ts";
 import { nnum, nstr, num, parseJsonStringArray, type Row, runTx, str } from "./row-helpers.ts";
 
@@ -32,6 +33,11 @@ function mapFinding(row: Row): StoredReviewFinding {
     symbol: nstr(row, "symbol"),
     evidence: parseJsonStringArray(str(row, "evidence_json")),
     raisedBy: parseJsonStringArray(str(row, "reported_by_json")),
+    raisedByLenses: parseJsonStringArray(str(row, "raised_by_lenses_json")).map((lens) =>
+      LensTagSchema.parse(lens),
+    ),
+    corroboratedCount: num(row, "corroborated_count"),
+    corroboratedLensCount: parseJsonStringArray(str(row, "raised_by_lenses_json")).length,
     disputeCount: num(row, "dispute_count"),
     disputeReason: nstr(row, "dispute_reason"),
     closureProof: nstr(row, "closure_proof"),
@@ -55,8 +61,8 @@ export function createFindingsStore(db: SqlDatabaseLike) {
   ): void {
     const stmt = db.prepare(
       `INSERT INTO belay_findings
-         (finding_key, session_id, round_id, defect_class, severity, status, title, detail, file, line, symbol, summary, evidence_json, reported_by_json, dispute_count, dispute_reason, disputed_at, closure_proof, closed_by, closed_in_round_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (finding_key, session_id, round_id, defect_class, severity, status, title, detail, file, line, symbol, summary, evidence_json, reported_by_json, raised_by_lenses_json, corroborated_count, dispute_count, dispute_reason, disputed_at, closure_proof, closed_by, closed_in_round_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id, finding_key) DO UPDATE SET
          defect_class = excluded.defect_class,
          severity = excluded.severity,
@@ -69,6 +75,8 @@ export function createFindingsStore(db: SqlDatabaseLike) {
          summary = excluded.summary,
          evidence_json = excluded.evidence_json,
          reported_by_json = excluded.reported_by_json,
+         raised_by_lenses_json = excluded.raised_by_lenses_json,
+         corroborated_count = excluded.corroborated_count,
          dispute_count = excluded.dispute_count,
          dispute_reason = excluded.dispute_reason,
          closure_proof = excluded.closure_proof,
@@ -95,6 +103,10 @@ export function createFindingsStore(db: SqlDatabaseLike) {
           symbol: finding.symbol,
           evidence: finding.evidence,
           raisedBy: finding.raisedBy,
+          raisedByLenses: finding.raisedByLenses ?? [DEFAULT_LENS_TAG],
+          corroboratedCount: finding.corroboratedCount ?? 1,
+          corroboratedLensCount:
+            finding.corroboratedLensCount ?? (finding.raisedByLenses ?? [DEFAULT_LENS_TAG]).length,
           disputeCount: finding.disputeCount,
           disputeReason: finding.disputeReason,
           closureProof: finding.closureProof,
@@ -116,6 +128,8 @@ export function createFindingsStore(db: SqlDatabaseLike) {
           valid.title,
           JSON.stringify(valid.evidence),
           JSON.stringify(valid.raisedBy),
+          JSON.stringify(valid.raisedByLenses ?? [DEFAULT_LENS_TAG]),
+          valid.corroboratedCount ?? 1,
           valid.disputeCount,
           valid.disputeReason,
           null,
@@ -134,6 +148,7 @@ export function createFindingsStore(db: SqlDatabaseLike) {
     readonly status?: ReviewFindingStatus;
     readonly severity?: FindingSeverity;
     readonly findingKey?: string;
+    readonly lens?: LensTag;
     readonly limit?: number;
   }): StoredReviewFinding[] {
     const clauses: string[] = ["session_id = ?"];
@@ -151,13 +166,19 @@ export function createFindingsStore(db: SqlDatabaseLike) {
       params.push(filter.findingKey);
     }
     const safeLimit = Math.max(1, Math.min(500, Math.trunc(filter.limit ?? 200)));
-    params.push(safeLimit);
     const rows = db
       .prepare(
-        `SELECT * FROM belay_findings WHERE ${clauses.join(" AND ")} ORDER BY finding_key ASC LIMIT ?`,
+        `SELECT * FROM belay_findings WHERE ${clauses.join(" AND ")} ORDER BY finding_key ASC`,
       )
       .all(...params);
-    return (rows as Row[]).map(mapFinding);
+    let mapped = (rows as Row[]).map(mapFinding);
+    if (filter.lens !== undefined) {
+      const lens = LensTagSchema.parse(filter.lens);
+      mapped = mapped.filter((finding) =>
+        (finding.raisedByLenses ?? [DEFAULT_LENS_TAG]).includes(lens),
+      );
+    }
+    return mapped.slice(0, safeLimit);
   }
 
   function getFinding(sessionId: string, findingKey: string): StoredReviewFinding | null {

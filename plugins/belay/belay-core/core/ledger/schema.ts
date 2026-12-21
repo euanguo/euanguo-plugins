@@ -1,7 +1,7 @@
 /** Local SQLite ledger schema version (PRAGMA user_version). */
-export const BELAY_LOCAL_SCHEMA_VERSION = 2;
+export const BELAY_LOCAL_SCHEMA_VERSION = 3;
 
-/** Clean greenfield v1 single-baseline DDL (5 minimal primitives; zero legacy migrations). */
+/** Clean single-baseline v3 DDL (5 minimal primitives; zero legacy migrations). */
 export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS belay_sessions (
     session_id TEXT PRIMARY KEY,
@@ -108,6 +108,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     tree_content_digest TEXT,
     min_blocking_severity TEXT NOT NULL DEFAULT 'P1',
     required_seats_json TEXT NOT NULL,
+    intent TEXT,
     rubric_version TEXT NOT NULL,
     soft_timeout_min INTEGER NOT NULL,
     hard_timeout_min INTEGER NOT NULL,
@@ -127,6 +128,10 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     provider_id TEXT NOT NULL,
     model TEXT NOT NULL,
     vendor_family TEXT,
+    lens TEXT NOT NULL DEFAULT 'general',
+    guidance_trust TEXT NOT NULL DEFAULT 'trusted',
+    instructions_digest TEXT,
+    skill_names_json TEXT,
     nonce_hash TEXT CHECK(nonce_hash IS NULL OR length(nonce_hash) = 64),
     verdict TEXT,
     summary TEXT,
@@ -154,6 +159,8 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     summary TEXT NOT NULL,
     evidence_json TEXT NOT NULL,
     reported_by_json TEXT NOT NULL,
+    raised_by_lenses_json TEXT NOT NULL DEFAULT '["general"]',
+    corroborated_count INTEGER NOT NULL DEFAULT 1,
     dispute_count INTEGER NOT NULL DEFAULT 0,
     dispute_reason TEXT,
     disputed_at INTEGER,

@@ -86,15 +86,14 @@ export function deriveCanonicalFindingKey(input: {
   return normalizeFindingKey(`${cls}:${filePart}:all_${digest}`);
 }
 
-export function matchesNormalizedIdentity(
+/**
+ * Strict identity comparison over normalized `(defectClass, file, symbol|line-bucket)`.
+ * Never short-circuits on an attacker-supplied explicit `findingKey`.
+ */
+export function matchesStrictFindingIdentity(
   existing: ReviewFindingRecord,
   incoming: ReviewSubmittedFinding,
 ): boolean {
-  if (incoming.findingKey !== undefined) {
-    if (normalizeFindingKey(incoming.findingKey) === existing.findingKey) {
-      return true;
-    }
-  }
   const existingClass = normalizeSlug(existing.defectClass, 32) || "general";
   const incomingClass = normalizeSlug(incoming.defectClass, 32) || "general";
   if (existingClass !== incomingClass) return false;
@@ -116,4 +115,16 @@ export function matchesNormalizedIdentity(
   }
 
   return deriveCanonicalFindingKey(existing) === deriveCanonicalFindingKey(incoming);
+}
+
+export function matchesNormalizedIdentity(
+  existing: ReviewFindingRecord,
+  incoming: ReviewSubmittedFinding,
+): boolean {
+  if (incoming.findingKey !== undefined) {
+    if (normalizeFindingKey(incoming.findingKey) === existing.findingKey) {
+      return true;
+    }
+  }
+  return matchesStrictFindingIdentity(existing, incoming);
 }

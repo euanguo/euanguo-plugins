@@ -74,6 +74,11 @@ export {
   recordProtectedViolationCleared,
 } from "./services/protected-violation.ts";
 export {
+  type BuildReviewSeatPromptInput,
+  type BuiltReviewSeatPrompt,
+  buildReviewSeatPrompt,
+} from "./services/review-prompt-builder.ts";
+export {
   createReviewService,
   DEFAULT_RUBRIC_VERSION,
   type ReviewCancelInput,

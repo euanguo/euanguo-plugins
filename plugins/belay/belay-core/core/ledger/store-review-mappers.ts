@@ -5,6 +5,8 @@ import type {
   ReviewSubmittedFinding,
 } from "../../domain/index.ts";
 import {
+  GuidanceTrustSchema,
+  LensTagSchema,
   type MinBlockingSeverity,
   MinBlockingSeveritySchema,
   ReviewClosureSchema,
@@ -42,6 +44,12 @@ export interface StoredReviewSeat extends ReviewSeatRecord {
   readonly updatedAt: number;
 }
 
+function mapSkillNames(row: Row): readonly string[] {
+  const raw = nstr(row, "skill_names_json");
+  if (raw === null) return [];
+  return parseJsonStringArray(raw);
+}
+
 export function normalizeNonceHash(raw: string): string {
   return Sha256HexSchema.parse(raw).toLowerCase();
 }
@@ -56,6 +64,7 @@ export function mapRound(row: Row): StoredReviewRound {
     snapshotTreeSha: nstr(row, "snapshot_tree_sha"),
     headSha: nstr(row, "head_sha"),
     requiredSeats: parseJsonStringArray(str(row, "required_seats_json")),
+    intent: nstr(row, "intent"),
     summary: nstr(row, "summary"),
     createdAt: num(row, "created_at"),
     finishedAt: nnum(row, "settled_at"),
@@ -79,6 +88,10 @@ export function mapSeat(row: Row): StoredReviewSeat {
     seatKey: str(row, "seat_key"),
     providerId: str(row, "provider_id"),
     model: str(row, "model"),
+    lens: LensTagSchema.parse(str(row, "lens")),
+    guidanceTrust: GuidanceTrustSchema.parse(str(row, "guidance_trust")),
+    instructionsDigest: nstr(row, "instructions_digest"),
+    skillNames: [...mapSkillNames(row)],
     status: str(row, "status"),
     nonceHash: nstr(row, "nonce_hash"),
     verdict: nstr(row, "verdict"),

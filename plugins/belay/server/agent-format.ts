@@ -165,12 +165,21 @@ export function formatReviewRoundAci(
   const header = formatKv([
     ["round", `${round.roundId} [${round.status}] mode=${round.isolationMode}`],
     ["head", shortSha(round.headSha)],
+    ["intent", round.intent ?? undefined],
     ["summary", round.summary ?? undefined],
   ]);
   const table = formatToonTable(
     "seats",
-    ["seatKey", "status", "provider", "model", "verdict"],
-    round.seats.map((s) => [s.seatKey, s.status, s.providerId, s.model, s.verdict ?? "-"]),
+    ["seatKey", "lens", "trust", "status", "provider", "model", "verdict"],
+    round.seats.map((s) => [
+      s.seatKey,
+      s.lens ?? "general",
+      s.guidanceTrust ?? "trusted",
+      s.status,
+      s.providerId,
+      s.model,
+      s.verdict ?? "-",
+    ]),
   );
   return finishText(`${header}\n${table}`, `review-${round.roundId}`, ctx);
 }
@@ -180,15 +189,35 @@ export function formatFindingsAci(
   ctx: FormatCtx = {},
 ): Promise<string> {
   const detailed = (ctx.format ?? "concise") === "detailed";
+  const lenses = (f: ReviewFindingRecord): string =>
+    (f.raisedByLenses ?? ["general"]).join(";");
   const table = formatToonTable(
     "findings",
     detailed
-      ? ["findingKey", "sev", "status", "file", "line", "title", "detail"]
-      : ["findingKey", "sev", "status", "file", "title"],
+      ? ["findingKey", "sev", "status", "corrob", "lenses", "file", "line", "title", "detail"]
+      : ["findingKey", "sev", "status", "corrob", "lenses", "file", "title"],
     findings.map((f) =>
       detailed
-        ? [f.findingKey, f.severity, f.status, f.file ?? "-", f.line ?? "-", f.title, f.detail]
-        : [f.findingKey, f.severity, f.status, f.file ?? "-", f.title],
+        ? [
+            f.findingKey,
+            f.severity,
+            f.status,
+            f.corroboratedCount ?? 1,
+            lenses(f),
+            f.file ?? "-",
+            f.line ?? "-",
+            f.title,
+            f.detail,
+          ]
+        : [
+            f.findingKey,
+            f.severity,
+            f.status,
+            f.corroboratedCount ?? 1,
+            lenses(f),
+            f.file ?? "-",
+            f.title,
+          ],
     ),
   );
   return finishText(table, "findings-list", ctx);

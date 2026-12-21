@@ -38,6 +38,9 @@ export const BelayConfigSchema = z.strictObject({
   verifierTemplates: z
     .record(z.string().trim().min(1).max(120), BelayVerifierTemplateSchema)
     .optional(),
+  reviewGuidance: z
+    .record(z.string().trim().min(1).max(64), z.string().trim().min(1).max(8000))
+    .optional(),
 });
 export type BelayConfig = z.infer<typeof BelayConfigSchema>;
 

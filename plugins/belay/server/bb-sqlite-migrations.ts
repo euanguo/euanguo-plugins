@@ -266,11 +266,24 @@ export const BELAY_BB_V2_STATEMENTS: readonly string[] = [
   `ALTER TABLE belay_loop_state_v2 RENAME TO belay_loop_state`,
 ];
 
-/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2. */
+/** Wave E2a append-only schema v3: round intent, seat lens/guidance trust,
+ * skill names, and finding lens corroboration columns. */
+export const BELAY_BB_V3_E2A_STATEMENTS: readonly string[] = [
+  `ALTER TABLE belay_review_rounds ADD COLUMN intent TEXT`,
+  `ALTER TABLE belay_review_seats ADD COLUMN lens TEXT NOT NULL DEFAULT 'general'`,
+  `ALTER TABLE belay_review_seats ADD COLUMN guidance_trust TEXT NOT NULL DEFAULT 'trusted'`,
+  `ALTER TABLE belay_review_seats ADD COLUMN instructions_digest TEXT`,
+  `ALTER TABLE belay_review_seats ADD COLUMN skill_names_json TEXT`,
+  `ALTER TABLE belay_findings ADD COLUMN raised_by_lenses_json TEXT NOT NULL DEFAULT '["general"]'`,
+  `ALTER TABLE belay_findings ADD COLUMN corroborated_count INTEGER NOT NULL DEFAULT 1`,
+];
+
+/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2 + v3. */
 export const BELAY_BB_MIGRATIONS: readonly string[] = [
   ...BELAY_BB_V1_FROZEN_STATEMENTS,
   ...BELAY_BB_META_STATEMENTS,
   ...BELAY_BB_V2_STATEMENTS,
+  ...BELAY_BB_V3_E2A_STATEMENTS,
 ];
 
 export interface BelayMigrationRecordRow {

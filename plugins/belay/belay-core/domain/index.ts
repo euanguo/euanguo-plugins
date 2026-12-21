@@ -5,4 +5,5 @@ export * from "./config.ts";
 export * from "./evidence.ts";
 export * from "./ids.ts";
 export * from "./operations.ts";
+export * from "./redact.ts";
 export * from "./skill.ts";

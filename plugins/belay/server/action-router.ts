@@ -1,5 +1,6 @@
 import {
   BelayServiceError,
+  type BelayServiceErrorCode,
 } from "../belay-core/core/index.ts";
 import {
   BUILTIN_BELAY_RECIPES,
@@ -44,7 +45,10 @@ import {
   assertNoOpenBlockingFindingsForPolicy,
   belayPolicyError,
 } from "./policy-guards.ts";
-import { resolveAndValidateReviewSeats } from "./review-seat-policy.ts";
+import {
+  resolveAndValidateReviewSeats,
+  type RequestedReviewSeat,
+} from "./review-seat-policy.ts";
 import { projectFindingView, projectGateLedgerView } from "./session-detail.ts";
 
 export type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-types.ts";
@@ -220,9 +224,7 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
         }
         const seats = resolveAndValidateReviewSeats({
           caller,
-          requestedSeats: input.seats as
-            | { seatKey: string; providerId: string; model: string; reasoningLevel?: string }[]
-            | undefined,
+          requestedSeats: input.seats as RequestedReviewSeat[] | undefined,
           profileIds: input.profileIds as string[] | undefined,
           enabledProfiles,
           policy,
@@ -236,6 +238,33 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           policy.softTimeoutMin,
           hardTimeoutMin,
         );
+        const intent = strArg(input, "intent");
+        const diffBaseRef = strArg(input, "diffBaseRef");
+        let resolvedDiffBaseRef: string | undefined;
+        if (diffBaseRef !== undefined) {
+          const { host } = await resolveHost(runtime, input, meta?.hostId);
+          let inspected: Awaited<ReturnType<typeof host.inspectWorkspace>>;
+          try {
+            inspected = await host.inspectWorkspace({
+              repoPath: session.repoPath,
+              diffBaseRef,
+            });
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new BelayServiceError(
+              "INVALID_DIFF_BASE_REF" as BelayServiceErrorCode,
+              `diffBaseRef "${diffBaseRef}" could not be resolved: ${detail}`,
+            );
+          }
+          const resolved = inspected.resolvedDiffBaseSha;
+          if (typeof resolved !== "string" || resolved.length === 0) {
+            throw new BelayServiceError(
+              "INVALID_DIFF_BASE_REF" as BelayServiceErrorCode,
+              `diffBaseRef "${diffBaseRef}" did not resolve to a commit SHA.`,
+            );
+          }
+          resolvedDiffBaseRef = resolved;
+        }
         const started = await runtime.reviews.start({
           sessionId: session.sessionId,
           repoPath: session.repoPath,
@@ -246,6 +275,8 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           softTimeoutMin,
           hardTimeoutMin,
           parentActorId: caller.threadId ?? meta?.originThreadId ?? null,
+          ...(intent !== undefined ? { intent } : {}),
+          ...(resolvedDiffBaseRef !== undefined ? { diffBaseRef: resolvedDiffBaseRef } : {}),
         });
         runtime.notify(session.sessionId);
         return { round: toRoundDetail(runtime, started.round.roundId) };

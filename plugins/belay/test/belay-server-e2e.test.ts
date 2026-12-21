@@ -167,7 +167,14 @@ function createFakeHost(overrides: Partial<BelayBbHostPort> = {}): BelayBbHostPo
     }),
     readDiff: async () => ({ stat: "", patch: "", filesChanged: [], fileSummaries: [], truncated: false }),
     readTreeDiff: async () => ({ stat: "", patch: "", filesChanged: [], fileSummaries: [], truncated: false }),
-    inspectWorkspace: async () => ({
+    readBoundedTextFile: async () => ({
+      content: "",
+      truncated: false,
+      bytes: 0,
+      totalBytes: 0,
+      contentSha256: ZERO_HASH,
+    }),
+    inspectWorkspace: async (input) => ({
       path: REPO_PATH,
       exists: true,
       isGitRepo: true,
@@ -178,6 +185,13 @@ function createFakeHost(overrides: Partial<BelayBbHostPort> = {}): BelayBbHostPo
       remoteUrl: "https://github.com/example-org/acme-app.git",
       dirtyPaths: [],
       hasUnmergedPaths: false,
+      ...(input.diffBaseRef !== undefined
+        ? {
+            resolvedDiffBaseSha: /^[0-9a-f]{40}$/u.test(input.diffBaseRef)
+              ? input.diffBaseRef
+              : HEAD_SHA,
+          }
+        : {}),
     }),
     detectProjectGates: async () => ({
       gates: [{ tier: "fast", commands: ["npm test"], source: "package.json" }],

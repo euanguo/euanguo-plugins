@@ -148,6 +148,7 @@ function createHostPortForHost(client: HostClient, hostId: string): BelayBbHostP
     localCommit: (input) => call("localCommit", input),
     readDiff: (input) => call("readDiff", input),
     readTreeDiff: (input) => call("readTreeDiff", input),
+    readBoundedTextFile: (input) => call("readBoundedTextFile", input),
     inspectWorkspace: (input) => call("inspectWorkspace", input),
     detectProjectGates: (input) => call("detectProjectGates", input),
     runRegisteredProducer: (input) => call("runRegisteredProducer", input),

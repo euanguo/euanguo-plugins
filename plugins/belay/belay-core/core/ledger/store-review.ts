@@ -5,6 +5,9 @@ import type {
   ReviewSubmittedFinding,
 } from "../../domain/index.ts";
 import {
+  DEFAULT_LENS_TAG,
+  GuidanceTrustSchema,
+  LensTagSchema,
   MinBlockingSeveritySchema,
   ReviewRoundRecordSchema,
   ReviewSeatRecordSchema,
@@ -53,6 +56,7 @@ export function createReviewStore(db: SqlDatabaseLike) {
       snapshotTreeSha: round.snapshotTreeSha,
       headSha: round.headSha,
       requiredSeats: round.requiredSeats,
+      intent: round.intent ?? null,
       summary: round.summary,
       createdAt: round.createdAt,
       finishedAt: round.finishedAt,
@@ -65,6 +69,10 @@ export function createReviewStore(db: SqlDatabaseLike) {
         providerId: seat.providerId,
         model: seat.model,
         vendorFamily: seat.vendorFamily,
+        lens: LensTagSchema.parse(seat.lens ?? DEFAULT_LENS_TAG),
+        guidanceTrust: GuidanceTrustSchema.parse(seat.guidanceTrust ?? "trusted"),
+        instructionsDigest: seat.instructionsDigest ?? null,
+        skillNames: [...(seat.skillNames ?? [])],
         status: seat.status,
         nonceHash: normalizedHash,
         verdict: seat.verdict,
@@ -77,8 +85,8 @@ export function createReviewStore(db: SqlDatabaseLike) {
     runTx(db, () => {
       db.prepare(
         `INSERT INTO belay_review_rounds
-           (round_id, session_id, repo_path, status, isolation_mode, snapshot_path, snapshot_tree_sha, head_sha, tree_fingerprint_digest, tree_content_digest, min_blocking_severity, required_seats_json, rubric_version, soft_timeout_min, hard_timeout_min, summary, created_at, settled_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (round_id, session_id, repo_path, status, isolation_mode, snapshot_path, snapshot_tree_sha, head_sha, tree_fingerprint_digest, tree_content_digest, min_blocking_severity, required_seats_json, intent, rubric_version, soft_timeout_min, hard_timeout_min, summary, created_at, settled_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         validRound.roundId,
         validRound.sessionId,
@@ -94,6 +102,7 @@ export function createReviewStore(db: SqlDatabaseLike) {
         round.treeContentDigest === null ? null : normalizeNonceHash(round.treeContentDigest),
         MinBlockingSeveritySchema.parse(round.minBlockingSeverity),
         JSON.stringify(validRound.requiredSeats),
+        validRound.intent ?? null,
         round.rubricVersion,
         round.softTimeoutMin,
         round.hardTimeoutMin,
@@ -104,8 +113,8 @@ export function createReviewStore(db: SqlDatabaseLike) {
       );
       const insertSeat = db.prepare(
         `INSERT INTO belay_review_seats
-           (round_id, seat_key, status, actor_id, provider_id, model, vendor_family, nonce_hash, verdict, summary, findings_json, closures_json, submitted_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (round_id, seat_key, status, actor_id, provider_id, model, vendor_family, lens, guidance_trust, instructions_digest, skill_names_json, nonce_hash, verdict, summary, findings_json, closures_json, submitted_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const seat of validatedSeats) {
         insertSeat.run(
@@ -115,7 +124,13 @@ export function createReviewStore(db: SqlDatabaseLike) {
           seat.actorId,
           seat.providerId,
           seat.model,
-          seat.vendorFamily,
+          seat.vendorFamily ?? null,
+          seat.lens ?? DEFAULT_LENS_TAG,
+          seat.guidanceTrust ?? "trusted",
+          seat.instructionsDigest ?? null,
+          seat.skillNames !== undefined && seat.skillNames.length > 0
+            ? JSON.stringify(seat.skillNames)
+            : null,
           seat.nonceHash,
           seat.verdict,
           seat.summary,

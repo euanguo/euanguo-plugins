@@ -4,7 +4,7 @@ import type {
   StoredGateLedger,
   StoredReviewFinding,
 } from "../belay-core/core/index.ts";
-import type { ReviewFindingRecord } from "../belay-core/index.ts";
+import { DEFAULT_LENS_TAG, type ReviewFindingRecord } from "../belay-core/index.ts";
 import type { ClockPort, HashPort } from "../belay-core/ports/index.ts";
 import type { BelaySessionDetail } from "../lib/bb-domain.ts";
 import {
@@ -43,6 +43,7 @@ export function projectGateLedgerView(g: StoredGateLedger) {
 }
 
 export function projectFindingView(f: StoredReviewFinding | ReviewFindingRecord): ReviewFindingRecord {
+  const raisedByLenses = [...(f.raisedByLenses ?? [DEFAULT_LENS_TAG])];
   return {
     findingKey: f.findingKey,
     sessionId: f.sessionId,
@@ -57,6 +58,9 @@ export function projectFindingView(f: StoredReviewFinding | ReviewFindingRecord)
     symbol: f.symbol,
     evidence: [...f.evidence],
     raisedBy: [...f.raisedBy],
+    raisedByLenses,
+    corroboratedCount: f.corroboratedCount ?? 1,
+    corroboratedLensCount: f.corroboratedLensCount ?? raisedByLenses.length,
     disputeCount: f.disputeCount,
     disputeReason: f.disputeReason,
     closureProof: f.closureProof,
@@ -190,6 +194,7 @@ export function createSessionDetailHelpers(deps: {
       treeContentDigest: r.treeContentDigest,
       minBlockingSeverity: r.minBlockingSeverity,
       requiredSeats: [...r.requiredSeats],
+      intent: r.intent ?? null,
       rubricVersion: r.rubricVersion,
       softTimeoutMin: r.softTimeoutMin,
       hardTimeoutMin: r.hardTimeoutMin,
@@ -202,6 +207,10 @@ export function createSessionDetailHelpers(deps: {
         providerId: s.providerId,
         model: s.model,
         vendorFamily: s.vendorFamily ?? null,
+        lens: s.lens ?? "general",
+        guidanceTrust: s.guidanceTrust ?? "trusted",
+        instructionsDigest: s.instructionsDigest ?? null,
+        skillNames: [...(s.skillNames ?? [])],
         status: s.status,
         actorId: s.actorId,
         hasActiveToken: s.nonceHash !== null,

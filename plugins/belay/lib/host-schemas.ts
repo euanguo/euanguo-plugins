@@ -298,6 +298,21 @@ export const readDiffOutputSchema = z.strictObject({
   truncated: z.boolean(),
 });
 
+export const readBoundedTextFileInputSchema = z.strictObject({
+  repoPath: RepoPathSchema,
+  relPath: RelativePathSchema,
+  maxBytes: z.number().int().min(1).max(16_384).optional(),
+  allowedExtensions: z.array(z.string().trim().min(2).max(32)).min(1).max(32).optional(),
+});
+
+export const readBoundedTextFileOutputSchema = z.strictObject({
+  content: z.string().max(16_384),
+  truncated: z.boolean(),
+  bytes: z.number().int().nonnegative().max(16_384),
+  totalBytes: z.number().int().nonnegative(),
+  contentSha256: Sha256HexSchema,
+});
+
 export const detectedGateSchema = z.strictObject({
   tier: GateTierSchema,
   commands: z.array(z.string().trim().min(1).max(1000)).min(1).max(32),

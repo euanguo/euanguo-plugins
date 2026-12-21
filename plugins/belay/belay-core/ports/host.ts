@@ -173,6 +173,21 @@ export interface ReadDiffResult {
   readonly truncated: boolean;
 }
 
+export interface ReadBoundedTextFileInput {
+  readonly repoPath: string;
+  readonly relPath: string;
+  readonly maxBytes?: number;
+  readonly allowedExtensions?: readonly string[];
+}
+
+export interface ReadBoundedTextFileResult {
+  readonly content: string;
+  readonly truncated: boolean;
+  readonly bytes: number;
+  readonly totalBytes: number;
+  readonly contentSha256: string;
+}
+
 export interface EvaluateAntiGoodhartPortInput {
   readonly repoPath: string;
   readonly baseRef?: string | null;
@@ -228,6 +243,7 @@ export interface HostPort {
   localCommit(input: LocalCommitInput): Promise<LocalCommitResult>;
   readDiff(input: ReadDiffInput): Promise<ReadDiffResult>;
   readTreeDiff(input: ReadTreeDiffInput): Promise<ReadDiffResult>;
+  readBoundedTextFile(input: ReadBoundedTextFileInput): Promise<ReadBoundedTextFileResult>;
 }
 
 export interface HostRouter {

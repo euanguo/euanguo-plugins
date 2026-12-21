@@ -16,6 +16,7 @@ import {
   formatReviewRoundAci,
 } from "./agent-format.ts";
 import { assertCallerProjectAccess } from "./policy-guards.ts";
+import { projectFindingView } from "./session-detail.ts";
 import type { belayReviewToolSchema, belayWorkspaceToolSchema } from "./tool-schemas.ts";
 
 /** Handlers for `belay_review` and `belay_workspace` agent tools (high-authority actions omitted). */
@@ -53,6 +54,8 @@ export async function executeBelayReviewTool(
           ...(input.isolationMode ? { isolationMode: input.isolationMode } : {}),
           ...(input.softTimeoutMin !== undefined ? { softTimeoutMin: input.softTimeoutMin } : {}),
           ...(input.hardTimeoutMin !== undefined ? { hardTimeoutMin: input.hardTimeoutMin } : {}),
+          ...(input.intent ? { intent: input.intent } : {}),
+          ...(input.diffBaseRef ? { diffBaseRef: input.diffBaseRef } : {}),
           ...target,
         },
         caller,
@@ -99,11 +102,16 @@ export async function executeBelayReviewTool(
         },
         caller,
       )) as BelaySessionDetail;
-      let filtered: ReviewFindingRecord[] = [...detail.findings];
-      if (input.statusFilter) filtered = filtered.filter((f) => f.status === input.statusFilter);
-      if (input.severity) filtered = filtered.filter((f) => f.severity === input.severity);
-      if (input.findingKey) filtered = filtered.filter((f) => f.findingKey === input.findingKey);
-      if (input.limit) filtered = filtered.slice(0, input.limit);
+      const filtered: ReviewFindingRecord[] = runtime.reviews
+        .findings({
+          sessionId: detail.session.sessionId,
+          ...(input.statusFilter ? { status: input.statusFilter } : {}),
+          ...(input.severity ? { severity: input.severity } : {}),
+          ...(input.findingKey ? { findingKey: input.findingKey } : {}),
+          ...(input.lensFilter ? { lens: input.lensFilter } : {}),
+          ...(input.limit ? { limit: input.limit } : {}),
+        })
+        .map(projectFindingView);
       return formatFindingsAci(filtered, fmt);
     }
     case "dispute": {

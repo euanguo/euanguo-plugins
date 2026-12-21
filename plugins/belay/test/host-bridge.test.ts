@@ -443,6 +443,7 @@ describe("contract, boundaries, and structure", () => {
       "localCommit",
       "readDiff",
       "readTreeDiff",
+      "readBoundedTextFile",
       "detectProjectGates",
       "runRegisteredProducer",
       "verifySignedReceipt",

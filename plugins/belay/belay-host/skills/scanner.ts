@@ -17,11 +17,13 @@ import {
   isBinaryAssetExempt,
   pushSkillFinding,
   scanSkillTextContent,
+  sortSkillAuditFindings,
 } from "./rules.ts";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 1_000;
+const MAX_AUDIT_FINDINGS = 1_000;
 const MAX_DEPTH = 16;
 
 export interface SkillDirectoryAuditResult {
@@ -338,7 +340,7 @@ export function auditSkillDirectory(input: {
     body,
     assets,
     contentSha256: hashCanonicalJson(manifest),
-    auditFindings: findings,
+    auditFindings: sortSkillAuditFindings(findings),
   };
 }
 
@@ -395,7 +397,7 @@ function scanSkillsRoot(
       assets: audited.assets.slice(0, MAX_FILES),
       contentSha256: audited.contentSha256,
       source,
-      auditFindings: audited.auditFindings.slice(0, MAX_FILES),
+      auditFindings: sortSkillAuditFindings(audited.auditFindings).slice(0, MAX_AUDIT_FINDINGS),
     });
   }
 }

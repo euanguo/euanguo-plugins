@@ -1,8 +1,14 @@
-import type { ReviewIsolationMode, ReviewSeatStatus } from "../../domain/index.ts";
 import {
+  DEFAULT_LENS_TAG,
+  type GuidanceTrust,
+  type LensTag,
+  type ReviewSeatStatus,
+} from "../../domain/index.ts";
+import {
+  matchesStrictFindingIdentity,
   type ReduceRoundResult,
   reduceReviewRound,
-  renderReviewRubricMarkdown,
+  resolveSeatIdentity,
 } from "../../kernel/index.ts";
 import type { StoredReviewRound, StoredReviewSeat } from "../ledger/store-review.ts";
 import { type CoreServiceContext, digestFingerprint, resolveHost } from "./context.ts";
@@ -16,6 +22,10 @@ export interface ReviewSeatView {
   readonly providerId: string;
   readonly model: string;
   readonly vendorFamily: string | null;
+  readonly lens: LensTag;
+  readonly guidanceTrust: GuidanceTrust;
+  readonly instructionsDigest: string | null;
+  readonly skillNames: readonly string[];
   readonly hasActiveToken: boolean;
   readonly verdict: "pass" | "fail" | null;
   readonly summary: string | null;
@@ -31,26 +41,15 @@ export function toSeatView(seat: StoredReviewSeat): ReviewSeatView {
     providerId: seat.providerId,
     model: seat.model,
     vendorFamily: seat.vendorFamily,
+    lens: seat.lens ?? DEFAULT_LENS_TAG,
+    guidanceTrust: seat.guidanceTrust ?? "trusted",
+    instructionsDigest: seat.instructionsDigest ?? null,
+    skillNames: [...(seat.skillNames ?? [])],
     hasActiveToken: seat.nonceHash !== null,
     verdict: seat.verdict,
     summary: seat.summary,
     submittedAt: seat.submittedAt,
   };
-}
-
-export function buildBlindReviewPrompt(input: {
-  readonly roundId: string;
-  readonly seatKey: string;
-  readonly targetPath: string;
-  readonly isolationMode: ReviewIsolationMode;
-}): string {
-  return [
-    `# Blind Review Assignment (${input.roundId} / seat: ${input.seatKey})`,
-    `Target directory (${input.isolationMode}): ${input.targetPath}`,
-    "Do NOT edit files or run destructive commands. Submit findings strictly via `belay_submit_review` using your assigned seat token.",
-    "",
-    renderReviewRubricMarkdown(),
-  ].join("\n");
 }
 
 export async function rollbackReviewStart(
@@ -110,18 +109,53 @@ export function settleRoundInTransaction(
   for (const seat of seats) {
     seatStatuses[seat.seatKey] = seat.status;
   }
+  const seatLenses: Record<string, LensTag> = {};
+  for (const seat of seats) {
+    seatLenses[seat.seatKey] = seat.lens ?? DEFAULT_LENS_TAG;
+  }
   const submissions = seats
     .filter((seat) => seat.status === "submitted")
     .map((seat) => ({
       seatKey: seat.seatKey,
       findings: seat.findings,
       closures: seat.closures,
+      lens: seat.lens ?? DEFAULT_LENS_TAG,
+      vendorFamily: seat.vendorFamily,
+      actorId: seat.actorId,
+      guidanceTrust: seat.guidanceTrust ?? "trusted",
     }));
 
   const existingByKey = new Map(existingFindings.map((f) => [f.findingKey, f]));
   const roundSourceCache = new Map<string, StoredReviewRound | null>();
   const findingCreatedHeadShas: Record<string, string | null> = {};
   const findingCreatedTreeContentDigests: Record<string, string | null> = {};
+
+  const seatsByRound = new Map<string, StoredReviewSeat[]>();
+  seatsByRound.set(round.roundId, seats);
+  const submittedSeats: StoredReviewSeat[] = seats.filter((seat) => seat.status === "submitted");
+  for (const sessionRound of ctx.stores.review.listRounds(round.sessionId)) {
+    if (sessionRound.roundId === round.roundId) continue;
+    const roundSeats = ctx.stores.review.listSeats(sessionRound.roundId);
+    seatsByRound.set(sessionRound.roundId, roundSeats);
+    for (const seat of roundSeats) {
+      if (seat.status === "submitted") submittedSeats.push(seat);
+    }
+  }
+  const seatsForRound = (roundId: string): StoredReviewSeat[] => {
+    const cached = seatsByRound.get(roundId);
+    if (cached !== undefined) return cached;
+    const loaded = ctx.stores.review.listSeats(roundId);
+    seatsByRound.set(roundId, loaded);
+    return loaded;
+  };
+  const identityForSeat = (seat: StoredReviewSeat): string =>
+    resolveSeatIdentity(
+      { seatKey: seat.seatKey, vendorFamily: seat.vendorFamily, actorId: seat.actorId },
+      seat.roundId,
+    );
+
+  const findingCorroborationIdentities: Record<string, readonly string[]> = {};
+  const findingOriginRaisers: Record<string, readonly string[]> = {};
   for (const finding of existingFindings) {
     let sourceRound = roundSourceCache.get(finding.roundId);
     if (sourceRound === undefined) {
@@ -130,6 +164,31 @@ export function settleRoundInTransaction(
     }
     findingCreatedHeadShas[finding.findingKey] = sourceRound?.headSha ?? null;
     findingCreatedTreeContentDigests[finding.findingKey] = sourceRound?.treeContentDigest ?? null;
+
+    const historicalIdentities = new Set<string>();
+    for (const seat of submittedSeats) {
+      if (!seat.findings.some((submitted) => matchesStrictFindingIdentity(finding, submitted))) {
+        continue;
+      }
+      historicalIdentities.add(identityForSeat(seat));
+    }
+    if (historicalIdentities.size === 0) {
+      for (const seat of submittedSeats) {
+        if (finding.raisedBy.includes(seat.seatKey))
+          historicalIdentities.add(identityForSeat(seat));
+      }
+    }
+    findingCorroborationIdentities[finding.findingKey] = [...historicalIdentities];
+
+    const originRaisers = new Set<string>();
+    for (const seat of seatsForRound(finding.roundId)) {
+      if (seat.status !== "submitted") continue;
+      if (seat.findings.some((submitted) => matchesStrictFindingIdentity(finding, submitted))) {
+        originRaisers.add(seat.seatKey);
+      }
+    }
+    findingOriginRaisers[finding.findingKey] =
+      originRaisers.size > 0 ? [...originRaisers] : finding.raisedBy.slice(0, 1);
   }
 
   const reduced = reduceReviewRound({
@@ -139,10 +198,13 @@ export function settleRoundInTransaction(
     findingCreatedHeadShas,
     roundTreeContentDigest: round.treeContentDigest,
     findingCreatedTreeContentDigests,
+    findingCorroborationIdentities,
+    findingOriginRaisers,
     existing: existingFindings,
     submissions,
     requiredSeats: round.requiredSeats,
     seatStatuses,
+    seatLenses,
     minBlockingSeverity: round.minBlockingSeverity,
     now: nowMs,
   });

@@ -85,6 +85,30 @@ export const REVIEW_FINDING_STATUSES = ["open", "fixed", "disputed", "closed"] a
 export const ReviewFindingStatusSchema = z.enum(REVIEW_FINDING_STATUSES);
 export type ReviewFindingStatus = z.infer<typeof ReviewFindingStatusSchema>;
 
+export const LensTagSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9][a-z0-9._-]{0,47}$/u, "invalid lens tag");
+export type LensTag = z.infer<typeof LensTagSchema>;
+export const DEFAULT_LENS_TAG: LensTag = "general";
+
+export const SeatKeySchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u, "invalid seat key");
+
+export const GuidanceTrustSchema = z.enum(["trusted", "untrusted_agent"]);
+export type GuidanceTrust = z.infer<typeof GuidanceTrustSchema>;
+
+export const LensVerdictStatusSchema = z.enum(["running", "passed", "failed", "cancelled"]);
+export type LensVerdictStatus = z.infer<typeof LensVerdictStatusSchema>;
+
+export const LensVerdictSchema = z.strictObject({
+  lens: LensTagSchema,
+  status: LensVerdictStatusSchema,
+  seatKeys: z.array(SeatKeySchema).min(1),
+});
+export type LensVerdict = z.infer<typeof LensVerdictSchema>;
+
 export const ReviewSubmittedFindingSchema = z.strictObject({
   findingKey: FindingKeySchema.optional(),
   defectClass: z.string().trim().min(1).max(80),
@@ -106,7 +130,7 @@ export type ReviewClosure = z.infer<typeof ReviewClosureSchema>;
 
 export const ReviewSubmissionSchema = z.strictObject({
   roundId: ReviewRoundIdSchema,
-  seatKey: z.string().trim().min(1).max(120),
+  seatKey: SeatKeySchema,
   verdict: z.enum(["pass", "fail"]),
   summary: z.string().trim().min(1).max(4000),
   findings: z.array(ReviewSubmittedFindingSchema),
@@ -127,7 +151,10 @@ export const ReviewFindingRecordSchema = z.strictObject({
   line: z.number().int().positive().nullable(),
   symbol: z.string().trim().min(1).max(240).nullable(),
   evidence: z.array(z.string().min(1).max(2000)),
-  raisedBy: z.array(z.string().trim().min(1).max(120)).min(1),
+  raisedBy: z.array(SeatKeySchema).min(1),
+  raisedByLenses: z.array(LensTagSchema).optional(),
+  corroboratedCount: z.number().int().nonnegative().optional(),
+  corroboratedLensCount: z.number().int().nonnegative().optional(),
   disputeCount: z.number().int().nonnegative(),
   disputeReason: z.string().trim().min(8).max(2000).nullable(),
   closureProof: z.string().trim().min(1).max(2000).nullable(),
@@ -144,7 +171,8 @@ export const ReviewRoundRecordSchema = z.strictObject({
   snapshotPath: z.string().trim().min(1).max(4096).nullable(),
   snapshotTreeSha: GitCommitShaSchema.nullable(),
   headSha: GitCommitShaSchema.nullable(),
-  requiredSeats: z.array(z.string().trim().min(1).max(120)).min(1),
+  requiredSeats: z.array(SeatKeySchema).min(1),
+  intent: z.string().trim().max(500).nullable().optional(),
   summary: z.string().trim().max(4000).nullable(),
   createdAt: z.number().int().nonnegative(),
   finishedAt: z.number().int().nonnegative().nullable(),
@@ -157,10 +185,14 @@ export type ReviewRoundRecord = z.infer<typeof ReviewRoundRecordSchema>;
  */
 export const ReviewSeatRecordSchema = z.strictObject({
   roundId: ReviewRoundIdSchema,
-  seatKey: z.string().trim().min(1).max(120),
+  seatKey: SeatKeySchema,
   providerId: z.string().trim().min(1).max(120),
   model: z.string().trim().min(1).max(200),
   vendorFamily: z.string().trim().min(1).max(64).nullable().optional(),
+  lens: LensTagSchema.optional(),
+  guidanceTrust: GuidanceTrustSchema.optional(),
+  instructionsDigest: Sha256HexSchema.nullable().optional(),
+  skillNames: z.array(z.string().trim().min(1).max(120)).optional(),
   status: ReviewSeatStatusSchema,
   nonceHash: Sha256HexSchema.nullable(),
   verdict: z.enum(["pass", "fail"]).nullable(),

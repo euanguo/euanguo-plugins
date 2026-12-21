@@ -64,6 +64,21 @@ function truncate(value: string, maxLen = 400): string {
   return trimmed.length <= maxLen ? trimmed : `${trimmed.slice(0, maxLen - 3)}...`;
 }
 
+function auditSeverityRank(severity: SkillAuditFinding["severity"]): number {
+  if (severity === "error") return 0;
+  if (severity === "warn") return 1;
+  return 2;
+}
+
+/** Orders audit findings by severity (error -> warn -> info), preserving relative order per tier. */
+export function sortSkillAuditFindings(
+  findings: readonly SkillAuditFinding[],
+): SkillAuditFinding[] {
+  return [...findings].sort(
+    (a, b) => auditSeverityRank(a.severity) - auditSeverityRank(b.severity),
+  );
+}
+
 export function pushSkillFinding(
   findings: SkillAuditFinding[],
   finding: Omit<SkillAuditFinding, "evidence" | "suggestion"> & {

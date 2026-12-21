@@ -2,6 +2,7 @@ import {
   BelayServiceError,
   type BelayServiceErrorCode,
 } from "../belay-core/core/index.ts";
+import { type LensTag, LensTagSchema } from "../belay-core/domain/index.ts";
 import type { EffectiveBelayPolicy, SeatProfile } from "../lib/bb-policy.ts";
 import type { BelayActionCaller } from "./action-runtime-types.ts";
 
@@ -21,6 +22,11 @@ export interface RequestedReviewSeat {
   readonly providerId: string;
   readonly model: string;
   readonly reasoningLevel?: string | undefined;
+  readonly lens?: LensTag | undefined;
+  readonly reviewGuidanceId?: string | undefined;
+  readonly instructions?: string | undefined;
+  readonly instructionsFile?: string | undefined;
+  readonly skillNames?: readonly string[] | undefined;
 }
 
 export interface ResolvedReviewSeat {
@@ -28,6 +34,11 @@ export interface ResolvedReviewSeat {
   readonly providerId: string;
   readonly model: string;
   readonly reasoningLevel?: string;
+  readonly lens?: LensTag;
+  readonly reviewGuidanceId?: string;
+  readonly instructions?: string;
+  readonly instructionsFile?: string;
+  readonly skillNames?: readonly string[];
   readonly vendorFamily: string | null;
 }
 
@@ -114,6 +125,11 @@ function resolveRequestedSeat(
     providerId: seat.providerId,
     model: seat.model,
     ...(reasoningLevel !== undefined ? { reasoningLevel } : {}),
+    ...(seat.lens !== undefined ? { lens: LensTagSchema.parse(seat.lens) } : {}),
+    ...(seat.reviewGuidanceId !== undefined ? { reviewGuidanceId: seat.reviewGuidanceId } : {}),
+    ...(seat.instructions !== undefined ? { instructions: seat.instructions } : {}),
+    ...(seat.instructionsFile !== undefined ? { instructionsFile: seat.instructionsFile } : {}),
+    ...(seat.skillNames !== undefined ? { skillNames: [...seat.skillNames] } : {}),
     vendorFamily: normalizeVendorFamily(matched?.vendorFamily),
   };
 }
