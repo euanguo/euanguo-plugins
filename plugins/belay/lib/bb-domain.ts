@@ -8,6 +8,7 @@ import {
   FindingSeveritySchema,
   GateLedgerRecordSchema,
   MinBlockingSeveritySchema,
+  ReversibilitySchema,
   ReviewFindingRecordSchema,
   ReviewRoundRecordSchema,
   ReviewSeatRecordSchema,
@@ -22,6 +23,7 @@ export const BelaySignoffSchema = z.strictObject({
   approvedAt: z.number().int().nonnegative(),
   actorId: z.string().trim().min(1).max(160),
   note: z.string().trim().max(2000).nullable(),
+  reversibility: ReversibilitySchema.optional(),
 });
 export type BelaySignoff = z.infer<typeof BelaySignoffSchema>;
 

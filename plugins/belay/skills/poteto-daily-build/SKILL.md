@@ -1,6 +1,10 @@
 ---
 name: poteto-daily-build
 description: "Behavior-first minimal implementation: subtract dead paths before adding code, keep diffs scoped without unrelated comment churn, and verify with real commands."
+metadata:
+  sdlcStage: implement
+  invocation: auto
+  strictness: guarded
 ---
 
 # Daily Subtractive Build & Verification

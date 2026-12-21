@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  AcceptBenchmarkReportSchema,
   ArtifactFingerprintSchema,
   BelayConfigSchema,
   BelayProducerConfigSchema,
@@ -15,6 +16,8 @@ import {
   ResolvedSkillBundleSchema,
   Sha256HexSchema,
   SkillFrontmatterSchema,
+  VerifyTreeInvariantInputSchema,
+  VerifyTreeInvariantResultSchema,
 } from "../belay-core/domain/index.ts";
 
 export interface HostMethodContract {
@@ -342,9 +345,13 @@ export const detectProjectGatesOutputSchema = z.strictObject({
   gates: z.array(detectedGateSchema).max(16),
 });
 
+export const verifyTreeInvariantInputSchema = VerifyTreeInvariantInputSchema;
+export const verifyTreeInvariantOutputSchema = VerifyTreeInvariantResultSchema;
+
 export const acceptReportSchema = z.strictObject({
   controlPassed: z.boolean(),
   checks: z.record(z.string().trim().min(1).max(120), z.boolean()),
+  benchmark: AcceptBenchmarkReportSchema.optional(),
 });
 
 export const runRegisteredProducerInputSchema = z.strictObject({

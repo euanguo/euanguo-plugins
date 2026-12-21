@@ -117,10 +117,16 @@ export async function handleApproveSignoff(
 ) {
   const session = requireSession(runtime, input);
   const note = strArg(input, "note") ?? null;
+  const reversibility =
+    input.reversibility === "two_way" || input.reversibility === "one_way"
+      ? (input.reversibility as "two_way" | "one_way")
+      : undefined;
   const decision = await runtime.authority.authorize("delivery_signoff", {
     sessionId: session.sessionId,
     repoPath: session.repoPath,
-    scopeDigest: runtime.hash.sha256Hex(canonicalJson({ sessionId: session.sessionId, note })),
+    scopeDigest: runtime.hash.sha256Hex(
+      canonicalJson({ sessionId: session.sessionId, note, reversibility: reversibility ?? null }),
+    ),
     nonce: runtime.hash.randomId("signoff"),
     trustedChannel: true,
   });
@@ -138,7 +144,12 @@ export async function handleApproveSignoff(
   };
   const meta = {
     ...existing,
-    signoff: { approvedAt: now, actorId: decision.actorId ?? "bb_ui_client", note },
+    signoff: {
+      approvedAt: now,
+      actorId: decision.actorId ?? "bb_ui_client",
+      note,
+      ...(reversibility !== undefined ? { reversibility } : {}),
+    },
     updatedAt: now,
   };
   runtime.metaStore.upsertSessionMeta(meta);
@@ -147,7 +158,7 @@ export async function handleApproveSignoff(
     eventId: runtime.hash.randomId("evt"),
     sessionId: session.sessionId,
     eventType: "session_signoff_approved",
-    payload: { note, actorId: meta.signoff.actorId },
+    payload: { note, actorId: meta.signoff.actorId, reversibility: reversibility ?? null },
     nowMs: now,
   });
   runtime.notify(session.sessionId);

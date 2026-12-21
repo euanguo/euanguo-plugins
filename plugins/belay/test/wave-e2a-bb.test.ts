@@ -18,6 +18,7 @@ import {
   BELAY_BB_V3_E2A_STATEMENTS,
   BELAY_BB_V4_E2B_STATEMENTS,
   BELAY_BB_V5_E3_STATEMENTS,
+  BELAY_BB_V6_E4_STATEMENTS,
 } from "../server/bb-sqlite-migrations.ts";
 import { createBelayServerRuntime } from "../server/runtime.ts";
 import {
@@ -35,23 +36,36 @@ describe("Wave E2a SQLite v3 migrations", () => {
     assert.equal(BELAY_BB_V3_E2A_STATEMENTS.length, 7);
     assert.equal(BELAY_BB_V4_E2B_STATEMENTS.length, 9);
     assert.equal(BELAY_BB_V5_E3_STATEMENTS.length, 7);
+    assert.equal(BELAY_BB_V6_E4_STATEMENTS.length, 5);
     assert.deepEqual(
-      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V5_E3_STATEMENTS.length),
+      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V6_E4_STATEMENTS.length),
+      [...BELAY_BB_V6_E4_STATEMENTS],
+    );
+    assert.deepEqual(
+      BELAY_BB_MIGRATIONS.slice(
+        -(BELAY_BB_V6_E4_STATEMENTS.length + BELAY_BB_V5_E3_STATEMENTS.length),
+        -BELAY_BB_V6_E4_STATEMENTS.length,
+      ),
       [...BELAY_BB_V5_E3_STATEMENTS],
     );
     assert.deepEqual(
       BELAY_BB_MIGRATIONS.slice(
-        -(BELAY_BB_V5_E3_STATEMENTS.length + BELAY_BB_V4_E2B_STATEMENTS.length),
-        -BELAY_BB_V5_E3_STATEMENTS.length,
+        -(BELAY_BB_V6_E4_STATEMENTS.length +
+          BELAY_BB_V5_E3_STATEMENTS.length +
+          BELAY_BB_V4_E2B_STATEMENTS.length),
+        -(BELAY_BB_V6_E4_STATEMENTS.length + BELAY_BB_V5_E3_STATEMENTS.length),
       ),
       [...BELAY_BB_V4_E2B_STATEMENTS],
     );
     assert.deepEqual(
       BELAY_BB_MIGRATIONS.slice(
-        -(BELAY_BB_V5_E3_STATEMENTS.length +
+        -(BELAY_BB_V6_E4_STATEMENTS.length +
+          BELAY_BB_V5_E3_STATEMENTS.length +
           BELAY_BB_V4_E2B_STATEMENTS.length +
           BELAY_BB_V3_E2A_STATEMENTS.length),
-        -(BELAY_BB_V5_E3_STATEMENTS.length + BELAY_BB_V4_E2B_STATEMENTS.length),
+        -(BELAY_BB_V6_E4_STATEMENTS.length +
+          BELAY_BB_V5_E3_STATEMENTS.length +
+          BELAY_BB_V4_E2B_STATEMENTS.length),
       ),
       [...BELAY_BB_V3_E2A_STATEMENTS],
     );
@@ -62,7 +76,8 @@ describe("Wave E2a SQLite v3 migrations", () => {
         BELAY_BB_V2_STATEMENTS.length +
         BELAY_BB_V3_E2A_STATEMENTS.length +
         BELAY_BB_V4_E2B_STATEMENTS.length +
-        BELAY_BB_V5_E3_STATEMENTS.length,
+        BELAY_BB_V5_E3_STATEMENTS.length +
+        BELAY_BB_V6_E4_STATEMENTS.length,
     );
 
     const { raw, db } = createMemorySqliteAdapter();

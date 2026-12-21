@@ -15,6 +15,9 @@ export const BelayRecipeSchema = z.strictObject({
   summary: z.string().trim().min(1).max(320),
   prompt: z.string().trim().min(1).max(2000),
   steps: z.array(BelayRecipeStepSchema).min(1).max(10),
+  requiredSkills: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
+  recommendedSkills: z.array(z.string().trim().min(1).max(120)).max(12).optional(),
+  defaultSeatLenses: z.array(z.string().trim().min(1).max(64)).max(8).optional(),
 });
 export type BelayRecipe = z.infer<typeof BelayRecipeSchema>;
 
@@ -34,10 +37,12 @@ export const BUILTIN_BELAY_RECIPES: readonly BelayRecipe[] = [
   },
   {
     id: "poteto-flow",
-    title: "Poteto Flow（常规并发快慢分档）",
-    summary: "行为优先、写集正交并发、light/heavy 快慢分档审查与门禁、减法实现与阶段交接。",
+    title: "Poteto Flow 2.0（常规并发快慢分档）",
+    summary: "行为优先、写集正交并发、light/heavy 快慢分档审查与门禁、减法实现、决策账本与洁净树交接。",
     prompt:
-      "按 Poteto Flow 推进常规开发：默认 light 档（单席只读盲审 + fast 门禁）；跨 >=3 个模块或涉及授权/同步/存储/协议/不可逆删除时升 heavy 档（多席位只读盲审 + 收口 milestone 门禁）。先读真实代码，仅对实质歧义一次性抛出 <=4 个选择题拍板；功能行为优先，机械替换排后或走脚本 codemod；写集正交时拆 2–3 路并行并在合流后统一门禁与盲审；可按需搭配内置技能 poteto-daily-frame、poteto-daily-build、poteto-daily-review。低风险连续推进并附粗估 ETA，大阶段或高水位前落盘精简 HANDOFF；仅本地提交，禁止 push，禁止顺手清理无关文件注释。",
+      "按 Poteto Flow 2.0 推进常规开发：默认 light 档（单席只读盲审 + fast 门禁）；跨 >=3 个模块或涉及授权/同步/存储/协议/不可逆删除时升 heavy 档（多席位只读盲审 + 收口 milestone 门禁）。先读真实代码，仅对实质歧义一次性抛出 <=4 个选择题拍板；功能行为优先，机械替换排后或走脚本 codemod；写集正交时拆 2–3 路并行并在合流后统一门禁与盲审；可按需搭配内置技能 poteto-daily-frame、poteto-daily-build、poteto-daily-review。用 belay_session(resume/decision_add) 续跑并记录不可逆取舍，用 belay_review(mode=\"disprove\") 反证高风险结论，交付前用 belay_workspace(verify_tree) 证明洁净树与预期 tree SHA 一致。低风险连续推进并附粗估 ETA，大阶段或高水位前落盘精简 HANDOFF；仅本地提交，禁止 push，禁止顺手清理无关文件注释。",
+    recommendedSkills: ["poteto-daily-frame", "poteto-daily-build", "poteto-daily-review"],
+    defaultSeatLenses: ["general", "security"],
     steps: [
       {
         id: "frame",
@@ -45,7 +50,7 @@ export const BUILTIN_BELAY_RECIPES: readonly BelayRecipe[] = [
         tool: "belay_session",
         action: "init",
         guidance:
-          "配合内置技能 poteto-daily-frame（只读）：读真实代码后明确目标/非目标、light/heavy 分档、<=3 路正交写集切分与验收契约（belay_verify(scenario_add)），仅对实质歧义一次性提 <=4 题拍板。",
+          "配合内置技能 poteto-daily-frame（只读）：读真实代码后明确目标/非目标、light/heavy 分档、<=3 路正交写集切分与验收契约（belay_verify(scenario_add)），用 belay_session(decision_add) 固化不可逆取舍，仅对实质歧义一次性提 <=4 题拍板。",
       },
       {
         id: "implement",
@@ -57,28 +62,30 @@ export const BUILTIN_BELAY_RECIPES: readonly BelayRecipe[] = [
       },
       {
         id: "blind_review",
-        title: "分级只读盲审（light 单席 / heavy 多席）",
+        title: "分级只读盲审（light 单席 / heavy 多席 + 反证）",
         tool: "belay_review",
         action: "start",
         guidance:
-          "配合内置技能 poteto-daily-review：以 isolationMode='snapshot' 启动只读盲审（light 单席、heavy 多席）；仅 P0/P1 阻断放行，核实并排除快照权限假阳性，修复后复跑门禁与定向复审。",
+          "配合内置技能 poteto-daily-review：以 isolationMode='snapshot' 启动只读盲审（light 单席、heavy 多席）；对高风险结论用 mode=\"disprove\" 反证；仅 P0/P1 阻断放行，核实并排除快照权限假阳性，修复后复跑门禁与定向复审。",
       },
       {
         id: "deliver",
-        title: "分级终检、本地提交与交接",
+        title: "洁净树校验、本地提交与交接",
         tool: "belay_workspace",
         action: "commit",
         guidance:
-          "light 档通过 fast 门禁即可 belay_workspace(commit) 本地提交；heavy 档或大阶段收口前补跑 1 次 milestone 门禁（禁止 push）。终态汇报提交 SHA、验证摘要与剩余 ETA，高水位时写 HANDOFF 后 belay_session(finish)。",
+          "light 档通过 fast 门禁即可 belay_workspace(commit) 本地提交；heavy 档或大阶段收口前补跑 milestone 门禁并用 belay_workspace(verify_tree) 校验洁净树；用 belay_session(resume) 生成续跑胶囊（禁止 push）。终态汇报提交 SHA、验证摘要与剩余 ETA，高水位时写 HANDOFF 后 belay_session(finish)。",
       },
     ],
   },
   {
     id: "release-story-hunt",
-    title: "Story 路径实机抓虫（只读）",
-    summary: "发布前按 User Story -> 用户路径 -> 功能路径，多席位只读并行实机运行并独立复跑定案。",
+    title: "Story 路径实机抓虫 2.0（只读）",
+    summary: "发布前按 User Story -> 用户路径 -> 功能路径，多席位只读并行实机运行、独立复跑定案并校验洁净树。",
     prompt:
-      "执行只读发布前 Story 路径实机抓虫（全程禁止修改仓库文件、禁止提交与推送，所有产物与隔离数据落盘仓库外 $ARTIFACT_ROOT）。先阅读内置技能 story-path-hunt 及其 references/，从当前项目真实文档、规格、路由、接口与种子脚本建图并拆 <=6 条覆盖全部活跃载体（Web/Server/Mobile/CLI）的互不重叠 lane；通过 belay_review(start, isolationMode='snapshot') 一次派齐只读席位真机实跑并强制执行对抗数据与轻量压测；协调者逐条独立复跑 repro 后输出 REPORT.md 与 findings.json 并停在人工 triage。",
+      "执行只读发布前 Story 路径实机抓虫（全程禁止修改仓库文件、禁止提交与推送，所有产物与隔离数据落盘仓库外 $ARTIFACT_ROOT）。先阅读内置技能 story-path-hunt 及其 references/，从当前项目真实文档、规格、路由、接口与种子脚本建图并拆 <=6 条覆盖全部活跃载体（Web/Server/Mobile/CLI）的互不重叠 lane；通过 belay_review(start, isolationMode='snapshot') 一次派齐只读席位真机实跑并强制执行对抗数据与轻量压测；协调者逐条独立复跑 repro 后输出 REPORT.md 与 findings.json，停在人工 triage 前用 belay_workspace(verify_tree) 证明目标仓库仍为洁净树。",
+    requiredSkills: ["story-path-hunt"],
+    defaultSeatLenses: ["runtime-qa", "adversarial-data"],
     steps: [
       {
         id: "map",
@@ -110,7 +117,104 @@ export const BUILTIN_BELAY_RECIPES: readonly BelayRecipe[] = [
         tool: "belay_session",
         action: "finish",
         guidance:
-          "落盘 $ARTIFACT_ROOT/REPORT.md 与 findings.json（Story 覆盖账本、P0–P3 缺陷与 repro 复跑结果、盲区、对抗数据与性能观察、0 open P0/P1 发布结论），确认仓库工作树干净后停在人工 triage。",
+          "落盘 $ARTIFACT_ROOT/REPORT.md 与 findings.json（Story 覆盖账本、P0–P3 缺陷与 repro 复跑结果、盲区、对抗数据与性能观察、0 open P0/P1 发布结论），确认仓库工作树干净（belay_workspace(verify_tree)）后停在人工 triage。",
+      },
+    ],
+  },
+  {
+    id: "architect-arena",
+    title: "架构多透镜竞技场",
+    summary: "多席位架构方案对比：候选方案、失败模式、权衡与不可逆设计决策留痕。",
+    prompt:
+      "对一个架构选择运行 Belay 架构竞技场：先只读盘点约束与真实代码，给出 2–3 个候选方案；用 belay_review(start, mode='review') 派发 architecture 与 failure-modes 两类透镜的只读席位独立评审，按可验证标准对比权衡；对 one_way（不可逆）设计选择用 belay_session(decision_add, reversibility='one_way') 固化理由与证据，two_way 选择可先试验后回滚。全程禁止修改目标仓库，最终输出决策记录与风险清单。",
+    defaultSeatLenses: ["architecture", "failure-modes"],
+    steps: [
+      {
+        id: "frame",
+        title: "只读盘点与候选方案",
+        tool: "belay_session",
+        action: "init",
+        guidance:
+          "初始化会话并阅读真实代码与约束，给出 2–3 个候选架构方案、各自边界与可验证对比标准，不修改仓库。",
+      },
+      {
+        id: "arena",
+        title: "多透镜只读评审",
+        tool: "belay_review",
+        action: "start",
+        guidance:
+          "以 isolationMode='snapshot' 派发 architecture 与 failure-modes 透镜席位，按候选方案逐项对比权衡、失败模式与可逆性。",
+      },
+      {
+        id: "decide",
+        title: "记录不可逆设计决策",
+        tool: "belay_session",
+        action: "decision_add",
+        guidance:
+          "对 one_way 选择用 belay_session(decision_add, reversibility='one_way') 记录选择、理由与证据引用；two_way 选择标注可回滚路径。",
+      },
+    ],
+  },
+  {
+    id: "hillclimb-perf",
+    title: "可度量性能爬坡",
+    summary: "以 benchmarkRequirement 量化性能目标，accept_run 严守采样/离散度，死胡同用 decision_add 标记回滚。",
+    prompt:
+      "执行 Belay 性能爬坡：先建立可重复的基线与 benchmarkRequirement（metric、direction、minSamples、maxSpreadPct），每轮只做一个可回滚优化并用 belay_verify(accept_run) 校验达标；未达样本量或离散度即 BLOCKED，性能回退即 FAIL；对无效或回退的实验用 belay_session(decision_add, outcome='reverted') 记录死胡同，仅本地提交且禁止 push。",
+    steps: [
+      {
+        id: "baseline",
+        title: "建立基线与量化门禁",
+        tool: "belay_verify",
+        action: "scenario_add",
+        guidance:
+          "注册带 benchmarkRequirement 的验收场景（metric/direction/minSamples/maxSpreadPct），先跑一次基线并记录样本与离散度。",
+      },
+      {
+        id: "optimize",
+        title: "单点优化与量化验收",
+        tool: "belay_verify",
+        action: "accept_run",
+        guidance:
+          "每轮只做一个可回滚优化，运行注册 producer 并用 accept_run 的 benchmark 结果判定 faster/slower/unchanged/inconclusive。",
+      },
+      {
+        id: "record",
+        title: "死胡同回滚与决策留痕",
+        tool: "belay_session",
+        action: "decision_add",
+        guidance:
+          "对回退或 blocked 的实验用 belay_session(decision_add, outcome='reverted') 记录死胡同、指标与证据，避免后续重复尝试。",
+      },
+    ],
+  },
+  {
+    id: "post-session-retro",
+    title: "会话后复盘",
+    summary: "复盘决策、债务与续跑胶囊，沉淀可复用的反模式与交接信息。",
+    prompt:
+      "对已结束或暂停的 Belay 会话做只读复盘：读取 decision_list 中的 accepted/reverted/blocked 决策与 one_way 选择，debt_list 中的未清债务，以及 belay_session(resume) 生成的续跑胶囊；总结哪些验证有效、哪些是死胡同、哪些债务需要下个会话承接，并输出简洁复盘记录。全程不修改仓库、不提交。",
+    steps: [
+      {
+        id: "resume",
+        title: "读取续跑胶囊",
+        tool: "belay_session",
+        action: "resume",
+        guidance: "用 belay_session(resume) 读取有界续跑胶囊，确认会话状态、未决阻断与交接信息。",
+      },
+      {
+        id: "decisions",
+        title: "复盘决策账本",
+        tool: "belay_session",
+        action: "decision_list",
+        guidance: "用 belay_session(decision_list) 检查 accepted/reverted/blocked 与 one_way 决策，标记重复死胡同与需长期保留的设计选择。",
+      },
+      {
+        id: "debt",
+        title: "盘点未清债务",
+        tool: "belay_workspace",
+        action: "debt_list",
+        guidance: "用 belay_workspace(debt_list, onlyOpen=true) 列出跨会话债务，明确下个会话的承接项与到期风险。",
       },
     ],
   },

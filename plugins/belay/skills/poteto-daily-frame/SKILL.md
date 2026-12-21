@@ -1,6 +1,10 @@
 ---
 name: poteto-daily-frame
 description: Read-only rapid framing, light vs heavy tiering, orthogonal parallel lane splitting, and minimal verifiable delivery sequencing before editing code.
+metadata:
+  sdlcStage: plan
+  invocation: auto
+  strictness: advisory
 ---
 
 # Daily Framing & Tiering (Read-Only)

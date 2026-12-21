@@ -1,6 +1,10 @@
 ---
 name: poteto-daily-review
 description: Read-only fast adversarial review focused on blast radius, real runtime regressions, concurrency/security bugs, and reader load; blocks only verified P0/P1 findings.
+metadata:
+  sdlcStage: review
+  invocation: auto
+  strictness: strict
 ---
 
 # Daily Read-Only Fast Review

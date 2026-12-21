@@ -15,6 +15,7 @@ import {
   handleScenarioAdd,
   handleWorkspaceCheckpoint,
   handleWorkspaceRollback,
+  handleWorkspaceVerifyTree,
 } from "./action-handlers-accept.ts";
 import {
   handleDecisionAdd,
@@ -334,6 +335,8 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
         return handleWorkspaceCheckpoint(runtime, input);
       case "workspace.rollback":
         return handleWorkspaceRollback(runtime, input);
+      case "workspace.verify_tree":
+        return handleWorkspaceVerifyTree(runtime, input);
       case "workspace.worktree_cleanup": {
         const session = requireTargetSession(runtime, input);
         const meta = runtime.metaStore.getSessionMeta(session.sessionId);
@@ -352,6 +355,8 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
       case "debt.waive":
         return handleDebtWaive(runtime, input);
       case "session.approve_signoff":
+        return handleApproveSignoff(runtime, input);
+      case "session.signoff":
         return handleApproveSignoff(runtime, input);
       case "loop.reset_breaker":
         return handleResetBreaker(runtime, input);

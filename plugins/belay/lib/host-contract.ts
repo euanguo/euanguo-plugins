@@ -7,6 +7,8 @@ import {
   GitCommitShaSchema,
   Sha256HexSchema,
   SkillAuditFindingSchema,
+  VerifyTreeInvariantInputSchema,
+  VerifyTreeInvariantResultSchema,
 } from "../belay-core/domain/index.ts";
 import * as hostSchemas from "./host-schemas.ts";
 import type { HostMethodContract } from "./host-schemas.ts";
@@ -55,6 +57,13 @@ export const belayHostContract = {
     output: hostSchemas.captureScopedFileHashesOutputSchema,
     experimental_retryable: true,
     experimental_description: "Hash targeted repo-relative files and compute combined digest.",
+  },
+  verifyTreeInvariant: {
+    input: VerifyTreeInvariantInputSchema,
+    output: VerifyTreeInvariantResultSchema,
+    experimental_retryable: true,
+    experimental_description:
+      "Verify a clean working tree matches an expected tree SHA and optional canonical content digest.",
   },
   loadTrustedConfig: {
     input: hostSchemas.loadTrustedConfigInputSchema,

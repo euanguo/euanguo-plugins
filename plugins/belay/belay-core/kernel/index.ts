@@ -1,4 +1,5 @@
 export * from "./acceptance.ts";
+export * from "./benchmark.ts";
 export * from "./circuit-breaker.ts";
 export * from "./commit-guard.ts";
 export * from "./debt.ts";

@@ -1,6 +1,10 @@
 ---
 name: story-path-hunt
 description: Read-only pre-release bug hunt expanding User Stories into User Paths and Functional Paths across all target carriers (Web, Server/API, Mobile, CLI), with mandatory adversarial data, perf sampling, and independent repro verification.
+metadata:
+  sdlcStage: verify,release
+  invocation: explicit
+  strictness: guarded
 ---
 
 # Pre-Release Story x Path Live Bug Hunt (Read-Only)

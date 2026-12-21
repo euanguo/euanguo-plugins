@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ReversibilitySchema } from "./decision.ts";
 import { FindingSeveritySchema } from "./evidence.ts";
 import {
   CommitIdSchema,
@@ -315,9 +316,28 @@ export const CommitRecordSchema = z.strictObject({
   message: z.string().trim().min(1).max(4000),
   paths: z.array(z.string().trim().min(1).max(4096)),
   gateLedgerId: GateLedgerIdSchema.nullable(),
+  reversibility: ReversibilitySchema.optional(),
   createdAt: z.number().int().nonnegative(),
 });
 export type CommitRecord = z.infer<typeof CommitRecordSchema>;
+
+export const VerifyTreeInvariantInputSchema = z.strictObject({
+  repoPath: z.string().trim().min(1).max(4096),
+  expectedTreeSha: GitCommitShaSchema,
+  expectedTreeContentDigest: Sha256HexSchema.optional(),
+});
+export type VerifyTreeInvariantInput = z.infer<typeof VerifyTreeInvariantInputSchema>;
+
+export const VerifyTreeInvariantResultSchema = z.strictObject({
+  ok: z.boolean(),
+  expectedTreeSha: GitCommitShaSchema,
+  actualTreeSha: GitCommitShaSchema.nullable(),
+  dirty: z.boolean(),
+  untrackedCount: z.number().int().nonnegative(),
+  actualTreeContentDigest: Sha256HexSchema,
+  reasons: z.array(z.string().trim().min(1).max(1000)),
+});
+export type VerifyTreeInvariantResult = z.infer<typeof VerifyTreeInvariantResultSchema>;
 
 export const CheckpointRecordSchema = z.strictObject({
   checkpointId: z.string().trim().min(1).max(128),

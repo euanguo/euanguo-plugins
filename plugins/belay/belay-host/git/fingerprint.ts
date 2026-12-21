@@ -1,15 +1,30 @@
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { type ArtifactFingerprint, ArtifactFingerprintSchema } from "../../belay-core/domain/index.ts";
+import {
+  type ArtifactFingerprint,
+  ArtifactFingerprintSchema,
+  extractCanonicalTreeAnchor,
+  type VerifyTreeInvariantInput,
+  VerifyTreeInvariantInputSchema,
+  type VerifyTreeInvariantResult,
+  VerifyTreeInvariantResultSchema,
+} from "../../belay-core/domain/index.ts";
 import { isInsideRoot } from "../support/fs-safe.ts";
 import { hashCanonicalJson, hashFileSha256 } from "../support/hash.ts";
 import { normalizeRepoRelPath } from "../support/scope.ts";
-import { readCurrentBranch, readHeadSha, readTreeSha } from "./inspect.ts";
+import {
+  readCurrentBranch,
+  readHeadSha,
+  readTreeSha,
+  resolveMainRepositoryRoot,
+} from "./inspect.ts";
 import { runGit } from "./run-git.ts";
 
 export interface CaptureFingerprintOptions {
   /** Repo-relative (or absolute inside repo) ignored paths to exclude from `ignoredDigest`. */
   readonly excludeIgnoredPaths?: readonly string[];
+  /** Extra internal `git -c key=value` overrides (e.g. diff.ignoreSubmodules=none). */
+  readonly configOverrides?: readonly (readonly [string, string])[];
 }
 
 function getErrnoCode(err: unknown): string | undefined {
@@ -131,11 +146,14 @@ export async function captureArtifactFingerprint(
   const realRoot = realpathSync(path.resolve(repoPath));
   const headSha = await readHeadSha(realRoot);
   const treeSha = headSha === null ? null : await readTreeSha(realRoot);
+  const gitConfig =
+    options?.configOverrides !== undefined ? { configOverrides: options.configOverrides } : {};
 
   const statusRes = await runGit({
     cwd: realRoot,
     subcommand: "status",
     args: ["--porcelain=v1", "-z", "-uall"],
+    ...gitConfig,
   });
 
   let diffDigestInput: unknown;
@@ -144,6 +162,7 @@ export async function captureArtifactFingerprint(
       cwd: realRoot,
       subcommand: "diff",
       args: ["--no-color", "--binary", "HEAD", "--"],
+      ...gitConfig,
     });
     diffDigestInput = { status: statusRes.stdout, diff: diffRes.stdout };
   } else {
@@ -151,11 +170,13 @@ export async function captureArtifactFingerprint(
       cwd: realRoot,
       subcommand: "diff",
       args: ["--no-color", "--binary", "--cached", "--"],
+      ...gitConfig,
     });
     const worktreeRes = await runGit({
       cwd: realRoot,
       subcommand: "diff",
       args: ["--no-color", "--binary", "--"],
+      ...gitConfig,
     });
     diffDigestInput = {
       status: statusRes.stdout,
@@ -202,5 +223,74 @@ export async function captureArtifactFingerprint(
     ignoredDigest,
     gitMetaDigest,
     dirty: statusRes.stdout.length > 0,
+  });
+}
+
+/**
+ * Proves a clean working tree matches an expected `HEAD^{tree}` SHA and
+ * optional canonical tree content digest, independent of commit SHA rewrites.
+ */
+export async function verifyTreeInvariant(
+  input: VerifyTreeInvariantInput,
+): Promise<VerifyTreeInvariantResult> {
+  const valid = VerifyTreeInvariantInputSchema.parse(input);
+  const main = await resolveMainRepositoryRoot(valid.repoPath);
+  const repoRoot = main.repoRoot;
+  const configOverrides: readonly (readonly [string, string])[] = [
+    ["diff.ignoreSubmodules", "none"],
+  ];
+  const statusRes = await runGit({
+    cwd: repoRoot,
+    subcommand: "status",
+    args: ["--porcelain=v1", "-z", "-uall"],
+    configOverrides,
+  });
+  const fp = await captureArtifactFingerprint(repoRoot, { configOverrides });
+  const actualTreeContentDigest = hashCanonicalJson(extractCanonicalTreeAnchor(fp));
+  const statusEntries = statusRes.stdout.split("\0").filter((entry) => entry.length > 0);
+  const untrackedCount = statusEntries.filter((entry) => entry.startsWith("?? ")).length;
+  const dirty = statusRes.stdout.length > 0;
+  const flagsRes = await runGit({
+    cwd: repoRoot,
+    subcommand: "ls-files",
+    args: ["-v", "-z"],
+  });
+  const hasHiddenIndexFlags = flagsRes.stdout.split("\0").some((entry) => {
+    const tag = entry.charAt(0);
+    return (tag >= "a" && tag <= "z") || tag === "S";
+  });
+
+  const reasons: string[] = [];
+  if (fp.treeSha === null) {
+    reasons.push("repository HEAD is unborn (no tree SHA)");
+  } else if (fp.treeSha.toLowerCase() !== valid.expectedTreeSha.toLowerCase()) {
+    reasons.push(`treeSha mismatch: expected ${valid.expectedTreeSha}, got ${fp.treeSha}`);
+  }
+  if (dirty) {
+    reasons.push("working tree is dirty (staged, unstaged, or untracked changes present)");
+  }
+  if (untrackedCount > 0) {
+    reasons.push(`working tree contains ${untrackedCount} non-ignored untracked file(s)`);
+  }
+  if (hasHiddenIndexFlags) {
+    reasons.push("working tree has assume-unchanged or skip-worktree index flags");
+  }
+  if (
+    valid.expectedTreeContentDigest !== undefined &&
+    actualTreeContentDigest.toLowerCase() !== valid.expectedTreeContentDigest.toLowerCase()
+  ) {
+    reasons.push(
+      `treeContentDigest mismatch: expected ${valid.expectedTreeContentDigest}, got ${actualTreeContentDigest}`,
+    );
+  }
+
+  return VerifyTreeInvariantResultSchema.parse({
+    ok: reasons.length === 0,
+    expectedTreeSha: valid.expectedTreeSha,
+    actualTreeSha: fp.treeSha,
+    dirty,
+    untrackedCount,
+    actualTreeContentDigest,
+    reasons,
   });
 }

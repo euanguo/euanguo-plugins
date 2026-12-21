@@ -1,8 +1,12 @@
 import {
   assessExternalReceipt,
   canonicalJson,
+  evaluateBenchmarkRequirement,
   extractCanonicalTreeAnchor,
+  type AcceptanceScenario,
   type AcceptanceVerdict,
+  type AcceptBenchmarkReport,
+  type BenchmarkRequirement,
   type ExternalEvidenceReceipt,
 } from "../belay-core/index.ts";
 import { BelayServiceError } from "../belay-core/core/index.ts";
@@ -10,17 +14,43 @@ import type { BelayActionRuntime } from "./action-runtime-types.ts";
 import { requireTargetSession as requireSession, resolveActionHost as resolveHost, strArg } from "./action-runtime-types.ts";
 import { circuitErrorSignature } from "./runtime-breaker.ts";
 
+function mergeBenchmarkAssessment(
+  verdict: AcceptanceVerdict,
+  reasons: readonly string[],
+  requirement: BenchmarkRequirement | undefined,
+  benchmark: AcceptBenchmarkReport | undefined,
+): { readonly verdict: AcceptanceVerdict; readonly reasons: readonly string[] } {
+  if (requirement === undefined) return { verdict, reasons };
+  const result = evaluateBenchmarkRequirement(requirement, benchmark);
+  if (result.ok) return { verdict, reasons };
+  return {
+    verdict: verdict === "FAIL" || result.verdict === "FAIL" ? "FAIL" : "BLOCKED",
+    reasons: [...reasons, ...result.reasons],
+  };
+}
+
 export function handleScenarioAdd(runtime: BelayActionRuntime, input: Record<string, unknown>) {
   const session = requireSession(runtime, input);
   const now = runtime.clock.nowMs();
   const requiredChecks = input.requiredChecks as string[];
-  const scenario = {
+  const seam = strArg(input, "seam");
+  const catches = Array.isArray(input.catches) ? (input.catches as string[]) : undefined;
+  const misses = Array.isArray(input.misses) ? (input.misses as string[]) : undefined;
+  const benchmarkRequirement =
+    input.benchmarkRequirement !== undefined
+      ? (input.benchmarkRequirement as AcceptanceScenario["benchmarkRequirement"])
+      : undefined;
+  const scenario: AcceptanceScenario = {
     scenarioId: String(input.scenarioId),
     sessionId: session.sessionId,
     repoPath: session.repoPath,
     title: String(input.title),
     expectedProducer: String(input.expectedProducer),
     requiredChecks,
+    ...(seam !== undefined ? { seam } : {}),
+    ...(catches !== undefined ? { catches } : {}),
+    ...(misses !== undefined ? { misses } : {}),
+    ...(benchmarkRequirement !== undefined ? { benchmarkRequirement } : {}),
     verdict: "BLOCKED" as const,
     lastReceiptDigest: null,
     updatedAt: now,
@@ -176,6 +206,7 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
       checks: runRes.report.checks,
       durationMs: runRes.durationMs,
       ...(runRes.logPath ? { logPath: runRes.logPath } : {}),
+      ...(runRes.report.benchmark !== undefined ? { benchmark: runRes.report.benchmark } : {}),
     };
     const assessment = assessExternalReceipt(receipt, {
       scenarioId,
@@ -187,13 +218,21 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
       trustVerified:
         runRes.exitCode === 0 || Object.values(runRes.report.checks).some((v) => v === false),
     });
+    const merged = mergeBenchmarkAssessment(
+      assessment.verdict,
+      assessment.reasons,
+      scenario.benchmarkRequirement,
+      runRes.report.benchmark,
+    );
+    const finalVerdict = merged.verdict;
+    const finalReasons = merged.reasons;
     const receiptDigest = runtime.hash.sha256Hex(canonicalJson(receipt)).toLowerCase();
     runtime.stores.ledger.recordReceiptAndVerdict({
       sessionId: session.sessionId,
       scenarioId,
       receiptDigest,
       receipt,
-      verdict: assessment.verdict,
+      verdict: finalVerdict,
       treeContentDigest,
       nowMs: now,
     });
@@ -204,7 +243,7 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
       payload: {
         scenarioId,
         producerId,
-        verdict: assessment.verdict,
+        verdict: finalVerdict,
         receiptDigest,
         drifted: false,
         timedOut: false,
@@ -214,15 +253,15 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
     await runtime.recordCircuitBreakerObservation({
       sessionId: session.sessionId,
       errorSignature:
-        assessment.verdict === "PASS"
+        finalVerdict === "PASS"
           ? null
-          : `accept_${assessment.verdict}:${scenarioId}:${assessment.reasons.join(",")}`,
+          : `accept_${finalVerdict}:${scenarioId}:${finalReasons.join(",")}`,
     });
     runtime.notify(session.sessionId);
     return {
       scenario: runtime.stores.ledger.getScenario(session.sessionId, scenarioId) ?? scenario,
-      verdict: assessment.verdict,
-      reasons: [...assessment.reasons],
+      verdict: finalVerdict,
+      reasons: [...finalReasons],
       receiptDigest,
       drifted: false,
       timedOut: false,
@@ -263,13 +302,19 @@ export async function handleAcceptVerify(
     requiredChecks: scenario.requiredChecks,
     trustVerified: verified.signatureValid,
   });
+  const merged = mergeBenchmarkAssessment(
+    assessment.verdict,
+    assessment.reasons,
+    scenario.benchmarkRequirement,
+    verified.receipt.benchmark,
+  );
   const now = runtime.clock.nowMs();
   runtime.stores.ledger.recordReceiptAndVerdict({
     sessionId: session.sessionId,
     scenarioId,
     receiptDigest: verified.receiptDigest,
     receipt: verified.receipt,
-    verdict: assessment.verdict,
+    verdict: merged.verdict,
     treeContentDigest: verified.treeContentDigest,
     nowMs: now,
   });
@@ -279,7 +324,7 @@ export async function handleAcceptVerify(
     eventType: "accept_verified",
     payload: {
       scenarioId,
-      verdict: assessment.verdict,
+      verdict: merged.verdict,
       signatureValid: verified.signatureValid,
       receiptDigest: verified.receiptDigest,
     },
@@ -288,12 +333,35 @@ export async function handleAcceptVerify(
   runtime.notify(session.sessionId);
   return {
     scenario: runtime.stores.ledger.getScenario(session.sessionId, scenarioId) ?? scenario,
-    verdict: assessment.verdict,
+    verdict: merged.verdict,
     reasons: [
       ...(verified.signatureReason ? [verified.signatureReason] : []),
-      ...assessment.reasons,
+      ...merged.reasons,
     ],
     receiptDigest: verified.receiptDigest,
     signatureValid: verified.signatureValid,
   };
+}
+
+export async function handleWorkspaceVerifyTree(
+  runtime: BelayActionRuntime,
+  input: Record<string, unknown>,
+) {
+  const sessionId = strArg(input, "sessionId");
+  const repoPathInput = strArg(input, "repoPath");
+  const session = sessionId || !repoPathInput ? requireSession(runtime, input) : null;
+  const repoPath = repoPathInput ?? session?.repoPath;
+  if (!repoPath) {
+    throw new BelayServiceError("INVALID_INPUT", "repoPath or sessionId is required for workspace.verify_tree.");
+  }
+  const meta = session ? runtime.metaStore.getSessionMeta(session.sessionId) : null;
+  const hostId = strArg(input, "hostId") ?? meta?.hostId ?? undefined;
+  return runtime.workspace.verifyTreeInvariant({
+    repoPath,
+    expectedTreeSha: String(input.expectedTreeSha),
+    ...(typeof input.expectedTreeContentDigest === "string"
+      ? { expectedTreeContentDigest: input.expectedTreeContentDigest }
+      : {}),
+    ...(hostId ? { hostId } : {}),
+  });
 }

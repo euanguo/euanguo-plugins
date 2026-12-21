@@ -18,6 +18,7 @@ import {
   BELAY_BB_V3_E2A_STATEMENTS,
   BELAY_BB_V4_E2B_STATEMENTS,
   BELAY_BB_V5_E3_STATEMENTS,
+  BELAY_BB_V6_E4_STATEMENTS,
 } from "../server/bb-sqlite-migrations.ts";
 import { createBelayServerRuntime } from "../server/runtime.ts";
 import { belaySessionToolSchema, belaySubmitReviewToolSchema } from "../server/tool-schemas.ts";
@@ -99,8 +100,16 @@ describe("Wave E3 SQLite v5 migrations", () => {
     assert.equal(statementHash(BELAY_BB_V3_E2A_STATEMENTS), FROZEN_STATEMENT_HASHES.v3);
     assert.equal(statementHash(BELAY_BB_V4_E2B_STATEMENTS), FROZEN_STATEMENT_HASHES.v4);
     assert.equal(BELAY_BB_V5_E3_STATEMENTS.length, 7);
+    assert.equal(BELAY_BB_V6_E4_STATEMENTS.length, 5);
     assert.deepEqual(
-      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V5_E3_STATEMENTS.length),
+      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V6_E4_STATEMENTS.length),
+      [...BELAY_BB_V6_E4_STATEMENTS],
+    );
+    assert.deepEqual(
+      BELAY_BB_MIGRATIONS.slice(
+        -(BELAY_BB_V6_E4_STATEMENTS.length + BELAY_BB_V5_E3_STATEMENTS.length),
+        -BELAY_BB_V6_E4_STATEMENTS.length,
+      ),
       [...BELAY_BB_V5_E3_STATEMENTS],
     );
 

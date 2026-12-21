@@ -159,6 +159,23 @@ export function createFakeHost(overrides: Partial<BelayBbHostPort> = {}): BelayB
   const fp = makeFingerprint();
   return {
     captureFingerprint: async () => fp,
+    verifyTreeInvariant: async (input) => {
+      const actualTreeSha = fp.treeSha;
+      const ok =
+        actualTreeSha !== null &&
+        actualTreeSha.toLowerCase() === input.expectedTreeSha.toLowerCase();
+      return {
+        ok,
+        expectedTreeSha: input.expectedTreeSha,
+        actualTreeSha,
+        dirty: fp.dirty,
+        untrackedCount: 0,
+        actualTreeContentDigest: canonicalTreeContentDigest(fp),
+        reasons: ok
+          ? []
+          : [`treeSha mismatch: expected ${input.expectedTreeSha}, got ${actualTreeSha ?? "none"}`],
+      };
+    },
     readCurrentBranch: async () => "main",
     loadTrustedConfig: async () => ({
       dirty: false,

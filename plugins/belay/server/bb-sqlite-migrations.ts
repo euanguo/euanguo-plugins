@@ -338,7 +338,16 @@ export const BELAY_BB_V5_E3_STATEMENTS: readonly string[] = [
    BEGIN SELECT RAISE(ABORT, 'DECISION_IMMUTABLE: belay_decisions is append-only'); END`,
 ];
 
-/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2 + v3 + v4 + v5. */
+/** Wave E4 append-only schema v6: scenario contract fields and commit reversibility. */
+export const BELAY_BB_V6_E4_STATEMENTS: readonly string[] = [
+  `ALTER TABLE belay_acceptance_scenarios ADD COLUMN seam TEXT`,
+  `ALTER TABLE belay_acceptance_scenarios ADD COLUMN catches_json TEXT`,
+  `ALTER TABLE belay_acceptance_scenarios ADD COLUMN misses_json TEXT`,
+  `ALTER TABLE belay_acceptance_scenarios ADD COLUMN benchmark_requirement_json TEXT`,
+  `ALTER TABLE belay_commits ADD COLUMN reversibility TEXT CHECK(reversibility IS NULL OR reversibility IN ('two_way', 'one_way'))`,
+];
+
+/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2 + v3 + v4 + v5 + v6. */
 export const BELAY_BB_MIGRATIONS: readonly string[] = [
   ...BELAY_BB_V1_FROZEN_STATEMENTS,
   ...BELAY_BB_META_STATEMENTS,
@@ -346,6 +355,7 @@ export const BELAY_BB_MIGRATIONS: readonly string[] = [
   ...BELAY_BB_V3_E2A_STATEMENTS,
   ...BELAY_BB_V4_E2B_STATEMENTS,
   ...BELAY_BB_V5_E3_STATEMENTS,
+  ...BELAY_BB_V6_E4_STATEMENTS,
 ];
 
 export interface BelayMigrationRecordRow {

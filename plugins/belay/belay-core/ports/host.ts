@@ -10,6 +10,8 @@ import type {
   HostJobProgress,
   ResolvedSkillBundle,
   SkillAuditFinding,
+  VerifyTreeInvariantInput,
+  VerifyTreeInvariantResult,
 } from "../domain/index.ts";
 
 /** Argv array (`shell: false`) or a pre-configured gate command string from `.belay/config.json`. */
@@ -248,6 +250,7 @@ export interface HostPort {
   readDiff(input: ReadDiffInput): Promise<ReadDiffResult>;
   readTreeDiff(input: ReadTreeDiffInput): Promise<ReadDiffResult>;
   readBoundedTextFile(input: ReadBoundedTextFileInput): Promise<ReadBoundedTextFileResult>;
+  verifyTreeInvariant(input: VerifyTreeInvariantInput): Promise<VerifyTreeInvariantResult>;
 }
 
 export interface HostRouter {

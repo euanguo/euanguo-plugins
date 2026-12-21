@@ -32,6 +32,7 @@ export const UI_ONLY_HIGH_AUTHORITY_ACTIONS = [
   "review.waive",
   "debt.waive",
   "session.approve_signoff",
+  "session.signoff",
   "loop.reset_breaker",
   "policy.update",
   "decision.supersede",

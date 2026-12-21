@@ -82,10 +82,15 @@ function parseSignoff(raw: string | null): BelaySignoff | null {
   try {
     const parsed = JSON.parse(raw) as Partial<BelaySignoff>;
     if (typeof parsed.approvedAt !== "number" || typeof parsed.actorId !== "string") return null;
+    const reversibility =
+      parsed.reversibility === "two_way" || parsed.reversibility === "one_way"
+        ? parsed.reversibility
+        : undefined;
     return {
       approvedAt: parsed.approvedAt,
       actorId: parsed.actorId,
       note: typeof parsed.note === "string" ? parsed.note : null,
+      ...(reversibility !== undefined ? { reversibility } : {}),
     };
   } catch {
     return null;

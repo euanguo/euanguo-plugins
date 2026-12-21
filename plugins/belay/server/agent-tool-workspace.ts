@@ -288,11 +288,45 @@ export async function executeBelayWorkspaceTool(
           message: input.message,
           ...(input.paths ? { paths: input.paths } : {}),
           ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
+          ...(input.reversibility ? { reversibility: input.reversibility } : {}),
         });
         return formatKv([
           ["commit", res.commit.sha.slice(0, 8)],
           ["branch", res.commit.branch],
           ["paths", res.commit.paths.length],
+          ["reversibility", res.commit.reversibility],
+        ]);
+      }
+      case "verify_tree": {
+        if (!input.expectedTreeSha) {
+          return formatAciError(
+            new Error("INVALID_INPUT: expectedTreeSha is required for verify_tree."),
+          );
+        }
+        const repoPath = target.repoPath ?? (await resolveSession()).repoPath;
+        let hostId = target.hostId;
+        if (!hostId) {
+          const session = input.sessionId
+            ? runtime.stores.ledger.getSessionById(input.sessionId)
+            : runtime.stores.ledger.getLatestSession(repoPath);
+          hostId = session ? resolveHostId(session.sessionId) : undefined;
+        }
+        const res = await runtime.workspace.verifyTreeInvariant({
+          repoPath,
+          expectedTreeSha: input.expectedTreeSha,
+          ...(input.expectedTreeContentDigest
+            ? { expectedTreeContentDigest: input.expectedTreeContentDigest }
+            : {}),
+          ...(hostId ? { hostId } : {}),
+        });
+        return formatKv([
+          ["ok", res.ok],
+          ["expectedTreeSha", res.expectedTreeSha],
+          ["actualTreeSha", res.actualTreeSha ?? "none"],
+          ["dirty", res.dirty],
+          ["untrackedCount", res.untrackedCount],
+          ["actualTreeContentDigest", res.actualTreeContentDigest],
+          ["reasons", res.reasons.length > 0 ? res.reasons.join("; ") : "none"],
         ]);
       }
       case "debt_add": {

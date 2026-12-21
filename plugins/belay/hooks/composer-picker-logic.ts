@@ -77,7 +77,7 @@ export function filterAndGroupComposerItems(
       if (!matchesQuery(needle, [item.name, item.frontmatter.description, item.source])) continue;
       buckets.get(groupTierOfSkillSource(item.source))?.push({
         kind: "skill",
-        key: `skill:${item.source}:${item.name}:${item.rootDir}`,
+        key: skillPickerKey(item),
         item,
       });
     }
@@ -92,6 +92,12 @@ export function filterAndGroupComposerItems(
 
 export function flattenPickerItems(groups: readonly ComposerPickerGroup[]): readonly ComposerPickerItem[] {
   return groups.flatMap((group) => group.items);
+}
+
+export function skillPickerKey(
+  skill: Pick<ListedSkillSummary, "source" | "name" | "rootDir">,
+): string {
+  return `skill:${skill.source}:${skill.name}:${skill.rootDir}`;
 }
 
 export function buildRecipeMention(recipe: Pick<BelayRecipe, "id" | "title">): BelayMentionPart {

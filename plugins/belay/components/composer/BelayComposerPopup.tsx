@@ -16,11 +16,13 @@ import {
   buildRecipeMention,
   buildSkillMention,
   filterAndGroupComposerItems,
+  skillPickerKey,
   type BelayMentionPart,
   type ComposerFilterKind,
   type ComposerPickerItem,
 } from "../../hooks/composer-picker-logic.ts";
-import { SKILL_SOURCE_LABELS, countSkillFindings } from "../../hooks/catalog-logic.ts";
+import { SKILL_SOURCE_LABELS, countSkillFindings, type ListedSkillSummary } from "../../hooks/catalog-logic.ts";
+import { evaluateRecipeReadiness } from "../../hooks/recipe-readiness.ts";
 import {
   useBelayActions,
   useBelayCatalog,
@@ -29,6 +31,7 @@ import {
 } from "../../hooks/use-belay-data.ts";
 import { projectById } from "../ui/catalog-pickers.tsx";
 import { BELAY_MARK_ICON, BELAY_NODE_ICON } from "../ui/belay-glyphs.tsx";
+import { RecipeDetailPanel } from "./RecipeDetailPanel.tsx";
 
 /** Cascading `@belay` popup: click row to insert directly, click trailing count to preview steps / audit findings. */
 
@@ -76,6 +79,7 @@ export function BelayComposerPopup() {
   const [auditCache, setAuditCache] = useState<Readonly<Record<string, readonly SkillAuditFinding[]>>>({});
   const auditCacheRef = useRef(auditCache);
   auditCacheRef.current = auditCache;
+  const inFlightAuditRef = useRef<Set<string>>(new Set());
   const searchRef = useRef<HTMLInputElement | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const auditCacheKey = useCallback(
@@ -111,32 +115,70 @@ export function BelayComposerPopup() {
     [recipesQuery.data?.recipes, skillsQuery.data?.skills, query, filter],
   );
 
+  const skills = useMemo(() => skillsQuery.data?.skills ?? [], [skillsQuery.data?.skills]);
+  const auditBySkillDir = useMemo(() => {
+    const out: Record<string, readonly SkillAuditFinding[]> = {};
+    for (const skill of skills) {
+      const cached = auditCache[auditCacheKey(skillPickerKey(skill))];
+      if (cached !== undefined) out[skill.rootDir] = cached;
+    }
+    return out;
+  }, [skills, auditCache, auditCacheKey]);
+
   const selectedItem: ComposerPickerItem | null = useMemo(() => {
     const all = groups.flatMap((g) => g.items);
     return (selectedKey ? all.find((entry) => entry.key === selectedKey) : undefined) ?? all[0] ?? null;
   }, [groups, selectedKey]);
 
-  const loadSkillAudit = useCallback(
-    async (entry: Extract<ComposerPickerItem, { readonly kind: "skill" }>) => {
+  const selectedRecipe = selectedItem?.kind === "recipe" ? selectedItem.item : null;
+  const selectedReadiness = useMemo(
+    () =>
+      selectedRecipe === null
+        ? null
+        : evaluateRecipeReadiness({ recipe: selectedRecipe, skills, auditBySkillDir }),
+    [selectedRecipe, skills, auditBySkillDir],
+  );
+
+  const loadSkillAuditForSkill = useCallback(
+    async (skill: ListedSkillSummary) => {
       if (!repoPath) return;
-      const cacheKey = auditCacheKey(entry.key);
-      if (auditCacheRef.current[cacheKey]) return;
+      const cacheKey = auditCacheKey(skillPickerKey(skill));
+      if (auditCacheRef.current[cacheKey] !== undefined || inFlightAuditRef.current.has(cacheKey)) {
+        return;
+      }
+      inFlightAuditRef.current.add(cacheKey);
       setAuditError(null);
       setLoadingKey(cacheKey);
-      const res = await readRef.current("skills.audit", {
-        repoPath,
-        dirPath: entry.item.rootDir,
-        ...(hostId ? { hostId } : {}),
-      });
-      setLoadingKey((cur) => (cur === cacheKey ? null : cur));
-      if (res?.findings) {
-        setAuditCache((prev) => ({ ...prev, [cacheKey]: res.findings }));
-      } else {
-        setAuditError("无法读取技能安全审计结果。");
+      try {
+        const res = await readRef.current("skills.audit", {
+          repoPath,
+          dirPath: skill.rootDir,
+          ...(hostId ? { hostId } : {}),
+        });
+        if (res?.findings) {
+          setAuditCache((prev) => ({ ...prev, [cacheKey]: res.findings }));
+        } else {
+          setAuditError("无法读取技能安全审计结果。");
+        }
+      } finally {
+        inFlightAuditRef.current.delete(cacheKey);
+        setLoadingKey((cur) => (cur === cacheKey ? null : cur));
       }
     },
     [repoPath, hostId, auditCacheKey],
   );
+
+  useEffect(() => {
+    if (!selectedRecipe?.requiredSkills) return;
+    for (const name of selectedRecipe.requiredSkills) {
+      const skill = skills.find((entry) => entry.name === name);
+      if (skill) void loadSkillAuditForSkill(skill);
+    }
+  }, [selectedRecipe, skills, loadSkillAuditForSkill]);
+
+  const loadSkillAudit = (entry: Extract<ComposerPickerItem, { readonly kind: "skill" }>) => {
+    void loadSkillAuditForSkill(entry.item);
+  };
 
   const scheduleHoverSelect = (entry: ComposerPickerItem) => {
     if (isCompact) return;
@@ -265,9 +307,17 @@ export function BelayComposerPopup() {
                       {group.items.map((entry) => {
                         const isSelected = selectedItem?.key === entry.key;
                         const label = entry.kind === "recipe" ? entry.item.title : entry.item.name;
+                        const entryReadiness =
+                          entry.kind === "recipe"
+                            ? evaluateRecipeReadiness({ recipe: entry.item, skills, auditBySkillDir })
+                            : null;
                         const countText =
                           entry.kind === "recipe"
-                            ? `${entry.item.steps.length} 步`
+                            ? entryReadiness?.status === "blocked"
+                              ? "依赖阻断"
+                              : entryReadiness?.status === "checking"
+                                ? "核验中"
+                                : `${entry.item.steps.length} 步`
                             : SKILL_SOURCE_LABELS[entry.item.source].label;
                         return (
                           <div
@@ -284,7 +334,17 @@ export function BelayComposerPopup() {
                               onMouseEnter={() => scheduleHoverSelect(entry)}
                               onMouseLeave={cancelHoverSelect}
                               onFocus={() => { if (!isCompact) setSelectedKey(entry.key); }}
-                              onClick={() => insertEntry(entry)}
+                              onClick={() => {
+                                if (
+                                  entry.kind === "recipe" &&
+                                  entryReadiness !== null &&
+                                  entryReadiness.status !== "ready"
+                                ) {
+                                  openDetail(entry);
+                                  return;
+                                }
+                                insertEntry(entry);
+                              }}
                             >
                               <Icon
                                 name={entry.kind === "recipe" ? BELAY_MARK_ICON : BELAY_NODE_ICON}
@@ -322,45 +382,13 @@ export function BelayComposerPopup() {
           <div className="belay-scroll min-h-0 min-w-0 overflow-y-auto p-3">
             {selectedItem === null ? (
               <EmptyState message="选择左侧条目查看详情。" />
-            ) : selectedItem.kind === "recipe" ? (
-              <div className="min-w-0 space-y-2.5">
-                <div className="min-w-0 space-y-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <span className="min-w-0 truncate text-sm font-semibold text-foreground">
-                      {selectedItem.item.title}
-                    </span>
-                    <Badge variant="outline">内置配方</Badge>
-                  </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">{selectedItem.item.summary}</p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="w-full"
-                  onClick={() => insertAndClose(buildRecipeMention(selectedItem.item))}
-                >
-                  插入校验配方
-                </Button>
-                <div className="space-y-1.5">
-                  <p className="text-[11px] font-medium text-muted-foreground">
-                    步骤（{selectedItem.item.steps.length}）
-                  </p>
-                  {selectedItem.item.steps.map((step, index) => (
-                    <div key={step.id} className="min-w-0 space-y-1 rounded-md border border-border p-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1">
-                        <span className="min-w-0 truncate text-xs font-medium text-foreground">
-                          {index + 1}. {step.title}
-                        </span>
-                        <Pill variant="outline" size="sm">
-                          {step.tool}({step.action})
-                        </Pill>
-                      </div>
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">{step.guidance}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
+            ) : selectedItem.kind === "recipe" && selectedReadiness !== null ? (
+              <RecipeDetailPanel
+                recipe={selectedItem.item}
+                readiness={selectedReadiness}
+                onInsert={() => insertAndClose(buildRecipeMention(selectedItem.item))}
+              />
+            ) : selectedItem.kind === "skill" ? (
               <div className="min-w-0 space-y-2.5">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <span className="min-w-0 truncate text-sm font-semibold text-foreground">
@@ -416,7 +444,7 @@ export function BelayComposerPopup() {
                   插入原子技能
                 </Button>
               </div>
-            )}
+            ) : null}
           </div>
         ) : null}
       </div>

@@ -82,6 +82,7 @@ function mapGateLedger(row: Row): StoredGateLedger {
 }
 
 function mapCommit(row: Row): StoredCommitRecord {
+  const reversibility = nstr(row, "reversibility");
   const base = CommitRecordSchema.parse({
     commitId: str(row, "commit_id"),
     sessionId: str(row, "session_id"),
@@ -91,6 +92,7 @@ function mapCommit(row: Row): StoredCommitRecord {
     message: str(row, "message"),
     paths: parseJsonStringArray(str(row, "paths_json")),
     gateLedgerId: nstr(row, "gate_ledger_id"),
+    ...(reversibility !== null ? { reversibility } : {}),
     createdAt: num(row, "created_at"),
   });
   return {
@@ -280,12 +282,13 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
       message: record.message,
       paths: record.paths,
       gateLedgerId: record.gateLedgerId,
+      ...(record.reversibility !== undefined ? { reversibility: record.reversibility } : {}),
       createdAt: record.createdAt,
     });
     db.prepare(
       `INSERT INTO belay_commits
-         (commit_id, session_id, repo_path, branch, commit_sha, parent_sha, message, paths_json, gate_ledger_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (commit_id, session_id, repo_path, branch, commit_sha, parent_sha, message, paths_json, gate_ledger_id, reversibility, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       valid.commitId,
       valid.sessionId,
@@ -296,6 +299,7 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
       valid.message,
       JSON.stringify(valid.paths),
       valid.gateLedgerId,
+      valid.reversibility ?? null,
       valid.createdAt,
     );
   }

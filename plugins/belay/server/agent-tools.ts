@@ -148,7 +148,7 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
     bb.agents.registerTool({
       name: "belay_verify",
       description:
-        "Inspect Belay audit status, run host-verified gates, manage flat PASS/FAIL/BLOCKED acceptance scenarios, and verify registered producers or signed receipts.",
+        "Inspect Belay audit status, run host-verified gates, manage flat PASS/FAIL/BLOCKED acceptance scenarios with optional seam/benchmark contracts, and verify registered producers or signed receipts.",
       parameters: belayVerifyToolSchema,
       execute: (input, ctx) =>
         runTool(ctx, input, async ({ caller, target, format }) => {
@@ -226,6 +226,12 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
                   title: input.title,
                   expectedProducer: input.expectedProducer,
                   requiredChecks: input.requiredChecks,
+                  ...(input.seam !== undefined ? { seam: input.seam } : {}),
+                  ...(input.catches !== undefined ? { catches: input.catches } : {}),
+                  ...(input.misses !== undefined ? { misses: input.misses } : {}),
+                  ...(input.benchmarkRequirement !== undefined
+                    ? { benchmarkRequirement: input.benchmarkRequirement }
+                    : {}),
                   ...target,
                 },
                 caller,
@@ -233,6 +239,8 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
               return formatKv([
                 ["scenario", `${res.scenario.scenarioId} [${res.scenario.verdict}]`],
                 ["producer", res.scenario.expectedProducer],
+                ["seam", res.scenario.seam],
+                ["benchmark", res.scenario.benchmarkRequirement?.metric],
               ]);
             }
             case "scenario_list": {
@@ -309,7 +317,7 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
     bb.agents.registerTool({
       name: "belay_workspace",
       description:
-        "Inspect workspace fingerprints, save checkpoints/rollbacks, manage slice worktrees, perform guarded local commits (no push), and track branch debt.",
+        "Inspect workspace fingerprints, save checkpoints/rollbacks, verify clean-tree invariants, manage slice worktrees, perform guarded local commits (no push) with optional reversibility, and track branch debt.",
       parameters: belayWorkspaceToolSchema,
       execute: (input, ctx) =>
         runTool(ctx, input, (callCtx) => executeBelayWorkspaceTool(input, { runtime, executeAction, ...callCtx })),

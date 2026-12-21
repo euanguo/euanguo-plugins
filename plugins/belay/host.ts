@@ -33,7 +33,7 @@ import {
 } from "./host/bundled-skills.ts";
 import { loadTrustedConfig } from "./host/config-and-keys.ts";
 import { detectProjectGates } from "./host/gate-detect.ts";
-import { inspectWorkspace } from "./host/workspace-inspect.ts";
+import { inspectWorkspace, verifyTreeInvariant } from "./host/workspace-inspect.ts";
 import { belayHostContract, belayHostSignals } from "./lib/host-contract.ts";
 
 /**
@@ -82,6 +82,7 @@ export default experimental_defineHostEntry({
       const hashes = captureScopedFileHashes(input.repoPath, input.relPaths);
       return { hashes, digest: hashCanonicalJson(hashes) };
     },
+    verifyTreeInvariant: (input) => verifyTreeInvariant(input),
     loadTrustedConfig: (input) => loadTrustedConfig(input),
     evaluateAntiGoodhart: (input) => evaluateAntiGoodhart(input),
     listSkills: (input, context) => {

@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   AcceptanceScenarioSchema,
   AcceptanceVerdictSchema,
+  BenchmarkRequirementSchema,
   DebtIdSchema,
   DebtKindSchema,
   DebtRecordSchema,
@@ -16,7 +17,6 @@ import {
   GateTierSchema,
   GitCommitShaSchema,
   GitRefSchema,
-  LensTagSchema,
   ReviewFindingRecordSchema,
   ReviewIsolationModeSchema,
   ReviewRoundIdSchema,
@@ -24,9 +24,7 @@ import {
   ReviewRoundModeSchema,
   ScenarioIdSchema,
   SessionIdSchema,
-  SeatKeySchema,
   SessionRecordSchema,
-  WorktreeIdSchema,
 } from "../belay-core/domain/index.ts";
 import {
   BelayCircuitBreakerViewSchema,
@@ -35,52 +33,26 @@ import {
   BelayPolicyBundleSchema,
   BelayRoundDetailSchema,
   BelaySessionMetaSchema,
-  BelayWorktreeViewSchema,
 } from "./bb-domain.ts";
 import {
   BelayGlobalPolicySchema,
   BelayProjectPolicySchema,
   SeatProfileSchema,
 } from "./bb-policy.ts";
+import {
+  BelayTargetFields,
+  defineBelayAction,
+  ReviewSeatSpecInputSchema,
+} from "./rpc-schema-primitives.ts";
+import { BELAY_WORKSPACE_MUTATION_ACTIONS } from "./rpc-schemas-workspace.ts";
 
-export type BelayActionAccess = "standard" | "ui_only_high_authority";
-
-export interface BelayActionSpec<
-  I extends z.ZodType = z.ZodType,
-  O extends z.ZodType = z.ZodType,
-> {
-  readonly input: I;
-  readonly output: O;
-  readonly access: BelayActionAccess;
-  readonly retryable: boolean;
-  readonly summary: string;
-}
-
-export function defineBelayAction<I extends z.ZodType, O extends z.ZodType>(
-  spec: BelayActionSpec<I, O>,
-): BelayActionSpec<I, O> {
-  return spec;
-}
-
-export const BelayTargetFields = {
-  projectId: z.string().trim().min(1).max(160).optional(),
-  hostId: z.string().trim().min(1).max(160).optional(),
-  environmentId: z.string().trim().min(1).max(160).optional(),
-  repoPath: z.string().trim().min(1).max(4096).optional(),
-  threadId: z.string().trim().min(1).max(160).optional(),
-};
-
-export const ReviewSeatSpecInputSchema = z.strictObject({
-  seatKey: SeatKeySchema,
-  providerId: z.string().trim().min(1).max(120),
-  model: z.string().trim().min(1).max(200),
-  reasoningLevel: z.string().trim().min(1).max(40).optional(),
-  lens: LensTagSchema.optional(),
-  reviewGuidanceId: z.string().trim().min(1).max(64).optional(),
-  instructions: z.string().max(4_000).optional(),
-  instructionsFile: z.string().trim().min(1).max(512).optional(),
-  skillNames: z.array(z.string().trim().min(1).max(120)).max(5).optional(),
-});
+export {
+  BelayTargetFields,
+  defineBelayAction,
+  ReviewSeatSpecInputSchema,
+} from "./rpc-schema-primitives.ts";
+export type { BelayActionAccess, BelayActionSpec } from "./rpc-schema-primitives.ts";
+export * from "./rpc-schemas-workspace.ts";
 
 /** Standard mutation and UI-only high-authority RPC action specs. */
 export const BELAY_MUTATION_ACTIONS = {
@@ -167,6 +139,10 @@ export const BELAY_MUTATION_ACTIONS = {
       title: z.string().trim().min(1).max(240),
       expectedProducer: z.string().trim().min(1).max(120),
       requiredChecks: z.array(z.string().trim().min(1).max(120)).min(1).max(64),
+      seam: z.string().trim().min(1).max(120).optional(),
+      catches: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+      misses: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+      benchmarkRequirement: BenchmarkRequirementSchema.optional(),
       ...BelayTargetFields,
     }),
     output: z.strictObject({ scenario: AcceptanceScenarioSchema }),
@@ -309,51 +285,7 @@ export const BELAY_MUTATION_ACTIONS = {
     retryable: false,
     summary: "Record an evidence-backed dispute on a review finding",
   }),
-  "workspace.checkpoint": defineBelayAction({
-    input: z.strictObject({
-      sessionId: SessionIdSchema.optional(),
-      label: z.string().trim().min(1).max(200).optional(),
-      ...BelayTargetFields,
-    }),
-    output: z.strictObject({
-      checkpointId: z.string(),
-      refName: z.string(),
-      sha: GitCommitShaSchema,
-      label: z.string(),
-      createdAt: z.number().int().nonnegative(),
-    }),
-    access: "standard",
-    retryable: false,
-    summary: "Create a non-mutating checkpoint commit under refs/belay/checkpoints",
-  }),
-  "workspace.rollback": defineBelayAction({
-    input: z.strictObject({
-      sessionId: SessionIdSchema.optional(),
-      targetSha: GitCommitShaSchema.optional(),
-      ...BelayTargetFields,
-    }),
-    output: z.strictObject({ headSha: GitCommitShaSchema }),
-    access: "standard",
-    retryable: false,
-    summary: "Rollback HEAD to a recorded checkpoint or ancestor commit",
-  }),
-  "workspace.worktree_cleanup": defineBelayAction({
-    input: z.strictObject({
-      sessionId: SessionIdSchema,
-      worktreeId: WorktreeIdSchema,
-      deleteBranch: z.boolean().optional(),
-      force: z.boolean().optional(),
-      ...BelayTargetFields,
-    }),
-    output: z.strictObject({
-      worktree: BelayWorktreeViewSchema,
-      cleaned: z.boolean(),
-      branchDeleted: z.boolean(),
-    }),
-    access: "standard",
-    retryable: false,
-    summary: "Clean up a managed slice worktree and optionally delete its branch",
-  }),
+  ...BELAY_WORKSPACE_MUTATION_ACTIONS,
   // ---- UI-ONLY High-Authority actions (structurally excluded from ALL agent tools) ----
   "profile.upsert": defineBelayAction({
     input: z.strictObject({ profile: SeatProfileSchema }),
@@ -391,11 +323,23 @@ export const BELAY_MUTATION_ACTIONS = {
     input: z.strictObject({
       sessionId: SessionIdSchema,
       note: z.string().trim().max(2000).optional(),
+      reversibility: ReversibilitySchema.optional(),
     }),
     output: z.strictObject({ meta: BelaySessionMetaSchema }),
     access: "ui_only_high_authority",
     retryable: false,
     summary: "UI-only: record verified human delivery sign-off",
+  }),
+  "session.signoff": defineBelayAction({
+    input: z.strictObject({
+      sessionId: SessionIdSchema,
+      note: z.string().trim().max(2000).optional(),
+      reversibility: ReversibilitySchema.optional(),
+    }),
+    output: z.strictObject({ meta: BelaySessionMetaSchema }),
+    access: "ui_only_high_authority",
+    retryable: false,
+    summary: "UI-only: alias for verified human delivery sign-off",
   }),
   "loop.reset_breaker": defineBelayAction({
     input: z.strictObject({

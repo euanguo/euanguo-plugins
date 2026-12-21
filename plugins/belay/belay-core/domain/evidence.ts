@@ -62,6 +62,34 @@ export function extractCanonicalTreeAnchor(
   });
 }
 
+export const BENCHMARK_DIRECTIONS = ["lower", "higher"] as const;
+export const BenchmarkDirectionSchema = z.enum(BENCHMARK_DIRECTIONS);
+export type BenchmarkDirection = z.infer<typeof BenchmarkDirectionSchema>;
+
+export const BenchmarkRequirementSchema = z.strictObject({
+  metric: z.string().trim().min(1).max(120),
+  direction: BenchmarkDirectionSchema,
+  minSamples: z.number().int().min(1).max(10_000),
+  maxSpreadPct: z.number().finite().nonnegative().max(1000).optional(),
+  allowUnchanged: z.boolean().optional(),
+});
+export type BenchmarkRequirement = z.infer<typeof BenchmarkRequirementSchema>;
+
+export const BENCHMARK_STATUSES = ["faster", "slower", "unchanged", "inconclusive"] as const;
+export const BenchmarkStatusSchema = z.enum(BENCHMARK_STATUSES);
+export type BenchmarkStatus = z.infer<typeof BenchmarkStatusSchema>;
+
+export const AcceptBenchmarkReportSchema = z.strictObject({
+  status: BenchmarkStatusSchema,
+  samples: z.number().int().nonnegative().max(1_000_000),
+  medianMs: z.number().finite().nonnegative(),
+  spreadPct: z.number().finite().nonnegative().max(100_000).optional(),
+  limiter: z.string().trim().min(1).max(200).optional(),
+  metric: z.string().trim().min(1).max(120).optional(),
+  direction: BenchmarkDirectionSchema.optional(),
+});
+export type AcceptBenchmarkReport = z.infer<typeof AcceptBenchmarkReportSchema>;
+
 export const AcceptanceScenarioSchema = z.strictObject({
   scenarioId: ScenarioIdSchema,
   sessionId: SessionIdSchema,
@@ -69,6 +97,10 @@ export const AcceptanceScenarioSchema = z.strictObject({
   title: z.string().trim().min(1).max(240),
   expectedProducer: z.string().trim().min(1).max(120),
   requiredChecks: z.array(z.string().trim().min(1).max(120)).min(1).max(64),
+  seam: z.string().trim().min(1).max(120).optional(),
+  catches: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+  misses: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+  benchmarkRequirement: BenchmarkRequirementSchema.optional(),
   verdict: AcceptanceVerdictSchema,
   lastReceiptDigest: Sha256HexSchema.nullable(),
   updatedAt: z.number().int().nonnegative(),
@@ -91,6 +123,7 @@ export const ExternalEvidenceReceiptSchema = z.strictObject({
   checks: z.record(z.string().trim().min(1).max(120), z.boolean()),
   durationMs: z.number().int().nonnegative(),
   logPath: z.string().trim().min(1).max(4096).optional(),
+  benchmark: AcceptBenchmarkReportSchema.optional(),
   signature: ReceiptSignatureSchema.optional(),
 });
 export type ExternalEvidenceReceipt = z.infer<typeof ExternalEvidenceReceiptSchema>;

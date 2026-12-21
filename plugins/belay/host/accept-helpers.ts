@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { AcceptBenchmarkReportSchema } from "../belay-core/domain/index.ts";
 import { runGit } from "../belay-host/git/run-git.ts";
 import { isInsideRoot, resolveNativeRealPath } from "../belay-host/support/fs-safe.ts";
 
@@ -32,6 +33,7 @@ export class AcceptError extends Error {
 const AcceptReportSchema = z.strictObject({
   controlPassed: z.boolean(),
   checks: z.record(z.string().trim().min(1).max(120), z.boolean()),
+  benchmark: AcceptBenchmarkReportSchema.optional(),
 });
 
 export type AcceptReport = z.infer<typeof AcceptReportSchema>;
@@ -352,7 +354,7 @@ export function parseAcceptReport(
   if (!validated.success) {
     throw new AcceptError(
       "MALFORMED_ACCEPT_OUTPUT",
-      "Acceptance report must match { controlPassed: boolean, checks: Record<string, boolean> }",
+      "Acceptance report must match { controlPassed: boolean, checks: Record<string, boolean>, benchmark?: object }",
     );
   }
   return validated.data;

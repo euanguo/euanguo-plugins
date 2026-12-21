@@ -109,6 +109,8 @@ export interface GitInvocation {
   readonly identity?: { readonly name: string; readonly email: string };
   readonly timeoutMs?: number;
   readonly allowNonZeroExit?: boolean;
+  /** Extra internal `git -c key=value` overrides (never caller-supplied). */
+  readonly configOverrides?: readonly (readonly [string, string])[];
 }
 
 export interface GitResult {
@@ -373,9 +375,14 @@ export async function runGit(invocation: GitInvocation): Promise<GitResult> {
     subcommandFlags.push("--no-verify", "--no-gpg-sign");
   }
 
+  const extraConfigArgs = (invocation.configOverrides ?? []).flatMap(([key, value]) => [
+    "-c",
+    `${key}=${value}`,
+  ]);
   const argv = [
     ...basePrefixArgs,
     ...dynamicOverrides,
+    ...extraConfigArgs,
     invocation.subcommand,
     ...subcommandFlags,
     ...rawArgs,

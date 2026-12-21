@@ -93,6 +93,23 @@ function createFakeHost(overrides: Partial<BelayBbHostPort> = {}): BelayBbHostPo
   const fp = makeFingerprint();
   return {
     captureFingerprint: async () => fp,
+    verifyTreeInvariant: async (input) => {
+      const actualTreeSha = fp.treeSha;
+      const ok =
+        actualTreeSha !== null &&
+        actualTreeSha.toLowerCase() === input.expectedTreeSha.toLowerCase();
+      return {
+        ok,
+        expectedTreeSha: input.expectedTreeSha,
+        actualTreeSha,
+        dirty: fp.dirty,
+        untrackedCount: 0,
+        actualTreeContentDigest: canonicalTreeContentDigest(fp),
+        reasons: ok
+          ? []
+          : [`treeSha mismatch: expected ${input.expectedTreeSha}, got ${actualTreeSha ?? "none"}`],
+      };
+    },
     readCurrentBranch: async () => "main",
     loadTrustedConfig: async () => ({
       dirty: false,
@@ -566,6 +583,7 @@ describe("belay server runtime E2E", () => {
         "review.waive": { sessionId, findingKey: "sec:null-check", reason: "Accepted risk by operator" },
         "debt.waive": { sessionId, debtId: debt.debtId, reason: "Accepted temporary debt" },
         "session.approve_signoff": { sessionId, note: "Verified locally" },
+        "session.signoff": { sessionId, note: "Verified locally", reversibility: "two_way" },
         "loop.reset_breaker": { sessionId },
         "policy.update": { scope: "global", global: { ...DEFAULT_BELAY_GLOBAL_POLICY, requireSignoff: true } },
         "decision.supersede": {
@@ -1407,6 +1425,7 @@ describe("belay server runtime E2E", () => {
         "debt.waive": { sessionId: sid, debtId: debt.debtId, reason: "Verified live UI debt waiver" },
         "review.waive": { sessionId: sid, findingKey: "sec:rpc-caller", reason: "Verified UI finding waiver" },
         "session.approve_signoff": { sessionId: sid, note: "Verified locally" },
+        "session.signoff": { sessionId: sid, note: "Verified locally", reversibility: "one_way" },
         "loop.reset_breaker": { sessionId: sid },
         "policy.update": { scope: "global", global: { ...DEFAULT_BELAY_GLOBAL_POLICY, requireSignoff: true } },
         "decision.supersede": {

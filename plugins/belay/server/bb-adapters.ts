@@ -109,6 +109,7 @@ function createHostPortForHost(client: HostClient, hostId: string): BelayBbHostP
 
   return {
     captureFingerprint: (input) => call("captureFingerprint", input),
+    verifyTreeInvariant: (input) => call("verifyTreeInvariant", input),
     readCurrentBranch: async (input) =>
       (await call<InspectWorkspaceOutput>("inspectWorkspace", { repoPath: input.repoPath })).branch,
     loadTrustedConfig: (input) => call("loadTrustedConfig", input),

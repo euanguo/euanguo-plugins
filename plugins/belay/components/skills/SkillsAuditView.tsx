@@ -14,7 +14,9 @@ import {
   countSkillFindings,
   type ListedSkillSummary,
 } from "../../hooks/catalog-logic.ts";
+import { SDLC_STAGE_LABELS, parseSkillSdlcMetadata } from "../../hooks/sdlc-coverage.ts";
 import { BELAY_RETRY_ICON } from "../ui/belay-glyphs.tsx";
+import { SdlcCoverageStrip } from "./SdlcCoverageStrip.tsx";
 
 /** Space 2: agentskills.io L1-L3 discovery & supply-chain security audit. */
 
@@ -194,6 +196,10 @@ export function SkillsAuditView({
         </div>
       </div>
 
+      {entries.length > 0 ? (
+        <SdlcCoverageStrip skills={entries.map((entry) => entry.skill)} />
+      ) : null}
+
       {error ? (
         <EmptyState message={error} />
       ) : loading && entries.length === 0 ? (
@@ -205,6 +211,7 @@ export function SkillsAuditView({
           {visibleEntries.map((entry) => {
             const counts = countSkillFindings(entry.findings);
             const sourceMeta = SKILL_SOURCE_LABELS[entry.skill.source];
+            const sdlc = parseSkillSdlcMetadata(entry.skill.frontmatter.metadata);
             return (
               <Collapsible key={`${entry.skill.source}:${entry.skill.rootDir}`} defaultOpen={counts.errors > 0}>
                 <Card className="min-w-0 space-y-1.5 p-2.5">
@@ -216,6 +223,17 @@ export function SkillsAuditView({
                         {counts.errors > 0 ? <Badge variant="destructive">{counts.errors} 错误</Badge> : null}
                         {counts.warns > 0 ? <Badge variant="outline">{counts.warns} 告警</Badge> : null}
                         {counts.total === 0 && !entry.error ? <Badge variant="secondary">通过</Badge> : null}
+                        {sdlc.stages.length > 0 ? (
+                          <Pill variant="outline" size="sm">
+                            SDLC · {sdlc.stages.map((stage) => SDLC_STAGE_LABELS[stage]).join("/")}
+                          </Pill>
+                        ) : null}
+                        {sdlc.strictness !== "unknown" ? (
+                          <Pill variant="secondary" size="sm">{sdlc.strictness}</Pill>
+                        ) : null}
+                        {sdlc.invocation !== "unknown" ? (
+                          <Pill variant="outline" size="sm">{sdlc.invocation}</Pill>
+                        ) : null}
                       </div>
                       <p className="break-words text-[11px] text-muted-foreground">
                         {entry.skill.frontmatter.description}

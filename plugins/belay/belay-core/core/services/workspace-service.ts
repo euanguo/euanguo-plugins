@@ -1,4 +1,8 @@
-import type { AntiGoodhartFinding } from "../../domain/index.ts";
+import {
+  type AntiGoodhartFinding,
+  GitCommitShaSchema,
+  type Reversibility,
+} from "../../domain/index.ts";
 import { type CommitJustification, evaluateCommitReadiness } from "../../kernel/index.ts";
 import type { StoredCommitRecord } from "../ledger/store-workspace.ts";
 import {
@@ -30,6 +34,7 @@ export interface WorkspaceCommitInput {
   readonly paths?: readonly string[];
   readonly expectedHeadSha?: string;
   readonly justifications?: readonly CommitJustification[];
+  readonly reversibility?: Reversibility;
 }
 
 export function createWorkspaceService(ctx: CoreServiceContext) {
@@ -202,6 +207,7 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
       message: input.message.trim(),
       paths: [...committed.paths],
       gateLedgerId: latestGate?.status === "passed" ? latestGate.ledgerId : null,
+      ...(input.reversibility !== undefined ? { reversibility: input.reversibility } : {}),
       createdAt: ctx.clock.nowMs(),
     };
     ctx.stores.workspace.putCommit(record);
@@ -226,12 +232,30 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
     return { commit: record, excusedFindings: decision.excusedFindings };
   }
 
+  async function verifyTreeInvariant(input: {
+    readonly repoPath: string;
+    readonly expectedTreeSha: string;
+    readonly expectedTreeContentDigest?: string;
+    readonly hostId?: string;
+  }) {
+    const expectedTreeSha = GitCommitShaSchema.parse(input.expectedTreeSha);
+    const { host } = await resolveHost(ctx.hostRouter, input.hostId);
+    return host.verifyTreeInvariant({
+      repoPath: input.repoPath,
+      expectedTreeSha,
+      ...(input.expectedTreeContentDigest !== undefined
+        ? { expectedTreeContentDigest: input.expectedTreeContentDigest }
+        : {}),
+    });
+  }
+
   return {
     fingerprint,
     checkpoint,
     rollback,
     ...worktreeOps,
     commit,
+    verifyTreeInvariant,
     ...debtOps,
   };
 }

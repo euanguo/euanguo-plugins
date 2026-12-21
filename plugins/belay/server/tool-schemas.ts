@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  BenchmarkRequirementSchema,
   DebtKindSchema,
   DecisionInputSchema,
   DecisionKindSchema,
@@ -22,13 +23,14 @@ import {
   ScenarioIdSchema,
   SeatKeySchema,
   SessionIdSchema,
+  Sha256HexSchema,
   WorktreeIdSchema,
 } from "../belay-core/domain/index.ts";
 
 /**
  * Pure Zod schemas for Belay's 4+1 Agent-First tools (`docs/AGENT_TOOL_DESIGN.md`).
  * High-authority UI-only actions (`review.waive`, `debt.waive`,
- * `session.approve_signoff`, `loop.reset_breaker`, `policy.update`,
+ * `session.approve_signoff` / `session.signoff`, `loop.reset_breaker`, `policy.update`,
  * `decision.supersede`) and arbitrary shell execution are structurally excluded
  * from every tool schema. `belay_session` carries `resume`, `decision_add`, and
  * `decision_list`; `DecisionInputSchema` strictly omits `actorKind`.
@@ -89,6 +91,10 @@ export const belayVerifyToolSchema = z.strictObject({
   title: z.string().trim().min(1).max(240).optional(),
   expectedProducer: z.string().trim().min(1).max(120).optional(),
   requiredChecks: z.array(z.string().trim().min(1).max(120)).min(1).max(64).optional(),
+  seam: z.string().trim().min(1).max(120).optional(),
+  catches: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+  misses: z.array(z.string().trim().min(1).max(200)).max(8).optional(),
+  benchmarkRequirement: BenchmarkRequirementSchema.optional(),
   producerId: z.string().trim().min(1).max(120).optional(),
   receiptPath: z.string().trim().min(1).max(4096).optional(),
   artifactPath: z.string().trim().min(1).max(4096).optional(),
@@ -141,6 +147,7 @@ export const belayWorkspaceToolSchema = z.strictObject({
     "worktree_merge",
     "worktree_cleanup",
     "commit",
+    "verify_tree",
     "debt_add",
     "debt_list",
   ]),
@@ -154,6 +161,9 @@ export const belayWorkspaceToolSchema = z.strictObject({
   message: z.string().trim().min(1).max(4000).optional(),
   paths: z.array(z.string().trim().min(1).max(512)).max(256).optional(),
   expectedHeadSha: GitCommitShaSchema.optional(),
+  expectedTreeSha: GitCommitShaSchema.optional(),
+  expectedTreeContentDigest: Sha256HexSchema.optional(),
+  reversibility: ReversibilitySchema.optional(),
   kind: DebtKindSchema.optional(),
   scopeRef: z.string().trim().min(1).max(256).optional(),
   reason: z.string().trim().min(8).max(2000).optional(),

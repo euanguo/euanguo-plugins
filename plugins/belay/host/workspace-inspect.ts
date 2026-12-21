@@ -3,6 +3,8 @@ import path from "node:path";
 import { resolveMainRepositoryRoot } from "../belay-host/git/inspect.ts";
 import { assertValidGitRef, runGit } from "../belay-host/git/run-git.ts";
 
+export { verifyTreeInvariant } from "../belay-host/git/fingerprint.ts";
+
 const MAX_DIRTY_PATHS = 10_000;
 
 export interface StatusRecord {

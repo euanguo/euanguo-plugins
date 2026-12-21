@@ -1,7 +1,7 @@
 /** Local SQLite ledger schema version (PRAGMA user_version). */
-export const BELAY_LOCAL_SCHEMA_VERSION = 5;
+export const BELAY_LOCAL_SCHEMA_VERSION = 6;
 
-/** Clean single-baseline v5 DDL (5 minimal primitives; zero legacy migrations). */
+/** Clean single-baseline v6 DDL (5 minimal primitives; zero legacy migrations). */
 export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS belay_sessions (
     session_id TEXT PRIMARY KEY,
@@ -56,6 +56,10 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     title TEXT NOT NULL,
     expected_producer TEXT NOT NULL,
     required_checks_json TEXT NOT NULL,
+    seam TEXT,
+    catches_json TEXT,
+    misses_json TEXT,
+    benchmark_requirement_json TEXT,
     verdict TEXT NOT NULL DEFAULT 'BLOCKED',
     last_receipt_digest TEXT,
     updated_at INTEGER NOT NULL,
@@ -225,6 +229,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     message TEXT NOT NULL,
     paths_json TEXT NOT NULL,
     gate_ledger_id TEXT,
+    reversibility TEXT CHECK(reversibility IS NULL OR reversibility IN ('two_way', 'one_way')),
     created_at INTEGER NOT NULL,
     FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
   )`,
