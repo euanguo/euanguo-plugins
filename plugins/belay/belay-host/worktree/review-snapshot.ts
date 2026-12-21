@@ -17,16 +17,18 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { BELAY_BRANDING } from "../../belay-core/domain/index.ts";
+import { BELAY_BRANDING, extractCanonicalTreeAnchor } from "../../belay-core/domain/index.ts";
 import type {
   CleanupReviewSnapshotInput,
   CreateReviewSnapshotInput,
   PruneReviewSnapshotsInput,
   ReviewSnapshotResult,
 } from "../../belay-core/ports/index.ts";
+import { captureArtifactFingerprint } from "../git/fingerprint.ts";
 import { readHeadSha, resolveMainRepositoryRoot } from "../git/inspect.ts";
 import { assertValidGitRef, runGit } from "../git/run-git.ts";
 import { isInsideRoot, writeFileAtomic } from "../support/fs-safe.ts";
+import { hashCanonicalJson } from "../support/hash.ts";
 import { normalizeRepoRelPath } from "../support/scope.ts";
 import {
   assertContainedNonSymlinkPath,
@@ -252,6 +254,9 @@ export async function createReviewSnapshot(
 
   let refName: string | undefined;
   try {
+    const anchorBefore = hashCanonicalJson(
+      extractCanonicalTreeAnchor(await captureArtifactFingerprint(main.repoRoot)),
+    );
     await runGit({
       cwd: main.repoRoot,
       subcommand: "worktree",
@@ -266,6 +271,14 @@ export async function createReviewSnapshot(
       input.maxUntrackedTotalBytes ?? DEFAULT_MAX_UNTRACKED_TOTAL_BYTES,
     );
     assertNoSymlinkEscapes(snapshotPath);
+    const anchorAfter = hashCanonicalJson(
+      extractCanonicalTreeAnchor(await captureArtifactFingerprint(main.repoRoot)),
+    );
+    if (anchorAfter !== anchorBefore) {
+      throw new Error(
+        `SNAPSHOT_TREE_DRIFTED: live tree changed during snapshot creation (expected ${anchorBefore}, got ${anchorAfter})`,
+      );
+    }
 
     const tempIndex = path.join(root, `.index-${safeRoundName}-${process.pid}-${Date.now()}`);
     const snapshotTreeSha = await computeSnapshotTreeSha(snapshotPath, tempIndex);
@@ -306,6 +319,7 @@ export async function createReviewSnapshot(
       headSha,
       snapshotTreeSha,
       snapshotDigest,
+      snapshotTreeContentDigest: anchorAfter,
       skippedUntrackedCount,
     };
   } catch (err) {

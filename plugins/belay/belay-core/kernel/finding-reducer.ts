@@ -269,6 +269,7 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
         status: "closed",
         closureProof: closure.proof.trim(),
         closedBy: seat.seatKey,
+        resolutionKind: "fixed_closure",
         updatedAt: input.now,
       });
       touched.add(target.findingKey);

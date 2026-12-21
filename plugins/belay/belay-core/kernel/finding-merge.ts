@@ -197,7 +197,10 @@ export function mergeSeatFindings(
       }
 
       const escalated = SEVERITY_RANK[incoming.severity] < SEVERITY_RANK[match.severity];
-      const reopened = match.status === "closed" || match.status === "fixed";
+      const reopened =
+        match.status === "closed" ||
+        match.status === "fixed" ||
+        match.status === "disproved_candidate";
       const nextStatus = reopened ? "open" : match.status;
       const nextDetail =
         incoming.detail.trim().length > match.detail.length ? incoming.detail.trim() : match.detail;
@@ -220,6 +223,8 @@ export function mergeSeatFindings(
         corroboratedLensCount: raisedByLenses.length,
         closureProof: reopened ? null : match.closureProof,
         closedBy: reopened ? null : match.closedBy,
+        resolutionKind: reopened ? null : (match.resolutionKind ?? null),
+        ...(reopened ? { disproofEvidence: [], disprovedBy: [] } : {}),
         updatedAt: input.now,
       };
       ledger.set(match.findingKey, merged);

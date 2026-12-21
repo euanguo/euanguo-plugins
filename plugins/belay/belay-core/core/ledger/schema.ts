@@ -1,7 +1,7 @@
 /** Local SQLite ledger schema version (PRAGMA user_version). */
-export const BELAY_LOCAL_SCHEMA_VERSION = 3;
+export const BELAY_LOCAL_SCHEMA_VERSION = 4;
 
-/** Clean single-baseline v3 DDL (5 minimal primitives; zero legacy migrations). */
+/** Clean single-baseline v4 DDL (5 minimal primitives; zero legacy migrations). */
 export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS belay_sessions (
     session_id TEXT PRIMARY KEY,
@@ -107,6 +107,9 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     tree_fingerprint_digest TEXT,
     tree_content_digest TEXT,
     min_blocking_severity TEXT NOT NULL DEFAULT 'P1',
+    mode TEXT NOT NULL DEFAULT 'review',
+    target_finding_keys_json TEXT,
+    allow_auto_close_disproved_p1 INTEGER NOT NULL DEFAULT 0,
     required_seats_json TEXT NOT NULL,
     intent TEXT,
     rubric_version TEXT NOT NULL,
@@ -137,6 +140,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     summary TEXT,
     findings_json TEXT,
     closures_json TEXT,
+    disproofs_json TEXT,
     submitted_at INTEGER,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(round_id, seat_key),
@@ -167,6 +171,10 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     closure_proof TEXT,
     closed_by TEXT,
     closed_in_round_id TEXT,
+    resolution_kind TEXT,
+    disproof_evidence_json TEXT,
+    disproved_by_json TEXT,
+    disprove_attempts INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(session_id, finding_key),

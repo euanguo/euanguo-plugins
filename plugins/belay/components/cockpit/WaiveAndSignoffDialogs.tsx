@@ -50,6 +50,7 @@ export function WaiveFindingDialog({
 
   const trimmed = reason.trim();
   const isP0 = finding?.severity === "P0";
+  const isDisprovedCandidate = finding?.status === "disproved_candidate";
 
   const submit = async () => {
     if (!finding) return;
@@ -72,7 +73,14 @@ export function WaiveFindingDialog({
           </DialogDescription>
         </DialogHeader>
         <div className="belay-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto py-1">
-          {isP0 ? (
+          {isDisprovedCandidate ? (
+            <Alert variant="default">
+              <AlertTitle>确认反证将关闭该 Finding</AlertTitle>
+              <AlertDescription>
+                该 Finding 已有异构席位提交可验证反证，但仍保持阻断直至人工确认；确认后会写入界面豁免并保留反证证据。
+              </AlertDescription>
+            </Alert>
+          ) : isP0 ? (
             <Alert variant="destructive">
               <AlertTitle>P0 豁免仅限界面确认</AlertTitle>
               <AlertDescription>
@@ -108,7 +116,13 @@ export function WaiveFindingDialog({
             disabled={actions.pending !== null || trimmed.length < 8}
             onClick={() => void submit()}
           >
-            {actions.pending === "review.waive" ? "提交中…" : isP0 ? "确认豁免 P0" : "确认豁免"}
+            {actions.pending === "review.waive"
+              ? "提交中…"
+              : isDisprovedCandidate
+                ? "确认反证"
+                : isP0
+                  ? "确认豁免 P0"
+                  : "确认豁免"}
           </Button>
         </DialogFooter>
       </DialogContent>

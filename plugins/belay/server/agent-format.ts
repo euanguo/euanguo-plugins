@@ -101,8 +101,14 @@ export function formatSessionDetailAci(
     ),
     formatToonTable(
       "rounds",
-      ["roundId", "status", "mode", "seats"],
-      detail.reviewRounds.map((r) => [r.roundId, r.status, r.isolationMode, r.requiredSeats.join(";")]),
+      ["roundId", "status", "mode", "isolation", "seats"],
+      detail.reviewRounds.map((r) => [
+        r.roundId,
+        r.status,
+        r.mode ?? "review",
+        r.isolationMode,
+        r.requiredSeats.join(";"),
+      ]),
     ),
   ];
   return finishText(sections.join("\n\n"), `session-${session.sessionId}-detailed`, ctx);
@@ -163,7 +169,8 @@ export function formatReviewRoundAci(
   ctx: FormatCtx = {},
 ): Promise<string> {
   const header = formatKv([
-    ["round", `${round.roundId} [${round.status}] mode=${round.isolationMode}`],
+    ["round", `${round.roundId} [${round.status}] mode=${round.mode ?? "review"} isolation=${round.isolationMode}`],
+    ["targets", round.mode === "disprove" ? (round.targetFindingKeys ?? []).join(";") || "none" : undefined],
     ["head", shortSha(round.headSha)],
     ["intent", round.intent ?? undefined],
     ["summary", round.summary ?? undefined],
@@ -191,17 +198,20 @@ export function formatFindingsAci(
   const detailed = (ctx.format ?? "concise") === "detailed";
   const lenses = (f: ReviewFindingRecord): string =>
     (f.raisedByLenses ?? ["general"]).join(";");
+  const resolution = (f: ReviewFindingRecord): string =>
+    f.resolutionKind ?? (f.status === "disproved_candidate" ? "pending_human_confirm" : "-");
   const table = formatToonTable(
     "findings",
     detailed
-      ? ["findingKey", "sev", "status", "corrob", "lenses", "file", "line", "title", "detail"]
-      : ["findingKey", "sev", "status", "corrob", "lenses", "file", "title"],
+      ? ["findingKey", "sev", "status", "resolution", "corrob", "lenses", "file", "line", "title", "detail"]
+      : ["findingKey", "sev", "status", "resolution", "corrob", "lenses", "file", "title"],
     findings.map((f) =>
       detailed
         ? [
             f.findingKey,
             f.severity,
             f.status,
+            resolution(f),
             f.corroboratedCount ?? 1,
             lenses(f),
             f.file ?? "-",
@@ -213,6 +223,7 @@ export function formatFindingsAci(
             f.findingKey,
             f.severity,
             f.status,
+            resolution(f),
             f.corroboratedCount ?? 1,
             lenses(f),
             f.file ?? "-",
@@ -220,7 +231,10 @@ export function formatFindingsAci(
           ],
     ),
   );
-  return finishText(table, "findings-list", ctx);
+  const candidateHint = findings.some((f) => f.status === "disproved_candidate")
+    ? "hint: disproved_candidate remains blocking until UI review.waive confirms the disproof."
+    : null;
+  return finishText(candidateHint ? `${table}\n${candidateHint}` : table, "findings-list", ctx);
 }
 
 export function formatSkillsAci(

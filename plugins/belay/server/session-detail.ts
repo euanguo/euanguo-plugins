@@ -65,6 +65,10 @@ export function projectFindingView(f: StoredReviewFinding | ReviewFindingRecord)
     disputeReason: f.disputeReason,
     closureProof: f.closureProof,
     closedBy: f.closedBy,
+    resolutionKind: f.resolutionKind ?? null,
+    disproofEvidence: f.disproofEvidence !== undefined ? f.disproofEvidence.map((item) => ({ ...item })) : [],
+    disprovedBy: f.disprovedBy !== undefined ? [...f.disprovedBy] : [],
+    disproveAttempts: f.disproveAttempts ?? 0,
     updatedAt: f.updatedAt,
   };
 }
@@ -195,6 +199,9 @@ export function createSessionDetailHelpers(deps: {
       minBlockingSeverity: r.minBlockingSeverity,
       requiredSeats: [...r.requiredSeats],
       intent: r.intent ?? null,
+      mode: r.mode ?? "review",
+      targetFindingKeys: [...(r.targetFindingKeys ?? [])],
+      allowAutoCloseDisprovedP1: r.allowAutoCloseDisprovedP1 === true,
       rubricVersion: r.rubricVersion,
       softTimeoutMin: r.softTimeoutMin,
       hardTimeoutMin: r.hardTimeoutMin,
@@ -211,6 +218,7 @@ export function createSessionDetailHelpers(deps: {
         guidanceTrust: s.guidanceTrust ?? "trusted",
         instructionsDigest: s.instructionsDigest ?? null,
         skillNames: [...(s.skillNames ?? [])],
+        disproofs: [...(s.disproofs ?? [])],
         status: s.status,
         actorId: s.actorId,
         hasActiveToken: s.nonceHash !== null,

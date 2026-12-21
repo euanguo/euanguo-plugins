@@ -41,6 +41,8 @@ export const BelayConfigSchema = z.strictObject({
   reviewGuidance: z
     .record(z.string().trim().min(1).max(64), z.string().trim().min(1).max(8000))
     .optional(),
+  maxDisproveRoundsPerFinding: z.number().int().min(0).max(5).default(1),
+  allowAutoCloseDisprovedP1: z.boolean().default(false),
 });
 export type BelayConfig = z.infer<typeof BelayConfigSchema>;
 
@@ -51,6 +53,8 @@ export const DEFAULT_BELAY_CONFIG: BelayConfig = {
   minBlockingSeverity: "P1",
   gates: {},
   producers: {},
+  maxDisproveRoundsPerFinding: 1,
+  allowAutoCloseDisprovedP1: false,
 };
 
 /** Always merges base protected globs (.belay/**, .git/**) with configured globs. */

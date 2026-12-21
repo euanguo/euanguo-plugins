@@ -8,6 +8,7 @@ import type { ReduceRoundResult } from "../../kernel/index.ts";
 import type { StoredReviewFinding, StoredReviewRound } from "../ledger/store-review.ts";
 import { requireSession, resolveHost } from "./context.ts";
 import { BelayServiceError } from "./errors.ts";
+import { verifyDisproveSubmissionBeforeSettle } from "./review-disprove-guards.ts";
 import {
   launchReviewRound,
   type ReviewServiceDeps,
@@ -111,7 +112,15 @@ export function createReviewService(deps: ReviewServiceDeps) {
         `Review round "${matched.roundId}" is no longer running.`,
       );
     }
-    await verifyInplaceReadonly(deps, round, input.hostId);
+    if (round.mode === "disprove") {
+      await verifyDisproveSubmissionBeforeSettle(deps, {
+        round,
+        submission,
+        ...(input.hostId !== undefined ? { preferredHostId: input.hostId } : {}),
+      });
+    } else {
+      await verifyInplaceReadonly(deps, round, input.hostId);
+    }
 
     const now = deps.clock.nowMs();
     let settledOutcome: { readonly reduced: ReduceRoundResult; readonly settled: boolean } | null =
@@ -124,6 +133,7 @@ export function createReviewService(deps: ReviewServiceDeps) {
       summary: submission.summary,
       findings: submission.findings,
       closures: submission.closures,
+      disproofs: submission.disproofs,
       submittedAt: now,
       afterConsume: () => {
         settledOutcome = settleRoundInTransaction(deps, round, now);

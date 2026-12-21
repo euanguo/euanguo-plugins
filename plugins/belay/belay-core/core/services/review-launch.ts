@@ -8,6 +8,8 @@ import {
   type MinBlockingSeverity,
   MinBlockingSeveritySchema,
   type ReviewIsolationMode,
+  type ReviewRoundMode,
+  ReviewRoundModeSchema,
   SeatKeySchema,
 } from "../../domain/index.ts";
 import { tightenMinBlockingSeverity } from "../../kernel/index.ts";
@@ -22,8 +24,14 @@ import {
   resolveHost,
 } from "./context.ts";
 import { BelayServiceError, mapHostError } from "./errors.ts";
+import { resolveDisprovePolicy, verifyDisproveSnapshotAnchor } from "./review-disprove-guards.ts";
 import { type BuiltReviewSeatPrompt, buildReviewSeatPrompt } from "./review-prompt-builder.ts";
-import { type ReviewSeatView, rollbackReviewStart, toSeatView } from "./review-settle-service.ts";
+import {
+  prepareDisproveRoundStart,
+  type ReviewSeatView,
+  rollbackReviewStart,
+  toSeatView,
+} from "./review-settle-service.ts";
 
 export const DEFAULT_RUBRIC_VERSION = "v1-5class";
 
@@ -33,6 +41,7 @@ export interface ReviewSeatSpec {
   readonly model?: string;
   readonly reasoningLevel?: string;
   readonly vendorFamily?: string | null;
+  readonly actorId?: string | null;
   readonly templateId?: string;
   readonly lens?: LensTag;
   readonly reviewGuidanceId?: string;
@@ -65,6 +74,10 @@ export interface ReviewStartInput {
   readonly minBlockingSeverity?: MinBlockingSeverity;
   readonly intent?: string;
   readonly diffBaseRef?: string;
+  readonly mode?: ReviewRoundMode;
+  readonly targetFindingKeys?: readonly string[];
+  readonly maxDisproveRoundsPerFinding?: number;
+  readonly allowAutoCloseDisprovedP1?: boolean;
 }
 
 export interface ReviewStartResult {
@@ -155,6 +168,17 @@ export async function launchReviewRound(
       `Unsupported review rubric "${input.rubric}". Supported: ${DEFAULT_RUBRIC_VERSION}.`,
     );
   }
+  const parsedMode = ReviewRoundModeSchema.safeParse(input.mode ?? "review");
+  if (!parsedMode.success) {
+    throw new BelayServiceError("INVALID_INPUT", `Unsupported review mode "${input.mode}".`);
+  }
+  const mode = parsedMode.data;
+  if (mode === "review" && (input.targetFindingKeys?.length ?? 0) > 0) {
+    throw new BelayServiceError(
+      "INVALID_INPUT",
+      'targetFindingKeys is only supported when mode="disprove".',
+    );
+  }
   if (deps.verifier === undefined) {
     throw new BelayServiceError(
       "NO_SEAT_PROVIDER",
@@ -218,16 +242,40 @@ export async function launchReviewRound(
     }
   }
   const resolvedSeats = resolveSeatSpecs(input.seats, trustedConfig);
+  const policy = resolveDisprovePolicy(trustedConfig, input);
   const requestedMin = input.minBlockingSeverity;
   const minBlockingSeverity: MinBlockingSeverity =
     requestedMin !== undefined
       ? tightenMinBlockingSeverity(configMinBlockingSeverity, requestedMin)
       : configMinBlockingSeverity;
   const isolationMode: ReviewIsolationMode = input.isolationMode ?? "snapshot";
+  let targetFindingKeys: readonly string[] = [];
+  let disprovePromptTargets:
+    | Awaited<ReturnType<typeof prepareDisproveRoundStart>>["promptTargets"]
+    | undefined;
+  if (mode === "disprove") {
+    const prepared = prepareDisproveRoundStart({
+      stores: deps.stores,
+      sessionId: session.sessionId,
+      seats: resolvedSeats,
+      isolationMode,
+      ...(input.targetFindingKeys !== undefined
+        ? { targetFindingKeys: input.targetFindingKeys }
+        : {}),
+      liveHeadSha: fingerprint.headSha,
+      liveTreeContentDigest: treeContentDigest,
+      ...(input.parentActorId !== undefined ? { parentActorId: input.parentActorId } : {}),
+    });
+    targetFindingKeys = prepared.targetFindingKeys;
+    disprovePromptTargets = prepared.promptTargets;
+  }
   const roundId = makePrefixedId("rvr", deps.hash);
+  let roundHeadSha = fingerprint.headSha;
+  let roundTreeContentDigest = treeContentDigest;
 
   let snapshotPath: string | null = null;
   let snapshotTreeSha: string | null = null;
+  let snapshotResult: Awaited<ReturnType<typeof host.createReviewSnapshot>> | null = null;
   if (isolationMode === "snapshot") {
     let snap: Awaited<ReturnType<typeof host.createReviewSnapshot>>;
     try {
@@ -239,6 +287,7 @@ export async function launchReviewRound(
     } catch (error) {
       throw mapHostError(error);
     }
+    snapshotResult = snap;
     snapshotPath = snap.snapshotPath;
     snapshotTreeSha = snap.snapshotTreeSha;
   }
@@ -266,6 +315,25 @@ export async function launchReviewRound(
   const promptsBySeat = new Map<string, BuiltReviewSeatPrompt>();
   let storedSeats: StoredReviewSeat[];
   try {
+    if (mode === "disprove") {
+      if (snapshotResult === null) {
+        throw new BelayServiceError(
+          "INVALID_INPUT",
+          'mode="disprove" requires isolationMode="snapshot".',
+        );
+      }
+      verifyDisproveSnapshotAnchor({
+        anchor: { headSha: roundHeadSha, treeContentDigest: roundTreeContentDigest },
+        snapshot: {
+          headSha: snapshotResult.headSha,
+          ...(snapshotResult.snapshotTreeContentDigest !== undefined
+            ? { snapshotTreeContentDigest: snapshotResult.snapshotTreeContentDigest }
+            : {}),
+        },
+      });
+      roundHeadSha = snapshotResult.headSha;
+      roundTreeContentDigest = snapshotResult.snapshotTreeContentDigest ?? roundTreeContentDigest;
+    }
     for (const spec of resolvedSeats) {
       const built = await buildReviewSeatPrompt({
         roundId,
@@ -276,6 +344,8 @@ export async function launchReviewRound(
         isolationMode,
         intent: intent ?? null,
         trustedConfig,
+        mode,
+        ...(disprovePromptTargets !== undefined ? { targetFindings: disprovePromptTargets } : {}),
         ...(spec.reviewGuidanceId !== undefined ? { reviewGuidanceId: spec.reviewGuidanceId } : {}),
         ...(spec.instructions !== undefined ? { instructions: spec.instructions } : {}),
         ...(spec.instructionsFile !== undefined ? { instructionsFile: spec.instructionsFile } : {}),
@@ -320,6 +390,7 @@ export async function launchReviewRound(
         summary: null,
         findings: [],
         closures: [],
+        disproofs: [],
         submittedAt: null,
         updatedAt: now,
       };
@@ -337,10 +408,13 @@ export async function launchReviewRound(
     isolationMode,
     snapshotPath,
     snapshotTreeSha,
-    headSha: fingerprint.headSha,
+    headSha: roundHeadSha,
     treeFingerprintDigest,
-    treeContentDigest,
+    treeContentDigest: roundTreeContentDigest,
     minBlockingSeverity,
+    mode,
+    targetFindingKeys: [...targetFindingKeys],
+    allowAutoCloseDisprovedP1: policy.allowAutoCloseDisprovedP1,
     requiredSeats: resolvedSeats.map((seat) => seat.seatKey),
     intent: intent ?? null,
     rubricVersion: DEFAULT_RUBRIC_VERSION,
@@ -353,7 +427,9 @@ export async function launchReviewRound(
   };
 
   try {
-    deps.stores.review.createRoundWithSeats(round, storedSeats);
+    deps.stores.review.createRoundWithSeats(round, storedSeats, {
+      maxDisproveRoundsPerFinding: policy.maxDisproveRoundsPerFinding,
+    });
   } catch (error) {
     await cleanupSnapshot();
     throw error;
@@ -403,6 +479,7 @@ export async function launchReviewRound(
       spawnedActorIds,
       hostId,
       reason: `spawn_failed: ${message}`,
+      ...(mode === "disprove" ? { disproveFindingKeys: targetFindingKeys } : {}),
     });
     if (message.includes("PROTECTED_CONFIG_DIRTY")) {
       throw new BelayServiceError("PROTECTED_CONFIG_DIRTY", message);

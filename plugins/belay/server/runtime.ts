@@ -361,7 +361,9 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
         .some(
           (finding) =>
             finding.severity === "P0" &&
-            (finding.status === "open" || finding.status === "disputed"),
+            (finding.status === "open" ||
+              finding.status === "disputed" ||
+              finding.status === "disproved_candidate"),
         );
       if (hasOpenP0) reasons.push("open_p0");
       if (reasons.length === 0) return;

@@ -12,8 +12,62 @@ import path from "node:path";
 import type { ReadBoundedTextFileInput, ReadBoundedTextFileResult } from "../../belay-core/ports/index.ts";
 
 const DEFAULT_MAX_BYTES = 16_384;
-const MAX_ALLOWED_BYTES = 16_384;
+const MAX_BOUNDED_TEXT_BYTES = 16_384;
+const MAX_SOURCE_TEXT_BYTES = 262_144;
 const DEFAULT_ALLOWED_EXTENSIONS = [".md", ".txt", ".markdown"] as const;
+const SOURCE_TEXT_EXTENSIONS = [
+  ".md",
+  ".txt",
+  ".markdown",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mjs",
+  ".cjs",
+  ".json",
+  ".jsonc",
+  ".yml",
+  ".yaml",
+  ".toml",
+  ".css",
+  ".scss",
+  ".less",
+  ".html",
+  ".htm",
+  ".vue",
+  ".svelte",
+  ".py",
+  ".rb",
+  ".go",
+  ".rs",
+  ".java",
+  ".kt",
+  ".kts",
+  ".c",
+  ".h",
+  ".cc",
+  ".cpp",
+  ".hpp",
+  ".cs",
+  ".php",
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".sql",
+  ".graphql",
+  ".gql",
+  ".xml",
+  ".ini",
+  ".cfg",
+  ".conf",
+  ".proto",
+  ".swift",
+  ".scala",
+  ".lua",
+  ".dart",
+  ".lock",
+] as const;
 const O_NOFOLLOW = fsConstants.O_NOFOLLOW ?? 0;
 const O_NONBLOCK = fsConstants.O_NONBLOCK ?? 0;
 
@@ -145,13 +199,18 @@ function utf8SafeSlice(buf: Buffer, maxBytes: number): Buffer {
  * hardening, extension allowlisting, symlink/FIFO rejection, and safe truncation.
  */
 export function readBoundedTextFile(input: ReadBoundedTextFileInput): ReadBoundedTextFileResult {
+  const allowSourceText = input.allowSourceText === true;
+  const maxAllowedBytes = allowSourceText ? MAX_SOURCE_TEXT_BYTES : MAX_BOUNDED_TEXT_BYTES;
   const maxBytes = input.maxBytes ?? DEFAULT_MAX_BYTES;
-  if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_ALLOWED_BYTES) {
-    fail("INVALID_MAX_BYTES", `maxBytes must be an integer between 1 and ${MAX_ALLOWED_BYTES}`);
+  if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > maxAllowedBytes) {
+    fail("INVALID_MAX_BYTES", `maxBytes must be an integer between 1 and ${maxAllowedBytes}`);
   }
   const segments = normalizeRelPath(input.relPath);
   const basename = segments[segments.length - 1] ?? "";
-  assertAllowedExtension(basename, input.allowedExtensions);
+  const allowedExtensions =
+    input.allowedExtensions ??
+    (allowSourceText ? SOURCE_TEXT_EXTENSIONS : DEFAULT_ALLOWED_EXTENSIONS);
+  assertAllowedExtension(basename, allowedExtensions);
 
   let realRepo: string;
   try {

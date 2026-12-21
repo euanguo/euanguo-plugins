@@ -71,6 +71,7 @@ export interface BelayExecutorDeps {
       readonly summary: string;
       readonly findings: readonly unknown[];
       readonly closures: readonly unknown[];
+      readonly disproofs?: readonly unknown[];
     },
   ) => Promise<{
     readonly roundId: string;
@@ -309,7 +310,7 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
     bb.agents.registerTool({
       name: "belay_submit_review",
       description:
-        "Submit a blind-review verdict with findings and explicit closures. Available exclusively to active Belay review seat threads.",
+        "Submit a blind-review verdict with findings, explicit closures, and verified disproofs. Available exclusively to active Belay review seat threads.",
       parameters: belaySubmitReviewToolSchema,
       execute: async (input, ctx) => {
         try {
@@ -320,6 +321,7 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
             summary: input.summary,
             findings: input.findings,
             closures: input.closures,
+            disproofs: input.disproofs,
           });
           return formatKv([
             ["submitted", `${res.roundId}/${res.seatKey}`],

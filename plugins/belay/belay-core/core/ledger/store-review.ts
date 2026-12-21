@@ -1,5 +1,6 @@
 import type {
   ReviewClosure,
+  ReviewDisproofSubmission,
   ReviewRoundStatus,
   ReviewSeatStatus,
   ReviewSubmittedFinding,
@@ -9,11 +10,13 @@ import {
   GuidanceTrustSchema,
   LensTagSchema,
   MinBlockingSeveritySchema,
+  ReviewRoundModeSchema,
   ReviewRoundRecordSchema,
   ReviewSeatRecordSchema,
   Sha256HexSchema,
 } from "../../domain/index.ts";
 import type { SqlDatabaseLike } from "../../ports/index.ts";
+import { BelayServiceError } from "../services/errors.ts";
 import { nstr, type Row, runTx } from "./row-helpers.ts";
 import { createFindingsStore } from "./store-findings.ts";
 import {
@@ -35,6 +38,7 @@ export interface ConsumeSeatNonceInput {
   readonly summary: string;
   readonly findings: readonly ReviewSubmittedFinding[];
   readonly closures: readonly ReviewClosure[];
+  readonly disproofs?: readonly ReviewDisproofSubmission[];
   readonly submittedAt: number;
   readonly afterConsume?: () => void;
 }
@@ -43,10 +47,27 @@ export interface ConsumeSeatNonceInput {
 export function createReviewStore(db: SqlDatabaseLike) {
   const findingsStore = createFindingsStore(db);
 
+  function releaseDisproveAttempts(sessionId: string, findingKeys: readonly string[]): void {
+    if (findingKeys.length === 0) return;
+    runTx(db, () => {
+      const release = db.prepare(
+        `UPDATE belay_findings
+         SET disprove_attempts = MAX(0, disprove_attempts - 1)
+         WHERE session_id = ? AND finding_key = ?`,
+      );
+      for (const findingKey of findingKeys) {
+        release.run(sessionId, findingKey);
+      }
+    });
+  }
+
   function createRoundWithSeats(
     round: StoredReviewRound,
     seats: readonly StoredReviewSeat[],
+    options?: { readonly maxDisproveRoundsPerFinding?: number },
   ): void {
+    const mode = ReviewRoundModeSchema.parse(round.mode ?? "review");
+    const targetFindingKeys = [...(round.targetFindingKeys ?? [])];
     const validRound = ReviewRoundRecordSchema.parse({
       roundId: round.roundId,
       sessionId: round.sessionId,
@@ -57,6 +78,8 @@ export function createReviewStore(db: SqlDatabaseLike) {
       headSha: round.headSha,
       requiredSeats: round.requiredSeats,
       intent: round.intent ?? null,
+      mode,
+      targetFindingKeys,
       summary: round.summary,
       createdAt: round.createdAt,
       finishedAt: round.finishedAt,
@@ -77,6 +100,7 @@ export function createReviewStore(db: SqlDatabaseLike) {
         nonceHash: normalizedHash,
         verdict: seat.verdict,
         summary: seat.summary,
+        disproofs: [...(seat.disproofs ?? [])],
         submittedAt: seat.submittedAt,
       });
       return { ...seat, ...validSeat };
@@ -85,8 +109,8 @@ export function createReviewStore(db: SqlDatabaseLike) {
     runTx(db, () => {
       db.prepare(
         `INSERT INTO belay_review_rounds
-           (round_id, session_id, repo_path, status, isolation_mode, snapshot_path, snapshot_tree_sha, head_sha, tree_fingerprint_digest, tree_content_digest, min_blocking_severity, required_seats_json, intent, rubric_version, soft_timeout_min, hard_timeout_min, summary, created_at, settled_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (round_id, session_id, repo_path, status, isolation_mode, snapshot_path, snapshot_tree_sha, head_sha, tree_fingerprint_digest, tree_content_digest, min_blocking_severity, mode, target_finding_keys_json, allow_auto_close_disproved_p1, required_seats_json, intent, rubric_version, soft_timeout_min, hard_timeout_min, summary, created_at, settled_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         validRound.roundId,
         validRound.sessionId,
@@ -101,6 +125,9 @@ export function createReviewStore(db: SqlDatabaseLike) {
           : normalizeNonceHash(round.treeFingerprintDigest),
         round.treeContentDigest === null ? null : normalizeNonceHash(round.treeContentDigest),
         MinBlockingSeveritySchema.parse(round.minBlockingSeverity),
+        mode,
+        targetFindingKeys.length > 0 ? JSON.stringify(targetFindingKeys) : null,
+        round.allowAutoCloseDisprovedP1 === true ? 1 : 0,
         JSON.stringify(validRound.requiredSeats),
         validRound.intent ?? null,
         round.rubricVersion,
@@ -113,8 +140,8 @@ export function createReviewStore(db: SqlDatabaseLike) {
       );
       const insertSeat = db.prepare(
         `INSERT INTO belay_review_seats
-           (round_id, seat_key, status, actor_id, provider_id, model, vendor_family, lens, guidance_trust, instructions_digest, skill_names_json, nonce_hash, verdict, summary, findings_json, closures_json, submitted_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (round_id, seat_key, status, actor_id, provider_id, model, vendor_family, lens, guidance_trust, instructions_digest, skill_names_json, nonce_hash, verdict, summary, findings_json, closures_json, disproofs_json, submitted_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const seat of validatedSeats) {
         insertSeat.run(
@@ -136,9 +163,29 @@ export function createReviewStore(db: SqlDatabaseLike) {
           seat.summary,
           seat.findings.length > 0 ? JSON.stringify(seat.findings) : null,
           seat.closures.length > 0 ? JSON.stringify(seat.closures) : null,
+          seat.disproofs !== undefined && seat.disproofs.length > 0
+            ? JSON.stringify(seat.disproofs)
+            : null,
           seat.submittedAt,
           seat.updatedAt,
         );
+      }
+      if (mode === "disprove") {
+        const limit = options?.maxDisproveRoundsPerFinding ?? 1;
+        const increment = db.prepare(
+          `UPDATE belay_findings
+           SET disprove_attempts = disprove_attempts + 1
+           WHERE session_id = ? AND finding_key = ? AND disprove_attempts < ?`,
+        );
+        for (const findingKey of targetFindingKeys) {
+          const res = increment.run(validRound.sessionId, findingKey, limit);
+          if (Number(res.changes) !== 1) {
+            throw new BelayServiceError(
+              "DISPROVE_LIMIT_REACHED",
+              `Finding "${findingKey}" reached maxDisproveRoundsPerFinding (${limit}).`,
+            );
+          }
+        }
       }
     });
   }
@@ -306,7 +353,7 @@ export function createReviewStore(db: SqlDatabaseLike) {
         .prepare(
           `UPDATE belay_review_seats
            SET status = 'submitted', nonce_hash = NULL, verdict = ?, summary = ?,
-               findings_json = ?, closures_json = ?, submitted_at = ?, updated_at = ?
+               findings_json = ?, closures_json = ?, disproofs_json = ?, submitted_at = ?, updated_at = ?
            WHERE round_id = ? AND seat_key = ? AND status = 'running' AND nonce_hash = ?`,
         )
         .run(
@@ -314,6 +361,9 @@ export function createReviewStore(db: SqlDatabaseLike) {
           input.summary,
           JSON.stringify(input.findings),
           JSON.stringify(input.closures),
+          input.disproofs !== undefined && input.disproofs.length > 0
+            ? JSON.stringify(input.disproofs)
+            : null,
           input.submittedAt,
           input.submittedAt,
           input.roundId,
@@ -328,6 +378,7 @@ export function createReviewStore(db: SqlDatabaseLike) {
 
   return {
     createRoundWithSeats,
+    releaseDisproveAttempts,
     getRound,
     getLatestRound,
     listRounds,

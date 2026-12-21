@@ -172,6 +172,8 @@ export const createReviewSnapshotOutputSchema = z.strictObject({
   headSha: GitCommitShaSchema,
   snapshotTreeSha: GitCommitShaSchema,
   snapshotDigest: Sha256HexSchema,
+  /** Canonical live-tree content digest captured for disprove-round anchor parity. */
+  snapshotTreeContentDigest: Sha256HexSchema.optional(),
   skippedUntrackedCount: z.number().int().nonnegative(),
 });
 
@@ -298,17 +300,30 @@ export const readDiffOutputSchema = z.strictObject({
   truncated: z.boolean(),
 });
 
-export const readBoundedTextFileInputSchema = z.strictObject({
-  repoPath: RepoPathSchema,
-  relPath: RelativePathSchema,
-  maxBytes: z.number().int().min(1).max(16_384).optional(),
-  allowedExtensions: z.array(z.string().trim().min(2).max(32)).min(1).max(32).optional(),
-});
+export const readBoundedTextFileInputSchema = z
+  .strictObject({
+    repoPath: RepoPathSchema,
+    relPath: RelativePathSchema,
+    maxBytes: z.number().int().min(1).max(262_144).optional(),
+    allowedExtensions: z.array(z.string().trim().min(2).max(32)).min(1).max(32).optional(),
+    /** Allows common source/text extensions for snapshot evidence quote verification. */
+    allowSourceText: z.boolean().optional(),
+  })
+  .superRefine((value, ctx) => {
+    const limit = value.allowSourceText === true ? 262_144 : 16_384;
+    if (value.maxBytes !== undefined && value.maxBytes > limit) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["maxBytes"],
+        message: `maxBytes must be <= ${limit} unless allowSourceText is true`,
+      });
+    }
+  });
 
 export const readBoundedTextFileOutputSchema = z.strictObject({
-  content: z.string().max(16_384),
+  content: z.string().max(262_144),
   truncated: z.boolean(),
-  bytes: z.number().int().nonnegative().max(16_384),
+  bytes: z.number().int().nonnegative().max(262_144),
   totalBytes: z.number().int().nonnegative(),
   contentSha256: Sha256HexSchema,
 });

@@ -61,6 +61,7 @@ export const BelaySeatViewSchema = ReviewSeatRecordSchema.omit({ nonceHash: true
   guidanceTrust: ReviewSeatRecordSchema.shape.guidanceTrust,
   instructionsDigest: ReviewSeatRecordSchema.shape.instructionsDigest,
   skillNames: ReviewSeatRecordSchema.shape.skillNames,
+  disproofs: ReviewSeatRecordSchema.shape.disproofs,
   actorId: z.string().trim().min(1).max(160).nullable(),
   hasActiveToken: z.boolean(),
 });
@@ -68,6 +69,9 @@ export type BelaySeatView = z.infer<typeof BelaySeatViewSchema>;
 
 export const BelayRoundDetailSchema = ReviewRoundRecordSchema.extend({
   intent: ReviewRoundRecordSchema.shape.intent,
+  mode: ReviewRoundRecordSchema.shape.mode,
+  targetFindingKeys: ReviewRoundRecordSchema.shape.targetFindingKeys,
+  allowAutoCloseDisprovedP1: z.boolean().optional(),
   repoPath: z.string().trim().min(1).max(4096),
   treeContentDigest: Sha256HexSchema.nullable(),
   minBlockingSeverity: MinBlockingSeveritySchema,

@@ -275,6 +275,12 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           softTimeoutMin,
           hardTimeoutMin,
           parentActorId: caller.threadId ?? meta?.originThreadId ?? null,
+          ...(typeof input.mode === "string" ? { mode: input.mode as "review" | "disprove" } : {}),
+          ...(Array.isArray(input.targetFindingKeys)
+            ? { targetFindingKeys: input.targetFindingKeys as string[] }
+            : {}),
+          maxDisproveRoundsPerFinding: policy.maxDisproveRoundsPerFinding,
+          allowAutoCloseDisprovedP1: policy.allowAutoCloseDisprovedP1,
           ...(intent !== undefined ? { intent } : {}),
           ...(resolvedDiffBaseRef !== undefined ? { diffBaseRef: resolvedDiffBaseRef } : {}),
         });

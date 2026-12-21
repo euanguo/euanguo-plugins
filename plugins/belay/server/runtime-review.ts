@@ -299,6 +299,7 @@ export function createRuntimeReviewCoordinator(deps: RuntimeReviewCoordinatorDep
       readonly summary: string;
       readonly findings: readonly unknown[];
       readonly closures: readonly unknown[];
+      readonly disproofs?: readonly unknown[];
     },
   ) {
     const round = stores.review.getRound(input.roundId);
@@ -334,7 +335,15 @@ export function createRuntimeReviewCoordinator(deps: RuntimeReviewCoordinatorDep
     try {
       res = await reviews.submitSeat({
         token,
-        submission: input,
+        submission: {
+          roundId: input.roundId,
+          seatKey: input.seatKey,
+          verdict: input.verdict,
+          summary: input.summary,
+          findings: input.findings,
+          closures: input.closures,
+          disproofs: input.disproofs ?? [],
+        },
         ...(meta?.hostId ? { hostId: meta.hostId } : {}),
       });
     } catch (error) {

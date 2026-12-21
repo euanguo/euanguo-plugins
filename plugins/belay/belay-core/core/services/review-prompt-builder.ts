@@ -3,10 +3,12 @@ import {
   canonicalJson,
   DEFAULT_LENS_TAG,
   escapePromptData,
+  type FindingSeverity,
   type GuidanceTrust,
   type LensTag,
   LensTagSchema,
   type ReviewIsolationMode,
+  type ReviewRoundMode,
   redactSecrets,
 } from "../../domain/index.ts";
 import { renderReviewRubricMarkdown } from "../../kernel/index.ts";
@@ -21,6 +23,18 @@ const MAX_DECISION_DIGEST_CHARS = 900;
 const MAX_DIFF_PREVIEW_CHARS = 16_384;
 const HOST_DIFF_MAX_PATCH_CHARS = 512_000;
 const MAX_SKILL_BODY_PER_SKILL_CHARS = 16_384;
+
+export interface DisprovePromptTarget {
+  readonly findingKey: string;
+  readonly severity: FindingSeverity;
+  readonly defectClass: string;
+  readonly file: string | null;
+  readonly line: number | null;
+  readonly symbol: string | null;
+  readonly title: string;
+  readonly detail: string;
+  readonly evidence: readonly string[];
+}
 
 export interface BuildReviewSeatPromptInput {
   readonly roundId: string;
@@ -38,6 +52,8 @@ export interface BuildReviewSeatPromptInput {
   readonly decisionDigest?: string | null;
   readonly diffBaseRef?: string | null;
   readonly baseSha?: string | null;
+  readonly mode?: ReviewRoundMode;
+  readonly targetFindings?: readonly DisprovePromptTarget[];
   readonly host: HostPort;
   readonly hash: Pick<HashPort, "sha256Hex">;
   readonly spillPort?: SpillPort;
@@ -75,10 +91,66 @@ interface GuidanceSource {
   readonly text: string;
 }
 
+function buildDisprovePrompt(
+  input: BuildReviewSeatPromptInput,
+  lens: LensTag,
+): BuiltReviewSeatPrompt {
+  const targetBlocks = (input.targetFindings ?? []).map((target) =>
+    [
+      "<target_finding>",
+      `finding_key: ${sanitizeSingleLine(target.findingKey, 128)}`,
+      `severity: ${target.severity}`,
+      `defect_class: ${sanitizeSingleLine(target.defectClass, 80)}`,
+      `file: ${target.file !== null ? sanitizeSingleLine(target.file, 4096) : "none"}`,
+      `line: ${target.line !== null ? String(target.line) : "none"}`,
+      `symbol: ${target.symbol !== null ? sanitizeSingleLine(target.symbol, 240) : "none"}`,
+      `title: ${sanitizeSingleLine(target.title, 240)}`,
+      `detail: ${sanitizeData(target.detail, 4000)}`,
+      `evidence: ${target.evidence.length > 0 ? sanitizeData(target.evidence.join(" | "), 4000) : "none"}`,
+      "</target_finding>",
+    ].join("\n"),
+  );
+  const prompt = [
+    "# Belay Adversarial Disproof Seat Contract",
+    "## 1. Immutable System Contract Header",
+    [
+      "- mode: disprove",
+      `- round_id: ${sanitizeSingleLine(input.roundId, 120)}`,
+      `- seat_key: ${sanitizeSingleLine(input.seatKey, 120)}`,
+      `- lens: ${lens}`,
+      "- isolation_mode: snapshot",
+      `- target_path: ${sanitizeSingleLine(input.targetPath)}`,
+      "- The target snapshot is strictly READ-ONLY. Do not edit files, change git state, or run destructive commands.",
+      "- Free-form guidance is physically forbidden in disprove mode; this fixed adversarial contract is the only instruction.",
+      "- Your goal is to try to DISPROVE each target finding with authentic, verifiable evidence from the snapshot. If the finding is real, submit verdict confirmed; if you cannot verify, submit inconclusive.",
+    ].join("\n"),
+    "",
+    "## 2. Disproof Evidence Requirements",
+    [
+      "- Submit ONLY `disproofs[]` via `belay_submit_review`; `closures` MUST be an empty array `[]`.",
+      "- Each `disproved` verdict MUST include `evidence` with `kind`, relative `file`, `quote` (>=20 non-whitespace chars copied verbatim from that snapshot file), `rationale` (>=40 non-whitespace chars), and optional redacted `commandExcerpt`.",
+      "- Quotes are verified against the read-only snapshot file before settlement; forged or missing quotes fail closed.",
+      "- Do not submit `closures[]`; do not submit findings unless you are confirming a defect (a matching finding vetoes disproof).",
+    ].join("\n"),
+    "",
+    "## 3. Round Intent",
+    "<round_intent>",
+    sanitizeData((input.intent ?? "").trim(), MAX_INTENT_CHARS),
+    "</round_intent>",
+    "",
+    "## 4. Target Findings (adversarial targets)",
+    "<target_context>",
+    ...(targetBlocks.length > 0 ? targetBlocks : ["No target findings supplied."]),
+    "</target_context>",
+  ].join("\n");
+  return { prompt, guidanceTrust: "trusted", instructionsDigest: null };
+}
+
 export async function buildReviewSeatPrompt(
   input: BuildReviewSeatPromptInput,
 ): Promise<BuiltReviewSeatPrompt> {
   const lens = LensTagSchema.parse(input.lens ?? DEFAULT_LENS_TAG);
+  if (input.mode === "disprove") return buildDisprovePrompt(input, lens);
   const guidanceSources: GuidanceSource[] = [];
   let untrusted = false;
 

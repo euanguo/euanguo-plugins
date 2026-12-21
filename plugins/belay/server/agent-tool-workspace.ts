@@ -52,6 +52,8 @@ export async function executeBelayReviewTool(
           ...(input.seats ? { seats: input.seats } : {}),
           ...(input.profileIds ? { profileIds: input.profileIds } : {}),
           ...(input.isolationMode ? { isolationMode: input.isolationMode } : {}),
+          ...(input.mode ? { mode: input.mode } : {}),
+          ...(input.targetFindingKeys ? { targetFindingKeys: input.targetFindingKeys } : {}),
           ...(input.softTimeoutMin !== undefined ? { softTimeoutMin: input.softTimeoutMin } : {}),
           ...(input.hardTimeoutMin !== undefined ? { hardTimeoutMin: input.hardTimeoutMin } : {}),
           ...(input.intent ? { intent: input.intent } : {}),

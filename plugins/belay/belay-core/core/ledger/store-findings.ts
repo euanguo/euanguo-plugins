@@ -4,9 +4,23 @@ import type {
   ReviewFindingRecord,
   ReviewFindingStatus,
 } from "../../domain/index.ts";
-import { DEFAULT_LENS_TAG, LensTagSchema, ReviewFindingRecordSchema } from "../../domain/index.ts";
+import {
+  DEFAULT_LENS_TAG,
+  DisproofEvidenceSchema,
+  LensTagSchema,
+  ReviewFindingRecordSchema,
+} from "../../domain/index.ts";
 import type { SqlDatabaseLike } from "../../ports/index.ts";
-import { nnum, nstr, num, parseJsonStringArray, type Row, runTx, str } from "./row-helpers.ts";
+import {
+  nnum,
+  nstr,
+  num,
+  parseJsonArray,
+  parseJsonStringArray,
+  type Row,
+  runTx,
+  str,
+} from "./row-helpers.ts";
 
 export interface StoredReviewFinding extends ReviewFindingRecord {
   readonly disputedAt: number | null;
@@ -19,6 +33,8 @@ export type DisputeFindingResult =
   | { readonly ok: false; readonly reason: "not_found" | "already_closed" | "limit_reached" };
 
 function mapFinding(row: Row): StoredReviewFinding {
+  const disproofEvidenceRaw = nstr(row, "disproof_evidence_json");
+  const disprovedByRaw = nstr(row, "disproved_by_json");
   const base = ReviewFindingRecordSchema.parse({
     findingKey: str(row, "finding_key"),
     sessionId: str(row, "session_id"),
@@ -42,6 +58,16 @@ function mapFinding(row: Row): StoredReviewFinding {
     disputeReason: nstr(row, "dispute_reason"),
     closureProof: nstr(row, "closure_proof"),
     closedBy: nstr(row, "closed_by"),
+    resolutionKind: nstr(row, "resolution_kind"),
+    ...(disproofEvidenceRaw !== null
+      ? {
+          disproofEvidence: parseJsonArray(disproofEvidenceRaw).map((item) =>
+            DisproofEvidenceSchema.parse(item),
+          ),
+        }
+      : {}),
+    ...(disprovedByRaw !== null ? { disprovedBy: parseJsonStringArray(disprovedByRaw) } : {}),
+    disproveAttempts: num(row, "disprove_attempts"),
     updatedAt: num(row, "updated_at"),
   });
   return {
@@ -61,8 +87,8 @@ export function createFindingsStore(db: SqlDatabaseLike) {
   ): void {
     const stmt = db.prepare(
       `INSERT INTO belay_findings
-         (finding_key, session_id, round_id, defect_class, severity, status, title, detail, file, line, symbol, summary, evidence_json, reported_by_json, raised_by_lenses_json, corroborated_count, dispute_count, dispute_reason, disputed_at, closure_proof, closed_by, closed_in_round_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (finding_key, session_id, round_id, defect_class, severity, status, title, detail, file, line, symbol, summary, evidence_json, reported_by_json, raised_by_lenses_json, corroborated_count, dispute_count, dispute_reason, disputed_at, closure_proof, closed_by, closed_in_round_id, resolution_kind, disproof_evidence_json, disproved_by_json, disprove_attempts, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id, finding_key) DO UPDATE SET
          defect_class = excluded.defect_class,
          severity = excluded.severity,
@@ -85,6 +111,10 @@ export function createFindingsStore(db: SqlDatabaseLike) {
            WHEN excluded.status = 'closed' THEN COALESCE(belay_findings.closed_in_round_id, excluded.closed_in_round_id)
            ELSE NULL
          END,
+         resolution_kind = excluded.resolution_kind,
+         disproof_evidence_json = COALESCE(excluded.disproof_evidence_json, belay_findings.disproof_evidence_json),
+         disproved_by_json = COALESCE(excluded.disproved_by_json, belay_findings.disproved_by_json),
+         disprove_attempts = MAX(belay_findings.disprove_attempts, excluded.disprove_attempts),
          updated_at = excluded.updated_at`,
     );
     runTx(db, () => {
@@ -111,6 +141,14 @@ export function createFindingsStore(db: SqlDatabaseLike) {
           disputeReason: finding.disputeReason,
           closureProof: finding.closureProof,
           closedBy: finding.closedBy,
+          ...(finding.resolutionKind !== undefined
+            ? { resolutionKind: finding.resolutionKind }
+            : {}),
+          ...(finding.disproofEvidence !== undefined
+            ? { disproofEvidence: finding.disproofEvidence }
+            : {}),
+          ...(finding.disprovedBy !== undefined ? { disprovedBy: finding.disprovedBy } : {}),
+          disproveAttempts: finding.disproveAttempts ?? 0,
           updatedAt: finding.updatedAt,
         });
         stmt.run(
@@ -136,6 +174,10 @@ export function createFindingsStore(db: SqlDatabaseLike) {
           valid.closureProof,
           valid.closedBy,
           valid.status === "closed" ? (closedInRoundId ?? valid.roundId) : null,
+          valid.resolutionKind ?? null,
+          valid.disproofEvidence !== undefined ? JSON.stringify(valid.disproofEvidence) : null,
+          valid.disprovedBy !== undefined ? JSON.stringify(valid.disprovedBy) : null,
+          valid.disproveAttempts ?? 0,
           nowMs,
           valid.updatedAt,
         );
@@ -217,6 +259,7 @@ export function createFindingsStore(db: SqlDatabaseLike) {
              dispute_count = dispute_count + 1,
              dispute_reason = ?,
              disputed_at = ?,
+             resolution_kind = NULL,
              updated_at = ?
          WHERE session_id = ? AND finding_key = ?`,
       ).run(input.reason, input.nowMs, input.nowMs, input.sessionId, input.findingKey);

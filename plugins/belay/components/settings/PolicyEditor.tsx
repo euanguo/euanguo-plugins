@@ -105,6 +105,12 @@ function toProjectOverlay(
     minDistinctVendorFamilies <= 6
       ? { minDistinctVendorFamilies }
       : {}),
+    ...(existing?.maxDisproveRoundsPerFinding !== undefined
+      ? { maxDisproveRoundsPerFinding: existing.maxDisproveRoundsPerFinding }
+      : {}),
+    ...(existing?.allowAutoCloseDisprovedP1 !== undefined
+      ? { allowAutoCloseDisprovedP1: existing.allowAutoCloseDisprovedP1 }
+      : {}),
     ...(existing?.producers !== undefined ? { producers: existing.producers } : {}),
     ...(fast.length > 0 || milestone.length > 0 || holdout.length > 0
       ? { gates: { ...(fast.length > 0 ? { fast } : {}), ...(milestone.length > 0 ? { milestone } : {}), ...(holdout.length > 0 ? { holdout } : {}) } }
@@ -143,6 +149,8 @@ function toGlobalPolicy(draft: PolicyDraft, fallback: BelayGlobalPolicy): BelayG
     hardTimeoutMin: hardMin,
     minSeatCount,
     minDistinctVendorFamilies,
+    maxDisproveRoundsPerFinding: fallback.maxDisproveRoundsPerFinding,
+    allowAutoCloseDisprovedP1: fallback.allowAutoCloseDisprovedP1,
     gates: {
       fast: parseGateCommands(draft.gates.fast),
       milestone: parseGateCommands(draft.gates.milestone),

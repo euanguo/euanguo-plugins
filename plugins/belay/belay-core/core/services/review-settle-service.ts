@@ -2,17 +2,30 @@ import {
   DEFAULT_LENS_TAG,
   type GuidanceTrust,
   type LensTag,
+  type ReviewIsolationMode,
   type ReviewSeatStatus,
 } from "../../domain/index.ts";
 import {
   matchesStrictFindingIdentity,
   type ReduceRoundResult,
+  reduceDisproveRound,
   reduceReviewRound,
   resolveSeatIdentity,
 } from "../../kernel/index.ts";
-import type { StoredReviewRound, StoredReviewSeat } from "../ledger/store-review.ts";
+import type {
+  StoredReviewFinding,
+  StoredReviewRound,
+  StoredReviewSeat,
+} from "../ledger/store-review.ts";
 import { type CoreServiceContext, digestFingerprint, resolveHost } from "./context.ts";
 import { BelayServiceError } from "./errors.ts";
+import {
+  type DisproveSeatIdentity,
+  type DisproveStartSeatInput,
+  type DisproveTargetOrigin,
+  validateDisproveRoundStart,
+} from "./review-disprove-guards.ts";
+import type { DisprovePromptTarget } from "./review-prompt-builder.ts";
 
 export interface ReviewSeatView {
   readonly roundId: string;
@@ -62,9 +75,13 @@ export async function rollbackReviewStart(
     readonly spawnedActorIds: readonly string[];
     readonly hostId: string;
     readonly reason: string;
+    readonly disproveFindingKeys?: readonly string[];
   },
 ): Promise<void> {
   ctx.stores.review.cancelRoundAndSeats(input.roundId, input.reason, ctx.clock.nowMs());
+  if (input.disproveFindingKeys !== undefined && input.disproveFindingKeys.length > 0) {
+    ctx.stores.review.releaseDisproveAttempts(input.sessionId, input.disproveFindingKeys);
+  }
   if (ctx.verifier !== undefined) {
     for (const actorId of input.spawnedActorIds) {
       try {
@@ -89,6 +106,107 @@ export async function rollbackReviewStart(
   }
 }
 
+function buildDisproveTargetOrigins(
+  stores: CoreServiceContext["stores"],
+  findings: readonly StoredReviewFinding[],
+): Record<string, DisproveTargetOrigin> {
+  const rounds = new Map<string, StoredReviewRound | null>();
+  const seatsByRound = new Map<string, readonly StoredReviewSeat[]>();
+  const listSeats = (roundId: string): readonly StoredReviewSeat[] => {
+    const cached = seatsByRound.get(roundId);
+    if (cached !== undefined) return cached;
+    const loaded = stores.review.listSeats(roundId);
+    seatsByRound.set(roundId, loaded);
+    return loaded;
+  };
+  const out: Record<string, DisproveTargetOrigin> = {};
+  for (const finding of findings) {
+    let sourceRound = rounds.get(finding.roundId);
+    if (sourceRound === undefined) {
+      sourceRound = stores.review.getRound(finding.roundId);
+      rounds.set(finding.roundId, sourceRound);
+    }
+    const roundSeats = listSeats(finding.roundId);
+    const originRaisersSet = new Set<string>();
+    for (const seat of roundSeats) {
+      if (seat.status !== "submitted") continue;
+      if (seat.findings.some((submitted) => matchesStrictFindingIdentity(finding, submitted))) {
+        originRaisersSet.add(seat.seatKey);
+      }
+    }
+    const originRaisers =
+      originRaisersSet.size > 0 ? [...originRaisersSet] : finding.raisedBy.slice(0, 1);
+    const originSeats: DisproveSeatIdentity[] = [];
+    for (const seatKey of originRaisers) {
+      const seat = roundSeats.find((candidate) => candidate.seatKey === seatKey);
+      if (seat === undefined) continue;
+      originSeats.push({
+        seatKey: seat.seatKey,
+        providerId: seat.providerId,
+        model: seat.model,
+        vendorFamily: seat.vendorFamily,
+        actorId: seat.actorId,
+      });
+    }
+    out[finding.findingKey] = {
+      findingKey: finding.findingKey,
+      createdHeadSha: sourceRound?.headSha ?? null,
+      createdTreeContentDigest: sourceRound?.treeContentDigest ?? null,
+      originRaisers,
+      originSeats,
+    };
+  }
+  return out;
+}
+
+export function prepareDisproveRoundStart(input: {
+  readonly stores: CoreServiceContext["stores"];
+  readonly sessionId: string;
+  readonly seats: readonly DisproveStartSeatInput[];
+  readonly isolationMode: ReviewIsolationMode;
+  readonly targetFindingKeys?: readonly string[];
+  readonly liveHeadSha: string | null;
+  readonly liveTreeContentDigest: string;
+  readonly parentActorId?: string | null;
+}): {
+  readonly targetFindingKeys: readonly string[];
+  readonly promptTargets: readonly DisprovePromptTarget[];
+} {
+  const existingFindings = input.stores.review.listFindings({
+    sessionId: input.sessionId,
+    limit: 500,
+  });
+  const origins = buildDisproveTargetOrigins(input.stores, existingFindings);
+  const validated = validateDisproveRoundStart({
+    ...(input.targetFindingKeys !== undefined
+      ? { targetFindingKeys: input.targetFindingKeys }
+      : {}),
+    isolationMode: input.isolationMode,
+    seats: input.seats,
+    existingFindings,
+    targetOrigins: origins,
+    liveHeadSha: input.liveHeadSha,
+    liveTreeContentDigest: input.liveTreeContentDigest,
+    roundHeadSha: input.liveHeadSha,
+    roundTreeContentDigest: input.liveTreeContentDigest,
+    ...(input.parentActorId !== undefined ? { parentActorId: input.parentActorId } : {}),
+  });
+  return {
+    targetFindingKeys: validated.targetFindingKeys,
+    promptTargets: validated.targets.map((finding) => ({
+      findingKey: finding.findingKey,
+      severity: finding.severity,
+      defectClass: finding.defectClass,
+      file: finding.file,
+      line: finding.line,
+      symbol: finding.symbol,
+      title: finding.title,
+      detail: finding.detail,
+      evidence: [...finding.evidence],
+    })),
+  };
+}
+
 export interface SettleRoundResult {
   readonly reduced: ReduceRoundResult;
   readonly settled: boolean;
@@ -104,7 +222,10 @@ export function settleRoundInTransaction(
   nowMs: number,
 ): SettleRoundResult {
   const seats = ctx.stores.review.listSeats(round.roundId);
-  const existingFindings = ctx.stores.review.listFindings({ sessionId: round.sessionId });
+  const existingFindings = ctx.stores.review.listFindings({
+    sessionId: round.sessionId,
+    limit: 500,
+  });
   const seatStatuses: Record<string, ReviewSeatStatus> = {};
   for (const seat of seats) {
     seatStatuses[seat.seatKey] = seat.status;
@@ -113,17 +234,16 @@ export function settleRoundInTransaction(
   for (const seat of seats) {
     seatLenses[seat.seatKey] = seat.lens ?? DEFAULT_LENS_TAG;
   }
-  const submissions = seats
-    .filter((seat) => seat.status === "submitted")
-    .map((seat) => ({
-      seatKey: seat.seatKey,
-      findings: seat.findings,
-      closures: seat.closures,
-      lens: seat.lens ?? DEFAULT_LENS_TAG,
-      vendorFamily: seat.vendorFamily,
-      actorId: seat.actorId,
-      guidanceTrust: seat.guidanceTrust ?? "trusted",
-    }));
+  const submittedSeatRecords = seats.filter((seat) => seat.status === "submitted");
+  const submissions = submittedSeatRecords.map((seat) => ({
+    seatKey: seat.seatKey,
+    findings: seat.findings,
+    closures: seat.closures,
+    lens: seat.lens ?? DEFAULT_LENS_TAG,
+    vendorFamily: seat.vendorFamily,
+    actorId: seat.actorId,
+    guidanceTrust: seat.guidanceTrust ?? "trusted",
+  }));
 
   const existingByKey = new Map(existingFindings.map((f) => [f.findingKey, f]));
   const roundSourceCache = new Map<string, StoredReviewRound | null>();
@@ -191,33 +311,75 @@ export function settleRoundInTransaction(
       originRaisers.size > 0 ? [...originRaisers] : finding.raisedBy.slice(0, 1);
   }
 
-  const reduced = reduceReviewRound({
-    sessionId: round.sessionId,
-    roundId: round.roundId,
-    roundHeadSha: round.headSha,
-    findingCreatedHeadShas,
-    roundTreeContentDigest: round.treeContentDigest,
-    findingCreatedTreeContentDigests,
-    findingCorroborationIdentities,
-    findingOriginRaisers,
-    existing: existingFindings,
-    submissions,
-    requiredSeats: round.requiredSeats,
-    seatStatuses,
-    seatLenses,
-    minBlockingSeverity: round.minBlockingSeverity,
-    now: nowMs,
-  });
+  let reduced: ReduceRoundResult;
+  if (round.mode === "disprove") {
+    const origins = buildDisproveTargetOrigins(ctx.stores, existingFindings);
+    const findingOriginSeats: Record<string, readonly DisproveSeatIdentity[]> = {};
+    for (const [key, origin] of Object.entries(origins)) {
+      findingOriginSeats[key] = origin.originSeats;
+      findingOriginRaisers[key] = origin.originRaisers;
+    }
+    const disproveSubmissions = submittedSeatRecords.map((seat) => ({
+      seatKey: seat.seatKey,
+      findings: seat.findings,
+      closures: seat.closures,
+      disproofs: seat.disproofs ?? [],
+      providerId: seat.providerId,
+      model: seat.model,
+      lens: seat.lens ?? DEFAULT_LENS_TAG,
+      vendorFamily: seat.vendorFamily,
+      actorId: seat.actorId,
+      guidanceTrust: seat.guidanceTrust ?? "trusted",
+    }));
+    reduced = reduceDisproveRound({
+      sessionId: round.sessionId,
+      roundId: round.roundId,
+      findingOriginRaisers,
+      findingOriginSeats,
+      findingCorroborationIdentities,
+      targetFindingKeys: round.targetFindingKeys ?? [],
+      existing: existingFindings,
+      submissions: disproveSubmissions,
+      requiredSeats: round.requiredSeats,
+      seatStatuses,
+      seatLenses,
+      allowAutoCloseDisprovedP1: round.allowAutoCloseDisprovedP1 === true,
+      minBlockingSeverity: round.minBlockingSeverity,
+      now: nowMs,
+    });
+  } else {
+    reduced = reduceReviewRound({
+      sessionId: round.sessionId,
+      roundId: round.roundId,
+      roundHeadSha: round.headSha,
+      findingCreatedHeadShas,
+      roundTreeContentDigest: round.treeContentDigest,
+      findingCreatedTreeContentDigests,
+      findingCorroborationIdentities,
+      findingOriginRaisers,
+      existing: existingFindings,
+      submissions,
+      requiredSeats: round.requiredSeats,
+      seatStatuses,
+      seatLenses,
+      minBlockingSeverity: round.minBlockingSeverity,
+      now: nowMs,
+    });
+  }
 
   const settled = reduced.roundStatus !== "running";
   const allowClosures = settled && reduced.roundStatus !== "cancelled";
   // Never persist finding closures while the round is still running or cancelled.
   const upsertsToPersist = allowClosures
     ? reduced.upserts
-    : reduced.upserts.filter(
-        (finding) =>
-          finding.status !== "closed" || existingByKey.get(finding.findingKey)?.status === "closed",
-      );
+    : reduced.upserts.filter((finding) => {
+        const prior = existingByKey.get(finding.findingKey)?.status;
+        if (finding.status === "closed" && prior !== "closed") return false;
+        if (finding.status === "disproved_candidate" && prior !== "disproved_candidate") {
+          return false;
+        }
+        return true;
+      });
 
   if (upsertsToPersist.length > 0) {
     ctx.stores.review.upsertFindings(upsertsToPersist, nowMs, allowClosures ? round.roundId : null);

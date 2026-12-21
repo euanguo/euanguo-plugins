@@ -63,6 +63,8 @@ export interface ReviewSnapshotResult {
   readonly headSha: string;
   readonly snapshotTreeSha: string;
   readonly snapshotDigest: string;
+  /** Canonical tree content digest of the live tree captured into the snapshot. */
+  readonly snapshotTreeContentDigest?: string;
   readonly skippedUntrackedCount: number;
 }
 
@@ -178,6 +180,8 @@ export interface ReadBoundedTextFileInput {
   readonly relPath: string;
   readonly maxBytes?: number;
   readonly allowedExtensions?: readonly string[];
+  /** Allows common source/text extensions for snapshot evidence quote verification. */
+  readonly allowSourceText?: boolean;
 }
 
 export interface ReadBoundedTextFileResult {

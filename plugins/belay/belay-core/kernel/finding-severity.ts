@@ -28,9 +28,11 @@ function isDisputedBlocking(
 
 /**
  * Blocking check: `P3` never blocks.
- * Open findings with rank `<= minBlockingSeverity` block; disputed findings also remain
- * blocking while their severity is at or above `minBlockingSeverity` (e.g. disputed P2
- * blocks when `minBlockingSeverity === "P2"`).
+ * Open and `disproved_candidate` findings with rank `<= minBlockingSeverity` block;
+ * disputed findings also remain blocking while their severity is at or above
+ * `minBlockingSeverity` (e.g. disputed P2 blocks when `minBlockingSeverity === "P2"`).
+ * `disproved_candidate` stays blocking until UI/AuthorityPort confirmation or a new
+ * trusted review closure.
  */
 export function isBlockingFinding(
   finding: Pick<ReviewFindingRecord, "status" | "severity">,
@@ -39,6 +41,7 @@ export function isBlockingFinding(
   if (finding.severity === "P3") return false;
   const active =
     finding.status === "open" ||
+    finding.status === "disproved_candidate" ||
     (finding.status === "disputed" && isDisputedBlocking(finding.severity, minBlockingSeverity));
   if (!active) return false;
   return SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[minBlockingSeverity];
@@ -60,6 +63,7 @@ export function countOpenBySeverity(
   for (const finding of findings) {
     if (
       finding.status !== "open" &&
+      finding.status !== "disproved_candidate" &&
       !(finding.status === "disputed" && isDisputedBlocking(finding.severity, minBlockingSeverity))
     ) {
       continue;

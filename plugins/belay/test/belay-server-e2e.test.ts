@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,8 +12,10 @@ import {
   type PluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk";
 import {
+  canonicalJson,
   createInitialCircuitBreakerState,
   DEFAULT_BELAY_CONFIG,
+  extractCanonicalTreeAnchor,
   type ArtifactFingerprint,
   type ReviewFindingRecord,
 } from "../belay-core/index.ts";
@@ -59,6 +62,12 @@ function makeFingerprint(overrides: Partial<ArtifactFingerprint> = {}): Artifact
     dirty: false,
     ...overrides,
   };
+}
+
+function canonicalTreeContentDigest(fingerprint: ArtifactFingerprint): string {
+  return createHash("sha256")
+    .update(canonicalJson(extractCanonicalTreeAnchor(fingerprint)))
+    .digest("hex");
 }
 
 function createMemorySqliteAdapter(): { raw: DatabaseSync; db: SqlDatabaseLike } {
@@ -140,6 +149,7 @@ function createFakeHost(overrides: Partial<BelayBbHostPort> = {}): BelayBbHostPo
       headSha: HEAD_SHA,
       snapshotTreeSha: BASE_SHA,
       snapshotDigest: ALT_HASH,
+      snapshotTreeContentDigest: canonicalTreeContentDigest(fp),
       skippedUntrackedCount: 0,
     }),
     cleanupReviewSnapshot: async () => ({ cleaned: true }),
@@ -167,7 +177,7 @@ function createFakeHost(overrides: Partial<BelayBbHostPort> = {}): BelayBbHostPo
     }),
     readDiff: async () => ({ stat: "", patch: "", filesChanged: [], fileSummaries: [], truncated: false }),
     readTreeDiff: async () => ({ stat: "", patch: "", filesChanged: [], fileSummaries: [], truncated: false }),
-    readBoundedTextFile: async () => ({
+    readBoundedTextFile: async (_input) => ({
       content: "",
       truncated: false,
       bytes: 0,

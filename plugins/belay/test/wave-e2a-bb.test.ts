@@ -16,6 +16,7 @@ import {
   BELAY_BB_V1_FROZEN_STATEMENTS,
   BELAY_BB_V2_STATEMENTS,
   BELAY_BB_V3_E2A_STATEMENTS,
+  BELAY_BB_V4_E2B_STATEMENTS,
 } from "../server/bb-sqlite-migrations.ts";
 import { createBelayServerRuntime } from "../server/runtime.ts";
 import {
@@ -29,10 +30,18 @@ import {
 } from "./wave-e1b-helpers.ts";
 
 describe("Wave E2a SQLite v3 migrations", () => {
-  it("upgrades frozen v1 -> v3 with defaults and appends exactly 7 statements", () => {
+  it("upgrades frozen v1 -> v4 with defaults and appends v2/v3/v4 statements in order", () => {
     assert.equal(BELAY_BB_V3_E2A_STATEMENTS.length, 7);
+    assert.equal(BELAY_BB_V4_E2B_STATEMENTS.length, 9);
     assert.deepEqual(
-      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V3_E2A_STATEMENTS.length),
+      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V4_E2B_STATEMENTS.length),
+      [...BELAY_BB_V4_E2B_STATEMENTS],
+    );
+    assert.deepEqual(
+      BELAY_BB_MIGRATIONS.slice(
+        -(BELAY_BB_V4_E2B_STATEMENTS.length + BELAY_BB_V3_E2A_STATEMENTS.length),
+        -BELAY_BB_V4_E2B_STATEMENTS.length,
+      ),
       [...BELAY_BB_V3_E2A_STATEMENTS],
     );
     assert.equal(
@@ -40,7 +49,8 @@ describe("Wave E2a SQLite v3 migrations", () => {
       BELAY_BB_V1_FROZEN_STATEMENTS.length +
         BELAY_BB_META_STATEMENTS.length +
         BELAY_BB_V2_STATEMENTS.length +
-        BELAY_BB_V3_E2A_STATEMENTS.length,
+        BELAY_BB_V3_E2A_STATEMENTS.length +
+        BELAY_BB_V4_E2B_STATEMENTS.length,
     );
 
     const { raw, db } = createMemorySqliteAdapter();

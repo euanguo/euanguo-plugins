@@ -10,6 +10,8 @@ import {
   type MinBlockingSeverity,
   MinBlockingSeveritySchema,
   ReviewClosureSchema,
+  ReviewDisproofSubmissionSchema,
+  ReviewRoundModeSchema,
   ReviewRoundRecordSchema,
   ReviewSeatRecordSchema,
   ReviewSubmittedFindingSchema,
@@ -33,6 +35,7 @@ export interface StoredReviewRound extends ReviewRoundRecord {
   readonly rubricVersion: string;
   readonly softTimeoutMin: number;
   readonly hardTimeoutMin: number;
+  readonly allowAutoCloseDisprovedP1?: boolean;
   readonly updatedAt: number;
 }
 
@@ -55,6 +58,9 @@ export function normalizeNonceHash(raw: string): string {
 }
 
 export function mapRound(row: Row): StoredReviewRound {
+  const targetRaw = nstr(row, "target_finding_keys_json");
+  const targetFindingKeys = targetRaw === null ? [] : parseJsonStringArray(targetRaw);
+  const mode = ReviewRoundModeSchema.parse(str(row, "mode") || "review");
   const base = ReviewRoundRecordSchema.parse({
     roundId: str(row, "round_id"),
     sessionId: str(row, "session_id"),
@@ -65,6 +71,8 @@ export function mapRound(row: Row): StoredReviewRound {
     headSha: nstr(row, "head_sha"),
     requiredSeats: parseJsonStringArray(str(row, "required_seats_json")),
     intent: nstr(row, "intent"),
+    mode,
+    targetFindingKeys,
     summary: nstr(row, "summary"),
     createdAt: num(row, "created_at"),
     finishedAt: nnum(row, "settled_at"),
@@ -78,6 +86,9 @@ export function mapRound(row: Row): StoredReviewRound {
     rubricVersion: str(row, "rubric_version"),
     softTimeoutMin: num(row, "soft_timeout_min"),
     hardTimeoutMin: num(row, "hard_timeout_min"),
+    mode,
+    targetFindingKeys,
+    allowAutoCloseDisprovedP1: num(row, "allow_auto_close_disproved_p1") === 1,
     updatedAt: num(row, "updated_at"),
   };
 }
@@ -100,6 +111,11 @@ export function mapSeat(row: Row): StoredReviewSeat {
   });
   const findingsRaw = nstr(row, "findings_json");
   const closuresRaw = nstr(row, "closures_json");
+  const disproofsRaw = nstr(row, "disproofs_json");
+  const disproofs =
+    disproofsRaw === null
+      ? []
+      : parseJsonArray(disproofsRaw).map((item) => ReviewDisproofSubmissionSchema.parse(item));
   return {
     ...base,
     vendorFamily: nstr(row, "vendor_family"),
@@ -112,6 +128,7 @@ export function mapSeat(row: Row): StoredReviewSeat {
       closuresRaw === null
         ? []
         : parseJsonArray(closuresRaw).map((item) => ReviewClosureSchema.parse(item)),
+    disproofs,
     updatedAt: num(row, "updated_at"),
   };
 }

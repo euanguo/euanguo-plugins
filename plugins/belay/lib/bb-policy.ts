@@ -25,6 +25,8 @@ export const BelayGlobalPolicySchema = z.strictObject({
   hardTimeoutMin: z.number().int().min(1).max(240).default(30),
   minSeatCount: z.number().int().min(1).max(6).default(1),
   minDistinctVendorFamilies: z.number().int().min(1).max(6).default(1),
+  maxDisproveRoundsPerFinding: z.number().int().min(0).max(5).default(1),
+  allowAutoCloseDisprovedP1: z.boolean().default(false),
   gates: BelayGatesPolicySchema.default({ fast: [], milestone: [], holdout: [] }),
   producers: z
     .record(z.string().trim().min(1).max(120), BelayProducerConfigSchema)
@@ -42,6 +44,8 @@ export const BelayProjectPolicySchema = z.strictObject({
   hardTimeoutMin: z.number().int().min(1).max(240).optional(),
   minSeatCount: z.number().int().min(1).max(6).optional(),
   minDistinctVendorFamilies: z.number().int().min(1).max(6).optional(),
+  maxDisproveRoundsPerFinding: z.number().int().min(0).max(5).optional(),
+  allowAutoCloseDisprovedP1: z.boolean().optional(),
   gates: BelayGatesPolicySchema.partial().optional(),
   producers: z
     .record(z.string().trim().min(1).max(120), BelayProducerConfigSchema)
@@ -62,6 +66,8 @@ export const DEFAULT_BELAY_GLOBAL_POLICY: BelayGlobalPolicy = {
   hardTimeoutMin: 30,
   minSeatCount: 1,
   minDistinctVendorFamilies: 1,
+  maxDisproveRoundsPerFinding: 1,
+  allowAutoCloseDisprovedP1: false,
   gates: { fast: [], milestone: [], holdout: [] },
   producers: {},
 };
@@ -104,6 +110,8 @@ export function mergeBelayPoliciesMonotonic(
       protectedBranches: mergeUniqueStrings([g.protectedBranches]),
       minSeatCount: g.minSeatCount,
       minDistinctVendorFamilies: g.minDistinctVendorFamilies,
+      maxDisproveRoundsPerFinding: g.maxDisproveRoundsPerFinding,
+      allowAutoCloseDisprovedP1: g.allowAutoCloseDisprovedP1,
       gates: {
         fast: mergeUniqueStrings([g.gates.fast]),
         milestone: mergeUniqueStrings([g.gates.milestone]),
@@ -133,6 +141,14 @@ export function mergeBelayPoliciesMonotonic(
     p.minDistinctVendorFamilies !== undefined
       ? Math.max(g.minDistinctVendorFamilies, p.minDistinctVendorFamilies)
       : g.minDistinctVendorFamilies;
+  // Disproof budgets only tighten downward; auto-close of P1 requires the
+  // global opt-in floor and can only be disabled further by a project overlay.
+  const maxDisproveRoundsPerFinding =
+    p.maxDisproveRoundsPerFinding !== undefined
+      ? Math.min(g.maxDisproveRoundsPerFinding, p.maxDisproveRoundsPerFinding)
+      : g.maxDisproveRoundsPerFinding;
+  const allowAutoCloseDisprovedP1 =
+    g.allowAutoCloseDisprovedP1 && p.allowAutoCloseDisprovedP1 !== false;
   // Producers are argv-only configs: global registrations are preserved as the
   // monotonic floor; project policy may supplement new producer ids but cannot
   // replace/weaken a globally registered producer.
@@ -151,6 +167,8 @@ export function mergeBelayPoliciesMonotonic(
     hardTimeoutMin,
     minSeatCount,
     minDistinctVendorFamilies,
+    maxDisproveRoundsPerFinding,
+    allowAutoCloseDisprovedP1,
     gates: {
       fast: mergeUniqueStrings([g.gates.fast, p.gates?.fast]),
       milestone: mergeUniqueStrings([g.gates.milestone, p.gates?.milestone]),

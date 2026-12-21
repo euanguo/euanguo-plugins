@@ -278,12 +278,36 @@ export const BELAY_BB_V3_E2A_STATEMENTS: readonly string[] = [
   `ALTER TABLE belay_findings ADD COLUMN corroborated_count INTEGER NOT NULL DEFAULT 1`,
 ];
 
-/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2 + v3. */
+/** Wave E2b append-only schema v4: disproof-round mode/targets, seat disproofs,
+ * finding resolution/disproof evidence columns, and a closed-finding backfill. */
+export const BELAY_BB_V4_E2B_STATEMENTS: readonly string[] = [
+  `ALTER TABLE belay_review_rounds ADD COLUMN mode TEXT NOT NULL DEFAULT 'review'`,
+  `ALTER TABLE belay_review_rounds ADD COLUMN target_finding_keys_json TEXT`,
+  `ALTER TABLE belay_review_rounds ADD COLUMN allow_auto_close_disproved_p1 INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE belay_review_seats ADD COLUMN disproofs_json TEXT`,
+  `ALTER TABLE belay_findings ADD COLUMN resolution_kind TEXT`,
+  `ALTER TABLE belay_findings ADD COLUMN disproof_evidence_json TEXT`,
+  `ALTER TABLE belay_findings ADD COLUMN disproved_by_json TEXT`,
+  `ALTER TABLE belay_findings ADD COLUMN disprove_attempts INTEGER NOT NULL DEFAULT 0`,
+  `UPDATE belay_findings
+   SET resolution_kind = CASE
+     WHEN EXISTS (
+       SELECT 1 FROM belay_bb_finding_waivers w
+       WHERE w.session_id = belay_findings.session_id
+         AND w.finding_key = belay_findings.finding_key
+     ) THEN 'ui_waiver'
+     ELSE 'fixed_closure'
+   END
+   WHERE status = 'closed' AND resolution_kind IS NULL`,
+];
+
+/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2 + v3 + v4. */
 export const BELAY_BB_MIGRATIONS: readonly string[] = [
   ...BELAY_BB_V1_FROZEN_STATEMENTS,
   ...BELAY_BB_META_STATEMENTS,
   ...BELAY_BB_V2_STATEMENTS,
   ...BELAY_BB_V3_E2A_STATEMENTS,
+  ...BELAY_BB_V4_E2B_STATEMENTS,
 ];
 
 export interface BelayMigrationRecordRow {

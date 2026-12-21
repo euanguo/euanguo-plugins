@@ -240,6 +240,7 @@ export const FINDING_STATUS_LABELS: Readonly<Record<ReviewFindingRecord["status"
   open: "待处理",
   fixed: "已修复",
   disputed: "已申诉",
+  disproved_candidate: "反证候选（仍阻断）",
   closed: "已闭环",
 };
 
@@ -313,7 +314,10 @@ export function sessionAttentionTone(
   if (
     detail.breaker.status === "TRIPPED" ||
     detail.audit.openBlockingFindings > 0 ||
-    detail.findings.some((f) => f.status === "open" && f.severity === "P0") ||
+    detail.findings.some(
+      (f) =>
+        (f.status === "open" || f.status === "disproved_candidate") && f.severity === "P0",
+    ) ||
     detail.audit.auditStatus === "gate_failed" ||
     detail.audit.auditStatus === "protected_violation"
   ) {

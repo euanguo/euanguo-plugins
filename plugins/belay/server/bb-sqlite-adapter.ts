@@ -214,8 +214,8 @@ export function createBbMetaStore(db: SqlDatabaseLike) {
   /**
    * Automatically revokes persisted UI waivers when a finding's severity later
    * escalates beyond the severity at waiver time (e.g. waived at P1 -> escalated to P0)
-   * OR when the finding is reopened (`status === "open"` with `updatedAt > waivedAt`)
-   * even at the same severity.
+   * OR when the finding is reopened/disputed/becomes a disproved candidate after
+   * waiver (`status` in `open | disputed | disproved_candidate` with `updatedAt > waivedAt`).
    */
   function revokeEscalatedWaivers(
     sessionId: string,
@@ -229,7 +229,11 @@ export function createBbMetaStore(db: SqlDatabaseLike) {
       const finding = byKey.get(waiver.findingKey);
       if (!finding) continue;
       const escalated = SEVERITY_RANK[finding.severity] < SEVERITY_RANK[waiver.waivedSeverity];
-      const reopenedAfterWaiver = finding.status === "open" && finding.updatedAt > waiver.waivedAt;
+      const reopenedStatuses =
+        finding.status === "open" ||
+        finding.status === "disputed" ||
+        finding.status === "disproved_candidate";
+      const reopenedAfterWaiver = reopenedStatuses && finding.updatedAt > waiver.waivedAt;
       if (escalated || reopenedAfterWaiver) {
         if (deleteWaiver(sessionId, waiver.findingKey)) {
           revoked.push({
@@ -268,7 +272,7 @@ export function createBbMetaStore(db: SqlDatabaseLike) {
     const res = db
       .prepare(
         `UPDATE belay_findings
-         SET status = 'closed', closure_proof = ?, closed_by = ?, updated_at = ?
+         SET status = 'closed', closure_proof = ?, closed_by = ?, resolution_kind = 'ui_waiver', updated_at = ?
          WHERE session_id = ? AND finding_key = ?`,
       )
       .run(proof, input.waivedBy, input.nowMs, input.sessionId, input.findingKey);

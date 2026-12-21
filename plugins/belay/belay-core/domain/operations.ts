@@ -81,9 +81,84 @@ export const REVIEW_ISOLATION_MODES = ["snapshot", "inplace"] as const;
 export const ReviewIsolationModeSchema = z.enum(REVIEW_ISOLATION_MODES);
 export type ReviewIsolationMode = z.infer<typeof ReviewIsolationModeSchema>;
 
-export const REVIEW_FINDING_STATUSES = ["open", "fixed", "disputed", "closed"] as const;
+export const REVIEW_ROUND_MODES = ["review", "disprove"] as const;
+export const ReviewRoundModeSchema = z.enum(REVIEW_ROUND_MODES);
+export type ReviewRoundMode = z.infer<typeof ReviewRoundModeSchema>;
+
+export const REVIEW_FINDING_STATUSES = [
+  "open",
+  "fixed",
+  "disputed",
+  "disproved_candidate",
+  "closed",
+] as const;
 export const ReviewFindingStatusSchema = z.enum(REVIEW_FINDING_STATUSES);
 export type ReviewFindingStatus = z.infer<typeof ReviewFindingStatusSchema>;
+
+export const FINDING_RESOLUTION_KINDS = ["fixed_closure", "disproved", "ui_waiver"] as const;
+export const FindingResolutionKindSchema = z.enum(FINDING_RESOLUTION_KINDS);
+export type FindingResolutionKind = z.infer<typeof FindingResolutionKindSchema>;
+
+export const DISPROOF_EVIDENCE_KINDS = [
+  "unreachable_path",
+  "guard_exists",
+  "contract_mismatch",
+  "repro_failed",
+  "other",
+] as const;
+export const DisproofEvidenceKindSchema = z.enum(DISPROOF_EVIDENCE_KINDS);
+export type DisproofEvidenceKind = z.infer<typeof DisproofEvidenceKindSchema>;
+
+const RelativeEvidenceFileSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(4096)
+  .refine((value) => {
+    if (value.startsWith("/") || value.includes("\\") || value.includes("\0")) return false;
+    if (/^[A-Za-z]:/u.test(value)) return false;
+    return !value.split("/").some((segment) => segment === "..");
+  }, "file must be a relative POSIX path without traversal");
+
+export const DisproofEvidenceSchema = z.strictObject({
+  kind: DisproofEvidenceKindSchema,
+  file: RelativeEvidenceFileSchema,
+  quote: z
+    .string()
+    .max(2000)
+    .refine((value) => value.replace(/\s+/gu, "").length >= 20, "quote must be >= 20 non-ws chars"),
+  rationale: z
+    .string()
+    .max(4000)
+    .refine(
+      (value) => value.replace(/\s+/gu, "").length >= 40,
+      "rationale must be >= 40 non-ws chars",
+    ),
+  commandExcerpt: z.string().max(1000).optional(),
+});
+export type DisproofEvidence = z.infer<typeof DisproofEvidenceSchema>;
+
+export const DISPROOF_VERDICTS = ["disproved", "confirmed", "inconclusive"] as const;
+export const DisproofVerdictSchema = z.enum(DISPROOF_VERDICTS);
+export type DisproofVerdict = z.infer<typeof DisproofVerdictSchema>;
+
+export const ReviewDisproofSubmissionSchema = z
+  .strictObject({
+    findingKey: FindingKeySchema,
+    verdict: DisproofVerdictSchema,
+    evidence: DisproofEvidenceSchema.optional(),
+    note: z.string().trim().max(2000).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.verdict === "disproved" && value.evidence === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["evidence"],
+        message: "evidence is required when verdict is disproved",
+      });
+    }
+  });
+export type ReviewDisproofSubmission = z.infer<typeof ReviewDisproofSubmissionSchema>;
 
 export const LensTagSchema = z
   .string()
@@ -135,6 +210,7 @@ export const ReviewSubmissionSchema = z.strictObject({
   summary: z.string().trim().min(1).max(4000),
   findings: z.array(ReviewSubmittedFindingSchema),
   closures: z.array(ReviewClosureSchema).default([]),
+  disproofs: z.array(ReviewDisproofSubmissionSchema).max(20).default([]),
 });
 export type ReviewSubmission = z.infer<typeof ReviewSubmissionSchema>;
 
@@ -159,6 +235,10 @@ export const ReviewFindingRecordSchema = z.strictObject({
   disputeReason: z.string().trim().min(8).max(2000).nullable(),
   closureProof: z.string().trim().min(1).max(2000).nullable(),
   closedBy: z.string().trim().min(1).max(120).nullable(),
+  resolutionKind: FindingResolutionKindSchema.nullable().optional(),
+  disproofEvidence: z.array(DisproofEvidenceSchema).optional(),
+  disprovedBy: z.array(SeatKeySchema).optional(),
+  disproveAttempts: z.number().int().nonnegative().optional(),
   updatedAt: z.number().int().nonnegative(),
 });
 export type ReviewFindingRecord = z.infer<typeof ReviewFindingRecordSchema>;
@@ -173,6 +253,8 @@ export const ReviewRoundRecordSchema = z.strictObject({
   headSha: GitCommitShaSchema.nullable(),
   requiredSeats: z.array(SeatKeySchema).min(1),
   intent: z.string().trim().max(500).nullable().optional(),
+  mode: ReviewRoundModeSchema.optional(),
+  targetFindingKeys: z.array(FindingKeySchema).optional(),
   summary: z.string().trim().max(4000).nullable(),
   createdAt: z.number().int().nonnegative(),
   finishedAt: z.number().int().nonnegative().nullable(),
@@ -197,6 +279,7 @@ export const ReviewSeatRecordSchema = z.strictObject({
   nonceHash: Sha256HexSchema.nullable(),
   verdict: z.enum(["pass", "fail"]).nullable(),
   summary: z.string().trim().max(4000).nullable(),
+  disproofs: z.array(ReviewDisproofSubmissionSchema).optional(),
   submittedAt: z.number().int().nonnegative().nullable(),
 });
 export type ReviewSeatRecord = z.infer<typeof ReviewSeatRecordSchema>;
