@@ -1,5 +1,5 @@
 {
-  "sourceCommit": "4f0f0f4cfc772be4cc8e2473a4dd22b62987057e",
+  "sourceCommit": "d13bd7333c04eae6f0126ee9c67e0a7ba6165b5c",
   "files": {
     "belay-core/core/format/aci.ts": "ea7fee724efdeb7d946c7ed6312314662aeb1b4730f10b521f34d4b8ade277a6",
     "belay-core/core/index.ts": "0eed7a698c2f19da4ce5acdbf574dcd66ba43402cdf3ae0002676035a27ae4d0",
@@ -55,7 +55,7 @@
     "belay-host/skills/frontmatter.ts": "33635d3dd46a40cb882f2e46b82047a0943ab3ff9213abc1a7e1abb86c82c430",
     "belay-host/skills/lockfile.ts": "7f224f461005033dd8b1f90fded934a2d05e3bc4fdb8176cb440080c3f301896",
     "belay-host/skills/rules.ts": "2da6feabb2c4c61224db7dce4d12a0f1ce3225a8a67f3baefc10f0450438b0d3",
-    "belay-host/skills/scanner.ts": "18de0007bbd55c93f024fa78ef821fbfa5fd2af1d0384206474cc7e6f0ea4c6e",
+    "belay-host/skills/scanner.ts": "11227a6ab15391ec3b53d1431ab4df5ea3d9e9e95dd5e0f23f1404146986e0cd",
     "belay-host/support/fs-safe.ts": "2b8bac284f631291d34b44f2c2542d6888b2907ae082c037fefcff090b5d5bb4",
     "belay-host/support/hash.ts": "d04e9333cddf617f6b4a975e6b70f8fe7679d34cdafc0cc5bfa2b9d595bf7ad7",
     "belay-host/support/repo-state.ts": "e110afae6e7893899c286631bde4339e0b7e2d56741716420b903bafe7d01544",

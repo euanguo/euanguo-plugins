@@ -1,9 +1,15 @@
-import type { BelayStores, SessionService } from "../belay-core/core/index.ts";
+import type {
+  BelayStores,
+  SessionService,
+  StoredGateLedger,
+  StoredReviewFinding,
+} from "../belay-core/core/index.ts";
 import {
   createInitialCircuitBreakerState,
   isBlockingFinding,
   type AuditStatus,
   type CircuitBreakerState,
+  type ReviewFindingRecord,
 } from "../belay-core/index.ts";
 import type { ClockPort, HashPort } from "../belay-core/ports/index.ts";
 import type { BelaySessionDetail } from "../lib/bb-domain.ts";
@@ -20,6 +26,48 @@ import {
   type SeatProfile,
 } from "../lib/bb-policy.ts";
 import { defaultSessionMeta, type BbMetaStore } from "./bb-sqlite-adapter.ts";
+
+export function projectGateLedgerView(g: StoredGateLedger) {
+  return {
+    ledgerId: g.ledgerId,
+    sessionId: g.sessionId,
+    repoPath: g.repoPath,
+    tier: g.tier,
+    status: g.status,
+    jobId: g.jobId,
+    headSha: g.headSha,
+    treeFingerprintDigest: g.treeFingerprintDigest,
+    commands: g.commands.map((c) => (typeof c === "string" ? c : [...c])),
+    commandsDigest: g.commandsDigest,
+    commandResults: [...g.commandResults],
+    logPath: g.logPath,
+    createdAt: g.createdAt,
+    finishedAt: g.finishedAt,
+  };
+}
+
+export function projectFindingView(f: StoredReviewFinding | ReviewFindingRecord): ReviewFindingRecord {
+  return {
+    findingKey: f.findingKey,
+    sessionId: f.sessionId,
+    roundId: f.roundId,
+    defectClass: f.defectClass,
+    severity: f.severity,
+    status: f.status,
+    title: f.title,
+    detail: f.detail,
+    file: f.file,
+    line: f.line,
+    symbol: f.symbol,
+    evidence: [...f.evidence],
+    raisedBy: [...f.raisedBy],
+    disputeCount: f.disputeCount,
+    disputeReason: f.disputeReason,
+    closureProof: f.closureProof,
+    closedBy: f.closedBy,
+    updatedAt: f.updatedAt,
+  };
+}
 
 /** Session cockpit detail assembly, policy/profile defaults, and waiver revocation helpers. */
 export function seedBelayDefaults(metaStore: BbMetaStore, nowMs: number): void {
@@ -133,22 +181,7 @@ export function createSessionDetailHelpers(deps: {
       repoPath: status.session.repoPath,
       targetBranch: status.session.targetBranch,
     });
-    const gateLedgers = stores.workspace.listGateLedgers(sid).map((g) => ({
-      ledgerId: g.ledgerId,
-      sessionId: g.sessionId,
-      repoPath: g.repoPath,
-      tier: g.tier,
-      status: g.status,
-      jobId: g.jobId,
-      headSha: g.headSha,
-      treeFingerprintDigest: g.treeFingerprintDigest,
-      commands: g.commands.map((c) => (typeof c === "string" ? c : [...c])),
-      commandsDigest: g.commandsDigest,
-      commandResults: [...g.commandResults],
-      logPath: g.logPath,
-      createdAt: g.createdAt,
-      finishedAt: g.finishedAt,
-    }));
+    const gateLedgers = stores.workspace.listGateLedgers(sid).map(projectGateLedgerView);
     const reviewRounds = stores.review.listRounds(sid).map((r) => ({
       roundId: r.roundId,
       sessionId: r.sessionId,
@@ -178,26 +211,7 @@ export function createSessionDetailHelpers(deps: {
         submittedAt: s.submittedAt,
       })),
     }));
-    const findings = stores.review.listFindings({ sessionId: sid }).map((f) => ({
-      findingKey: f.findingKey,
-      sessionId: f.sessionId,
-      roundId: f.roundId,
-      defectClass: f.defectClass,
-      severity: f.severity,
-      status: f.status,
-      title: f.title,
-      detail: f.detail,
-      file: f.file,
-      line: f.line,
-      symbol: f.symbol,
-      evidence: [...f.evidence],
-      raisedBy: [...f.raisedBy],
-      disputeCount: f.disputeCount,
-      disputeReason: f.disputeReason,
-      closureProof: f.closureProof,
-      closedBy: f.closedBy,
-      updatedAt: f.updatedAt,
-    }));
+    const findings = stores.review.listFindings({ sessionId: sid }).map(projectFindingView);
     const waivers = metaStore.listWaivers(sid);
     const commits = stores.workspace.listCommits(sid).map((c) => ({ ...c, paths: [...c.paths] }));
     const worktrees = stores.workspace.listWorktrees(sid);

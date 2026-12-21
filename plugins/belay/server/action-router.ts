@@ -32,6 +32,7 @@ import {
   belayPolicyError,
   validateAgentReviewSeats,
 } from "./policy-guards.ts";
+import { projectFindingView, projectGateLedgerView } from "./session-detail.ts";
 
 export type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-types.ts";
 
@@ -303,7 +304,7 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           ...(typeof input.timeoutMs === "number" ? { timeoutMs: input.timeoutMs } : {}),
         });
         runtime.notify(session.sessionId);
-        return res;
+        return { ledger: projectGateLedgerView(res.ledger), reused: res.reused };
       }
       case "gate.cancel": {
         const session = requireTargetSession(runtime, input);
@@ -315,7 +316,7 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           ...(hostId ? { hostId } : {}),
         });
         runtime.notify(session.sessionId);
-        return { ledger };
+        return { ledger: projectGateLedgerView(ledger) };
       }
       case "review.start": {
         const session = requireTargetSession(runtime, input);
@@ -401,7 +402,7 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           reason: String(input.reason),
         });
         runtime.notify(finding.sessionId);
-        return { finding };
+        return { finding: projectFindingView(finding) };
       }
       case "workspace.checkpoint": {
         const session = requireTargetSession(runtime, input);

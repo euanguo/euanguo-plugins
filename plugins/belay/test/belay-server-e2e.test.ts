@@ -20,6 +20,7 @@ import {
 } from "../lib/bb-policy.ts";
 import {
   BELAY_ACTION_NAMES,
+  BELAY_ACTIONS,
   UI_ONLY_HIGH_AUTHORITY_ACTIONS,
 } from "../lib/rpc-contracts.ts";
 import {
@@ -1090,6 +1091,88 @@ describe("belay server runtime E2E", () => {
       assert.equal(rowAfterRestart.status, "failed");
       assert.match(rowAfterRestart.summary, /Server restarted/u);
       runtime2.dispose();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates gate.run, gate.cancel, review.dispute, review.waive, and session.status against strict RPC output schemas", async () => {
+    const dataDir = mkdtempSync(path.join(os.tmpdir(), "belay-strict-out-"));
+    try {
+      const { db } = createMemorySqliteAdapter();
+      const fake = createFakeBb(dataDir);
+      const host = createFakeHost();
+      const runtime = createBelayServerRuntime({
+        bb: fake.bb,
+        db,
+        dataDir,
+        host,
+        defaultHostId: "host_local",
+      });
+      const initRes = BELAY_ACTIONS["session.init"].output.parse(
+        await runtime.executeAction(
+          "session.init",
+          { title: "Strict Output Test", repoPath: REPO_PATH, hostId: "host_local" },
+          uiRpcCaller(true),
+        ),
+      );
+      const sid = initRes.session.sessionId;
+      const gateRunRes = BELAY_ACTIONS["gate.run"].output.parse(
+        await runtime.executeAction(
+          "gate.run",
+          { sessionId: sid, tier: "fast", waitSec: 0 },
+          uiRpcCaller(true),
+        ),
+      );
+      BELAY_ACTIONS["gate.cancel"].output.parse(
+        await runtime.executeAction(
+          "gate.cancel",
+          { sessionId: sid, ledgerId: gateRunRes.ledger.ledgerId },
+          uiRpcCaller(true),
+        ),
+      );
+      const finding: ReviewFindingRecord = {
+        findingKey: "sec:strict-out",
+        sessionId: sid,
+        roundId: "rvr_strict001",
+        defectClass: "auth_scope_escalation",
+        severity: "P1",
+        status: "open",
+        title: "Strict finding projection",
+        detail: "Ensures StoredReviewFinding extra columns never leak past strict RPC output schema.",
+        file: "src/app.ts",
+        line: 10,
+        symbol: "handler",
+        evidence: ["proof"],
+        raisedBy: ["seat-primary"],
+        disputeCount: 0,
+        disputeReason: null,
+        closureProof: null,
+        closedBy: null,
+        updatedAt: Date.now(),
+      };
+      runtime.stores.review.upsertFindings([finding], Date.now());
+      BELAY_ACTIONS["review.dispute"].output.parse(
+        await runtime.executeAction(
+          "review.dispute",
+          { sessionId: sid, findingKey: "sec:strict-out", reason: "Disputed with concrete test proof" },
+          uiRpcCaller(true),
+        ),
+      );
+      BELAY_ACTIONS["review.waive"].output.parse(
+        await runtime.executeAction(
+          "review.waive",
+          { sessionId: sid, findingKey: "sec:strict-out", reason: "Waived cleanly from verified UI" },
+          uiRpcCaller(true),
+        ),
+      );
+      BELAY_ACTIONS["session.status"].output.parse(
+        await runtime.executeAction("session.status", { sessionId: sid }, uiRpcCaller(true)),
+      );
+      BELAY_ACTIONS["session.list"].output.parse(
+        await runtime.executeAction("session.list", { limit: 10 }, uiRpcCaller(true)),
+      );
+      runtime.dispose();
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }

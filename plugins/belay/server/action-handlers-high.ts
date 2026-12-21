@@ -17,6 +17,7 @@ import {
 } from "../lib/bb-policy.ts";
 import type { BelayActionRuntime } from "./action-runtime-types.ts";
 import { requireTargetSession as requireSession, resolveActionHost as resolveHost, strArg } from "./action-runtime-types.ts";
+import { projectFindingView } from "./session-detail.ts";
 
 function parseBreakerState(raw: string | null): CircuitBreakerState {
   if (!raw) return createInitialCircuitBreakerState(0);
@@ -210,7 +211,12 @@ export async function handleReviewWaive(runtime: BelayActionRuntime, input: Reco
     nowMs: now,
   });
   runtime.notify(session.sessionId);
-  return { finding: runtime.stores.review.getFinding(session.sessionId, findingKey) ?? finding, waiver };
+  return {
+    finding: projectFindingView(
+      runtime.stores.review.getFinding(session.sessionId, findingKey) ?? finding,
+    ),
+    waiver,
+  };
 }
 
 export async function handleDebtWaive(runtime: BelayActionRuntime, input: Record<string, unknown>) {

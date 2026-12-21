@@ -165,6 +165,21 @@ function walkSkillTree(
   }
 }
 
+function isDirectGlobalSkillEntry(
+  candidatePath: string,
+  globalSkillsRoot: string,
+): { readonly matched: boolean; readonly realHome: string | null } {
+  if (!existsSync(globalSkillsRoot)) return { matched: false, realHome: null };
+  try {
+    const realGlobalRoot = realpathSync(globalSkillsRoot);
+    const parentReal = realpathSync(path.dirname(candidatePath));
+    if (parentReal !== realGlobalRoot) return { matched: false, realHome: null };
+    return { matched: true, realHome: realpathSync(homedir()) };
+  } catch {
+    return { matched: false, realHome: null };
+  }
+}
+
 /**
  * Audits a single skill directory under agentskills.io L1-L3 layout, enforcing
  * symlink confinement, tree walk caps, frontmatter safety, content rules, and
@@ -175,13 +190,52 @@ export function auditSkillDirectory(input: {
   readonly dirPath: string;
   readonly allowedRoot?: string;
   readonly expectedName?: string;
+  readonly globalSkillsDir?: string;
 }): SkillDirectoryAuditResult {
   const realAllowedRoot = realpathSync(path.resolve(input.allowedRoot ?? input.repoPath));
   const candidatePath = path.resolve(input.repoPath, input.dirPath);
   const findings: SkillAuditFinding[] = [];
   const dirName = input.expectedName ?? path.basename(candidatePath);
+  const globalSkillsRoot = input.globalSkillsDir ?? path.join(homedir(), ".agents", "skills");
+  const globalCheck = isDirectGlobalSkillEntry(candidatePath, globalSkillsRoot);
 
-  if (!isInsideRoot(realAllowedRoot, candidatePath)) {
+  let confined = isInsideRoot(realAllowedRoot, candidatePath);
+  let realRootDir: string | null = null;
+  if (!confined && globalCheck.matched && globalCheck.realHome !== null) {
+    try {
+      const resolved = realpathSync(candidatePath);
+      if (isInsideRoot(globalCheck.realHome, resolved)) {
+        confined = true;
+        realRootDir = resolved;
+      }
+    } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : undefined;
+      if (code === "ENOENT") {
+        pushSkillFinding(findings, {
+          ruleId: "symlink_escape",
+          severity: "error",
+          file: path.basename(candidatePath) || ".",
+          evidence: `Dangling symlink or missing skill directory target: ${input.dirPath}`,
+          suggestion: "Remove broken symlinks or restore the target skill directory.",
+        });
+        return {
+          rootDir: candidatePath,
+          entryPath: path.join(candidatePath, "SKILL.md"),
+          frontmatter: null,
+          body: "",
+          assets: [],
+          contentSha256: sha256Hex("dangling-symlink"),
+          auditFindings: findings,
+        };
+      }
+      throw err;
+    }
+  }
+
+  if (!confined) {
     pushSkillFinding(findings, {
       ruleId: "symlink_escape",
       severity: "error",
@@ -200,33 +254,34 @@ export function auditSkillDirectory(input: {
     };
   }
 
-  let realRootDir: string;
-  try {
-    realRootDir = realpathSync(candidatePath);
-  } catch (err) {
-    const code =
-      typeof err === "object" && err !== null && "code" in err
-        ? (err as { code?: unknown }).code
-        : undefined;
-    if (code === "ENOENT") {
-      pushSkillFinding(findings, {
-        ruleId: "symlink_escape",
-        severity: "error",
-        file: path.basename(candidatePath) || ".",
-        evidence: `Dangling symlink or missing skill directory target: ${input.dirPath}`,
-        suggestion: "Remove broken symlinks or restore the target skill directory.",
-      });
-      return {
-        rootDir: candidatePath,
-        entryPath: path.join(candidatePath, "SKILL.md"),
-        frontmatter: null,
-        body: "",
-        assets: [],
-        contentSha256: sha256Hex("dangling-symlink"),
-        auditFindings: findings,
-      };
+  if (realRootDir === null) {
+    try {
+      realRootDir = realpathSync(candidatePath);
+    } catch (err) {
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? (err as { code?: unknown }).code
+          : undefined;
+      if (code === "ENOENT") {
+        pushSkillFinding(findings, {
+          ruleId: "symlink_escape",
+          severity: "error",
+          file: path.basename(candidatePath) || ".",
+          evidence: `Dangling symlink or missing skill directory target: ${input.dirPath}`,
+          suggestion: "Remove broken symlinks or restore the target skill directory.",
+        });
+        return {
+          rootDir: candidatePath,
+          entryPath: path.join(candidatePath, "SKILL.md"),
+          frontmatter: null,
+          body: "",
+          assets: [],
+          contentSha256: sha256Hex("dangling-symlink"),
+          auditFindings: findings,
+        };
+      }
+      throw err;
     }
-    throw err;
   }
   const manifest: { relPath: string; fileSha256: string }[] = [];
   const assets: SkillAssetRef[] = [];
@@ -275,9 +330,10 @@ export function auditSkillDirectory(input: {
   checkOrchestratorConflict(dirName, frontmatter, findings);
   manifest.sort((a, b) => a.relPath.localeCompare(b.relPath));
 
+  const exposedRootDir = globalCheck.matched ? candidatePath : realRootDir;
   return {
-    rootDir: realRootDir,
-    entryPath: path.join(realRootDir, "SKILL.md"),
+    rootDir: exposedRootDir,
+    entryPath: path.join(exposedRootDir, "SKILL.md"),
     frontmatter,
     body,
     assets,
@@ -301,6 +357,7 @@ function scanSkillsRoot(
   if (!existsSync(skillsRoot)) return;
   const realSkillsRoot = realpathSync(skillsRoot);
   for (const name of readdirSync(realSkillsRoot).sort()) {
+    if (name.startsWith(".")) continue;
     const dirPath = path.join(realSkillsRoot, name);
     const stat = lstatSync(dirPath);
     if ((!stat.isDirectory() && !stat.isSymbolicLink()) || seenNames.has(name)) {
@@ -312,6 +369,7 @@ function scanSkillsRoot(
       dirPath,
       allowedRoot: realSkillsRoot,
       expectedName: name,
+      ...(source === "global_agents" ? { globalSkillsDir: realSkillsRoot } : {}),
     });
     const fallback = fallbackFrontmatter(name);
     bundles.push({
