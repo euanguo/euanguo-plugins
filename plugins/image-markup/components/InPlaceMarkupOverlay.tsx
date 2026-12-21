@@ -219,6 +219,55 @@ function readObjectStyle(
   return {};
 }
 
+function configureObjectForTool(
+  obj: FabricObject,
+  tool: MarkupTool | null,
+  isActive: boolean,
+): void {
+  const kind = getObjectKind(obj);
+  const rec = obj as unknown as { perPixelTargetFind?: boolean };
+  if (tool === "select") {
+    obj.selectable = true;
+    obj.evented = true;
+    rec.perPixelTargetFind = false;
+    return;
+  }
+  if (tool === "text") {
+    const isTextObj = kind === "text";
+    obj.selectable = isTextObj && isActive;
+    obj.evented = isTextObj;
+    rec.perPixelTargetFind = false;
+    return;
+  }
+  if (tool === "circle" || tool === "rectangle") {
+    obj.selectable = isActive;
+    obj.evented = isActive;
+    // Allow clicking inside the hollow center to start the next shape while
+    // still letting users grab handles or the visible border to adjust it.
+    rec.perPixelTargetFind = isActive;
+    return;
+  }
+  if (tool === "arrow" || tool === "redact") {
+    obj.selectable = isActive;
+    obj.evented = isActive;
+    rec.perPixelTargetFind = false;
+    return;
+  }
+  obj.selectable = false;
+  obj.evented = false;
+  rec.perPixelTargetFind = false;
+}
+
+function syncCanvasObjectsForTool(
+  canvas: FabricCanvas,
+  tool: MarkupTool | null,
+): void {
+  const active = canvas.getActiveObject();
+  for (const obj of canvas.getObjects()) {
+    configureObjectForTool(obj, tool, obj === active);
+  }
+}
+
 /**
  * Applies crisp, high-contrast circle handles (touch-friendly), keeps vector
  * strokes uniform when resized, and disables Fabric's low-res offscreen cache
@@ -957,7 +1006,7 @@ export function InPlaceMarkupOverlay({
         await canvas.loadFromJSON({ objects });
         const sx = canvas.getWidth() / Math.max(1, designW);
         const sy = canvas.getHeight() / Math.max(1, designH);
-        const isSelect = activeToolRef.current === "select";
+        const tool = activeToolRef.current;
         for (const obj of canvas.getObjects()) {
           if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005) {
             obj.scaleX = (obj.scaleX ?? 1) * sx;
@@ -965,9 +1014,8 @@ export function InPlaceMarkupOverlay({
             obj.left = (obj.left ?? 0) * sx;
             obj.top = (obj.top ?? 0) * sy;
           }
-          obj.selectable = isSelect;
-          obj.evented = isSelect;
           applyObjectUX(obj);
+          configureObjectForTool(obj, tool, obj === canvas.getActiveObject());
           obj.setCoords();
         }
         canvas.calcOffset();
@@ -1006,6 +1054,7 @@ export function InPlaceMarkupOverlay({
         width: Math.max(1, Math.round(rect.width)),
         height: Math.max(1, Math.round(rect.height)),
         enableRetinaScaling: true,
+        targetFindTolerance: 8,
         selection: true,
         preserveObjectStacking: true,
         renderOnAddRemove: true,
@@ -1082,11 +1131,10 @@ export function InPlaceMarkupOverlay({
           return;
         }
         applyObjectUX(target);
-        target.selectable = true;
-        target.evented = true;
         target.setCoords();
         canvas.setActiveObject(target);
-        setActiveTool("select");
+        // Stay in the current tool (never jump away from 文字!).
+        syncCanvasObjectsForTool(canvas, activeToolRef.current);
         syncSel();
         canvas.renderAll();
         pushHistory(canvas);
@@ -1102,19 +1150,36 @@ export function InPlaceMarkupOverlay({
         if (!tool || tool === "select" || tool === "draw" || tool === "crop") {
           return;
         }
-        // If clicking an existing object or resize/rotate handle, NEVER spawn a duplicate shape.
-        if (opt.target || (opt as unknown as { transform?: unknown }).transform) {
-          if (tool === "text" && opt.target && getObjectKind(opt.target) === "text") {
-            const existing = opt.target as FabricObject & {
-              enterEditing?: () => void;
-            };
-            existing.selectable = true;
-            existing.evented = true;
-            canvas.setActiveObject(existing);
-            existing.enterEditing?.();
-            canvas.renderAll();
-          }
+        // Always let resize/rotate handles modify the active object.
+        if ((opt as unknown as { transform?: unknown }).transform) {
           return;
+        }
+        const currentActive = canvas.getActiveObject();
+        // Clicking the currently active object lets users drag/resize/rotate (or
+        // double-click text to edit) without spawning a duplicate shape.
+        if (opt.target && opt.target === currentActive) {
+          return;
+        }
+        // In text mode, clicking any existing (unselected) text edits it directly.
+        if (opt.target && tool === "text" && getObjectKind(opt.target) === "text") {
+          const existing = opt.target as FabricObject & {
+            enterEditing?: () => void;
+          };
+          canvas.setActiveObject(existing);
+          syncCanvasObjectsForTool(canvas, tool);
+          existing.enterEditing?.();
+          canvas.renderAll();
+          return;
+        }
+        if (opt.target) {
+          return;
+        }
+        // Starting a new shape/text on empty space: release the previous active
+        // object cleanly while keeping the user locked on the current tool.
+        if (currentActive) {
+          canvas.discardActiveObject();
+          syncCanvasObjectsForTool(canvas, tool);
+          syncSel();
         }
         const pt = canvas.getScenePoint(opt.e);
         const col = colorRef.current;
@@ -1137,11 +1202,9 @@ export function InPlaceMarkupOverlay({
           };
           itext.data = { id: createId("text"), markupKind: "text" };
           applyObjectUX(itext);
-          itext.selectable = true;
-          itext.evented = true;
           canvas.add(itext);
           canvas.setActiveObject(itext);
-          setActiveTool("select");
+          syncCanvasObjectsForTool(canvas, tool);
           itext.enterEditing?.();
           canvas.renderAll();
           return;
@@ -1333,17 +1396,16 @@ export function InPlaceMarkupOverlay({
         }
 
         applyObjectUX(created);
-        created.selectable = true;
-        created.evented = true;
         created.setCoords();
 
         startPoint = null;
         activeShape = null;
 
-        // Auto-switch to select so dragging handles resizes/rotates immediately
-        // instead of spawning overlapping duplicate shapes.
-        setActiveTool("select");
+        // Keep the user on the current tool (never jump back to 选择!).
+        // Only the newly drawn shape stays interactive so dragging its handles
+        // or border adjusts it directly, while empty clicks draw the next one.
         canvas.setActiveObject(created);
+        syncCanvasObjectsForTool(canvas, tool);
         syncSel();
         canvas.renderAll();
         pushHistory(canvas);
@@ -1386,16 +1448,12 @@ export function InPlaceMarkupOverlay({
       canvas.freeDrawingBrush = brush;
     }
 
-    for (const obj of canvas.getObjects()) {
-      const allowHit = isSelect || (isText && getObjectKind(obj) === "text");
-      obj.selectable = allowHit;
-      obj.evented = allowHit;
-    }
     if (!isSelect && !isEditingTextRef.current) {
       canvas.discardActiveObject();
       setHasSelection(false);
       setSelectedKind(null);
     }
+    syncCanvasObjectsForTool(canvas, activeTool);
     canvas.defaultCursor =
       isSelect
         ? "default"
@@ -1587,7 +1645,6 @@ export function InPlaceMarkupOverlay({
       if (fabric) {
         const isDraw = tool === "draw";
         const isSelect = tool === "select";
-        const isText = tool === "text";
         canvas.isDrawingMode = isDraw;
         canvas.selection = isSelect;
         if (isDraw) {
@@ -1596,16 +1653,12 @@ export function InPlaceMarkupOverlay({
           brush.width = strokeWidthRef.current;
           canvas.freeDrawingBrush = brush;
         }
-        for (const obj of canvas.getObjects()) {
-          const allowHit = isSelect || (isText && getObjectKind(obj) === "text");
-          obj.selectable = allowHit;
-          obj.evented = allowHit;
-        }
         if (!isSelect) {
           canvas.discardActiveObject();
           setHasSelection(false);
           setSelectedKind(null);
         }
+        syncCanvasObjectsForTool(canvas, tool);
         canvas.renderAll();
       }
     },
@@ -1620,11 +1673,10 @@ export function InPlaceMarkupOverlay({
     applyingHistoryRef.current = true;
     try {
       await canvas.loadFromJSON(JSON.parse(snap));
-      const isSelect = activeToolRef.current === "select";
+      const tool = activeToolRef.current;
       for (const obj of canvas.getObjects()) {
-        obj.selectable = isSelect;
-        obj.evented = isSelect;
         applyObjectUX(obj);
+        configureObjectForTool(obj, tool, obj === canvas.getActiveObject());
         obj.setCoords();
       }
       canvas.renderAll();
@@ -1649,11 +1701,10 @@ export function InPlaceMarkupOverlay({
     applyingHistoryRef.current = true;
     try {
       await canvas.loadFromJSON(JSON.parse(snap));
-      const isSelect = activeToolRef.current === "select";
+      const tool = activeToolRef.current;
       for (const obj of canvas.getObjects()) {
-        obj.selectable = isSelect;
-        obj.evented = isSelect;
         applyObjectUX(obj);
+        configureObjectForTool(obj, tool, obj === canvas.getActiveObject());
         obj.setCoords();
       }
       canvas.renderAll();
@@ -1927,7 +1978,7 @@ export function InPlaceMarkupOverlay({
         }
       }
 
-      // Arrow-key nudging when an annotation is selected (2px, Shift = 10px).
+      // Arrow-key nudging whenever an annotation is selected (2px, Shift = 10px).
       if (
         !editable &&
         !editingText &&
@@ -1936,7 +1987,7 @@ export function InPlaceMarkupOverlay({
           event.key === "ArrowUp" ||
           event.key === "ArrowDown")
       ) {
-        if (activeToolRef.current === "select" && canvas) {
+        if (activeToolRef.current !== null && canvas) {
           const active = canvas.getActiveObject();
           if (active) {
             const step = event.shiftKey ? 10 : 2;
@@ -2000,18 +2051,30 @@ export function InPlaceMarkupOverlay({
   const hintText = isEditingText
     ? "输入文字后点「完成」、按 Esc 或 ⌘/Ctrl+Enter"
     : activeTool === "text"
-      ? "点击图片空白处输入文字 · 点击已有文字可修改"
-      : activeTool === "redact"
-        ? "框选区域将在导出时真实马赛克打码"
-        : activeTool === "steps"
-          ? "点击依次放置编号 1、2、3…"
-          : activeTool === "select"
-            ? selectedKind === "text"
-              ? "拖拽移动 · 角点缩放 · 顶圈旋转 · 双击改字 · 方向键微调"
-              : hasSelection
-                ? "拖拽移动 · 圆点缩放 · 顶圈旋转 · 方向键微调 · Delete 删除"
-                : "点击标注选中，拖拽移动 / 缩放 / 旋转"
-            : null;
+      ? hasSelection
+        ? "拖角点缩放 · 顶圈旋转 · 双击/改字编辑 · 点空白继续加文字"
+        : "点击图片添加文字 · 点击已有文字可修改"
+      : activeTool === "circle" || activeTool === "rectangle"
+        ? hasSelection
+          ? "拖角点缩放 · 拖边框移动 · 点空白/框内继续画"
+          : null
+        : activeTool === "arrow"
+          ? hasSelection
+            ? "拖角点缩放 · 顶圈旋转 · 拖空白继续画"
+            : null
+          : activeTool === "redact"
+            ? hasSelection
+              ? "拖角点缩放 · 拖空白继续打码（导出时真实马赛克）"
+              : "框选区域将在导出时真实马赛克打码"
+            : activeTool === "steps"
+              ? "点击依次放置编号 1、2、3…"
+              : activeTool === "select"
+                ? selectedKind === "text"
+                  ? "拖拽移动 · 角点缩放 · 顶圈旋转 · 双击改字 · 方向键微调"
+                  : hasSelection
+                    ? "拖拽移动 · 圆点缩放 · 顶圈旋转 · 方向键微调 · Delete 删除"
+                    : "点击标注选中，拖拽移动 / 缩放 / 旋转"
+                : null;
 
   const transformedSummary = (() => {
     const parts: string[] = [];
