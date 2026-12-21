@@ -695,11 +695,25 @@ export function InPlaceMarkupOverlay({
   transformRef.current = transform;
 
   const [noteOpen, setNoteOpen] = useState(false);
-  const [userNote, setUserNote] = useState<string>(() =>
-    readUserNote(launch.draft?.editorStateJson),
-  );
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
+  const focusNoteOnOpenRef = useRef(false);
+  const [userNote, setUserNote] = useState<string>(() => {
+    const fromDraft = readUserNote(launch.draft?.editorStateJson);
+    if (fromDraft) return fromDraft;
+    const m = launch.match;
+    if (
+      m &&
+      m.asset &&
+      m.kind === "exact" &&
+      !(m.isCrossThread && launch.settings.crossThreadPolicy === "prompt")
+    ) {
+      return readUserNote(m.asset.editorStateJson);
+    }
+    return "";
+  });
   const userNoteRef = useRef(userNote);
   userNoteRef.current = userNote;
+  const noteDirtyRef = useRef(false);
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [moreSideOffset, setMoreSideOffset] = useState(18);
@@ -745,18 +759,28 @@ export function InPlaceMarkupOverlay({
     text: string;
     asset?: ImageAnnotationAsset | null;
   } | null>(() => {
-    if (launch.draft && launch.draft.items.length > 0) {
-      return {
-        kind: "draft",
-        text: `已恢复草稿（${launch.draft.items.length} 条）`,
-      };
+    if (launch.draft) {
+      const hasNote = Boolean(readUserNote(launch.draft.editorStateJson));
+      if (launch.draft.items.length > 0) {
+        return {
+          kind: "draft",
+          text: `已恢复草稿（${launch.draft.items.length} 条${hasNote ? " + 备注" : ""}）`,
+        };
+      }
+      if (hasNote) {
+        return {
+          kind: "draft",
+          text: "已恢复草稿（含整体备注）",
+        };
+      }
     }
     const m = launch.match;
     if (!m || !m.asset) return null;
+    const assetNote = Boolean(readUserNote(m.asset.editorStateJson));
     if (m.kind === "similar") {
       return {
         kind: "similar",
-        text: `发现相似图批注（${m.asset.items.length} 条）`,
+        text: `发现相似图批注（${m.asset.items.length} 条${assetNote ? " + 备注" : ""}）`,
         asset: m.asset,
       };
     }
@@ -767,14 +791,17 @@ export function InPlaceMarkupOverlay({
     ) {
       return {
         kind: "cross-thread",
-        text: `跨线程批注（${m.asset.items.length} 条）`,
+        text: `跨线程批注（${m.asset.items.length} 条${assetNote ? " + 备注" : ""}）`,
         asset: m.asset,
       };
     }
-    if (m.kind === "exact" && m.asset.items.length > 0) {
+    if (m.kind === "exact" && (m.asset.items.length > 0 || assetNote)) {
       return {
         kind: "exact-loaded",
-        text: `已载入批注（${m.asset.items.length} 条）`,
+        text:
+          m.asset.items.length > 0
+            ? `已载入批注（${m.asset.items.length} 条${assetNote ? " + 备注" : ""}）`
+            : "已载入批注（含整体备注）",
         asset: m.asset,
       };
     }
@@ -806,8 +833,35 @@ export function InPlaceMarkupOverlay({
   const explicitScopeRef = useRef<"project" | "thread" | null>(null);
   const independentRef = useRef(false);
   const explicitReuseRef = useRef(false);
+  const lastSavedSignatureRef = useRef<string | null>(null);
   const draftKeyRef = useRef<string>(launch.draftKey);
   const mountedRef = useRef(true);
+
+  const blurBackgroundEditable = useCallback(() => {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      !launch.dialog.contains(active) &&
+      isEditableTarget(active)
+    ) {
+      active.blur();
+    }
+  }, [launch.dialog]);
+
+  const computeMarkupSignature = useCallback(
+    (canvas: FabricCanvas | null): string => {
+      const objects = canvas
+        ? (canvas.toObject(SERIALIZE_PROPS) as { objects?: unknown[] }).objects ??
+          []
+        : [];
+      return JSON.stringify({
+        objects,
+        transform: transformRef.current,
+        note: userNoteRef.current,
+      });
+    },
+    [],
+  );
 
   const fingerprint = launch.fingerprintResult?.fingerprint ?? null;
   const targetAssetKey = fingerprint
@@ -875,15 +929,48 @@ export function InPlaceMarkupOverlay({
     [],
   );
 
+  const removeCurrentDraft = useCallback(() => {
+    const activeScope = computeDraftScope();
+    const currentKey = resolveDraftKey({
+      assetKey: targetAssetKey,
+      weakUrlKey: fingerprint?.weakUrlKey ?? null,
+      canonicalPath: fingerprint?.canonicalPath ?? null,
+      imageSrc: launch.src,
+      projectId: launch.projectId,
+      threadId: launch.threadId,
+      scope: activeScope,
+      scopeKey: computeScopeKey(targetAssetKey, activeScope),
+    });
+    if (draftKeyRef.current) draftCache.remove(draftKeyRef.current);
+    draftCache.remove(currentKey);
+  }, [
+    computeDraftScope,
+    computeScopeKey,
+    draftCache,
+    fingerprint?.canonicalPath,
+    fingerprint?.weakUrlKey,
+    launch.projectId,
+    launch.src,
+    launch.threadId,
+    targetAssetKey,
+  ]);
+
   const persistDraftNow = useCallback(() => {
     if (!launch.settings.retainUnsentDrafts) return;
     const canvas = fabricCanvasRef.current;
-    if (!canvas) {
-      if (!userNoteRef.current.trim()) return;
-    }
     const items = canvas ? extractItemsFromOverlayCanvas(canvas) : [];
     const hasTransform = !isIdentityTransform(transformRef.current);
     if (items.length === 0 && !userNoteRef.current.trim() && !hasTransform) {
+      // Remove stale draft if the user cleared the last item or note.
+      removeCurrentDraft();
+      return;
+    }
+    if (
+      lastSavedSignatureRef.current !== null &&
+      computeMarkupSignature(canvas) === lastSavedSignatureRef.current
+    ) {
+      // Do not resurrect a fake draft for state already persisted to SQLite.
+      removeCurrentDraft();
       return;
     }
     const state = serializeCanvasState(canvas);
@@ -912,6 +999,7 @@ export function InPlaceMarkupOverlay({
   }, [
     computeDraftKey,
     computeDraftScope,
+    computeMarkupSignature,
     computeScopeKey,
     draftCache,
     launch.context.fileName,
@@ -919,33 +1007,8 @@ export function InPlaceMarkupOverlay({
     launch.settings.retainUnsentDrafts,
     launch.src,
     launch.threadId,
+    removeCurrentDraft,
     serializeCanvasState,
-    targetAssetKey,
-  ]);
-
-  const removeCurrentDraft = useCallback(() => {
-    const activeScope = computeDraftScope();
-    const currentKey = resolveDraftKey({
-      assetKey: targetAssetKey,
-      weakUrlKey: fingerprint?.weakUrlKey ?? null,
-      canonicalPath: fingerprint?.canonicalPath ?? null,
-      imageSrc: launch.src,
-      projectId: launch.projectId,
-      threadId: launch.threadId,
-      scope: activeScope,
-      scopeKey: computeScopeKey(targetAssetKey, activeScope),
-    });
-    if (draftKeyRef.current) draftCache.remove(draftKeyRef.current);
-    draftCache.remove(currentKey);
-  }, [
-    computeDraftScope,
-    computeScopeKey,
-    draftCache,
-    fingerprint?.canonicalPath,
-    fingerprint?.weakUrlKey,
-    launch.projectId,
-    launch.src,
-    launch.threadId,
     targetAssetKey,
   ]);
 
@@ -1414,11 +1477,15 @@ export function InPlaceMarkupOverlay({
       // Restore initial draft or saved annotation if present
       if (!initialRestoredRef.current) {
         initialRestoredRef.current = true;
+        const fromDraft = Boolean(launch.draft?.editorStateJson);
         const candidateState =
           launch.draft?.editorStateJson ??
           (activeAssetRef.current?.editorStateJson ?? null);
         if (candidateState && isOverlayState(candidateState)) {
           await loadStateIntoCanvas(canvas, candidateState);
+          if (!fromDraft && activeAssetRef.current) {
+            lastSavedSignatureRef.current = computeMarkupSignature(canvas);
+          }
         }
       }
 
@@ -1427,7 +1494,14 @@ export function InPlaceMarkupOverlay({
 
     canvasReadyPromiseRef.current = task;
     return task;
-  }, [launch.draft, launch.img, loadStateIntoCanvas, pushHistory, syncHistoryFlags]);
+  }, [
+    computeMarkupSignature,
+    launch.draft,
+    launch.img,
+    loadStateIntoCanvas,
+    pushHistory,
+    syncHistoryFlags,
+  ]);
 
   // Apply tool mode to fabric.Canvas whenever activeTool changes.
   useEffect(() => {
@@ -1494,18 +1568,35 @@ export function InPlaceMarkupOverlay({
     launch.settings.crossThreadPolicy,
   ]);
 
-  // Keep banner and activeAssetRef synced when background fingerprinting/matching completes.
+  // Keep banner, userNote, and activeAssetRef synced when background fingerprinting/matching completes.
   useEffect(() => {
     if (bannerDismissedRef.current) return;
-    if (launch.draft && launch.draft.items.length > 0) {
-      setPendingBanner({
-        kind: "draft",
-        text: `已恢复草稿（${launch.draft.items.length} 条）`,
-      });
-      return;
+    if (launch.draft) {
+      const hasNote = Boolean(readUserNote(launch.draft.editorStateJson));
+      if (hasNote && !noteDirtyRef.current && !userNoteRef.current.trim()) {
+        const draftNote = readUserNote(launch.draft.editorStateJson);
+        setUserNote(draftNote);
+        userNoteRef.current = draftNote;
+      }
+      if (launch.draft.items.length > 0) {
+        setPendingBanner({
+          kind: "draft",
+          text: `已恢复草稿（${launch.draft.items.length} 条${hasNote ? " + 备注" : ""}）`,
+        });
+        return;
+      }
+      if (hasNote) {
+        setPendingBanner({
+          kind: "draft",
+          text: "已恢复草稿（含整体备注）",
+        });
+        return;
+      }
     }
     const m = launch.match;
     if (!m || !m.asset) return;
+    const assetNote = readUserNote(m.asset.editorStateJson);
+    const hasAssetNote = Boolean(assetNote);
     const promptCross =
       m.isCrossThread &&
       launch.settings.crossThreadPolicy === "prompt" &&
@@ -1513,7 +1604,7 @@ export function InPlaceMarkupOverlay({
     if (m.kind === "similar") {
       setPendingBanner({
         kind: "similar",
-        text: `发现相似图批注（${m.asset.items.length} 条）`,
+        text: `发现相似图批注（${m.asset.items.length} 条${hasAssetNote ? " + 备注" : ""}）`,
         asset: m.asset,
       });
       return;
@@ -1521,22 +1612,37 @@ export function InPlaceMarkupOverlay({
     if (promptCross) {
       setPendingBanner({
         kind: "cross-thread",
-        text: `跨线程批注（${m.asset.items.length} 条）`,
+        text: `跨线程批注（${m.asset.items.length} 条${hasAssetNote ? " + 备注" : ""}）`,
         asset: m.asset,
       });
       return;
     }
-    if (m.kind === "exact" && m.asset.items.length > 0) {
+    if (m.kind === "exact" && (m.asset.items.length > 0 || hasAssetNote)) {
       if (!activeAssetRef.current) {
         activeAssetRef.current = m.asset;
       }
+      if (hasAssetNote && !noteDirtyRef.current && !userNoteRef.current.trim()) {
+        setUserNote(assetNote);
+        userNoteRef.current = assetNote;
+        lastSavedSignatureRef.current = computeMarkupSignature(
+          fabricCanvasRef.current,
+        );
+      }
       setPendingBanner({
         kind: "exact-loaded",
-        text: `已载入批注（${m.asset.items.length} 条）`,
+        text:
+          m.asset.items.length > 0
+            ? `已载入批注（${m.asset.items.length} 条${hasAssetNote ? " + 备注" : ""}）`
+            : "已载入批注（含整体备注）",
         asset: m.asset,
       });
     }
-  }, [launch.draft, launch.match, launch.settings.crossThreadPolicy]);
+  }, [
+    computeMarkupSignature,
+    launch.draft,
+    launch.match,
+    launch.settings.crossThreadPolicy,
+  ]);
 
   // Keep overlay strictly locked to the painted <img> rectangle.
   useLayoutEffect(() => {
@@ -1632,6 +1738,7 @@ export function InPlaceMarkupOverlay({
   const handleSelectTool = useCallback(
     async (tool: MarkupTool) => {
       if (busyRef.current) return;
+      blurBackgroundEditable();
       setMoreOpen(false);
       if (activeToolRef.current === tool) {
         setActiveTool(null);
@@ -1662,7 +1769,7 @@ export function InPlaceMarkupOverlay({
         canvas.renderAll();
       }
     },
-    [ensureCanvas],
+    [blurBackgroundEditable, ensureCanvas],
   );
 
   const handleUndo = useCallback(async () => {
@@ -1798,13 +1905,25 @@ export function InPlaceMarkupOverlay({
     setIsEditingText(false);
     setUserNote("");
     userNoteRef.current = "";
+    noteDirtyRef.current = true;
+    lastSavedSignatureRef.current = null;
+    setNoteOpen(false);
+    bannerDismissedRef.current = true;
+    setPendingBanner(null);
     setTransform(DEFAULT_TRANSFORM_STATE);
     transformRef.current = DEFAULT_TRANSFORM_STATE;
     removeCurrentDraft();
     setItemCount(0);
     setClearConfirmOpen(false);
+    requestAnimationFrame(() => blurBackgroundEditable());
     toast.success("已清空标注（可撤销恢复）");
-  }, [pushHistory, removeCurrentDraft]);
+  }, [blurBackgroundEditable, pushHistory, removeCurrentDraft]);
+
+  // Release focus from any background composer behind the fullscreen lightbox
+  // so single-key shortcuts never leak into the thread draft.
+  useEffect(() => {
+    blurBackgroundEditable();
+  }, [blurBackgroundEditable]);
 
   // Prevent releasing a brush stroke, shape drag, or resize handle outside the
   // image from bubbling as a backdrop click that closes BB's ImageLightbox.
@@ -2099,7 +2218,25 @@ export function InPlaceMarkupOverlay({
     noteOpen,
     pendingBanner,
     transformedSummary,
+    userNote,
   ]);
+
+  useEffect(() => {
+    if (!noteOpen) return;
+    const id = requestAnimationFrame(() => {
+      const el = noteInputRef.current;
+      if (el) {
+        el.focus();
+        const len = el.value.length;
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // Ignore non-selectable input edge cases.
+        }
+      }
+    });
+    return () => cancelAnimationFrame(id);
+  }, [noteOpen]);
 
   // Resolve a CORS-safe HTMLImageElement for canvas export.
   const loadExportImage = useCallback(async (): Promise<HTMLImageElement> => {
@@ -2185,10 +2322,12 @@ export function InPlaceMarkupOverlay({
 
       const saved = await saveAnnotation(saveInput);
       activeAssetRef.current = saved;
+      lastSavedSignatureRef.current = computeMarkupSignature(canvas);
       onSaved?.(saved);
       return saved;
     },
     [
+      computeMarkupSignature,
       computeScopeKey,
       launch.match,
       launch.projectId,
@@ -2300,14 +2439,18 @@ export function InPlaceMarkupOverlay({
         blobs: uploads,
       });
 
-      if (items.length > 0 && launch.projectId && saveAnnotation) {
+      const hasMeaningfulMarkup =
+        items.length > 0 ||
+        Boolean(userNoteRef.current.trim()) ||
+        !isIdentityTransform(transformRef.current);
+      if (hasMeaningfulMarkup && launch.projectId && saveAnnotation) {
         try {
           await persistToServer(canvas, items);
           removeCurrentDraft();
         } catch {
           persistDraftNow();
         }
-      } else if (items.length > 0) {
+      } else if (hasMeaningfulMarkup) {
         persistDraftNow();
       }
 
@@ -2442,6 +2585,9 @@ export function InPlaceMarkupOverlay({
     }
     setUserNote(readUserNote(asset.editorStateJson));
     userNoteRef.current = readUserNote(asset.editorStateJson);
+    lastSavedSignatureRef.current = computeMarkupSignature(
+      fabricCanvasRef.current,
+    );
     bannerDismissedRef.current = true;
     setPendingBanner(null);
     toast.success("已复用批注");
@@ -2452,6 +2598,7 @@ export function InPlaceMarkupOverlay({
     explicitScopeRef.current = "thread";
     independentRef.current = true;
     activeAssetRef.current = null;
+    lastSavedSignatureRef.current = null;
     bannerDismissedRef.current = true;
     setPendingBanner(null);
   };
@@ -2460,12 +2607,26 @@ export function InPlaceMarkupOverlay({
     removeCurrentDraft();
     const canvas = fabricCanvasRef.current;
     if (canvas) {
-      canvas.clear();
-      canvas.renderAll();
+      applyingHistoryRef.current = true;
+      try {
+        canvas.clear();
+        canvas.renderAll();
+        const emptySnap = JSON.stringify(canvas.toObject(SERIALIZE_PROPS));
+        historyRef.current = [emptySnap];
+        historyIndexRef.current = 0;
+        syncHistoryFlags();
+      } finally {
+        applyingHistoryRef.current = false;
+      }
       setItemCount(0);
     }
+    setHasSelection(false);
+    setSelectedKind(null);
+    setTransform(DEFAULT_TRANSFORM_STATE);
+    transformRef.current = DEFAULT_TRANSFORM_STATE;
     setUserNote("");
     userNoteRef.current = "";
+    noteDirtyRef.current = false;
     bannerDismissedRef.current = true;
     setPendingBanner(null);
   };
@@ -2473,6 +2634,7 @@ export function InPlaceMarkupOverlay({
   // Interactive crop drag handlers
   const handleCropPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    isInteractingRef.current = true;
     const bounds = e.currentTarget.getBoundingClientRect();
     const x = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
     const y = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
@@ -2498,6 +2660,8 @@ export function InPlaceMarkupOverlay({
 
   const handleCropPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
+    isInteractingRef.current = false;
+    suppressBackdropClickUntilRef.current = Date.now() + 360;
     cropStartRef.current = null;
   };
 
@@ -2676,6 +2840,76 @@ export function InPlaceMarkupOverlay({
             </div>
           ) : null}
 
+          {/* Dedicated overall note row (independent from color/stroke controls & crop) */}
+          {noteOpen ? (
+            <div className="imk-surface imk-note-bar">
+              <span className="imk-note-bar-label">整体备注</span>
+              <div className="imk-note-bar-input">
+                <Input
+                  ref={noteInputRef}
+                  value={userNote}
+                  placeholder="补充整体修改说明…"
+                  aria-label="整体备注"
+                  onChange={(e) => {
+                    noteDirtyRef.current = true;
+                    setUserNote(e.target.value);
+                    userNoteRef.current = e.target.value;
+                    persistDraftNow();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      persistDraftNow();
+                      setNoteOpen(false);
+                    }
+                  }}
+                />
+              </div>
+              {userNote.trim() ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="清空整体备注"
+                  onClick={() => {
+                    noteDirtyRef.current = true;
+                    setUserNote("");
+                    userNoteRef.current = "";
+                    persistDraftNow();
+                    noteInputRef.current?.focus();
+                  }}
+                >
+                  清空
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                aria-label="完成整体备注"
+                onClick={() => {
+                  persistDraftNow();
+                  setNoteOpen(false);
+                }}
+              >
+                完成
+              </Button>
+            </div>
+          ) : userNote.trim() ? (
+            <div className="imk-surface imk-status-pill" role="status">
+              <button
+                type="button"
+                className="imk-note-chip-btn"
+                title={userNote}
+                onClick={() => setNoteOpen(true)}
+              >
+                备注：{userNote.trim()}
+              </button>
+            </div>
+          ) : null}
+
           {/* Active crop/transform indicator with one-click reset */}
           {transformedSummary && activeTool !== "crop" ? (
             <div className="imk-surface imk-status-pill" role="status">
@@ -2724,7 +2958,7 @@ export function InPlaceMarkupOverlay({
                 取消
               </Button>
             </div>
-          ) : activeTool !== null || noteOpen ? (
+          ) : activeTool !== null ? (
             <div className="imk-surface imk-subbar">
               {PRESET_COLORS.map((swatch) => (
                 <button
@@ -2795,24 +3029,6 @@ export function InPlaceMarkupOverlay({
                   >
                     删除
                   </Button>
-                </>
-              ) : null}
-              {noteOpen ? (
-                <>
-                  <Separator orientation="vertical" className="mx-0.5 h-5" />
-                  <div className="imk-note-input-wrap">
-                    <Input
-                      value={userNote}
-                      placeholder="补充整体修改说明…"
-                      aria-label="整体备注"
-                      autoFocus
-                      onChange={(e) => {
-                        setUserNote(e.target.value);
-                        userNoteRef.current = e.target.value;
-                        persistDraftNow();
-                      }}
-                    />
-                  </div>
                 </>
               ) : null}
             </div>
@@ -2920,6 +3136,12 @@ export function InPlaceMarkupOverlay({
                   className="imk-menu min-w-48"
                   onClick={stop}
                   onPointerDown={stop}
+                  onCloseAutoFocus={(event) => {
+                    if (focusNoteOnOpenRef.current) {
+                      event.preventDefault();
+                      focusNoteOnOpenRef.current = false;
+                    }
+                  }}
                 >
                   <DropdownMenuLabel>输出模式</DropdownMenuLabel>
                   <DropdownMenuCheckboxItem
@@ -2980,7 +3202,16 @@ export function InPlaceMarkupOverlay({
                   ) : null}
 
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onSelect={() => setNoteOpen((v) => !v)}>
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      if (!noteOpen) {
+                        focusNoteOnOpenRef.current = true;
+                        setNoteOpen(true);
+                      } else {
+                        setNoteOpen(false);
+                      }
+                    }}
+                  >
                     {noteOpen ? "收起整体备注" : "整体备注"}
                   </DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => void handleDownload()}>
@@ -3042,7 +3273,12 @@ export function InPlaceMarkupOverlay({
       {/* Clear confirm dialog using @bb-ui/confirm-delete-dialog */}
       <ConfirmDeleteDialog
         open={clearConfirmOpen}
-        onOpenChange={setClearConfirmOpen}
+        onOpenChange={(open) => {
+          setClearConfirmOpen(open);
+          if (!open) {
+            requestAnimationFrame(() => blurBackgroundEditable());
+          }
+        }}
         className="imk-confirm-dialog"
       >
         <ConfirmDeleteDialogContent
@@ -3051,7 +3287,10 @@ export function InPlaceMarkupOverlay({
           confirmLabel="确认清空"
           pending={false}
           onConfirm={handleClearAll}
-          onCancel={() => setClearConfirmOpen(false)}
+          onCancel={() => {
+            setClearConfirmOpen(false);
+            requestAnimationFrame(() => blurBackgroundEditable());
+          }}
         />
       </ConfirmDeleteDialog>
     </>

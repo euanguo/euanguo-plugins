@@ -195,6 +195,42 @@
   flex-shrink: 0;
 }
 
+.imk-note-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 12px;
+  border-radius: 14px;
+  width: min(440px, calc(100vw - 16px));
+}
+
+.imk-note-bar-label {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.imk-note-bar-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.imk-note-chip-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 2px 6px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--foreground);
+  cursor: pointer;
+  max-width: min(260px, 60vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .imk-banner {
   display: flex;
   align-items: center;

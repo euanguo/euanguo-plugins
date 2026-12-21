@@ -146,8 +146,20 @@ function hasFullscreenFixedAncestor(
 function isLikelyImageLightbox(dialog: HTMLElement): boolean {
   if (!isElementRendered(dialog)) return false;
   if (isOwnMarkupNode(dialog)) return false;
-  if (dialog.querySelector("video")) return false;
-  if (dialog.querySelector(FORM_CONTROL_SELECTOR)) return false;
+  if (
+    Array.from(dialog.querySelectorAll("video")).some(
+      (el) => !isOwnMarkupNode(el),
+    )
+  ) {
+    return false;
+  }
+  if (
+    Array.from(dialog.querySelectorAll(FORM_CONTROL_SELECTOR)).some(
+      (el) => !isOwnMarkupNode(el),
+    )
+  ) {
+    return false;
+  }
 
   const viewportWidth =
     window.innerWidth || document.documentElement.clientWidth || 0;
@@ -173,7 +185,9 @@ function pickLightboxImage(dialog: HTMLElement): HTMLImageElement | null {
   const images = Array.from(
     dialog.querySelectorAll<HTMLImageElement>("img"),
   ).filter((img) => {
-    if (img.closest(".imk-transform-preview")) return false;
+    if (isOwnMarkupNode(img) || img.closest(".imk-transform-preview")) {
+      return false;
+    }
     if (!(img.currentSrc || img.src || "").trim()) return false;
     if (!isElementRendered(img)) return false;
     const rect = img.getBoundingClientRect();
