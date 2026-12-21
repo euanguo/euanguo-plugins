@@ -1,0 +1,2268 @@
+import {
+  experimental_saveFile,
+  experimental_showErrorToast,
+  type PluginComposerApi,
+} from "@get-bb/plugin-sdk/app";
+import type { Canvas as FabricCanvas, FabricObject } from "fabric";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import { toast } from "sonner";
+import {
+  ConfirmDeleteDialog,
+  ConfirmDeleteDialogContent,
+} from "@bb-ui/confirm-delete-dialog";
+import {
+  addMarkupToComposerDraft,
+  formatMarkupQuote,
+  type MarkupUploadBlob,
+  type UploadMarkupAttachment,
+} from "../lib/add-to-chat.ts";
+import type {
+  ImageElementContext,
+  ImageFingerprintResult,
+} from "../lib/browser-fingerprint.ts";
+import {
+  rekeyDraft,
+  resolveDraftKey,
+  type MarkupDraftCache,
+} from "../lib/draft-cache.ts";
+import {
+  copyImageBlobToClipboard,
+  ensurePngBlob,
+} from "../lib/export-markup.ts";
+import {
+  deriveAssetKey,
+  deriveScopeKey,
+} from "../lib/image-identity.ts";
+import {
+  computePaintedImageRect,
+  DEFAULT_TRANSFORM_STATE,
+  exportInPlaceCompositedPng,
+  exportInPlaceLayeredImages,
+  extractItemsFromOverlayCanvas,
+  isIdentityTransform,
+  normalizeRotation,
+  type ImageTransformState,
+  type MarkupTool,
+  type NormalizedCropRect,
+  type PaintedImageRect,
+} from "../lib/in-place-export.ts";
+import type {
+  ImageAnnotationAsset,
+  ImageMarkupSettings,
+  ImageMatchResult,
+  MarkupDraftEntry,
+  NormalizedAnnotationItem,
+  OutputMode,
+  SaveScope,
+} from "../lib/types.ts";
+
+const NOTE_STATE_KEY = "__imageMarkupNote";
+const MAX_HISTORY = 40;
+const PRESET_COLORS = [
+  { value: "#ef4444", label: "红色" },
+  { value: "#f97316", label: "橙色" },
+  { value: "#eab308", label: "黄色" },
+  { value: "#22c55e", label: "绿色" },
+  { value: "#3b82f6", label: "蓝色" },
+  { value: "#ffffff", label: "白色" },
+] as const;
+
+const STROKE_SIZES = [
+  { value: 2, label: "细" },
+  { value: 4, label: "中" },
+  { value: 7, label: "粗" },
+] as const;
+
+const SERIALIZE_PROPS = ["data", "selectable", "evented"];
+
+type FabricModule = typeof import("fabric");
+
+export interface SaveMarkupAnnotationInput {
+  editorStateJson: Record<string, unknown>;
+  items: NormalizedAnnotationItem[];
+  scope?: SaveScope;
+  scopeKey?: string;
+  sceneAspectRatio?: number | null;
+  expectedRevision?: number;
+}
+
+export interface MigrateMarkupAnnotationInput {
+  sourceAssetKey: string;
+  sourceScopeKey?: string;
+  targetScope?: SaveScope;
+  expectedRevision?: number;
+}
+
+export interface InPlaceMarkupLaunch {
+  dialog: HTMLElement;
+  img: HTMLImageElement;
+  src: string;
+  context: ImageElementContext;
+  fingerprintResult: ImageFingerprintResult | null;
+  match: ImageMatchResult | null;
+  draft: MarkupDraftEntry | null;
+  draftKey: string;
+  settings: ImageMarkupSettings;
+  projectId: string | null;
+  threadId: string | null;
+  hasCounterBelow: boolean;
+}
+
+export interface InPlaceMarkupOverlayProps {
+  pluginId: string;
+  launch: InPlaceMarkupLaunch;
+  activeComposer: PluginComposerApi | null;
+  draftCache: MarkupDraftCache;
+  uploadAttachment: UploadMarkupAttachment;
+  saveAnnotation?: (
+    input: SaveMarkupAnnotationInput,
+  ) => Promise<ImageAnnotationAsset>;
+  migrateAnnotation?: (
+    input: MigrateMarkupAnnotationInput,
+  ) => Promise<ImageAnnotationAsset>;
+  onSaved?: (asset: ImageAnnotationAsset | null) => void;
+  flushRef?: MutableRefObject<(() => void) | null>;
+}
+
+function readUserNote(state: Record<string, unknown> | null | undefined): string {
+  const raw = state?.[NOTE_STATE_KEY];
+  return typeof raw === "string" ? raw : "";
+}
+
+function withUserNote(
+  state: Record<string, unknown>,
+  note: string,
+): Record<string, unknown> {
+  const next = { ...state };
+  const trimmed = note.trim();
+  if (trimmed) next[NOTE_STATE_KEY] = trimmed;
+  else delete next[NOTE_STATE_KEY];
+  return next;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  const tag = target.tagName.toLowerCase();
+  return (
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select" ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  );
+}
+
+function nextStepNumberFromCanvas(canvas: FabricCanvas): number {
+  let max = 0;
+  for (const obj of canvas.getObjects()) {
+    const rec = obj as unknown as {
+      data?: { markupKind?: unknown; stepNumber?: unknown };
+    };
+    if (
+      rec.data?.markupKind === "step" &&
+      typeof rec.data.stepNumber === "number" &&
+      rec.data.stepNumber > max
+    ) {
+      max = rec.data.stepNumber;
+    }
+  }
+  return max + 1;
+}
+
+function createId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/** Crisp 16x16 Lucide-style icons — zero external font/name fragility. */
+function SvgIcon({
+  children,
+  size = 16,
+}: {
+  children: ReactNode;
+  size?: number;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      {children}
+    </svg>
+  );
+}
+
+const TOOL_ITEMS: Array<{
+  id: MarkupTool;
+  label: string;
+  icon: ReactNode;
+}> = [
+  {
+    id: "select",
+    label: "选择",
+    icon: (
+      <SvgIcon>
+        <path d="m4 4 7 16 2.5-6.5L20 11 4 4Z" />
+      </SvgIcon>
+    ),
+  },
+  {
+    id: "circle",
+    label: "圈选",
+    icon: (
+      <SvgIcon>
+        <circle cx="12" cy="12" r="8.5" />
+      </SvgIcon>
+    ),
+  },
+  {
+    id: "rectangle",
+    label: "矩形",
+    icon: (
+      <SvgIcon>
+        <rect x="4" y="5" width="16" height="14" rx="2" />
+      </SvgIcon>
+    ),
+  },
+  {
+    id: "arrow",
+    label: "箭头",
+    icon: (
+      <SvgIcon>
+        <path d="M5 19 19 5" />
+        <path d="M10 5h9v9" />
+      </SvgIcon>
+    ),
+  },
+  {
+    id: "draw",
+    label: "画笔",
+    icon: (
+      <SvgIcon>
+        <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+      </SvgIcon>
+    ),
+  },
+  {
+    id: "text",
+    label: "文字",
+    icon: (
+      <SvgIcon>
+        <path d="M4 7V4h16v3" />
+        <path d="M9 20h6" />
+        <path d="M12 4v16" />
+      </SvgIcon>
+    ),
+  },
+  {
+    id: "steps",
+    label: "步骤",
+    icon: (
+      <SvgIcon>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M11 9.5 12.5 8v8" />
+        <path d="M10.5 16h4" />
+      </SvgIcon>
+    ),
+  },
+  {
+    id: "redact",
+    label: "打码",
+    icon: (
+      <SvgIcon>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M9 5v14M15 5v14M3 12h18" />
+      </SvgIcon>
+    ),
+  },
+];
+
+function isOverlayState(
+  state: Record<string, unknown> | null | undefined,
+): boolean {
+  if (!state) return false;
+  return Array.isArray(state.objects) && state.__inPlaceOverlay === true;
+}
+
+export function InPlaceMarkupOverlay({
+  pluginId,
+  launch,
+  activeComposer,
+  draftCache,
+  uploadAttachment,
+  saveAnnotation,
+  migrateAnnotation,
+  onSaved,
+  flushRef,
+}: InPlaceMarkupOverlayProps) {
+  const [activeTool, setActiveTool] = useState<MarkupTool | null>(null);
+  const activeToolRef = useRef<MarkupTool | null>(null);
+  activeToolRef.current = activeTool;
+
+  const [color, setColor] = useState<string>("#ef4444");
+  const colorRef = useRef(color);
+  colorRef.current = color;
+
+  const [strokeWidth, setStrokeWidth] = useState<number>(4);
+  const strokeWidthRef = useRef(strokeWidth);
+  strokeWidthRef.current = strokeWidth;
+
+  const [outputMode, setOutputMode] = useState<OutputMode>(
+    launch.settings.defaultOutputMode,
+  );
+  const [transform, setTransform] = useState<ImageTransformState>(
+    DEFAULT_TRANSFORM_STATE,
+  );
+  const transformRef = useRef(transform);
+  transformRef.current = transform;
+
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [userNote, setUserNote] = useState<string>(() =>
+    readUserNote(launch.draft?.editorStateJson),
+  );
+  const userNoteRef = useRef(userNote);
+  userNoteRef.current = userNote;
+
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; bottom: number } | null>(
+    null,
+  );
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const bannerDismissedRef = useRef(false);
+
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef<string | null>(null);
+  busyRef.current = busy;
+
+  const [itemCount, setItemCount] = useState<number>(
+    launch.draft?.items.length ??
+      (launch.match?.kind === "exact" &&
+      !launch.match.isCrossThread
+        ? launch.match.asset?.items.length ?? 0
+        : 0),
+  );
+  const [hasSelection, setHasSelection] = useState(false);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+
+  const [imgRect, setImgRect] = useState<PaintedImageRect | null>(() =>
+    computePaintedImageRect(launch.img),
+  );
+  const imgRectRef = useRef<PaintedImageRect | null>(imgRect);
+  imgRectRef.current = imgRect;
+
+  // Crop draft state
+  const [cropDraft, setCropDraft] = useState<NormalizedCropRect | null>(null);
+  const cropStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Match / draft banner state
+  const [pendingBanner, setPendingBanner] = useState<{
+    kind: "draft" | "similar" | "cross-thread" | "exact-loaded";
+    text: string;
+    asset?: ImageAnnotationAsset | null;
+  } | null>(() => {
+    if (launch.draft && launch.draft.items.length > 0) {
+      return {
+        kind: "draft",
+        text: `已恢复草稿（${launch.draft.items.length} 条）`,
+      };
+    }
+    const m = launch.match;
+    if (!m || !m.asset) return null;
+    if (m.kind === "similar") {
+      return {
+        kind: "similar",
+        text: `发现相似图批注（${m.asset.items.length} 条）`,
+        asset: m.asset,
+      };
+    }
+    if (
+      m.isCrossThread &&
+      launch.settings.crossThreadPolicy === "prompt" &&
+      (m.kind === "exact" || m.kind === "weak_url")
+    ) {
+      return {
+        kind: "cross-thread",
+        text: `跨线程批注（${m.asset.items.length} 条）`,
+        asset: m.asset,
+      };
+    }
+    if (m.kind === "exact" && m.asset.items.length > 0) {
+      return {
+        kind: "exact-loaded",
+        text: `已载入批注（${m.asset.items.length} 条）`,
+        asset: m.asset,
+      };
+    }
+    return null;
+  });
+
+  // Canvas & history refs
+  const overlayHostRef = useRef<HTMLDivElement | null>(null);
+  const canvasElRef = useRef<HTMLCanvasElement | null>(null);
+  const fabricModRef = useRef<FabricModule | null>(null);
+  const fabricCanvasRef = useRef<FabricCanvas | null>(null);
+  const canvasReadyPromiseRef = useRef<Promise<FabricCanvas | null> | null>(
+    null,
+  );
+  const initialRestoredRef = useRef(false);
+  const historyRef = useRef<string[]>([]);
+  const historyIndexRef = useRef<number>(-1);
+  const applyingHistoryRef = useRef(false);
+  const activeAssetRef = useRef<ImageAnnotationAsset | null>(
+    launch.match &&
+      (launch.match.kind === "exact" || launch.match.kind === "weak_url") &&
+      !(
+        launch.match.isCrossThread &&
+        launch.settings.crossThreadPolicy === "prompt"
+      )
+      ? launch.match.asset
+      : null,
+  );
+  const explicitScopeRef = useRef<"project" | "thread" | null>(null);
+  const independentRef = useRef(false);
+  const explicitReuseRef = useRef(false);
+  const draftKeyRef = useRef<string>(launch.draftKey);
+  const mountedRef = useRef(true);
+
+  const fingerprint = launch.fingerprintResult?.fingerprint ?? null;
+  const targetAssetKey = fingerprint
+    ? deriveAssetKey(fingerprint)?.assetKey ?? null
+    : null;
+
+  const computeDraftScope = useCallback((): "project" | "thread" => {
+    if (explicitScopeRef.current === "thread") return "thread";
+    if (explicitScopeRef.current === "project") return "project";
+    return launch.settings.crossThreadPolicy === "share-project"
+      ? "project"
+      : "thread";
+  }, [launch.settings.crossThreadPolicy]);
+
+  const computeScopeKey = useCallback(
+    (assetKey: string | null, scope: "project" | "thread"): string | null => {
+      if (!assetKey) return null;
+      return deriveScopeKey({
+        assetKey,
+        threadId: launch.threadId,
+        scope,
+      });
+    },
+    [launch.threadId],
+  );
+
+  const computeDraftKey = useCallback((): string => {
+    const scope = computeDraftScope();
+    const scopeKey = computeScopeKey(targetAssetKey, scope);
+    return resolveDraftKey({
+      assetKey: targetAssetKey,
+      weakUrlKey: fingerprint?.weakUrlKey ?? null,
+      canonicalPath: fingerprint?.canonicalPath ?? null,
+      imageSrc: launch.src,
+      projectId: launch.projectId,
+      threadId: launch.threadId,
+      scope,
+      scopeKey,
+    });
+  }, [
+    computeDraftScope,
+    computeScopeKey,
+    fingerprint?.canonicalPath,
+    fingerprint?.weakUrlKey,
+    launch.projectId,
+    launch.src,
+    launch.threadId,
+    targetAssetKey,
+  ]);
+
+  const serializeCanvasState = useCallback(
+    (canvas: FabricCanvas | null): Record<string, unknown> => {
+      const base = canvas
+        ? (canvas.toObject(SERIALIZE_PROPS) as Record<string, unknown>)
+        : { objects: [] };
+      const withMeta: Record<string, unknown> = {
+        ...base,
+        __inPlaceOverlay: true,
+        __transform: transformRef.current,
+        __designWidth: canvas ? canvas.getWidth() : imgRectRef.current?.width ?? 1,
+        __designHeight: canvas ? canvas.getHeight() : imgRectRef.current?.height ?? 1,
+      };
+      return withUserNote(withMeta, userNoteRef.current);
+    },
+    [],
+  );
+
+  const persistDraftNow = useCallback(() => {
+    if (!launch.settings.retainUnsentDrafts) return;
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) {
+      if (!userNoteRef.current.trim()) return;
+    }
+    const items = canvas ? extractItemsFromOverlayCanvas(canvas) : [];
+    const hasTransform = !isIdentityTransform(transformRef.current);
+    if (items.length === 0 && !userNoteRef.current.trim() && !hasTransform) {
+      return;
+    }
+    const state = serializeCanvasState(canvas);
+    const scope = computeDraftScope();
+    const scopeKey = computeScopeKey(targetAssetKey, scope);
+    const nextDraftKey = computeDraftKey();
+    const entry: MarkupDraftEntry = {
+      draftKey: nextDraftKey,
+      projectId: launch.projectId,
+      threadId: launch.threadId,
+      scopeKey,
+      assetKey: targetAssetKey,
+      fileName: launch.context.fileName,
+      imageSrc: launch.src,
+      editorStateJson: state,
+      items,
+      updatedAt: Date.now(),
+    };
+    const prevKey = draftKeyRef.current;
+    if (prevKey && prevKey !== nextDraftKey && draftCache.get(prevKey)) {
+      rekeyDraft(draftCache, prevKey, entry);
+    } else {
+      draftCache.set(entry);
+    }
+    draftKeyRef.current = nextDraftKey;
+  }, [
+    computeDraftKey,
+    computeDraftScope,
+    computeScopeKey,
+    draftCache,
+    launch.context.fileName,
+    launch.projectId,
+    launch.settings.retainUnsentDrafts,
+    launch.src,
+    launch.threadId,
+    serializeCanvasState,
+    targetAssetKey,
+  ]);
+
+  const removeCurrentDraft = useCallback(() => {
+    const activeScope = computeDraftScope();
+    const currentKey = resolveDraftKey({
+      assetKey: targetAssetKey,
+      weakUrlKey: fingerprint?.weakUrlKey ?? null,
+      canonicalPath: fingerprint?.canonicalPath ?? null,
+      imageSrc: launch.src,
+      projectId: launch.projectId,
+      threadId: launch.threadId,
+      scope: activeScope,
+      scopeKey: computeScopeKey(targetAssetKey, activeScope),
+    });
+    if (draftKeyRef.current) draftCache.remove(draftKeyRef.current);
+    draftCache.remove(currentKey);
+  }, [
+    computeDraftScope,
+    computeScopeKey,
+    draftCache,
+    fingerprint?.canonicalPath,
+    fingerprint?.weakUrlKey,
+    launch.projectId,
+    launch.src,
+    launch.threadId,
+    targetAssetKey,
+  ]);
+
+  useEffect(() => {
+    if (!flushRef) return;
+    flushRef.current = () => {
+      try {
+        persistDraftNow();
+      } catch {
+        // Ignore flush failures on teardown.
+      }
+    };
+    return () => {
+      if (flushRef.current) flushRef.current = null;
+    };
+  }, [flushRef, persistDraftNow]);
+
+  const syncHistoryFlags = useCallback(() => {
+    setCanUndo(historyIndexRef.current > 0);
+    setCanRedo(historyIndexRef.current < historyRef.current.length - 1);
+  }, []);
+
+  const pushHistory = useCallback(
+    (canvas: FabricCanvas) => {
+      if (applyingHistoryRef.current) return;
+      const json = JSON.stringify(canvas.toObject(SERIALIZE_PROPS));
+      const next = historyRef.current.slice(0, historyIndexRef.current + 1);
+      if (next[next.length - 1] === json) return;
+      next.push(json);
+      if (next.length > MAX_HISTORY) next.shift();
+      historyRef.current = next;
+      historyIndexRef.current = next.length - 1;
+      setItemCount(canvas.getObjects().length);
+      syncHistoryFlags();
+      persistDraftNow();
+    },
+    [persistDraftNow, syncHistoryFlags],
+  );
+
+  // Restore serialized overlay JSON (scales smoothly to current canvas size).
+  const loadStateIntoCanvas = useCallback(
+    async (
+      canvas: FabricCanvas,
+      state: Record<string, unknown>,
+    ): Promise<void> => {
+      if (!isOverlayState(state)) return;
+      applyingHistoryRef.current = true;
+      try {
+        const objects = Array.isArray(state.objects) ? state.objects : [];
+        const designW =
+          typeof state.__designWidth === "number" && state.__designWidth > 0
+            ? state.__designWidth
+            : canvas.getWidth();
+        const designH =
+          typeof state.__designHeight === "number" && state.__designHeight > 0
+            ? state.__designHeight
+            : canvas.getHeight();
+        await canvas.loadFromJSON({ objects });
+        const sx = canvas.getWidth() / Math.max(1, designW);
+        const sy = canvas.getHeight() / Math.max(1, designH);
+        if (Math.abs(sx - 1) > 0.005 || Math.abs(sy - 1) > 0.005) {
+          for (const obj of canvas.getObjects()) {
+            obj.scaleX = (obj.scaleX ?? 1) * sx;
+            obj.scaleY = (obj.scaleY ?? 1) * sy;
+            obj.left = (obj.left ?? 0) * sx;
+            obj.top = (obj.top ?? 0) * sy;
+            obj.setCoords();
+          }
+        }
+        canvas.renderAll();
+        const snap = JSON.stringify(canvas.toObject(SERIALIZE_PROPS));
+        historyRef.current = [snap];
+        historyIndexRef.current = 0;
+        setItemCount(canvas.getObjects().length);
+        syncHistoryFlags();
+      } finally {
+        applyingHistoryRef.current = false;
+      }
+    },
+    [syncHistoryFlags],
+  );
+
+  // Ensure the transparent fabric.Canvas is initialized lazily.
+  const ensureCanvas = useCallback(async (): Promise<FabricCanvas | null> => {
+    if (fabricCanvasRef.current) return fabricCanvasRef.current;
+    if (canvasReadyPromiseRef.current) return canvasReadyPromiseRef.current;
+
+    const task = (async () => {
+      const fabric = await import("fabric");
+      if (!mountedRef.current) return null;
+      fabricModRef.current = fabric;
+
+      const el = canvasElRef.current;
+      if (!el) return null;
+      const rect = computePaintedImageRect(launch.img) ?? {
+        left: 0,
+        top: 0,
+        width: 400,
+        height: 300,
+      };
+      const canvas = new fabric.Canvas(el, {
+        width: Math.max(1, Math.round(rect.width)),
+        height: Math.max(1, Math.round(rect.height)),
+        selection: true,
+        preserveObjectStacking: true,
+        renderOnAddRemove: true,
+      });
+      fabricCanvasRef.current = canvas;
+
+      // Baseline history state
+      const emptySnap = JSON.stringify(canvas.toObject(SERIALIZE_PROPS));
+      historyRef.current = [emptySnap];
+      historyIndexRef.current = 0;
+      syncHistoryFlags();
+
+      const syncSel = () => {
+        setHasSelection(Boolean(canvas.getActiveObject()));
+      };
+      canvas.on("selection:created", syncSel);
+      canvas.on("selection:updated", syncSel);
+      canvas.on("selection:cleared", syncSel);
+      canvas.on("object:modified", () => pushHistory(canvas));
+      canvas.on("object:removed", () => {
+        if (!applyingHistoryRef.current) pushHistory(canvas);
+      });
+      canvas.on("path:created", (evt) => {
+        const path = evt.path as FabricObject & {
+          data?: Record<string, unknown>;
+        };
+        if (path) {
+          path.data = {
+            id: createId("draw"),
+            markupKind: "draw",
+          };
+        }
+        pushHistory(canvas);
+      });
+
+      // Drawing gesture state for circle / rect / arrow / redact / text / steps
+      let startPoint: { x: number; y: number } | null = null;
+      let activeShape: FabricObject | null = null;
+
+      canvas.on("mouse:down", (opt) => {
+        const tool = activeToolRef.current;
+        if (!tool || tool === "select" || tool === "draw" || tool === "crop") {
+          return;
+        }
+        const pt = canvas.getScenePoint(opt.e);
+        const col = colorRef.current;
+        const sw = strokeWidthRef.current;
+
+        if (tool === "text") {
+          if (opt.target) return;
+          const itext = new fabric.IText("输入标注", {
+            left: pt.x,
+            top: pt.y,
+            fontSize: Math.max(14, sw * 4 + 8),
+            fill: col,
+            fontFamily:
+              '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+            fontWeight: "600",
+          }) as FabricObject & {
+            data?: Record<string, unknown>;
+            enterEditing?: () => void;
+            selectAll?: () => void;
+          };
+          itext.data = { id: createId("text"), markupKind: "text" };
+          canvas.add(itext);
+          canvas.setActiveObject(itext);
+          itext.enterEditing?.();
+          itext.selectAll?.();
+          canvas.renderAll();
+          pushHistory(canvas);
+          setActiveTool("select");
+          return;
+        }
+
+        if (tool === "steps") {
+          const stepNum = nextStepNumberFromCanvas(canvas);
+          const radius = Math.max(13, sw * 2 + 10);
+          const circle = new fabric.Circle({
+            radius,
+            fill: col,
+            stroke: "#ffffff",
+            strokeWidth: 2,
+            originX: "center",
+            originY: "center",
+          });
+          const label = new fabric.FabricText(String(stepNum), {
+            fontSize: Math.round(radius * 1.1),
+            fontWeight: "700",
+            fill: col === "#ffffff" ? "#09090b" : "#ffffff",
+            originX: "center",
+            originY: "center",
+            fontFamily:
+              '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+          });
+          const group = new fabric.Group([circle, label], {
+            left: pt.x,
+            top: pt.y,
+            originX: "center",
+            originY: "center",
+          }) as FabricObject & { data?: Record<string, unknown> };
+          group.data = {
+            id: createId("step"),
+            markupKind: "step",
+            stepNumber: stepNum,
+          };
+          canvas.add(group);
+          canvas.setActiveObject(group);
+          canvas.renderAll();
+          pushHistory(canvas);
+          return;
+        }
+
+        startPoint = { x: pt.x, y: pt.y };
+        if (tool === "circle") {
+          const ellipse = new fabric.Ellipse({
+            left: pt.x,
+            top: pt.y,
+            rx: 1,
+            ry: 1,
+            fill: "transparent",
+            stroke: col,
+            strokeWidth: sw,
+            originX: "left",
+            originY: "top",
+          }) as FabricObject & { data?: Record<string, unknown> };
+          ellipse.data = { id: createId("circle"), markupKind: "circle" };
+          activeShape = ellipse;
+          canvas.add(ellipse);
+        } else if (tool === "rectangle") {
+          const rectObj = new fabric.Rect({
+            left: pt.x,
+            top: pt.y,
+            width: 1,
+            height: 1,
+            rx: 6,
+            ry: 6,
+            fill: "transparent",
+            stroke: col,
+            strokeWidth: sw,
+          }) as FabricObject & { data?: Record<string, unknown> };
+          rectObj.data = { id: createId("rect"), markupKind: "rectangle" };
+          activeShape = rectObj;
+          canvas.add(rectObj);
+        } else if (tool === "redact") {
+          const mask = new fabric.Rect({
+            left: pt.x,
+            top: pt.y,
+            width: 1,
+            height: 1,
+            fill: "rgba(24, 24, 27, 0.78)",
+            stroke: "rgba(255, 255, 255, 0.55)",
+            strokeWidth: 1,
+            strokeDashArray: [4, 3],
+          }) as FabricObject & { data?: Record<string, unknown> };
+          mask.data = { id: createId("redact"), markupKind: "redact" };
+          activeShape = mask;
+          canvas.add(mask);
+        } else if (tool === "arrow") {
+          const line = new fabric.Line([pt.x, pt.y, pt.x, pt.y], {
+            stroke: col,
+            strokeWidth: sw,
+            strokeLineCap: "round",
+          }) as FabricObject & { data?: Record<string, unknown> };
+          line.data = { id: createId("arrow-preview"), markupKind: "arrow" };
+          activeShape = line;
+          canvas.add(line);
+        }
+      });
+
+      canvas.on("mouse:move", (opt) => {
+        if (!startPoint || !activeShape) return;
+        const tool = activeToolRef.current;
+        const pt = canvas.getScenePoint(opt.e);
+        const left = Math.min(startPoint.x, pt.x);
+        const top = Math.min(startPoint.y, pt.y);
+        const width = Math.abs(pt.x - startPoint.x);
+        const height = Math.abs(pt.y - startPoint.y);
+
+        if (tool === "circle") {
+          activeShape.set({
+            left,
+            top,
+            rx: Math.max(1, width / 2),
+            ry: Math.max(1, height / 2),
+          } as Partial<FabricObject>);
+        } else if (tool === "rectangle" || tool === "redact") {
+          activeShape.set({
+            left,
+            top,
+            width: Math.max(1, width),
+            height: Math.max(1, height),
+          } as Partial<FabricObject>);
+        } else if (tool === "arrow") {
+          activeShape.set({
+            x2: pt.x,
+            y2: pt.y,
+          } as Partial<FabricObject>);
+        }
+        activeShape.setCoords();
+        canvas.renderAll();
+      });
+
+      canvas.on("mouse:up", (opt) => {
+        if (!startPoint || !activeShape) return;
+        const tool = activeToolRef.current;
+        const pt = canvas.getScenePoint(opt.e);
+        const dx = pt.x - startPoint.x;
+        const dy = pt.y - startPoint.y;
+        const dist = Math.hypot(dx, dy);
+
+        if (dist < 4) {
+          canvas.remove(activeShape);
+          startPoint = null;
+          activeShape = null;
+          return;
+        }
+
+        if (tool === "arrow") {
+          const sx = startPoint.x;
+          const sy = startPoint.y;
+          const col = colorRef.current;
+          const sw = strokeWidthRef.current;
+          canvas.remove(activeShape);
+          const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+          const headSize = Math.max(10, sw * 3.2);
+          const line = new fabric.Line([sx, sy, pt.x, pt.y], {
+            stroke: col,
+            strokeWidth: sw,
+            strokeLineCap: "round",
+          });
+          const head = new fabric.Triangle({
+            left: pt.x,
+            top: pt.y,
+            width: headSize,
+            height: headSize,
+            fill: col,
+            originX: "center",
+            originY: "center",
+            angle: angle + 90,
+          });
+          const group = new fabric.Group([line, head], {}) as FabricObject & {
+            data?: Record<string, unknown>;
+          };
+          group.data = { id: createId("arrow"), markupKind: "arrow" };
+          canvas.add(group);
+          canvas.setActiveObject(group);
+          canvas.renderAll();
+        } else {
+          canvas.setActiveObject(activeShape);
+          canvas.renderAll();
+        }
+
+        startPoint = null;
+        activeShape = null;
+        pushHistory(canvas);
+      });
+
+      // Restore initial draft or saved annotation if present
+      if (!initialRestoredRef.current) {
+        initialRestoredRef.current = true;
+        const candidateState =
+          launch.draft?.editorStateJson ??
+          (activeAssetRef.current?.editorStateJson ?? null);
+        if (candidateState && isOverlayState(candidateState)) {
+          await loadStateIntoCanvas(canvas, candidateState);
+        }
+      }
+
+      return canvas;
+    })();
+
+    canvasReadyPromiseRef.current = task;
+    return task;
+  }, [launch.draft, launch.img, loadStateIntoCanvas, pushHistory, syncHistoryFlags]);
+
+  // Apply tool mode to fabric.Canvas whenever activeTool / color / strokeWidth changes.
+  useEffect(() => {
+    const canvas = fabricCanvasRef.current;
+    const fabric = fabricModRef.current;
+    if (!canvas || !fabric) return;
+
+    const isDraw = activeTool === "draw";
+    const isSelect = activeTool === "select";
+    canvas.isDrawingMode = isDraw;
+    canvas.selection = isSelect;
+
+    if (isDraw) {
+      const brush = new fabric.PencilBrush(canvas);
+      brush.color = color;
+      brush.width = strokeWidth;
+      canvas.freeDrawingBrush = brush;
+    }
+
+    for (const obj of canvas.getObjects()) {
+      obj.selectable = isSelect;
+      obj.evented = isSelect;
+    }
+    if (!isSelect) {
+      canvas.discardActiveObject();
+    }
+    canvas.defaultCursor =
+      activeTool === "select"
+        ? "default"
+        : activeTool === "text"
+          ? "text"
+          : activeTool
+            ? "crosshair"
+            : "default";
+    canvas.renderAll();
+  }, [activeTool, color, strokeWidth]);
+
+  // Auto-init canvas when initial or async draft/saved overlay arrives so prior annotations appear immediately.
+  useEffect(() => {
+    const hasOverlay =
+      isOverlayState(launch.draft?.editorStateJson) ||
+      isOverlayState(activeAssetRef.current?.editorStateJson) ||
+      (launch.match?.kind === "exact" &&
+        !(
+          launch.match.isCrossThread &&
+          launch.settings.crossThreadPolicy === "prompt"
+        ) &&
+        isOverlayState(launch.match.asset?.editorStateJson));
+    if (hasOverlay) {
+      void ensureCanvas();
+    }
+  }, [
+    ensureCanvas,
+    launch.draft?.editorStateJson,
+    launch.match,
+    launch.settings.crossThreadPolicy,
+  ]);
+
+  // Keep banner and activeAssetRef synced when background fingerprinting/matching completes.
+  useEffect(() => {
+    if (bannerDismissedRef.current) return;
+    if (launch.draft && launch.draft.items.length > 0) {
+      setPendingBanner({
+        kind: "draft",
+        text: `已恢复草稿（${launch.draft.items.length} 条）`,
+      });
+      return;
+    }
+    const m = launch.match;
+    if (!m || !m.asset) return;
+    const promptCross =
+      m.isCrossThread &&
+      launch.settings.crossThreadPolicy === "prompt" &&
+      (m.kind === "exact" || m.kind === "weak_url");
+    if (m.kind === "similar") {
+      setPendingBanner({
+        kind: "similar",
+        text: `发现相似图批注（${m.asset.items.length} 条）`,
+        asset: m.asset,
+      });
+      return;
+    }
+    if (promptCross) {
+      setPendingBanner({
+        kind: "cross-thread",
+        text: `跨线程批注（${m.asset.items.length} 条）`,
+        asset: m.asset,
+      });
+      return;
+    }
+    if (m.kind === "exact" && m.asset.items.length > 0) {
+      if (!activeAssetRef.current) {
+        activeAssetRef.current = m.asset;
+      }
+      setPendingBanner({
+        kind: "exact-loaded",
+        text: `已载入批注（${m.asset.items.length} 条）`,
+        asset: m.asset,
+      });
+    }
+  }, [launch.draft, launch.match, launch.settings.crossThreadPolicy]);
+
+  // Keep overlay strictly locked to the painted <img> rectangle.
+  useLayoutEffect(() => {
+    const img = launch.img;
+    let rafId = 0;
+
+    const syncRect = () => {
+      const next = computePaintedImageRect(img);
+      if (!next) return;
+      const prev = imgRectRef.current;
+      if (
+        prev &&
+        Math.abs(prev.left - next.left) < 0.5 &&
+        Math.abs(prev.top - next.top) < 0.5 &&
+        Math.abs(prev.width - next.width) < 0.5 &&
+        Math.abs(prev.height - next.height) < 0.5
+      ) {
+        return;
+      }
+      imgRectRef.current = next;
+      setImgRect(next);
+
+      const canvas = fabricCanvasRef.current;
+      if (canvas && prev && prev.width > 1 && prev.height > 1) {
+        const sx = next.width / prev.width;
+        const sy = next.height / prev.height;
+        canvas.setDimensions({
+          width: Math.max(1, Math.round(next.width)),
+          height: Math.max(1, Math.round(next.height)),
+        });
+        for (const obj of canvas.getObjects()) {
+          obj.scaleX = (obj.scaleX ?? 1) * sx;
+          obj.scaleY = (obj.scaleY ?? 1) * sy;
+          obj.left = (obj.left ?? 0) * sx;
+          obj.top = (obj.top ?? 0) * sy;
+          obj.setCoords();
+        }
+        canvas.renderAll();
+      }
+    };
+
+    const schedule = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(syncRect);
+    };
+
+    syncRect();
+    const ro = new ResizeObserver(schedule);
+    ro.observe(img);
+    ro.observe(launch.dialog);
+
+    const mo = new MutationObserver(schedule);
+    mo.observe(img, {
+      attributes: true,
+      attributeFilter: ["style", "class", "src"],
+    });
+    img.addEventListener("load", schedule);
+    window.addEventListener("resize", schedule, { passive: true });
+    window.addEventListener("scroll", schedule, {
+      passive: true,
+      capture: true,
+    });
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+      mo.disconnect();
+      img.removeEventListener("load", schedule);
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+    };
+  }, [launch.dialog, launch.img]);
+
+  // Dispose fabric canvas cleanly on unmount.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const canvas = fabricCanvasRef.current;
+      if (canvas) {
+        fabricCanvasRef.current = null;
+        try {
+          canvas.dispose();
+        } catch {
+          // Ignore disposal race.
+        }
+      }
+    };
+  }, []);
+
+  const handleSelectTool = useCallback(
+    async (tool: MarkupTool) => {
+      if (busyRef.current) return;
+      setMoreOpen(false);
+      if (activeToolRef.current === tool) {
+        setActiveTool(null);
+        return;
+      }
+      const canvas = await ensureCanvas();
+      if (!canvas || !mountedRef.current) return;
+      setActiveTool(tool);
+      // Apply immediately to avoid a render-frame delay on first click.
+      const fabric = fabricModRef.current;
+      if (fabric) {
+        canvas.isDrawingMode = tool === "draw";
+        canvas.selection = tool === "select";
+        if (tool === "draw") {
+          const brush = new fabric.PencilBrush(canvas);
+          brush.color = colorRef.current;
+          brush.width = strokeWidthRef.current;
+          canvas.freeDrawingBrush = brush;
+        }
+        for (const obj of canvas.getObjects()) {
+          obj.selectable = tool === "select";
+          obj.evented = tool === "select";
+        }
+        canvas.renderAll();
+      }
+    },
+    [ensureCanvas],
+  );
+
+  const handleUndo = useCallback(async () => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas || historyIndexRef.current <= 0) return;
+    historyIndexRef.current -= 1;
+    const snap = historyRef.current[historyIndexRef.current];
+    applyingHistoryRef.current = true;
+    try {
+      await canvas.loadFromJSON(JSON.parse(snap));
+      canvas.renderAll();
+      setItemCount(canvas.getObjects().length);
+      syncHistoryFlags();
+      persistDraftNow();
+    } finally {
+      applyingHistoryRef.current = false;
+    }
+  }, [persistDraftNow, syncHistoryFlags]);
+
+  const handleRedo = useCallback(async () => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas || historyIndexRef.current >= historyRef.current.length - 1) {
+      return;
+    }
+    historyIndexRef.current += 1;
+    const snap = historyRef.current[historyIndexRef.current];
+    applyingHistoryRef.current = true;
+    try {
+      await canvas.loadFromJSON(JSON.parse(snap));
+      canvas.renderAll();
+      setItemCount(canvas.getObjects().length);
+      syncHistoryFlags();
+      persistDraftNow();
+    } finally {
+      applyingHistoryRef.current = false;
+    }
+  }, [persistDraftNow, syncHistoryFlags]);
+
+  const handleDeleteSelected = useCallback(() => {
+    const canvas = fabricCanvasRef.current;
+    if (!canvas) return;
+    const active = canvas.getActiveObjects();
+    if (active.length === 0) return;
+    for (const obj of active) canvas.remove(obj);
+    canvas.discardActiveObject();
+    canvas.renderAll();
+    setHasSelection(false);
+    pushHistory(canvas);
+  }, [pushHistory]);
+
+  const handleClearAll = useCallback(() => {
+    const canvas = fabricCanvasRef.current;
+    if (canvas) {
+      canvas.clear();
+      canvas.renderAll();
+      pushHistory(canvas);
+    }
+    setUserNote("");
+    userNoteRef.current = "";
+    setTransform(DEFAULT_TRANSFORM_STATE);
+    transformRef.current = DEFAULT_TRANSFORM_STATE;
+    removeCurrentDraft();
+    setItemCount(0);
+    setClearConfirmOpen(false);
+    toast.success("已清空标注（可撤销恢复）");
+  }, [pushHistory, removeCurrentDraft]);
+
+  // Keyboard isolation: ONLY intercepts while actively editing or menu open.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const editable = isEditableTarget(event.target);
+      const canvas = fabricCanvasRef.current;
+      const editingText = Boolean(
+        (canvas?.getActiveObject() as { isEditing?: boolean } | null | undefined)
+          ?.isEditing,
+      );
+
+      if (event.key === "Escape") {
+        if (clearConfirmOpen) return;
+        if (moreOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          setMoreOpen(false);
+          return;
+        }
+        if (noteOpen) {
+          event.preventDefault();
+          event.stopPropagation();
+          setNoteOpen(false);
+          return;
+        }
+        if (activeToolRef.current === "crop") {
+          event.preventDefault();
+          event.stopPropagation();
+          setCropDraft(null);
+          setActiveTool(null);
+          return;
+        }
+        if (activeToolRef.current !== null && !editingText) {
+          event.preventDefault();
+          event.stopPropagation();
+          setActiveTool(null);
+          return;
+        }
+        // In view mode, let BB close the lightbox naturally (draft flushes on teardown).
+        return;
+      }
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+        if (editable || editingText) return;
+        if (!fabricCanvasRef.current) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.shiftKey) void handleRedo();
+        else void handleUndo();
+        return;
+      }
+
+      if (
+        (event.key === "Delete" || event.key === "Backspace") &&
+        !editable &&
+        !editingText &&
+        hasSelection
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        handleDeleteSelected();
+        return;
+      }
+
+      if (
+        (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+        (activeToolRef.current !== null || editable || editingText)
+      ) {
+        // Prevent BB lightbox from switching images while drawing or typing.
+        event.stopPropagation();
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    clearConfirmOpen,
+    handleDeleteSelected,
+    handleRedo,
+    handleUndo,
+    hasSelection,
+    moreOpen,
+    noteOpen,
+  ]);
+
+  // Close `更多` menu on outside click.
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        menuRef.current?.contains(target) ||
+        moreBtnRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setMoreOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
+  }, [moreOpen]);
+
+  const toggleMore = () => {
+    if (moreOpen) {
+      setMoreOpen(false);
+      return;
+    }
+    const rect = moreBtnRef.current?.getBoundingClientRect();
+    const dockRect = dockRef.current?.getBoundingClientRect();
+    if (rect) {
+      const left = Math.max(
+        8,
+        Math.min(window.innerWidth - 208, rect.right - 196),
+      );
+      // Anchor cleanly above the entire dock (including any open subbar / banner).
+      const anchorTop = dockRect ? Math.min(rect.top, dockRect.top) : rect.top;
+      const bottom = Math.max(8, window.innerHeight - anchorTop + 8);
+      setMenuPos({ left, bottom });
+    }
+    setMoreOpen(true);
+  };
+
+  // Resolve a CORS-safe HTMLImageElement for canvas export.
+  const loadExportImage = useCallback(async (): Promise<HTMLImageElement> => {
+    const safeBlob = launch.fingerprintResult?.safeBlob ?? null;
+    if (safeBlob && safeBlob.size > 0) {
+      const url = URL.createObjectURL(safeBlob);
+      try {
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error("无法解码原图字节"));
+          img.src = url;
+        });
+        return img;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    return launch.img;
+  }, [launch.fingerprintResult?.safeBlob, launch.img]);
+
+  const persistToServer = useCallback(
+    async (
+      canvas: FabricCanvas | null,
+      items: NormalizedAnnotationItem[],
+    ): Promise<ImageAnnotationAsset | null> => {
+      if (!launch.projectId || !saveAnnotation) return null;
+      const policy = launch.settings.crossThreadPolicy;
+      const m = launch.match;
+      const crossThreadPromptConflict =
+        policy === "prompt" &&
+        Boolean(m?.isCrossThread) &&
+        (m?.kind === "exact" || m?.kind === "weak_url");
+      let desiredScope: SaveScope =
+        explicitScopeRef.current ??
+        (policy === "isolate-thread"
+          ? "thread"
+          : policy === "share-project"
+            ? "project"
+            : crossThreadPromptConflict && !explicitReuseRef.current
+              ? "thread"
+              : "auto");
+      const selected = activeAssetRef.current;
+      const selectedScope: "project" | "thread" | null = selected
+        ? selected.scopeKey?.startsWith("thr:")
+          ? "thread"
+          : "project"
+        : null;
+      if (desiredScope === "auto" && selectedScope) {
+        desiredScope = selectedScope;
+      }
+      const explicitTargetScope: "project" | "thread" | null =
+        desiredScope === "auto" ? null : desiredScope;
+      const targetScopeKey = explicitTargetScope
+        ? computeScopeKey(targetAssetKey, explicitTargetScope)
+        : null;
+      const sameScopeSelected = Boolean(
+        selected &&
+          targetAssetKey &&
+          targetScopeKey &&
+          selected.assetKey === targetAssetKey &&
+          selected.scopeKey === targetScopeKey,
+      );
+
+      const state = serializeCanvasState(canvas);
+      const saveInput: SaveMarkupAnnotationInput = {
+        editorStateJson: state,
+        items,
+        scope: desiredScope,
+      };
+      if (sameScopeSelected && selected) {
+        saveInput.scopeKey = selected.scopeKey;
+        saveInput.expectedRevision = selected.revision;
+      } else if (
+        (desiredScope === "thread" &&
+          (independentRef.current ||
+            policy === "isolate-thread" ||
+            (crossThreadPromptConflict && !explicitReuseRef.current))) ||
+        (desiredScope === "auto" && !selected)
+      ) {
+        saveInput.expectedRevision = 0;
+      }
+
+      const saved = await saveAnnotation(saveInput);
+      activeAssetRef.current = saved;
+      onSaved?.(saved);
+      return saved;
+    },
+    [
+      computeScopeKey,
+      launch.match,
+      launch.projectId,
+      launch.settings.crossThreadPolicy,
+      onSaved,
+      saveAnnotation,
+      serializeCanvasState,
+      targetAssetKey,
+    ],
+  );
+
+  const handleSaveOnly = async () => {
+    if (busyRef.current) return;
+    setMoreOpen(false);
+    const canvas = fabricCanvasRef.current;
+    const items = canvas ? extractItemsFromOverlayCanvas(canvas) : [];
+    setBusy("save");
+    try {
+      const saved = await persistToServer(canvas, items);
+      if (saved) {
+        removeCurrentDraft();
+        toast.success("批注已保存");
+      } else {
+        persistDraftNow();
+        toast.success("已保存到本地草稿");
+      }
+    } catch (error) {
+      persistDraftNow();
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "保存批注失败，已保留本地草稿",
+      });
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const handleAddToChat = async () => {
+    if (busyRef.current) return;
+    if (!activeComposer) {
+      toast.info("当前没有可用的输入框，请先回到会话再添加");
+      return;
+    }
+    setMoreOpen(false);
+    setBusy("add");
+    try {
+      const canvas = fabricCanvasRef.current;
+      const items = canvas ? extractItemsFromOverlayCanvas(canvas) : [];
+      const srcImg = await loadExportImage();
+
+      let uploads: MarkupUploadBlob[];
+      const displayName = launch.context.fileName ?? "image";
+      const baseName = displayName.replace(/\.[^.]+$/u, "");
+      if (outputMode === "layered") {
+        const { baseBlob, overlayBlob } = await exportInPlaceLayeredImages({
+          sourceImage: srcImg,
+          sourceBlob: launch.fingerprintResult?.safeBlob ?? null,
+          canvas,
+          transform: transformRef.current,
+        });
+        const ext = baseBlob.type === "image/jpeg" ? "jpg" : "png";
+        uploads = [
+          {
+            blob: baseBlob,
+            fileName: `${baseName}.${ext}`,
+            mimeType: baseBlob.type || "image/png",
+          },
+          {
+            blob: overlayBlob,
+            fileName: `${baseName}.markup.png`,
+            mimeType: "image/png",
+          },
+        ];
+      } else {
+        const png = await exportInPlaceCompositedPng({
+          sourceImage: srcImg,
+          canvas,
+          transform: transformRef.current,
+        });
+        uploads = [
+          {
+            blob: png,
+            fileName: `${baseName}.annotated.png`,
+            mimeType: "image/png",
+          },
+        ];
+      }
+
+      if (!launch.projectId) {
+        toast.info("当前不在项目上下文中，无法上传附件到聊天");
+        return;
+      }
+
+      const quote = formatMarkupQuote({
+        outputMode,
+        items,
+        fileName: displayName,
+        aliases: activeAssetRef.current?.aliases ?? [],
+        userNote: userNoteRef.current,
+        matchKind: launch.match?.kind ?? "none",
+      });
+
+      await addMarkupToComposerDraft({
+        composer: activeComposer,
+        uploadAttachment,
+        projectId: launch.projectId,
+        fileName: displayName,
+        quote,
+        blobs: uploads,
+      });
+
+      if (items.length > 0 && launch.projectId && saveAnnotation) {
+        try {
+          await persistToServer(canvas, items);
+          removeCurrentDraft();
+        } catch {
+          persistDraftNow();
+        }
+      } else if (items.length > 0) {
+        persistDraftNow();
+      }
+
+      toast.success(
+        outputMode === "layered"
+          ? "已添加原图 + 透明标注层到输入框（未发送）"
+          : "已添加到输入框（未发送）",
+      );
+    } catch (error) {
+      persistDraftNow();
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "添加到聊天失败",
+      });
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const handleDownload = async () => {
+    if (busyRef.current) return;
+    setMoreOpen(false);
+    setBusy("download");
+    try {
+      const canvas = fabricCanvasRef.current;
+      const srcImg = await loadExportImage();
+      const baseName = (launch.context.fileName ?? "image").replace(
+        /\.[^.]+$/u,
+        "",
+      );
+      if (outputMode === "layered") {
+        const { baseBlob, overlayBlob } = await exportInPlaceLayeredImages({
+          sourceImage: srcImg,
+          sourceBlob: launch.fingerprintResult?.safeBlob ?? null,
+          canvas,
+          transform: transformRef.current,
+        });
+        const ext = baseBlob.type === "image/jpeg" ? "jpg" : "png";
+        const r1 = await experimental_saveFile({
+          fileName: `${baseName}.${ext}`,
+          blob: baseBlob,
+        });
+        const r2 = await experimental_saveFile({
+          fileName: `${baseName}.markup.png`,
+          blob: overlayBlob,
+        });
+        if (r1 === "started" && r2 === "started") {
+          toast.success("已开始下载原图与透明标注层");
+        } else if (r1 === "started" || r2 === "started") {
+          toast.warning("部分文件下载未启动，请重试");
+        } else {
+          toast.error("下载失败");
+        }
+      } else {
+        const png = await exportInPlaceCompositedPng({
+          sourceImage: srcImg,
+          canvas,
+          transform: transformRef.current,
+        });
+        const res = await experimental_saveFile({
+          fileName: `${baseName}.annotated.png`,
+          blob: png,
+        });
+        if (res === "started") {
+          toast.success("已开始下载标注图");
+        } else {
+          toast.error("下载失败");
+        }
+      }
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "导出下载失败",
+      });
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const handleCopy = async () => {
+    if (busyRef.current) return;
+    setMoreOpen(false);
+    setBusy("copy");
+    try {
+      const canvas = fabricCanvasRef.current;
+      const srcImg = await loadExportImage();
+      const png = await ensurePngBlob(
+        await exportInPlaceCompositedPng({
+          sourceImage: srcImg,
+          canvas,
+          transform: transformRef.current,
+        }),
+      );
+      const ok = await copyImageBlobToClipboard(png);
+      if (ok) toast.success("已复制标注图到剪贴板");
+      else toast.error("剪贴板复制失败");
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "复制失败",
+      });
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const handleBannerReuse = async () => {
+    const asset = pendingBanner?.asset;
+    if (!asset) {
+      setPendingBanner(null);
+      return;
+    }
+    explicitReuseRef.current = true;
+    explicitScopeRef.current = asset.scopeKey?.startsWith("thr:")
+      ? "thread"
+      : "project";
+    activeAssetRef.current = asset;
+    if (migrateAnnotation && launch.match?.kind === "similar") {
+      try {
+        const migrated = await migrateAnnotation({
+          sourceAssetKey: asset.assetKey,
+          ...(asset.scopeKey ? { sourceScopeKey: asset.scopeKey } : {}),
+        });
+        activeAssetRef.current = migrated;
+      } catch {
+        // Continue applying visually.
+      }
+    }
+    if (isOverlayState(asset.editorStateJson)) {
+      const canvas = await ensureCanvas();
+      if (canvas) await loadStateIntoCanvas(canvas, asset.editorStateJson);
+    }
+    setUserNote(readUserNote(asset.editorStateJson));
+    userNoteRef.current = readUserNote(asset.editorStateJson);
+    bannerDismissedRef.current = true;
+    setPendingBanner(null);
+    toast.success("已复用批注");
+  };
+
+  const handleBannerIndependent = () => {
+    explicitReuseRef.current = false;
+    explicitScopeRef.current = "thread";
+    independentRef.current = true;
+    activeAssetRef.current = null;
+    bannerDismissedRef.current = true;
+    setPendingBanner(null);
+  };
+
+  const handleBannerDiscardDraft = () => {
+    removeCurrentDraft();
+    const canvas = fabricCanvasRef.current;
+    if (canvas) {
+      canvas.clear();
+      canvas.renderAll();
+      setItemCount(0);
+    }
+    setUserNote("");
+    userNoteRef.current = "";
+    bannerDismissedRef.current = true;
+    setPendingBanner(null);
+  };
+
+  // Interactive crop drag handlers
+  const handleCropPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    const bounds = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
+    const y = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
+    cropStartRef.current = { x, y };
+    setCropDraft({ x, y, w: 0.01, h: 0.01 });
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleCropPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!cropStartRef.current) return;
+    e.stopPropagation();
+    const bounds = e.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - bounds.left) / bounds.width));
+    const y = Math.max(0, Math.min(1, (e.clientY - bounds.top) / bounds.height));
+    const s = cropStartRef.current;
+    setCropDraft({
+      x: Math.min(s.x, x),
+      y: Math.min(s.y, y),
+      w: Math.max(0.01, Math.abs(x - s.x)),
+      h: Math.max(0.01, Math.abs(y - s.y)),
+    });
+  };
+
+  const handleCropPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    cropStartRef.current = null;
+  };
+
+  const handleApplyCrop = () => {
+    if (!cropDraft || cropDraft.w < 0.05 || cropDraft.h < 0.05) {
+      setCropDraft(null);
+      setActiveTool(null);
+      return;
+    }
+    setTransform((prev) => ({ ...prev, crop: cropDraft }));
+    setCropDraft(null);
+    setActiveTool(null);
+    toast.success("已应用裁剪（导出与添加到聊天时生效）");
+  };
+
+  const transformed = !isIdentityTransform(transform);
+  const bottomOffset = launch.hasCounterBelow
+    ? "calc(44px + env(safe-area-inset-bottom, 0px))"
+    : "calc(16px + env(safe-area-inset-bottom, 0px))";
+
+  const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
+
+  const overlayContent = (
+    <>
+      {/* In-place transform preview (only when rotated / flipped) */}
+      {imgRect && (transform.rotation !== 0 || transform.flipX) ? (
+        <div
+          className="imk-transform-preview"
+          style={{
+            left: imgRect.left,
+            top: imgRect.top,
+            width: imgRect.width,
+            height: imgRect.height,
+          }}
+          onClick={stop}
+        >
+          <img
+            src={launch.src}
+            alt=""
+            style={{
+              transform: `${transform.rotation ? `rotate(${transform.rotation}deg)` : ""} ${transform.flipX ? "scaleX(-1)" : ""}`.trim(),
+            }}
+          />
+        </div>
+      ) : null}
+
+      {/* Transparent fabric.Canvas overlay locked to painted <img> rect */}
+      {imgRect ? (
+        <div
+          ref={overlayHostRef}
+          className="imk-overlay-root"
+          data-image-markup-overlay="true"
+          data-active={
+            activeTool !== null && activeTool !== "crop" ? "true" : "false"
+          }
+          style={{
+            left: imgRect.left,
+            top: imgRect.top,
+            width: imgRect.width,
+            height: imgRect.height,
+          }}
+          onClick={stop}
+          onPointerDown={
+            activeTool !== null && activeTool !== "crop" ? stop : undefined
+          }
+          onWheel={
+            activeTool !== null && activeTool !== "crop" ? stop : undefined
+          }
+        >
+          <canvas ref={canvasElRef} />
+        </div>
+      ) : null}
+
+      {/* Interactive crop selection mask */}
+      {activeTool === "crop" && imgRect ? (
+        <div
+          className="imk-crop-mask"
+          style={{
+            left: imgRect.left,
+            top: imgRect.top,
+            width: imgRect.width,
+            height: imgRect.height,
+          }}
+          onClick={stop}
+          onPointerDown={handleCropPointerDown}
+          onPointerMove={handleCropPointerMove}
+          onPointerUp={handleCropPointerUp}
+        >
+          {cropDraft ? (
+            <div
+              className="imk-crop-selection"
+              style={{
+                left: `${cropDraft.x * 100}%`,
+                top: `${cropDraft.y * 100}%`,
+                width: `${cropDraft.w * 100}%`,
+                height: `${cropDraft.h * 100}%`,
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* Centered bottom minimal solid dock */}
+      <div
+        ref={dockRef}
+        className="imk-dock"
+        data-image-markup-bar="true"
+        style={{ bottom: bottomOffset }}
+        onClick={stop}
+        onPointerDown={stop}
+        onWheel={stop}
+      >
+        {/* Optional compact banner (draft / similar / cross-thread / saved) */}
+        {pendingBanner ? (
+          <div className="imk-banner" role="status">
+            <span className="imk-banner-text">{pendingBanner.text}</span>
+            {pendingBanner.kind === "draft" ? (
+              <button
+                type="button"
+                className="imk-btn"
+                onClick={handleBannerDiscardDraft}
+              >
+                丢弃
+              </button>
+            ) : pendingBanner.kind === "similar" ||
+              pendingBanner.kind === "cross-thread" ? (
+              <>
+                <button
+                  type="button"
+                  className="imk-btn imk-btn-primary"
+                  onClick={() => void handleBannerReuse()}
+                >
+                  复用
+                </button>
+                <button
+                  type="button"
+                  className="imk-btn"
+                  onClick={handleBannerIndependent}
+                >
+                  独立
+                </button>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Secondary minimal context sub-bar */}
+        {activeTool === "crop" ? (
+          <div className="imk-subbar">
+            <span style={{ fontSize: 12, color: "#d4d4d8", padding: "0 4px" }}>
+              拖拽框选裁剪区域
+            </span>
+            <button
+              type="button"
+              className="imk-btn imk-btn-primary"
+              onClick={handleApplyCrop}
+            >
+              应用
+            </button>
+            <button
+              type="button"
+              className="imk-btn"
+              onClick={() => {
+                setCropDraft(null);
+                setActiveTool(null);
+              }}
+            >
+              取消
+            </button>
+          </div>
+        ) : activeTool !== null || noteOpen ? (
+          <div className="imk-subbar">
+            {PRESET_COLORS.map((swatch) => (
+              <button
+                key={swatch.value}
+                type="button"
+                className="imk-swatch"
+                style={{ backgroundColor: swatch.value }}
+                aria-label={`颜色 ${swatch.label}`}
+                aria-pressed={color === swatch.value}
+                onClick={() => setColor(swatch.value)}
+              />
+            ))}
+            <span className="imk-divider" />
+            {STROKE_SIZES.map((s) => (
+              <button
+                key={s.value}
+                type="button"
+                className="imk-btn"
+                aria-label={`粗细 ${s.label}`}
+                aria-pressed={strokeWidth === s.value}
+                onClick={() => setStrokeWidth(s.value)}
+              >
+                {s.label}
+              </button>
+            ))}
+            {hasSelection ? (
+              <>
+                <span className="imk-divider" />
+                <button
+                  type="button"
+                  className="imk-btn imk-btn-danger"
+                  aria-label="删除选中标注"
+                  onClick={handleDeleteSelected}
+                >
+                  删除
+                </button>
+              </>
+            ) : null}
+            {noteOpen ? (
+              <>
+                <span className="imk-divider" />
+                <input
+                  type="text"
+                  className="imk-note-input"
+                  value={userNote}
+                  placeholder="补充整体修改说明…"
+                  aria-label="整体备注"
+                  autoFocus
+                  onChange={(e) => {
+                    setUserNote(e.target.value);
+                    userNoteRef.current = e.target.value;
+                    persistDraftNow();
+                  }}
+                />
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Single-row primary solid toolbar */}
+        <div className="imk-bar" role="toolbar" aria-label="图片批注工具栏">
+          <div className="imk-tools-scroll">
+            {TOOL_ITEMS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="imk-btn imk-btn-icon"
+                title={item.label}
+                aria-label={item.label}
+                aria-pressed={activeTool === item.id}
+                disabled={Boolean(busy)}
+                onClick={() => void handleSelectTool(item.id)}
+              >
+                {item.icon}
+              </button>
+            ))}
+            <span className="imk-divider" />
+            <button
+              type="button"
+              className="imk-btn imk-btn-icon"
+              title="撤销"
+              aria-label="撤销"
+              disabled={!canUndo || Boolean(busy)}
+              onClick={() => void handleUndo()}
+            >
+              <SvgIcon>
+                <path d="M9 14 4 9l5-5" />
+                <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5H11" />
+              </SvgIcon>
+            </button>
+            <button
+              type="button"
+              className="imk-btn imk-btn-icon"
+              title="重做"
+              aria-label="重做"
+              disabled={!canRedo || Boolean(busy)}
+              onClick={() => void handleRedo()}
+            >
+              <SvgIcon>
+                <path d="m15 14 5-5-5-5" />
+                <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" />
+              </SvgIcon>
+            </button>
+            <button
+              ref={moreBtnRef}
+              type="button"
+              className="imk-btn imk-btn-icon"
+              title="更多"
+              aria-label="更多操作"
+              aria-expanded={moreOpen}
+              disabled={Boolean(busy)}
+              onClick={toggleMore}
+            >
+              <SvgIcon>
+                <circle cx="12" cy="12" r="1" />
+                <circle cx="19" cy="12" r="1" />
+                <circle cx="5" cy="12" r="1" />
+              </SvgIcon>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className="imk-btn imk-btn-primary"
+            disabled={Boolean(busy)}
+            onClick={() => void handleAddToChat()}
+            aria-label={
+              itemCount > 0
+                ? `添加到聊天（${itemCount} 条批注）`
+                : "添加到聊天"
+            }
+          >
+            <span className="imk-cta-long">
+              {busy === "add" ? "添加中…" : "添加到聊天"}
+            </span>
+            <span className="imk-cta-short">
+              {busy === "add" ? "…" : "添加"}
+            </span>
+            {itemCount > 0 ? (
+              <span className="imk-count-badge">{itemCount}</span>
+            ) : null}
+          </button>
+        </div>
+      </div>
+
+      {/* `更多` minimal solid popover menu */}
+      {moreOpen && menuPos ? (
+        <div
+          ref={menuRef}
+          className="imk-menu"
+          role="menu"
+          aria-label="更多批注操作"
+          style={{ left: menuPos.left, bottom: menuPos.bottom }}
+          onClick={stop}
+          onPointerDown={stop}
+        >
+          <div className="imk-menu-label">输出模式</div>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={outputMode === "composited"}
+            className="imk-menu-item"
+            onClick={() => {
+              setOutputMode("composited");
+              setMoreOpen(false);
+            }}
+          >
+            <span className="imk-menu-left">合成单图</span>
+            {outputMode === "composited" ? <span>✓</span> : null}
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={outputMode === "layered"}
+            className="imk-menu-item"
+            onClick={() => {
+              setOutputMode("layered");
+              setMoreOpen(false);
+            }}
+          >
+            <span className="imk-menu-left">原图 + 透明层</span>
+            {outputMode === "layered" ? <span>✓</span> : null}
+          </button>
+
+          <div className="imk-menu-sep" />
+          <div className="imk-menu-label">画面调整</div>
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => {
+              setMoreOpen(false);
+              void handleSelectTool("crop");
+            }}
+          >
+            <span>裁剪</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => {
+              setTransform((prev) => ({
+                ...prev,
+                rotation: normalizeRotation(prev.rotation - 90),
+              }));
+              setMoreOpen(false);
+            }}
+          >
+            <span>向左旋转 90°</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => {
+              setTransform((prev) => ({
+                ...prev,
+                rotation: normalizeRotation(prev.rotation + 90),
+              }));
+              setMoreOpen(false);
+            }}
+          >
+            <span>向右旋转 90°</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => {
+              setTransform((prev) => ({ ...prev, flipX: !prev.flipX }));
+              setMoreOpen(false);
+            }}
+          >
+            <span>水平翻转</span>
+          </button>
+          {transformed ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="imk-menu-item"
+              onClick={() => {
+                setTransform(DEFAULT_TRANSFORM_STATE);
+                setMoreOpen(false);
+              }}
+            >
+              <span>重置变换</span>
+            </button>
+          ) : null}
+
+          <div className="imk-menu-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => {
+              setMoreOpen(false);
+              setNoteOpen((v) => !v);
+            }}
+          >
+            <span>{noteOpen ? "收起整体备注" : "整体备注"}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => void handleDownload()}
+          >
+            <span>下载图片</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => void handleCopy()}
+          >
+            <span>复制到剪贴板</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item"
+            onClick={() => void handleSaveOnly()}
+          >
+            <span>保存批注</span>
+          </button>
+
+          <div className="imk-menu-sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="imk-menu-item imk-menu-item-danger"
+            disabled={itemCount === 0 && !userNote.trim() && !transformed}
+            onClick={() => {
+              setMoreOpen(false);
+              setClearConfirmOpen(true);
+            }}
+          >
+            <span>清空标注</span>
+          </button>
+        </div>
+      ) : null}
+
+      {/* Clear confirm dialog using @bb-ui/confirm-delete-dialog */}
+      <ConfirmDeleteDialog
+        open={clearConfirmOpen}
+        onOpenChange={setClearConfirmOpen}
+      >
+        <ConfirmDeleteDialogContent
+          title="清空标注"
+          description="将清空当前图片上的所有标注与备注（可通过撤销恢复）。"
+          confirmLabel="确认清空"
+          pending={false}
+          onConfirm={handleClearAll}
+        />
+      </ConfirmDeleteDialog>
+    </>
+  );
+
+  return createPortal(
+    <div
+      data-bb-plugin={pluginId}
+      data-bb-plugin-root="true"
+      data-bb-portaled-overlay="true"
+    >
+      {overlayContent}
+    </div>,
+    launch.dialog,
+  );
+}

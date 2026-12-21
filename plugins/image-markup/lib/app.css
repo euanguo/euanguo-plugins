@@ -1,29 +1,404 @@
-@import "fabri-pix/dist/fabri-pix.css";
+/* Minimal solid toolbar & in-place overlay styles (zero glassmorphism). */
 
-:where(.fp-root) {
-  --fp-color-primary: var(--primary);
-  --fp-color-background: var(--background);
-  --fp-color-surface: var(--card, var(--background));
-  --fp-color-text: var(--foreground);
-  --fp-color-muted-text: var(--muted-foreground);
-  --fp-color-border: var(--border);
-  --fp-color-hover: var(--state-hover, var(--muted));
-  --fp-color-active: var(--state-active, var(--secondary));
-  --fp-color-danger: var(--destructive);
-  --fp-color-success: var(--success, var(--primary));
-  --fp-color-stage-background: var(--background);
-  --fp-radius: var(--radius, 0.5rem);
-  --fp-font-family: inherit;
-  --fp-font-size: inherit;
+.imk-overlay-root {
+  position: fixed;
+  pointer-events: none;
+  z-index: 70;
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-:where(.image-markup-editor-shell .fp-root) {
-  --fp-stage-min-height: 0px;
+.imk-overlay-root[data-active="true"] {
+  pointer-events: auto;
+  touch-action: none;
 }
 
-:where(.fp-root) .fp-dropdown-content {
-  box-shadow: var(
-    --shadow-md,
-    0 8px 16px color-mix(in srgb, var(--foreground) 12%, transparent)
-  );
+.imk-overlay-root .canvas-container {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.imk-overlay-root canvas {
+  display: block;
+}
+
+.imk-transform-preview {
+  position: fixed;
+  z-index: 65;
+  pointer-events: none;
+  background: #09090b;
+  overflow: hidden;
+}
+
+.imk-transform-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.imk-crop-mask {
+  position: fixed;
+  z-index: 75;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+  box-sizing: border-box;
+}
+
+.imk-crop-selection {
+  position: absolute;
+  border: 1.5px solid #ffffff;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+  box-sizing: border-box;
+}
+
+/* Bottom floating dock — crisp solid minimal surface, zero backdrop-filter */
+.imk-dock {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 16px);
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.imk-bar,
+.imk-subbar,
+.imk-banner,
+.imk-menu {
+  pointer-events: auto;
+  background: #18181b;
+  color: #f4f4f5;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  box-sizing: border-box;
+}
+
+.imk-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 9999px;
+  max-width: 100%;
+}
+
+.imk-tools-scroll {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  min-width: 0;
+}
+
+.imk-tools-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.imk-divider {
+  width: 1px;
+  height: 20px;
+  background: rgba(255, 255, 255, 0.14);
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+
+.imk-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #e4e4e7;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.imk-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.imk-btn:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 1px;
+}
+
+.imk-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.imk-btn[aria-pressed="true"],
+.imk-btn[data-active="true"] {
+  background: #f4f4f5;
+  color: #09090b;
+}
+
+.imk-btn-icon {
+  padding: 0;
+  width: 32px;
+}
+
+.imk-btn-primary {
+  background: #f4f4f5;
+  color: #09090b;
+  padding: 0 12px;
+  font-weight: 600;
+}
+
+.imk-btn-primary:hover:not(:disabled) {
+  background: #ffffff;
+  color: #09090b;
+}
+
+.imk-btn-danger {
+  color: #fca5a5;
+}
+
+.imk-btn-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+.imk-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  background: #09090b;
+  color: #f4f4f5;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.imk-subbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 9999px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.imk-subbar::-webkit-scrollbar {
+  display: none;
+}
+
+.imk-swatch {
+  appearance: none;
+  border: 2px solid transparent;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.28);
+}
+
+.imk-swatch[aria-pressed="true"] {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1px #09090b;
+}
+
+.imk-note-input {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #09090b;
+  color: #f4f4f5;
+  height: 28px;
+  min-width: 160px;
+  max-width: 260px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  outline: none;
+}
+
+.imk-note-input::placeholder {
+  color: #71717a;
+}
+
+.imk-note-input:focus {
+  border-color: rgba(255, 255, 255, 0.48);
+}
+
+.imk-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  color: #d4d4d8;
+  max-width: 100%;
+}
+
+.imk-banner-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.imk-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 196px;
+  padding: 4px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.imk-menu-label {
+  padding: 6px 10px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #a1a1aa;
+}
+
+.imk-menu-sep {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.1);
+  margin: 4px 6px;
+}
+
+.imk-menu-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #f4f4f5;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.imk-menu-item:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.imk-menu-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.imk-menu-item-danger {
+  color: #fca5a5;
+}
+
+.imk-menu-item-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fecaca;
+}
+
+.imk-menu-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Mobile & coarse-pointer responsive dock */
+@media (max-width: 640px), (pointer: coarse) {
+  .imk-dock {
+    left: calc(8px + env(safe-area-inset-left, 0px));
+    right: calc(8px + env(safe-area-inset-right, 0px));
+    transform: none;
+    max-width: none;
+    align-items: stretch;
+  }
+
+  .imk-bar {
+    border-radius: 14px;
+    padding: 6px;
+    gap: 6px;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .imk-subbar {
+    border-radius: 12px;
+    padding: 6px 8px;
+    align-self: center;
+    max-width: 100%;
+  }
+
+  .imk-banner {
+    border-radius: 12px;
+    align-self: center;
+  }
+
+  .imk-btn {
+    height: 38px;
+    min-width: 38px;
+    padding: 0 9px;
+  }
+
+  .imk-btn-icon {
+    width: 38px;
+    padding: 0;
+  }
+
+  .imk-swatch {
+    width: 24px;
+    height: 24px;
+  }
+
+  .imk-menu-item {
+    min-height: 40px;
+    font-size: 13px;
+  }
+
+  .imk-btn-primary {
+    padding: 0 12px;
+  }
+
+  .imk-cta-long {
+    display: none;
+  }
+}
+
+@media (min-width: 641px) and (pointer: fine) {
+  .imk-cta-short {
+    display: none;
+  }
 }
