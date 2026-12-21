@@ -1,0 +1,26 @@
+{
+  "outDir": "bb-ui",
+  "items": [
+    "badge",
+    "button",
+    "card",
+    "confirm-delete-dialog",
+    "dialog",
+    "dropdown-menu",
+    "empty-state",
+    "icon",
+    "input",
+    "label",
+    "pill",
+    "scroll-area",
+    "select",
+    "separator",
+    "settings-section",
+    "slider",
+    "switch",
+    "tabs",
+    "textarea",
+    "toggle-group",
+    "tooltip"
+  ]
+}

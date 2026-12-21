@@ -1,0 +1,29 @@
+@import "fabri-pix/dist/fabri-pix.css";
+
+:where(.fp-root) {
+  --fp-color-primary: var(--primary);
+  --fp-color-background: var(--background);
+  --fp-color-surface: var(--card, var(--background));
+  --fp-color-text: var(--foreground);
+  --fp-color-muted-text: var(--muted-foreground);
+  --fp-color-border: var(--border);
+  --fp-color-hover: var(--state-hover, var(--muted));
+  --fp-color-active: var(--state-active, var(--secondary));
+  --fp-color-danger: var(--destructive);
+  --fp-color-success: var(--success, var(--primary));
+  --fp-color-stage-background: var(--background);
+  --fp-radius: var(--radius, 0.5rem);
+  --fp-font-family: inherit;
+  --fp-font-size: inherit;
+}
+
+:where(.image-markup-editor-shell .fp-root) {
+  --fp-stage-min-height: 0px;
+}
+
+:where(.fp-root) .fp-dropdown-content {
+  box-shadow: var(
+    --shadow-md,
+    0 8px 16px color-mix(in srgb, var(--foreground) 12%, transparent)
+  );
+}

@@ -10,6 +10,7 @@
     { "name": "default-full-access", "source": "./plugins/default-full-access" },
     { "name": "evolve", "source": "./plugins/evolve" },
     { "name": "harbor", "source": "./plugins/harbor" },
+    { "name": "image-markup", "source": "./plugins/image-markup" },
     { "name": "inline-mentions", "source": "./plugins/inline-mentions" },
     { "name": "model-picker-pro", "source": "./plugins/model-picker-pro" },
     { "name": "spawn-target", "source": "./plugins/spawn-target" },

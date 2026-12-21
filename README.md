@@ -43,6 +43,7 @@ Personal multi-harness collection of plugins, themes, guards, and shared UI prim
 | --- | --- | --- |
 | ChatGPT Skin | [`plugins/chatgpt-skin`](plugins/chatgpt-skin) | BB palette reproducing the ChatGPT desktop app's surfaces, typography, 29 official presets, 8 accents, and live custom theme studio. |
 | CSS Snippets | [`plugins/css-snippets`](plugins/css-snippets) | Theme-independent CSS manager: named snippets with cascade order, per-snippet switches, master switch, structural validation, and JSON import/export. |
+| Image Markup | [`plugins/image-markup`](plugins/image-markup) | Universal image annotation overlay for BB's `ImageLightbox` (Markdown, attachments, previews, diffs): circles, arrows, text, callouts, numbered steps, blur, crop, content-addressed identity across renames/moves, layered transparent overlay export, and non-sending Add to chat. |
 | Inline Mentions | [`plugins/inline-mentions`](plugins/inline-mentions) | ChatGPT-style inline mention rendering across messages and composers: borderless equal-size typography, natural line wrapping, switchable presets, and category-aware colored icons. |
 
 ---
@@ -82,6 +83,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin cs
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin default-full-access
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin image-markup
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin inline-mentions
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin model-picker-pro
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spawn-target
