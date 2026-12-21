@@ -23,6 +23,7 @@ import {
   requireSession,
   resolveHost,
 } from "./context.ts";
+import { createDecisionService } from "./decision-service.ts";
 import { BelayServiceError, mapHostError } from "./errors.ts";
 import { resolveDisprovePolicy, verifyDisproveSnapshotAnchor } from "./review-disprove-guards.ts";
 import { type BuiltReviewSeatPrompt, buildReviewSeatPrompt } from "./review-prompt-builder.ts";
@@ -334,6 +335,10 @@ export async function launchReviewRound(
       roundHeadSha = snapshotResult.headSha;
       roundTreeContentDigest = snapshotResult.snapshotTreeContentDigest ?? roundTreeContentDigest;
     }
+    const decisionDigest = createDecisionService(deps).buildBlindReviewDecisionDigest({
+      sessionId: session.sessionId,
+      currentHeadSha: roundHeadSha,
+    });
     for (const spec of resolvedSeats) {
       const built = await buildReviewSeatPrompt({
         roundId,
@@ -345,6 +350,7 @@ export async function launchReviewRound(
         intent: intent ?? null,
         trustedConfig,
         mode,
+        decisionDigest,
         ...(disprovePromptTargets !== undefined ? { targetFindings: disprovePromptTargets } : {}),
         ...(spec.reviewGuidanceId !== undefined ? { reviewGuidanceId: spec.reviewGuidanceId } : {}),
         ...(spec.instructions !== undefined ? { instructions: spec.instructions } : {}),

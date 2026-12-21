@@ -1,6 +1,12 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
-import { formatAciError, formatKv, type AciFormat } from "../belay-core/core/index.ts";
-import type { SessionRecord } from "../belay-core/domain/index.ts";
+import {
+  BelayServiceError,
+  type BelayServiceErrorCode,
+  formatAciError,
+  formatKv,
+  type AciFormat,
+} from "../belay-core/core/index.ts";
+import type { DecisionRecord, SessionRecord } from "../belay-core/domain/index.ts";
 import type { BelaySessionDetail } from "../lib/bb-domain.ts";
 import {
   agentToolCaller,
@@ -8,6 +14,7 @@ import {
   type BelayActionRuntime,
 } from "./action-router.ts";
 import {
+  formatDecisionListAci,
   formatSessionDetailAci,
   formatSessionListAci,
   formatSkillsAci,
@@ -50,6 +57,12 @@ export function createBelayToolRunner(
 ): BelayToolRunner {
   return async function runTool(ctx, input, fn) {
     try {
+      if (ctx.threadId && runtime.metaStore.findRunningSeatByActorId(ctx.threadId) !== null) {
+        throw new BelayServiceError(
+          "ROLE_FORBIDDEN" as BelayServiceErrorCode,
+          `Review seat thread "${ctx.threadId}" cannot invoke parent Belay tools; use belay_submit_review only.`,
+        );
+      }
       const caller = agentToolCaller(ctx);
       if (ctx.projectId && input.projectId && input.projectId !== ctx.projectId) {
         throw belayPolicyError(
@@ -87,7 +100,7 @@ export function registerBelaySessionTool(
   bb.agents.registerTool({
     name: "belay_session",
     description:
-      "Manage Belay verification sessions (init, status, list, finish) and discover agentskills.io skills. Call status first after /compact or restart.",
+      "Manage Belay verification sessions (init, status, list, resume, finish, decision_add, decision_list) and discover agentskills.io skills. Call resume or status first after /compact or restart.",
     parameters: belaySessionToolSchema,
     execute: (input, ctx) =>
       runTool(ctx, input, async ({ caller, target, format }) => {
@@ -157,6 +170,61 @@ export function registerBelaySessionTool(
               ["session", `${res.session.sessionId} [${res.session.status}]`],
               ["warnings", res.warnings.length > 0 ? res.warnings.join("; ") : undefined],
             ]);
+          }
+          case "resume": {
+            const res = (await executeAction(
+              "session.resume",
+              {
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
+                ...(target.hostId ? { hostId: target.hostId } : {}),
+                format: input.format ?? "concise",
+              },
+              caller,
+            )) as { text: string };
+            return res.text;
+          }
+          case "decision_add": {
+            if (!input.decision) {
+              return formatAciError(
+                new Error("INVALID_INPUT: decision is required when action='decision_add'."),
+              );
+            }
+            const res = (await executeAction(
+              "decision.add",
+              {
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
+                ...(target.hostId ? { hostId: target.hostId } : {}),
+                decision: input.decision,
+              },
+              caller,
+            )) as { decision: DecisionRecord; warning: string | null };
+            return formatKv([
+              ["decision", res.decision.decisionId],
+              ["seq", res.decision.seq],
+              ["outcome", res.decision.outcome],
+              ["reversibility", res.decision.reversibility],
+              ["warnings", res.warning ?? undefined],
+            ]);
+          }
+          case "decision_list": {
+            const res = (await executeAction(
+              "decision.list",
+              {
+                ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
+                ...(input.decisionKind ? { kind: input.decisionKind } : {}),
+                ...(input.decisionOutcome ? { outcome: input.decisionOutcome } : {}),
+                ...(input.decisionReversibility
+                  ? { reversibility: input.decisionReversibility }
+                  : {}),
+                ...(input.activeOnly !== undefined ? { activeOnly: input.activeOnly } : {}),
+                ...(input.limit !== undefined ? { limit: input.limit } : {}),
+              },
+              caller,
+            )) as { decisions: DecisionRecord[] };
+            return formatDecisionListAci(res.decisions, fmt);
           }
           case "skills": {
             const res = (await executeAction(

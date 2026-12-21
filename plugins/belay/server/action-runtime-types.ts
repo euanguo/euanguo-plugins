@@ -1,6 +1,7 @@
 import {
   BelayServiceError,
   type BelayStores,
+  type DecisionService,
   type GateService,
   type ReviewService,
   type SessionService,
@@ -30,6 +31,7 @@ export interface BelayActionRuntime {
   readonly stores: BelayStores;
   readonly metaStore: BbMetaStore;
   readonly sessions: SessionService;
+  readonly decisions: DecisionService;
   readonly gates: GateService;
   readonly reviews: ReviewService;
   readonly workspace: WorkspaceService;

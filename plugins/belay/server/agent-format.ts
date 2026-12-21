@@ -7,6 +7,7 @@ import {
 import type {
   AcceptanceScenario,
   DebtRecord,
+  DecisionRecord,
   ReviewFindingRecord,
   SessionRecord,
 } from "../belay-core/domain/index.ts";
@@ -256,6 +257,52 @@ export function formatSkillsAci(
     skills.map((s) => [s.name, s.source, s.frontmatter.description]),
   );
   return finishText(table, "skills-list-detailed", ctx);
+}
+
+export function formatDecisionListAci(
+  decisions: readonly DecisionRecord[],
+  ctx: FormatCtx = {},
+): Promise<string> {
+  const detailed = (ctx.format ?? "concise") === "detailed";
+  const evidence = (decision: DecisionRecord): string => {
+    const ref = decision.evidenceRef;
+    if (ref === null) return "-";
+    const sha = ref.sha !== undefined ? `@${ref.sha}` : "";
+    return `${ref.kind}:${ref.ref}${sha}`;
+  };
+  const table = formatToonTable(
+    "decisions",
+    detailed
+      ? ["id", "seq", "kind", "outcome", "rev", "actor", "head", "supersedes", "evidence", "title", "rationale"]
+      : ["id", "seq", "kind", "outcome", "rev", "actor", "head", "title"],
+    decisions.map((decision) =>
+      detailed
+        ? [
+            decision.decisionId,
+            decision.seq,
+            decision.kind,
+            decision.outcome,
+            decision.reversibility,
+            decision.actorKind,
+            shortSha(decision.headSha),
+            decision.supersedesId ?? "-",
+            evidence(decision),
+            decision.title,
+            decision.rationale,
+          ]
+        : [
+            decision.decisionId,
+            decision.seq,
+            decision.kind,
+            decision.outcome,
+            decision.reversibility,
+            decision.actorKind,
+            shortSha(decision.headSha),
+            decision.title,
+          ],
+    ),
+  );
+  return finishText(table, "decisions-list", ctx);
 }
 
 export function formatGateLedgerAci(

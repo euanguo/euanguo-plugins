@@ -62,6 +62,7 @@ export interface LiveSessionStatusInput {
 
 export interface LiveSessionStatusResult extends SessionStatusResult {
   readonly hostId: string;
+  readonly liveHeadSha: string | null;
   readonly liveTreeContentDigest: string;
   readonly liveTreeFingerprintDigest: string;
   readonly effectiveMinBlockingSeverity: MinBlockingSeverity;
@@ -315,6 +316,7 @@ export async function inspectLiveSessionStatus(
     breaker: parseBreakerState(ctx, session.sessionId),
     auditStatus,
     hostId,
+    liveHeadSha: fp.headSha,
     liveTreeContentDigest,
     liveTreeFingerprintDigest,
     effectiveMinBlockingSeverity,

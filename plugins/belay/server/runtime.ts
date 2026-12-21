@@ -1,6 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   createBelayStores,
+  createDecisionService,
   createGateService,
   createReviewService,
   createSessionService,
@@ -98,6 +99,11 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   } catch {
     /* best-effort for in-memory / minimal SQLite stubs */
   }
+  try {
+    db.exec("PRAGMA foreign_keys = ON;");
+  } catch {
+    /* best-effort for in-memory / minimal SQLite stubs */
+  }
   const stores = createBelayStores(db);
   const metaStore = createBbMetaStore(db);
   const dataDir = options.dataDir ?? bb.storage.experimental_directory();
@@ -167,6 +173,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     spillPort,
   };
   const sessions = createSessionService(serviceCtx);
+  const decisions = createDecisionService(serviceCtx);
   const gates = createGateService(serviceCtx);
   const reviews = createReviewService(serviceCtx);
   const baseWorkspace = createWorkspaceService(serviceCtx);
@@ -282,6 +289,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     stores,
     metaStore,
     sessions,
+    decisions,
     gates: services.gates,
     reviews: services.reviews,
     workspace: services.workspace,

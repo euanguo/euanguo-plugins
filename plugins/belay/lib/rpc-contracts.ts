@@ -34,6 +34,7 @@ export const UI_ONLY_HIGH_AUTHORITY_ACTIONS = [
   "session.approve_signoff",
   "loop.reset_breaker",
   "policy.update",
+  "decision.supersede",
 ] as const;
 export type UiOnlyHighAuthorityAction = (typeof UI_ONLY_HIGH_AUTHORITY_ACTIONS)[number];
 

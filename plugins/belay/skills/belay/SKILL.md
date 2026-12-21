@@ -8,7 +8,7 @@ description: Deterministic verification & anti-drift harness for BB — acceptan
 Use Belay to verify engineering work against flat `PASS | FAIL | BLOCKED` contracts, clean host gates, blind reviews, and branch debt ledgers.
 
 ## Tools (4 parent + 1 seat)
-- `belay_session`: `init | status | list | finish | skills` — start or resume a session; call `status` first after `/compact` or restart.
+- `belay_session`: `init | status | list | finish | skills | resume | decision_add | decision_list` — start a session, render the bounded resume capsule, and append/list immutable decisions; call `resume` or `status` first after `/compact` or restart.
 - `belay_verify`: `audit | gate_run | gate_status | gate_cancel | scenario_add | scenario_list | accept_run | accept_verify` — manage scenarios, run producers/receipts, and execute gate tiers (`fast | milestone | holdout`).
 - `belay_review`: `start | status | cancel | findings | dispute` — launch read-only snapshot blind reviews and inspect or dispute deduplicated P0-P3 findings.
 - `belay_workspace`: `fingerprint | checkpoint | rollback | worktree_create | worktree_list | worktree_merge | worktree_cleanup | commit | debt_add | debt_list` — guarded local-only commits (no push) and cross-session debt.
@@ -25,7 +25,7 @@ Use Belay to verify engineering work against flat `PASS | FAIL | BLOCKED` contra
 - Omit `projectId`/`repoPath` inside project threads; Belay binds context automatically.
 
 ## Hard Boundaries (Never Bypass)
-- **UI-only high-authority actions**: `review.waive`, `debt.waive`, `session.approve_signoff`, `loop.reset_breaker`, and `policy.update` are forbidden from agents and CLI. Ask the human operator to use the Belay UI panel.
+- **UI-only high-authority actions**: `review.waive`, `debt.waive`, `session.approve_signoff`, `loop.reset_breaker`, `policy.update`, and `decision.supersede` are forbidden from agents and CLI. Ask the human operator to use the Belay UI panel (superseding protected decisions only works through `decision.supersede`).
 - **No silent PASS/SKIP**: missing controls, drift, or untrusted receipts yield `BLOCKED`.
 - **No `git push` or dirty `.belay/config.json`**: commits are strictly local; restore protected config before gates or producers.
 - **P0 findings & Anti-Goodhart rules cannot be deferred as debt**.

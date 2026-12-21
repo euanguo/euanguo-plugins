@@ -296,6 +296,13 @@ export interface FakeBb {
     string,
     (input: unknown, ctx: { experimental_caller?: unknown }) => Promise<unknown>
   >;
+  readonly cliCommands: Array<{
+    name: string;
+    run(
+      argv: string[],
+      ctx: Record<string, unknown>,
+    ): Promise<{ exitCode: number; stdout?: string; stderr?: string }>;
+  }>;
   readonly published: Array<{ channel: string; payload: unknown }>;
   readonly events: Map<string, Array<(event: unknown) => void>>;
   emit(name: string, event: unknown): void;
@@ -308,6 +315,7 @@ export function createFakeBb(dataDir: string): FakeBb {
     (input: unknown, ctx: { experimental_caller?: unknown }) => Promise<unknown>
   >();
   const published: Array<{ channel: string; payload: unknown }> = [];
+  const cliCommands: FakeBb["cliCommands"] = [];
   const events = new Map<string, Array<(event: unknown) => void>>();
   const bb = {
     log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
@@ -343,7 +351,11 @@ export function createFakeBb(dataDir: string): FakeBb {
         }
       },
     },
-    cli: { register: () => {} },
+    cli: {
+      register: (command: FakeBb["cliCommands"][number]) => {
+        cliCommands.push(command);
+      },
+    },
     ui: { registerMentionProvider: () => {} },
     events: {
       on: (name: string, handler: (event: unknown) => void) => {
@@ -358,6 +370,7 @@ export function createFakeBb(dataDir: string): FakeBb {
     bb,
     tools,
     rpcMethods,
+    cliCommands,
     published,
     events,
     emit(name, event) {

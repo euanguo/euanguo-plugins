@@ -28,6 +28,7 @@ import {
 import { ActionErrorBanner } from "../cockpit/ActionErrorBanner.tsx";
 import { AuditStatusBanner } from "../cockpit/AuditStatusBanner.tsx";
 import { EvidenceSections } from "../cockpit/EvidenceSections.tsx";
+import { CopyResumeCapsuleButton, DecisionsTabPanel } from "../cockpit/ResumeAndDecisions.tsx";
 import { ScenariosAndDebtPanel } from "../cockpit/ScenariosAndDebtPanel.tsx";
 import {
   AddScenarioDialog,
@@ -60,7 +61,9 @@ export function SessionCockpitView({
   readonly onSelectSession: (sessionId: string) => void;
 }) {
   const [filter, setFilter] = useState<SessionFilterValue>("all");
-  const [evidenceTab, setEvidenceTab] = useState<"gates" | "reviews" | "git" | "events">("gates");
+  const [evidenceTab, setEvidenceTab] = useState<
+    "gates" | "reviews" | "decisions" | "git" | "events"
+  >("gates");
   const [waiveTarget, setWaiveTarget] = useState<ReviewFindingRecord | null>(null);
   const [waiveDebtTarget, setWaiveDebtTarget] = useState<DebtRecord | null>(null);
   const [signoffOpen, setSignoffOpen] = useState(false);
@@ -241,6 +244,7 @@ export function SessionCockpitView({
                 ) : null}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <CopyResumeCapsuleButton sessionId={detail.session.sessionId} actions={actions} />
                 {detail.breaker.status === "TRIPPED" ? (
                   <Button
                     type="button"
@@ -319,6 +323,9 @@ export function SessionCockpitView({
                 <TabsTrigger value="reviews" className="shrink-0 data-[state=active]:border data-[state=active]:border-border">
                   盲审 ({detail.reviewRounds.length}/{detail.findings.length})
                 </TabsTrigger>
+                <TabsTrigger value="decisions" className="shrink-0 data-[state=active]:border data-[state=active]:border-border">
+                  决策 ({detail.decisions.length})
+                </TabsTrigger>
                 <TabsTrigger value="git" className="shrink-0 data-[state=active]:border data-[state=active]:border-border">
                   提交 ({detail.commits.length + activeWorktreeCount})
                 </TabsTrigger>
@@ -331,6 +338,9 @@ export function SessionCockpitView({
               </TabsContent>
               <TabsContent value="reviews" className="min-w-0">
                 <EvidenceSections detail={detail} actions={actions} onWaive={(f) => { actions.reset(); setWaiveTarget(f); }} scope="reviews" />
+              </TabsContent>
+              <TabsContent value="decisions" className="min-w-0">
+                <DecisionsTabPanel decisions={detail.decisions} />
               </TabsContent>
               <TabsContent value="git" className="min-w-0">
                 <EvidenceSections detail={detail} actions={actions} onWaive={(f) => { actions.reset(); setWaiveTarget(f); }} scope="git" />

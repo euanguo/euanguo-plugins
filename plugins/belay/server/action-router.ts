@@ -17,6 +17,12 @@ import {
   handleWorkspaceRollback,
 } from "./action-handlers-accept.ts";
 import {
+  handleDecisionAdd,
+  handleDecisionList,
+  handleDecisionSupersede,
+  handleSessionResume,
+} from "./action-handlers-decision.ts";
+import {
   handleApproveSignoff,
   handleDebtWaive,
   handlePolicyUpdate,
@@ -65,6 +71,14 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
         return toSessionListResult(runtime, input, caller);
       case "session.status":
         return await runtime.buildSessionDetail(strArg(input, "sessionId"), strArg(input, "repoPath"));
+      case "session.resume":
+        return await handleSessionResume(runtime, input);
+      case "decision.add":
+        return await handleDecisionAdd(runtime, input, caller);
+      case "decision.list":
+        return await handleDecisionList(runtime, input);
+      case "decision.supersede":
+        return await handleDecisionSupersede(runtime, input, caller);
       case "catalog.list":
         return runtime.readCatalog(input as BelayCatalogInput);
       case "skills.list":

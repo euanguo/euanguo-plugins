@@ -21,6 +21,7 @@ import {
   BELAY_BB_MIGRATIONS,
   BELAY_BB_V1_FROZEN_STATEMENTS,
   BELAY_BB_V4_E2B_STATEMENTS,
+  BELAY_BB_V5_E3_STATEMENTS,
 } from "../server/bb-sqlite-migrations.ts";
 import { createBelayServerRuntime } from "../server/runtime.ts";
 import {
@@ -122,8 +123,16 @@ function columnNames(
 describe("Wave E2b SQLite v4 migrations", () => {
   it("upgrades frozen v1 -> v4 and backfills closed finding resolution_kind", () => {
     assert.equal(BELAY_BB_V4_E2B_STATEMENTS.length, 9);
+    assert.equal(BELAY_BB_V5_E3_STATEMENTS.length, 7);
     assert.deepEqual(
-      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V4_E2B_STATEMENTS.length),
+      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V5_E3_STATEMENTS.length),
+      [...BELAY_BB_V5_E3_STATEMENTS],
+    );
+    assert.deepEqual(
+      BELAY_BB_MIGRATIONS.slice(
+        -(BELAY_BB_V5_E3_STATEMENTS.length + BELAY_BB_V4_E2B_STATEMENTS.length),
+        -BELAY_BB_V5_E3_STATEMENTS.length,
+      ),
       [...BELAY_BB_V4_E2B_STATEMENTS],
     );
 

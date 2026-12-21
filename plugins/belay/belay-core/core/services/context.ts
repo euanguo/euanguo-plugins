@@ -15,6 +15,7 @@ import type {
   VerifierPort,
 } from "../../ports/index.ts";
 import type { BelayLedger } from "../ledger/store.ts";
+import type { DecisionStore } from "../ledger/store-decision.ts";
 import type { LoopStore } from "../ledger/store-loop.ts";
 import type { ReviewStore } from "../ledger/store-review.ts";
 import type { WorkspaceStore } from "../ledger/store-workspace.ts";
@@ -25,6 +26,7 @@ export interface BelayStores {
   readonly review: ReviewStore;
   readonly workspace: WorkspaceStore;
   readonly loop: LoopStore;
+  readonly decision: DecisionStore;
   init(): void;
 }
 

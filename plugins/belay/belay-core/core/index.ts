@@ -1,5 +1,6 @@
 import type { SqlDatabaseLike } from "../ports/index.ts";
 import { createBelayLedger } from "./ledger/store.ts";
+import { createDecisionStore } from "./ledger/store-decision.ts";
 import { createLoopStore } from "./ledger/store-loop.ts";
 import { createReviewStore } from "./ledger/store-review.ts";
 import { createWorkspaceStore } from "./ledger/store-workspace.ts";
@@ -17,6 +18,7 @@ export {
   formatToonTable,
   redactSecrets,
 } from "./format/aci.ts";
+export { formatResumeCapsule } from "./format/resume-capsule-format.ts";
 export {
   applyBelaySchema,
   BELAY_LOCAL_SCHEMA_VERSION,
@@ -51,6 +53,10 @@ export {
   type WorkspaceStore,
 } from "./ledger/store-workspace.ts";
 export type { BelayStores, CoreServiceContext } from "./services/context.ts";
+export {
+  createDecisionService,
+  type DecisionService,
+} from "./services/decision-service.ts";
 export {
   BELAY_SERVICE_ERROR_CODES,
   BelayServiceError,
@@ -124,11 +130,13 @@ export function createBelayStores(db: SqlDatabaseLike): BelayStores {
   const review = createReviewStore(db);
   const workspace = createWorkspaceStore(db);
   const loop = createLoopStore(db);
+  const decision = createDecisionStore(db);
   return {
     ledger,
     review,
     workspace,
     loop,
+    decision,
     init: () => ledger.init(),
   };
 }

@@ -568,6 +568,15 @@ describe("belay server runtime E2E", () => {
         "session.approve_signoff": { sessionId, note: "Verified locally" },
         "loop.reset_breaker": { sessionId },
         "policy.update": { scope: "global", global: { ...DEFAULT_BELAY_GLOBAL_POLICY, requireSignoff: true } },
+        "decision.supersede": {
+          sessionId,
+          supersedesId: "dec_sample0001",
+          kind: "decision",
+          outcome: "accepted",
+          reversibility: "two_way",
+          title: "Synthetic supersede",
+          rationale: "Synthetic UI-only decision supersede payload",
+        },
       };
       for (const action of UI_ONLY_HIGH_AUTHORITY_ACTIONS) {
         for (const caller of [agentToolCaller({}), cliCaller({}), uiRpcCaller(false)]) {
@@ -1367,6 +1376,21 @@ describe("belay server runtime E2E", () => {
         updatedAt: 10,
       });
 
+      const seedDecision = (await runtime.executeAction(
+        "decision.add",
+        {
+          sessionId: sid,
+          decision: {
+            kind: "decision",
+            outcome: "accepted",
+            reversibility: "two_way",
+            title: "Synthetic seed decision",
+            rationale: "Synthetic decision used to exercise UI-only supersede",
+          },
+        },
+        agentToolCaller({}),
+      )) as { decision: { decisionId: string } };
+
       const highPayloads: Record<(typeof UI_ONLY_HIGH_AUTHORITY_ACTIONS)[number], unknown> = {
         "profile.upsert": {
           profile: {
@@ -1385,6 +1409,15 @@ describe("belay server runtime E2E", () => {
         "session.approve_signoff": { sessionId: sid, note: "Verified locally" },
         "loop.reset_breaker": { sessionId: sid },
         "policy.update": { scope: "global", global: { ...DEFAULT_BELAY_GLOBAL_POLICY, requireSignoff: true } },
+        "decision.supersede": {
+          sessionId: sid,
+          supersedesId: seedDecision.decision.decisionId,
+          kind: "decision",
+          outcome: "accepted",
+          reversibility: "two_way",
+          title: "Verified UI supersede",
+          rationale: "Verified UI supersedes the seeded agent decision",
+        },
       };
 
       for (const action of UI_ONLY_HIGH_AUTHORITY_ACTIONS) {

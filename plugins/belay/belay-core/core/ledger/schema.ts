@@ -1,7 +1,7 @@
 /** Local SQLite ledger schema version (PRAGMA user_version). */
-export const BELAY_LOCAL_SCHEMA_VERSION = 4;
+export const BELAY_LOCAL_SCHEMA_VERSION = 5;
 
-/** Clean single-baseline v4 DDL (5 minimal primitives; zero legacy migrations). */
+/** Clean single-baseline v5 DDL (5 minimal primitives; zero legacy migrations). */
 export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS belay_sessions (
     session_id TEXT PRIMARY KEY,
@@ -16,6 +16,39 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_belay_sessions_repo_branch
    ON belay_sessions(repo_path, target_branch, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS belay_decisions (
+    decision_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL CHECK(seq >= 1),
+    kind TEXT NOT NULL CHECK(kind IN ('decision', 'experiment')),
+    outcome TEXT NOT NULL CHECK(outcome IN ('accepted', 'rejected', 'reverted', 'blocked', 'open')),
+    reversibility TEXT NOT NULL CHECK(reversibility IN ('two_way', 'one_way')),
+    actor_kind TEXT NOT NULL CHECK(actor_kind IN ('agent', 'reviewer', 'ui_human', 'system')),
+    title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 120),
+    rationale TEXT NOT NULL CHECK(length(trim(rationale)) BETWEEN 4 AND 600),
+    evidence_ref_json TEXT,
+    supersedes_id TEXT CHECK(supersedes_id IS NULL OR supersedes_id <> decision_id),
+    head_sha TEXT CHECK(head_sha IS NULL OR length(head_sha) BETWEEN 7 AND 64),
+    created_at INTEGER NOT NULL CHECK(created_at >= 0),
+    UNIQUE(session_id, seq),
+    UNIQUE(session_id, decision_id),
+    FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE RESTRICT,
+    FOREIGN KEY(session_id, supersedes_id) REFERENCES belay_decisions(session_id, decision_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_decisions_session_seq
+   ON belay_decisions(session_id, seq DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_decisions_session_outcome
+   ON belay_decisions(session_id, outcome, seq DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_decisions_session_rev
+   ON belay_decisions(session_id, reversibility, seq DESC)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_belay_decisions_supersedes_unique
+   ON belay_decisions(session_id, supersedes_id) WHERE supersedes_id IS NOT NULL`,
+  `CREATE TRIGGER IF NOT EXISTS trg_belay_decisions_no_update
+   BEFORE UPDATE ON belay_decisions
+   BEGIN SELECT RAISE(ABORT, 'DECISION_IMMUTABLE: belay_decisions is append-only'); END`,
+  `CREATE TRIGGER IF NOT EXISTS trg_belay_decisions_no_delete
+   BEFORE DELETE ON belay_decisions
+   BEGIN SELECT RAISE(ABORT, 'DECISION_IMMUTABLE: belay_decisions is append-only'); END`,
   `CREATE TABLE IF NOT EXISTS belay_acceptance_scenarios (
     session_id TEXT NOT NULL,
     scenario_id TEXT NOT NULL,

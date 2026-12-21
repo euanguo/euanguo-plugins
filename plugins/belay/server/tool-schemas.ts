@@ -1,6 +1,9 @@
 import { z } from "zod";
 import {
   DebtKindSchema,
+  DecisionInputSchema,
+  DecisionKindSchema,
+  DecisionOutcomeSchema,
   FindingKeySchema,
   FindingSeveritySchema,
   GateLedgerIdSchema,
@@ -13,6 +16,7 @@ import {
   ReviewFindingStatusSchema,
   ReviewIsolationModeSchema,
   ReviewRoundIdSchema,
+  ReversibilitySchema,
   ReviewRoundModeSchema,
   ReviewSubmittedFindingSchema,
   ScenarioIdSchema,
@@ -24,8 +28,10 @@ import {
 /**
  * Pure Zod schemas for Belay's 4+1 Agent-First tools (`docs/AGENT_TOOL_DESIGN.md`).
  * High-authority UI-only actions (`review.waive`, `debt.waive`,
- * `session.approve_signoff`, `loop.reset_breaker`, `policy.update`) and
- * arbitrary shell execution are structurally excluded from every tool schema.
+ * `session.approve_signoff`, `loop.reset_breaker`, `policy.update`,
+ * `decision.supersede`) and arbitrary shell execution are structurally excluded
+ * from every tool schema. `belay_session` carries `resume`, `decision_add`, and
+ * `decision_list`; `DecisionInputSchema` strictly omits `actorKind`.
  */
 const FormatSchema = z.enum(["concise", "detailed"]).optional();
 
@@ -35,8 +41,22 @@ const TargetFields = {
 };
 
 export const belaySessionToolSchema = z.strictObject({
-  action: z.enum(["init", "status", "list", "finish", "skills"]),
+  action: z.enum([
+    "init",
+    "status",
+    "list",
+    "finish",
+    "skills",
+    "resume",
+    "decision_add",
+    "decision_list",
+  ]),
   sessionId: SessionIdSchema.optional(),
+  decision: DecisionInputSchema.optional(),
+  decisionKind: DecisionKindSchema.optional(),
+  decisionOutcome: DecisionOutcomeSchema.optional(),
+  decisionReversibility: ReversibilitySchema.optional(),
+  activeOnly: z.boolean().optional(),
   title: z.string().trim().min(1).max(240).optional(),
   targetBranch: z.string().trim().min(1).max(200).optional(),
   baseSha: GitCommitShaSchema.optional(),

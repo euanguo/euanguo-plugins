@@ -4,6 +4,7 @@ import {
   AuditStatusSchema,
   CommitRecordSchema,
   DebtRecordSchema,
+  DecisionRecordSchema,
   FindingSeveritySchema,
   GateLedgerRecordSchema,
   MinBlockingSeveritySchema,
@@ -147,6 +148,7 @@ export const BelaySessionDetailSchema = z.strictObject({
   worktrees: z.array(BelayWorktreeViewSchema).max(64),
   events: z.array(BelayStoredEventViewSchema).max(200),
   breaker: BelayCircuitBreakerViewSchema,
+  decisions: z.array(DecisionRecordSchema).max(500),
 });
 export type BelaySessionDetail = z.infer<typeof BelaySessionDetailSchema>;
 

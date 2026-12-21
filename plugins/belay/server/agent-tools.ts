@@ -88,6 +88,7 @@ const FORBIDDEN_ERROR_CODES = new Set([
   "ROLE_FORBIDDEN",
   "POLICY_VIOLATION",
   "READONLY_VIOLATION",
+  "DECISION_SUPERSEDE_FORBIDDEN",
 ]);
 
 function toRpcRefusalCode(code: string): experimental_PluginRpcRefusal["code"] {
@@ -95,7 +96,14 @@ function toRpcRefusalCode(code: string): experimental_PluginRpcRefusal["code"] {
     return "not_found";
   }
   if (FORBIDDEN_ERROR_CODES.has(code)) return "forbidden";
-  if (code === "INVALID_INPUT" || code === "VALIDATION_ERROR") return "invalid";
+  if (
+    code === "INVALID_INPUT" ||
+    code === "VALIDATION_ERROR" ||
+    code === "DECISION_INVALID_SUPERSEDE" ||
+    code === "DECISION_EVIDENCE_REQUIRED"
+  ) {
+    return "invalid";
+  }
   if (code === "CIRCUIT_BREAKER_TRIPPED") return "conflict";
   return "conflict";
 }

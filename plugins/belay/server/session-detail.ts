@@ -270,6 +270,7 @@ export function createSessionDetailHelpers(deps: {
       worktrees,
       events,
       breaker,
+      decisions: stores.decision.listDecisions({ sessionId: sid, limit: 100 }),
     };
   }
 
