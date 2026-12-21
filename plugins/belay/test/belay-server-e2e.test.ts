@@ -473,7 +473,7 @@ describe("belay server runtime E2E", () => {
         const shape = tool.parameters.shape ?? {};
         const actionEnum = shape["action"] as { options?: string[] } | undefined;
         if (actionEnum?.options) {
-          for (const forbidden of ["waive", "review.waive", "debt.waive", "approve_signoff", "reset_breaker", "policy.update"]) {
+          for (const forbidden of ["waive", "review.waive", "debt.waive", "approve_signoff", "reset_breaker", "policy.update", "profile.upsert"]) {
             assert.equal(actionEnum.options.includes(forbidden), false, `${tool.name} exposed ${forbidden}`);
           }
         }
@@ -527,6 +527,18 @@ describe("belay server runtime E2E", () => {
 
       // 2. All 5 high-authority actions rejected for agent, cli, and unverified rpc
       const payloads: Record<(typeof UI_ONLY_HIGH_AUTHORITY_ACTIONS)[number], unknown> = {
+        "profile.upsert": {
+          profile: {
+            id: "review-sample",
+            label: "Sample Reviewer",
+            description: "Sample seat profile for UI-only authority checks.",
+            seatKey: "seat-sample",
+            providerId: "pi",
+            model: "auto",
+            reasoningLevel: "high",
+            enabled: true,
+          },
+        },
         "review.waive": { sessionId, findingKey: "sec:null-check", reason: "Accepted risk by operator" },
         "debt.waive": { sessionId, debtId: debt.debtId, reason: "Accepted temporary debt" },
         "session.approve_signoff": { sessionId, note: "Verified locally" },
@@ -552,7 +564,7 @@ describe("belay server runtime E2E", () => {
 
       // Escalate P1 -> P0: waiver MUST auto-revoke!
       runtime.stores.review.upsertFindings([{ ...finding, severity: "P0", status: "open" }], 20);
-      const detail = runtime.buildSessionDetail(sessionId);
+      const detail = await runtime.buildSessionDetail(sessionId);
       assert.equal(detail.waivers.length, 0);
       assert.ok(detail.events.some((e) => e.eventType === "finding_waiver_revoked"));
 
@@ -1039,7 +1051,7 @@ describe("belay server runtime E2E", () => {
         updatedAt: Date.now() + 10,
       };
       runtime.stores.review.upsertFindings([p2Finding], p2Finding.updatedAt);
-      assert.equal(runtime.buildSessionDetail(sA.session.sessionId).audit.openBlockingFindings, 1);
+      assert.equal((await runtime.buildSessionDetail(sA.session.sessionId)).audit.openBlockingFindings, 1);
       await assert.rejects(
         () => runtime.executeAction("session.finish", { sessionId: sA.session.sessionId, status: "completed" }, uiRpcCaller(true)),
         (err: { code?: string }) => err.code === "OPEN_BLOCKING_FINDINGS",
@@ -1062,7 +1074,7 @@ describe("belay server runtime E2E", () => {
       assert.equal(runtime.metaStore.listWaivers(sA.session.sessionId).length, 1);
       const waiverTime = runtime.metaStore.listWaivers(sA.session.sessionId)[0]?.waivedAt ?? 0;
       runtime.stores.review.upsertFindings([{ ...p2Finding, status: "open", updatedAt: waiverTime + 50 }], waiverTime + 50);
-      const detailAfterReopen = runtime.buildSessionDetail(sA.session.sessionId);
+      const detailAfterReopen = await runtime.buildSessionDetail(sA.session.sessionId);
       assert.equal(detailAfterReopen.waivers.length, 0);
       assert.equal(detailAfterReopen.audit.openBlockingFindings, 1);
 
@@ -1076,6 +1088,12 @@ describe("belay server runtime E2E", () => {
         () => runtime.workspace.commit({ sessionId: sA.session.sessionId, repoPath: REPO_PATH, message: "feat: blocked by missing ast" }),
         (err: { code?: string }) => err.code === "AST_ENGINE_UNAVAILABLE",
       );
+
+      // Wave E1b: runtime CircuitBreaker may have tripped on repeated failed commit
+      // observations; reset via verified UI before starting the final review round.
+      if ((await runtime.buildSessionDetail(sA.session.sessionId)).breaker.status === "TRIPPED") {
+        await runtime.executeAction("loop.reset_breaker", { sessionId: sA.session.sessionId }, uiRpcCaller(true));
+      }
 
       // P2-7: restart reconciles running review round to failed with restart message
       const staleRound = (await runtime.executeAction(
@@ -1204,6 +1222,7 @@ describe("belay server runtime E2E", () => {
           receiptDigest: ALT_HASH,
           candidateSha: HEAD_SHA,
           treeFingerprintDigest: ALT_HASH,
+          treeContentDigest: ALT_HASH,
           expectedArtifactDigest: ALT_HASH,
           signatureValid: true,
           signatureReason: null,
@@ -1325,6 +1344,18 @@ describe("belay server runtime E2E", () => {
       });
 
       const highPayloads: Record<(typeof UI_ONLY_HIGH_AUTHORITY_ACTIONS)[number], unknown> = {
+        "profile.upsert": {
+          profile: {
+            id: "review-sample",
+            label: "Sample Reviewer",
+            description: "Sample seat profile for UI-only authority checks.",
+            seatKey: "seat-sample",
+            providerId: "pi",
+            model: "auto",
+            reasoningLevel: "high",
+            enabled: true,
+          },
+        },
         "debt.waive": { sessionId: sid, debtId: debt.debtId, reason: "Verified live UI debt waiver" },
         "review.waive": { sessionId: sid, findingKey: "sec:rpc-caller", reason: "Verified UI finding waiver" },
         "session.approve_signoff": { sessionId: sid, note: "Verified locally" },

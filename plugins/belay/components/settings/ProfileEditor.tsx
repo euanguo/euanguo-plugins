@@ -120,7 +120,7 @@ export function ProfilesEditor({
               <Input
                 value={draft.vendorFamily ?? ""}
                 aria-label="异构家族标识"
-                placeholder="例如 primary / secondary"
+                placeholder="例如 openai / anthropic"
                 onChange={(event) =>
                   update({
                     ...(event.target.value.trim()

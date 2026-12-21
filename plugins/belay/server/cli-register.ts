@@ -70,15 +70,15 @@ export function registerBelayCli(
         switch (cmd) {
           case "status":
           case "audit": {
-            const detail = runtime.buildSessionDetail(sessionId, target.repoPath);
+            const detail = await runtime.buildSessionDetail(sessionId, target.repoPath);
             return { exitCode: 0, stdout: `${await formatSessionDetailAci(detail, fmt)}\n` };
           }
           case "scenarios": {
-            const detail = runtime.buildSessionDetail(sessionId, target.repoPath);
+            const detail = await runtime.buildSessionDetail(sessionId, target.repoPath);
             return { exitCode: 0, stdout: `${await formatScenariosAci(detail.scenarios, fmt)}\n` };
           }
           case "debts": {
-            const detail = runtime.buildSessionDetail(sessionId, target.repoPath);
+            const detail = await runtime.buildSessionDetail(sessionId, target.repoPath);
             return { exitCode: 0, stdout: `${await formatDebtsAci(detail.debts, fmt)}\n` };
           }
           case "skills": {

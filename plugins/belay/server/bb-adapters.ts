@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { BelayServiceError } from "../belay-core/core/index.ts";
-import type { HostJobProgress } from "../belay-core/domain/index.ts";
+import type { BelayProducerConfig, HostJobProgress } from "../belay-core/domain/index.ts";
 import type {
   HostPort,
   HostRouter,
@@ -51,6 +51,7 @@ export interface BelayHostExtras {
     readonly sessionBaseSha?: string | null;
     readonly producerId: string;
     readonly artifactPath?: string;
+    readonly policyProducers?: Readonly<Record<string, BelayProducerConfig>>;
   }): Promise<RunRegisteredProducerOutput>;
   verifySignedReceipt(input: {
     readonly repoPath: string;

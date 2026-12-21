@@ -54,7 +54,7 @@ export function AuditStatusBanner({
                 HEAD {shortSha(headSha)}
               </Pill>
               <Pill variant="outline" size="sm">
-                场景 PASS {scenarioCounts.pass} / FAIL {scenarioCounts.fail} / BLOCKED {scenarioCounts.blocked}
+                场景 PASS {scenarioCounts.pass} / STALE {scenarioCounts.stale ?? 0} / FAIL {scenarioCounts.fail} / BLOCKED {scenarioCounts.blocked}
               </Pill>
               <Badge variant={audit.openDebtCount > 0 ? "outline" : "secondary"}>
                 债务 {audit.openDebtCount}

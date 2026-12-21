@@ -1,46 +1,19 @@
-import { BELAY_SCHEMA_V1_STATEMENTS } from "../belay-core/core/index.ts";
 import type { FindingSeverity, ReviewFindingRecord } from "../belay-core/domain/index.ts";
 import type { SqlDatabaseLike, SqlRunResult, SqlStatementLike } from "../belay-core/ports/index.ts";
 import type { BelayFindingWaiver, BelaySessionMeta, BelaySignoff } from "../lib/bb-domain.ts";
+import { BELAY_BB_MIGRATIONS } from "./bb-sqlite-migrations.ts";
 
 /**
  * Thin BB SQLite adapter mapping BB's database handle to Belay's pure `SqlDatabaseLike`
  * contract, plus BB-specific metadata tables (`belay_bb_session_meta`, `belay_bb_kv`,
  * `belay_bb_finding_waivers`). Zero direct SQLite driver imports.
  */
-export const BELAY_BB_META_STATEMENTS: readonly string[] = [
-  `CREATE TABLE IF NOT EXISTS belay_bb_session_meta (
-    session_id TEXT PRIMARY KEY,
-    project_id TEXT,
-    host_id TEXT,
-    environment_id TEXT,
-    origin_thread_id TEXT,
-    playbook_id TEXT,
-    signoff_json TEXT,
-    updated_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS belay_bb_kv (
-    key TEXT PRIMARY KEY,
-    value_json TEXT NOT NULL,
-    updated_at INTEGER NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS belay_bb_finding_waivers (
-    session_id TEXT NOT NULL,
-    finding_key TEXT NOT NULL,
-    waived_severity TEXT NOT NULL DEFAULT 'P1',
-    reason TEXT NOT NULL,
-    waived_by TEXT NOT NULL DEFAULT 'verified_ui',
-    waived_at INTEGER NOT NULL,
-    PRIMARY KEY(session_id, finding_key)
-  )`,
-];
+export {
+  BELAY_BB_META_STATEMENTS,
+  BELAY_BB_MIGRATIONS,
+} from "./bb-sqlite-migrations.ts";
 
-export const BELAY_BB_MIGRATIONS: readonly string[] = [
-  ...BELAY_SCHEMA_V1_STATEMENTS,
-  ...BELAY_BB_META_STATEMENTS,
-];
-
-/** Descriptive metadata for the clean single baseline schema (version 1). */
+/** Descriptive metadata for the frozen v1 baseline + append-only migrations. */
 export const BELAY_BB_BASELINE_MIGRATION = {
   version: 1,
   name: "belay_v1_baseline",

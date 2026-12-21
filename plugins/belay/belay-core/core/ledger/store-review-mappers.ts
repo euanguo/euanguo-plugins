@@ -5,6 +5,8 @@ import type {
   ReviewSubmittedFinding,
 } from "../../domain/index.ts";
 import {
+  type MinBlockingSeverity,
+  MinBlockingSeveritySchema,
   ReviewClosureSchema,
   ReviewRoundRecordSchema,
   ReviewSeatRecordSchema,
@@ -24,6 +26,8 @@ import {
 export interface StoredReviewRound extends ReviewRoundRecord {
   readonly repoPath: string;
   readonly treeFingerprintDigest: string | null;
+  readonly treeContentDigest: string | null;
+  readonly minBlockingSeverity: MinBlockingSeverity;
   readonly rubricVersion: string;
   readonly softTimeoutMin: number;
   readonly hardTimeoutMin: number;
@@ -31,6 +35,7 @@ export interface StoredReviewRound extends ReviewRoundRecord {
 }
 
 export interface StoredReviewSeat extends ReviewSeatRecord {
+  readonly vendorFamily: string | null;
   readonly actorId: string | null;
   readonly findings: readonly ReviewSubmittedFinding[];
   readonly closures: readonly ReviewClosure[];
@@ -59,6 +64,8 @@ export function mapRound(row: Row): StoredReviewRound {
     ...base,
     repoPath: str(row, "repo_path"),
     treeFingerprintDigest: nstr(row, "tree_fingerprint_digest"),
+    treeContentDigest: nstr(row, "tree_content_digest"),
+    minBlockingSeverity: MinBlockingSeveritySchema.parse(str(row, "min_blocking_severity")),
     rubricVersion: str(row, "rubric_version"),
     softTimeoutMin: num(row, "soft_timeout_min"),
     hardTimeoutMin: num(row, "hard_timeout_min"),
@@ -82,6 +89,7 @@ export function mapSeat(row: Row): StoredReviewSeat {
   const closuresRaw = nstr(row, "closures_json");
   return {
     ...base,
+    vendorFamily: nstr(row, "vendor_family"),
     actorId: nstr(row, "actor_id"),
     findings:
       findingsRaw === null

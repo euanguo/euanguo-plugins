@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MinBlockingSeveritySchema } from "./evidence.ts";
 
 export const BASE_PROTECTED_GLOBS = [".belay/**", ".git/**"] as const;
 
@@ -22,6 +23,8 @@ export type BelayProducerConfig = z.infer<typeof BelayProducerConfigSchema>;
 export const BelayVerifierTemplateSchema = z.strictObject({
   argv: z.array(z.string().min(1)).min(1),
   timeoutSec: z.number().int().positive().max(3600),
+  vendorFamily: z.string().trim().min(1).max(64).optional(),
+  reasoningLevel: z.string().trim().min(1).max(40).optional(),
 });
 export type BelayVerifierTemplate = z.infer<typeof BelayVerifierTemplateSchema>;
 
@@ -29,6 +32,7 @@ export const BelayConfigSchema = z.strictObject({
   protectedGlobs: z.array(z.string().trim().min(1)).default([]),
   protectedBranches: z.array(z.string().trim().min(1)).default([]),
   maxDeferredDebtPerBranch: z.number().int().nonnegative().max(100).default(3),
+  minBlockingSeverity: MinBlockingSeveritySchema.default("P1"),
   gates: BelayGatesConfigSchema.default({}),
   producers: z.record(z.string().trim().min(1).max(120), BelayProducerConfigSchema).default({}),
   verifierTemplates: z
@@ -41,6 +45,7 @@ export const DEFAULT_BELAY_CONFIG: BelayConfig = {
   protectedGlobs: [...BASE_PROTECTED_GLOBS],
   protectedBranches: [],
   maxDeferredDebtPerBranch: 3,
+  minBlockingSeverity: "P1",
   gates: {},
   producers: {},
 };

@@ -4,13 +4,7 @@ import type {
   StoredGateLedger,
   StoredReviewFinding,
 } from "../belay-core/core/index.ts";
-import {
-  createInitialCircuitBreakerState,
-  isBlockingFinding,
-  type AuditStatus,
-  type CircuitBreakerState,
-  type ReviewFindingRecord,
-} from "../belay-core/index.ts";
+import type { ReviewFindingRecord } from "../belay-core/index.ts";
 import type { ClockPort, HashPort } from "../belay-core/ports/index.ts";
 import type { BelaySessionDetail } from "../lib/bb-domain.ts";
 import {
@@ -26,6 +20,7 @@ import {
   type SeatProfile,
 } from "../lib/bb-policy.ts";
 import { defaultSessionMeta, type BbMetaStore } from "./bb-sqlite-adapter.ts";
+import { readSessionBreakerState } from "./runtime-breaker.ts";
 
 export function projectGateLedgerView(g: StoredGateLedger) {
   return {
@@ -37,6 +32,7 @@ export function projectGateLedgerView(g: StoredGateLedger) {
     jobId: g.jobId,
     headSha: g.headSha,
     treeFingerprintDigest: g.treeFingerprintDigest,
+    treeContentDigest: g.treeContentDigest,
     commands: g.commands.map((c) => (typeof c === "string" ? c : [...c])),
     commandsDigest: g.commandsDigest,
     commandResults: [...g.commandResults],
@@ -133,15 +129,6 @@ export function createPolicyAndProfileOps(metaStore: BbMetaStore, clock: ClockPo
   return { getGlobalPolicy, getProjectPolicy, getEffectivePolicy, listProfiles, upsertProfile };
 }
 
-function parseBreaker(raw: string | null, fallbackAt: number): CircuitBreakerState {
-  if (!raw) return createInitialCircuitBreakerState(fallbackAt);
-  try {
-    return JSON.parse(raw) as CircuitBreakerState;
-  } catch {
-    return createInitialCircuitBreakerState(fallbackAt);
-  }
-}
-
 export function createSessionDetailHelpers(deps: {
   readonly stores: BelayStores;
   readonly metaStore: BbMetaStore;
@@ -168,18 +155,27 @@ export function createSessionDetailHelpers(deps: {
     return revoked.map((item) => item.findingKey);
   }
 
-  function buildSessionDetail(sessionId?: string, repoPath?: string): BelaySessionDetail {
-    const status = sessions.status({
+  async function buildSessionDetail(
+    sessionId?: string,
+    repoPath?: string,
+  ): Promise<BelaySessionDetail> {
+    const initial = sessions.status({
       ...(sessionId ? { sessionId } : {}),
       ...(repoPath ? { repoPath } : {}),
     });
-    const sid = status.session.sessionId;
+    const sid = initial.session.sessionId;
+    const meta = metaStore.getSessionMeta(sid) ?? defaultSessionMeta(sid, initial.session.updatedAt);
+    const policy = getEffectivePolicy(meta.projectId);
     revokeEscalatedWaivers(sid);
-    const meta = metaStore.getSessionMeta(sid) ?? defaultSessionMeta(sid, status.session.updatedAt);
+    const live = await sessions.inspectLiveStatus({
+      sessionId: sid,
+      ...(meta.hostId ? { hostId: meta.hostId } : {}),
+      minBlockingSeverity: policy.minBlockingSeverity,
+    });
     const scenarios = stores.ledger.listScenarios(sid);
     const debts = stores.ledger.listDebts({
-      repoPath: status.session.repoPath,
-      targetBranch: status.session.targetBranch,
+      repoPath: live.session.repoPath,
+      targetBranch: live.session.targetBranch,
     });
     const gateLedgers = stores.workspace.listGateLedgers(sid).map(projectGateLedgerView);
     const reviewRounds = stores.review.listRounds(sid).map((r) => ({
@@ -191,6 +187,8 @@ export function createSessionDetailHelpers(deps: {
       snapshotPath: r.snapshotPath,
       snapshotTreeSha: r.snapshotTreeSha,
       headSha: r.headSha,
+      treeContentDigest: r.treeContentDigest,
+      minBlockingSeverity: r.minBlockingSeverity,
       requiredSeats: [...r.requiredSeats],
       rubricVersion: r.rubricVersion,
       softTimeoutMin: r.softTimeoutMin,
@@ -203,6 +201,7 @@ export function createSessionDetailHelpers(deps: {
         seatKey: s.seatKey,
         providerId: s.providerId,
         model: s.model,
+        vendorFamily: s.vendorFamily ?? null,
         status: s.status,
         actorId: s.actorId,
         hasActiveToken: s.nonceHash !== null,
@@ -216,32 +215,32 @@ export function createSessionDetailHelpers(deps: {
     const commits = stores.workspace.listCommits(sid).map((c) => ({ ...c, paths: [...c.paths] }));
     const worktrees = stores.workspace.listWorktrees(sid);
     const events = stores.ledger.listEvents(sid, 100);
-    const breakerRaw = parseBreaker(
-      stores.loop.getLoopState(sid)?.stateJson ?? null,
-      status.session.updatedAt,
-    );
+    const breakerRaw = readSessionBreakerState(stores, sid, live.session.updatedAt);
     const breaker = {
       ...breakerRaw,
       seenProgressDigests: [...breakerRaw.seenProgressDigests],
       passedScenarioIds: [...breakerRaw.passedScenarioIds],
       everPassedScenarioIds: [...breakerRaw.everPassedScenarioIds],
     };
-    const policy = getEffectivePolicy(meta.projectId);
-    const openBlockingFindings = findings.filter((f) =>
-      isBlockingFinding(f, policy.minBlockingSeverity),
-    ).length;
-    const auditStatus: AuditStatus =
-      openBlockingFindings > 0 ? "open_blocking_findings" : status.auditStatus;
     return {
-      session: status.session,
+      session: live.session,
       meta,
       audit: {
-        auditStatus,
-        scenarioCounts: status.scenarioCounts,
-        openBlockingFindings,
-        openDebtCount: status.openDebts.length,
-        activeRoundCount: status.activeRounds.length,
-        activeWorktreeCount: status.activeWorktrees.length,
+        auditStatus: live.auditStatus,
+        scenarioCounts: {
+          total: live.scenarioCounts.total,
+          pass: live.scenarioCounts.pass,
+          stale: live.scenarioCounts.stale,
+          fail: live.scenarioCounts.fail,
+          blocked: live.scenarioCounts.blocked,
+        },
+        staleScenarioIds: [...live.staleScenarioIds],
+        staleGateTiers: [...live.staleGateTiers],
+        protectedViolations: [...live.protectedViolations],
+        openBlockingFindings: live.openBlockingFindings,
+        openDebtCount: live.openDebts.length,
+        activeRoundCount: live.activeRounds.length,
+        activeWorktreeCount: live.activeWorktrees.length,
         hasSignoff: meta.signoff !== null,
       },
       scenarios,

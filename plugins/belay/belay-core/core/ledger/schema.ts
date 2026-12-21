@@ -1,3 +1,6 @@
+/** Local SQLite ledger schema version (PRAGMA user_version). */
+export const BELAY_LOCAL_SCHEMA_VERSION = 2;
+
 /** Clean greenfield v1 single-baseline DDL (5 minimal primitives; zero legacy migrations). */
 export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS belay_sessions (
@@ -35,6 +38,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     producer TEXT NOT NULL,
     candidate_sha TEXT NOT NULL,
     tree_fingerprint_digest TEXT NOT NULL,
+    tree_content_digest TEXT,
     artifact_digest TEXT NOT NULL,
     control_passed INTEGER NOT NULL,
     verdict TEXT NOT NULL,
@@ -74,6 +78,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     status TEXT NOT NULL,
     head_sha TEXT,
     tree_fingerprint_digest TEXT,
+    tree_content_digest TEXT,
     commands_json TEXT NOT NULL,
     commands_digest TEXT NOT NULL,
     results_json TEXT NOT NULL,
@@ -88,6 +93,8 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
    ON belay_gate_ledgers(session_id, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_belay_gate_ledgers_fresh
    ON belay_gate_ledgers(repo_path, tier, head_sha, tree_fingerprint_digest, commands_digest, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_gate_ledgers_fresh_content
+   ON belay_gate_ledgers(repo_path, tier, head_sha, tree_content_digest, commands_digest, status)`,
   `CREATE TABLE IF NOT EXISTS belay_review_rounds (
     round_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -98,6 +105,8 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     snapshot_tree_sha TEXT,
     head_sha TEXT,
     tree_fingerprint_digest TEXT,
+    tree_content_digest TEXT,
+    min_blocking_severity TEXT NOT NULL DEFAULT 'P1',
     required_seats_json TEXT NOT NULL,
     rubric_version TEXT NOT NULL,
     soft_timeout_min INTEGER NOT NULL,
@@ -117,6 +126,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     actor_id TEXT,
     provider_id TEXT NOT NULL,
     model TEXT NOT NULL,
+    vendor_family TEXT,
     nonce_hash TEXT CHECK(nonce_hash IS NULL OR length(nonce_hash) = 64),
     verdict TEXT,
     summary TEXT,
@@ -189,9 +199,11 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_belay_worktrees_session_status
    ON belay_worktrees(session_id, status)`,
   `CREATE TABLE IF NOT EXISTS belay_loop_state (
-    session_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'loop',
     state_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
+    PRIMARY KEY(session_id, scope),
     FOREIGN KEY(session_id) REFERENCES belay_sessions(session_id) ON DELETE CASCADE
   )`,
   `CREATE TABLE IF NOT EXISTS belay_repo_leases (

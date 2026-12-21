@@ -1,8 +1,11 @@
 import type { SqlDatabaseLike } from "../../ports/index.ts";
 import { nstr, num, type Row, str } from "./row-helpers.ts";
 
+export type LoopStateScope = "loop" | "interactive";
+
 export interface StoredLoopStateRow {
   readonly sessionId: string;
+  readonly scope?: LoopStateScope;
   readonly stateJson: string;
   readonly updatedAt: number;
 }
@@ -21,6 +24,7 @@ export interface StoredRepoLeaseRow {
 function mapLoopState(row: Row): StoredLoopStateRow {
   return {
     sessionId: str(row, "session_id"),
+    scope: str(row, "scope") === "interactive" ? "interactive" : "loop",
     stateJson: str(row, "state_json"),
     updatedAt: num(row, "updated_at"),
   };
@@ -41,19 +45,25 @@ function mapRepoLease(row: Row): StoredRepoLeaseRow {
 
 /** Pure driver-agnostic store for Mode B loop state and repo/session write leases. */
 export function createLoopStore(db: SqlDatabaseLike) {
-  function getLoopState(sessionId: string): StoredLoopStateRow | null {
-    const row = db.prepare(`SELECT * FROM belay_loop_state WHERE session_id = ?`).get(sessionId);
+  function getLoopState(
+    sessionId: string,
+    scope: LoopStateScope = "loop",
+  ): StoredLoopStateRow | null {
+    const row = db
+      .prepare(`SELECT * FROM belay_loop_state WHERE session_id = ? AND scope = ?`)
+      .get(sessionId, scope);
     return row ? mapLoopState(row as Row) : null;
   }
 
   function putLoopState(row: StoredLoopStateRow): void {
+    const scope = row.scope ?? "loop";
     db.prepare(
-      `INSERT INTO belay_loop_state (session_id, state_json, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(session_id) DO UPDATE SET
+      `INSERT INTO belay_loop_state (session_id, scope, state_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(session_id, scope) DO UPDATE SET
          state_json = excluded.state_json,
          updated_at = excluded.updated_at`,
-    ).run(row.sessionId, row.stateJson, row.updatedAt);
+    ).run(row.sessionId, scope, row.stateJson, row.updatedAt);
   }
 
   function getRepoLease(canonicalRepoPath: string): StoredRepoLeaseRow | null {

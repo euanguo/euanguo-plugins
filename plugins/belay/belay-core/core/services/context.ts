@@ -1,4 +1,9 @@
-import { type ArtifactFingerprint, canonicalJson, type SessionRecord } from "../../domain/index.ts";
+import {
+  type ArtifactFingerprint,
+  canonicalJson,
+  extractCanonicalTreeAnchor,
+  type SessionRecord,
+} from "../../domain/index.ts";
 import type {
   AuthorityPort,
   ClockPort,
@@ -6,6 +11,7 @@ import type {
   HostPort,
   HostRouter,
   LoggerPort,
+  SpillPort,
   VerifierPort,
 } from "../../ports/index.ts";
 import type { BelayLedger } from "../ledger/store.ts";
@@ -30,6 +36,7 @@ export interface CoreServiceContext {
   readonly verifier?: VerifierPort;
   readonly authority?: AuthorityPort;
   readonly logger?: LoggerPort;
+  readonly spillPort?: SpillPort;
 }
 
 export function requireSession(
@@ -69,8 +76,46 @@ export async function resolveHost(
   return { hostId, host: hostRouter.forHost(hostId) };
 }
 
+function isNonGitRepositoryError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not a git repository/iu.test(message);
+}
+
+/** Loads trusted config while distinguishing missing host support / non-git from real corruption. */
+export async function loadTrustedConfigSafe(
+  host: HostPort,
+  input: { readonly repoPath: string; readonly baseRef: string | null },
+): Promise<
+  | { readonly kind: "ok"; readonly trusted: Awaited<ReturnType<HostPort["loadTrustedConfig"]>> }
+  | { readonly kind: "unavailable" }
+  | { readonly kind: "error"; readonly error: unknown }
+> {
+  if (typeof host.loadTrustedConfig !== "function") {
+    return { kind: "unavailable" };
+  }
+  try {
+    const trusted = await host.loadTrustedConfig({
+      repoPath: input.repoPath,
+      baseRef: input.baseRef,
+    });
+    return { kind: "ok", trusted };
+  } catch (error) {
+    if (isNonGitRepositoryError(error)) {
+      return { kind: "unavailable" };
+    }
+    return { kind: "error", error };
+  }
+}
+
 export function digestFingerprint(hash: HashPort, fingerprint: ArtifactFingerprint): string {
   return hash.sha256Hex(canonicalJson(fingerprint)).toLowerCase();
+}
+
+export function digestCanonicalTreeContent(
+  hash: HashPort,
+  fingerprint: Pick<ArtifactFingerprint, "treeSha" | "statusDigest" | "untrackedDigest">,
+): string {
+  return hash.sha256Hex(canonicalJson(extractCanonicalTreeAnchor(fingerprint))).toLowerCase();
 }
 
 export function makePrefixedId(prefix: string, hash: HashPort): string {

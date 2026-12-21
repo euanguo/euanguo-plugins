@@ -287,15 +287,14 @@ export const BELAY_MUTATION_ACTIONS = {
     retryable: false,
     summary: "Clean up a managed slice worktree and optionally delete its branch",
   }),
+  // ---- UI-ONLY High-Authority actions (structurally excluded from ALL agent tools) ----
   "profile.upsert": defineBelayAction({
     input: z.strictObject({ profile: SeatProfileSchema }),
     output: z.strictObject({ profile: SeatProfileSchema }),
-    access: "standard",
+    access: "ui_only_high_authority",
     retryable: false,
-    summary: "Create or update a blind-review seat profile",
+    summary: "UI-only: create or update a blind-review seat profile",
   }),
-
-  // ---- UI-ONLY High-Authority actions (structurally excluded from ALL agent tools) ----
   "review.waive": defineBelayAction({
     input: z.strictObject({
       sessionId: SessionIdSchema,

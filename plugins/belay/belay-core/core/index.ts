@@ -17,7 +17,11 @@ export {
   formatToonTable,
   redactSecrets,
 } from "./format/aci.ts";
-export { applyBelaySchema, BELAY_SCHEMA_V1_STATEMENTS } from "./ledger/schema.ts";
+export {
+  applyBelaySchema,
+  BELAY_LOCAL_SCHEMA_VERSION,
+  BELAY_SCHEMA_V1_STATEMENTS,
+} from "./ledger/schema.ts";
 export {
   type BelayLedger,
   createBelayLedger,
@@ -62,6 +66,14 @@ export {
   type GateStatusInput,
 } from "./services/gate-service.ts";
 export {
+  getActiveProtectedViolations,
+  type ProtectedViolationSource,
+  type RecordProtectedViolationClearedInput,
+  type RecordProtectedViolationInput,
+  recordProtectedViolation,
+  recordProtectedViolationCleared,
+} from "./services/protected-violation.ts";
+export {
   createReviewService,
   DEFAULT_RUBRIC_VERSION,
   type ReviewCancelInput,
@@ -78,14 +90,21 @@ export {
   type ReviewSubmitSeatResult,
 } from "./services/review-service.ts";
 export {
+  formatSessionStatus,
+  hasFailedLatestTierGate,
+  type LiveSessionStatusInput,
+  type LiveSessionStatusResult,
+  type SessionScenarioCounts,
+  type SessionStatusInput,
+  type SessionStatusResult,
+} from "./services/session-live-status.ts";
+export {
   createSessionService,
   type SessionFinishInput,
   type SessionFinishResult,
   type SessionInitInput,
   type SessionListInput,
   type SessionService,
-  type SessionStatusInput,
-  type SessionStatusResult,
 } from "./services/session-service.ts";
 export {
   createWorkspaceService,

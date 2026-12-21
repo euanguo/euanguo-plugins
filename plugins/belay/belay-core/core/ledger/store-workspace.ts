@@ -28,6 +28,7 @@ export interface StoredGateLedger extends GateLedgerRecord {
   readonly repoPath: string;
   readonly commands: readonly HostJobCommand[];
   readonly commandsDigest: string;
+  readonly treeContentDigest: string | null;
   readonly startedAt: number;
   readonly updatedAt: number;
 }
@@ -74,6 +75,7 @@ function mapGateLedger(row: Row): StoredGateLedger {
     repoPath: str(row, "repo_path"),
     commands: parseCommands(str(row, "commands_json")),
     commandsDigest: str(row, "commands_digest"),
+    treeContentDigest: nstr(row, "tree_content_digest"),
     startedAt,
     updatedAt: num(row, "updated_at"),
   };
@@ -134,8 +136,8 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
     });
     db.prepare(
       `INSERT INTO belay_gate_ledgers
-         (ledger_id, session_id, repo_path, tier, status, head_sha, tree_fingerprint_digest, commands_json, commands_digest, results_json, job_id, log_path, started_at, finished_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (ledger_id, session_id, repo_path, tier, status, head_sha, tree_fingerprint_digest, tree_content_digest, commands_json, commands_digest, results_json, job_id, log_path, started_at, finished_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(ledger_id) DO UPDATE SET
          status = excluded.status,
          results_json = excluded.results_json,
@@ -151,6 +153,7 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
       valid.status,
       valid.headSha,
       valid.treeFingerprintDigest,
+      record.treeContentDigest,
       JSON.stringify(record.commands),
       record.commandsDigest.toLowerCase(),
       JSON.stringify(valid.commandResults),
@@ -178,7 +181,9 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
 
   function listGateLedgers(sessionId: string): StoredGateLedger[] {
     const rows = db
-      .prepare(`SELECT * FROM belay_gate_ledgers WHERE session_id = ? ORDER BY started_at DESC`)
+      .prepare(
+        `SELECT * FROM belay_gate_ledgers WHERE session_id = ? ORDER BY started_at DESC, rowid DESC`,
+      )
       .all(sessionId);
     return (rows as Row[]).map(mapGateLedger);
   }
@@ -188,9 +193,12 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
     readonly tier: GateTier;
     readonly headSha: string | null;
     readonly treeFingerprintDigest: string;
+    readonly treeContentDigest?: string;
     readonly commandsDigest: string;
   }): StoredGateLedger | null {
-    const digest = input.treeFingerprintDigest.toLowerCase();
+    const digest = (input.treeContentDigest ?? input.treeFingerprintDigest).toLowerCase();
+    const digestColumn =
+      input.treeContentDigest !== undefined ? "tree_content_digest" : "tree_fingerprint_digest";
     const cmdDigest = input.commandsDigest.toLowerCase();
     const row =
       input.headSha === null
@@ -198,7 +206,7 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
             .prepare(
               `SELECT * FROM belay_gate_ledgers
                WHERE repo_path = ? AND tier = ? AND head_sha IS NULL
-                 AND lower(tree_fingerprint_digest) = ? AND lower(commands_digest) = ?
+                 AND lower(${digestColumn}) = ? AND lower(commands_digest) = ?
                  AND status = 'passed'
                ORDER BY finished_at DESC, updated_at DESC LIMIT 1`,
             )
@@ -207,7 +215,7 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
             .prepare(
               `SELECT * FROM belay_gate_ledgers
                WHERE repo_path = ? AND tier = ? AND lower(head_sha) = ?
-                 AND lower(tree_fingerprint_digest) = ? AND lower(commands_digest) = ?
+                 AND lower(${digestColumn}) = ? AND lower(commands_digest) = ?
                  AND status = 'passed'
                ORDER BY finished_at DESC, updated_at DESC LIMIT 1`,
             )

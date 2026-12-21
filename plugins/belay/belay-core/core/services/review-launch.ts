@@ -1,8 +1,15 @@
-import type { ReviewIsolationMode } from "../../domain/index.ts";
+import {
+  type MinBlockingSeverity,
+  MinBlockingSeveritySchema,
+  type ReviewIsolationMode,
+} from "../../domain/index.ts";
+import { tightenMinBlockingSeverity } from "../../kernel/index.ts";
 import type { StoredReviewRound, StoredReviewSeat } from "../ledger/store-review.ts";
 import {
   type CoreServiceContext,
+  digestCanonicalTreeContent,
   digestFingerprint,
+  loadTrustedConfigSafe,
   makePrefixedId,
   requireSession,
   resolveHost,
@@ -22,6 +29,7 @@ export interface ReviewSeatSpec {
   readonly providerId: string;
   readonly model: string;
   readonly reasoningLevel?: string;
+  readonly vendorFamily?: string | null;
 }
 
 export interface ReviewServiceDeps extends CoreServiceContext {
@@ -38,6 +46,7 @@ export interface ReviewStartInput {
   readonly softTimeoutMin?: number;
   readonly hardTimeoutMin?: number;
   readonly parentActorId?: string | null;
+  readonly minBlockingSeverity?: MinBlockingSeverity;
 }
 
 export interface ReviewStartResult {
@@ -88,6 +97,37 @@ export async function launchReviewRound(
     throw mapHostError(error);
   }
   const treeFingerprintDigest = digestFingerprint(deps.hash, fingerprint);
+  const treeContentDigest = digestCanonicalTreeContent(deps.hash, fingerprint);
+  let configMinBlockingSeverity: MinBlockingSeverity = "P1";
+  const configLoad = await loadTrustedConfigSafe(host, {
+    repoPath: input.repoPath,
+    baseRef: session.baseSha ?? fingerprint.headSha,
+  });
+  if (configLoad.kind === "error") {
+    const detail =
+      configLoad.error instanceof Error ? configLoad.error.message : String(configLoad.error);
+    throw new BelayServiceError("INVALID_CONFIG", `Failed to load trusted config: ${detail}`);
+  }
+  if (configLoad.kind === "ok") {
+    if (configLoad.trusted.dirty) {
+      throw new BelayServiceError(
+        "PROTECTED_CONFIG_DIRTY",
+        ".belay/config.json is dirty or modified; restore it before starting a review round.",
+      );
+    }
+    const rawMin = (
+      configLoad.trusted as { readonly config?: { readonly minBlockingSeverity?: unknown } } | null
+    )?.config?.minBlockingSeverity;
+    const parsedMin = MinBlockingSeveritySchema.safeParse(rawMin);
+    if (parsedMin.success) {
+      configMinBlockingSeverity = parsedMin.data;
+    }
+  }
+  const requestedMin = input.minBlockingSeverity;
+  const minBlockingSeverity: MinBlockingSeverity =
+    requestedMin !== undefined
+      ? tightenMinBlockingSeverity(configMinBlockingSeverity, requestedMin)
+      : configMinBlockingSeverity;
   const isolationMode: ReviewIsolationMode = input.isolationMode ?? "snapshot";
   const roundId = makePrefixedId("rvr", deps.hash);
 
@@ -124,6 +164,7 @@ export async function launchReviewRound(
       seatKey: seat.seatKey,
       providerId: seat.providerId,
       model: seat.model,
+      vendorFamily: seat.vendorFamily ?? null,
       status: "running",
       actorId: null,
       nonceHash,
@@ -146,6 +187,8 @@ export async function launchReviewRound(
     snapshotTreeSha,
     headSha: fingerprint.headSha,
     treeFingerprintDigest,
+    treeContentDigest,
+    minBlockingSeverity,
     requiredSeats: input.seats.map((seat) => seat.seatKey),
     rubricVersion: DEFAULT_RUBRIC_VERSION,
     softTimeoutMin,

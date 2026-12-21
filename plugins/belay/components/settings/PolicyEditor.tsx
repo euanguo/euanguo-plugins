@@ -42,6 +42,8 @@ interface PolicyDraft {
   readonly maxDeferredDebtPerBranch: string;
   readonly softTimeoutMin: string;
   readonly hardTimeoutMin: string;
+  readonly minSeatCount: string;
+  readonly minDistinctVendorFamilies: string;
   readonly gates: GateDraft;
 }
 
@@ -55,6 +57,11 @@ function draftOf(policy: BelayGlobalPolicy | BelayProjectPolicy | null): PolicyD
       policy?.maxDeferredDebtPerBranch !== undefined ? String(policy.maxDeferredDebtPerBranch) : "",
     softTimeoutMin: policy?.softTimeoutMin !== undefined ? String(policy.softTimeoutMin) : "",
     hardTimeoutMin: policy?.hardTimeoutMin !== undefined ? String(policy.hardTimeoutMin) : "",
+    minSeatCount: policy?.minSeatCount !== undefined ? String(policy.minSeatCount) : "",
+    minDistinctVendorFamilies:
+      policy?.minDistinctVendorFamilies !== undefined
+        ? String(policy.minDistinctVendorFamilies)
+        : "",
     gates: {
       fast: gateCommandsText(policy?.gates?.fast),
       milestone: gateCommandsText(policy?.gates?.milestone),
@@ -70,13 +77,18 @@ function parseOptionalInt(raw: string): number | undefined {
   return Number.isFinite(num) && num >= 0 ? num : undefined;
 }
 
-function toProjectOverlay(draft: PolicyDraft): BelayProjectPolicy {
+function toProjectOverlay(
+  draft: PolicyDraft,
+  existing?: BelayProjectPolicy | null,
+): BelayProjectPolicy {
   const fast = parseGateCommands(draft.gates.fast);
   const milestone = parseGateCommands(draft.gates.milestone);
   const holdout = parseGateCommands(draft.gates.holdout);
   const maxDebt = parseOptionalInt(draft.maxDeferredDebtPerBranch);
   const softMin = parseOptionalInt(draft.softTimeoutMin);
   const hardMin = parseOptionalInt(draft.hardTimeoutMin);
+  const minSeatCount = parseOptionalInt(draft.minSeatCount);
+  const minDistinctVendorFamilies = parseOptionalInt(draft.minDistinctVendorFamilies);
   return {
     ...(draft.protectedGlobs.length > 0 ? { protectedGlobs: [...draft.protectedGlobs] } : {}),
     ...(draft.protectedBranches.length > 0 ? { protectedBranches: [...draft.protectedBranches] } : {}),
@@ -85,6 +97,15 @@ function toProjectOverlay(draft: PolicyDraft): BelayProjectPolicy {
     ...(maxDebt !== undefined ? { maxDeferredDebtPerBranch: maxDebt } : {}),
     ...(softMin !== undefined && softMin >= 1 ? { softTimeoutMin: softMin } : {}),
     ...(hardMin !== undefined && hardMin >= 1 ? { hardTimeoutMin: hardMin } : {}),
+    ...(minSeatCount !== undefined && minSeatCount >= 1 && minSeatCount <= 6
+      ? { minSeatCount }
+      : {}),
+    ...(minDistinctVendorFamilies !== undefined &&
+    minDistinctVendorFamilies >= 1 &&
+    minDistinctVendorFamilies <= 6
+      ? { minDistinctVendorFamilies }
+      : {}),
+    ...(existing?.producers !== undefined ? { producers: existing.producers } : {}),
     ...(fast.length > 0 || milestone.length > 0 || holdout.length > 0
       ? { gates: { ...(fast.length > 0 ? { fast } : {}), ...(milestone.length > 0 ? { milestone } : {}), ...(holdout.length > 0 ? { holdout } : {}) } }
       : {}),
@@ -95,7 +116,21 @@ function toGlobalPolicy(draft: PolicyDraft, fallback: BelayGlobalPolicy): BelayG
   const maxDebt = parseOptionalInt(draft.maxDeferredDebtPerBranch);
   const softMin = parseOptionalInt(draft.softTimeoutMin);
   const hardMin = parseOptionalInt(draft.hardTimeoutMin);
-  if (maxDebt === undefined || softMin === undefined || softMin < 1 || hardMin === undefined || hardMin < 1) {
+  const minSeatCount = parseOptionalInt(draft.minSeatCount);
+  const minDistinctVendorFamilies = parseOptionalInt(draft.minDistinctVendorFamilies);
+  if (
+    maxDebt === undefined ||
+    softMin === undefined ||
+    softMin < 1 ||
+    hardMin === undefined ||
+    hardMin < 1 ||
+    minSeatCount === undefined ||
+    minSeatCount < 1 ||
+    minSeatCount > 6 ||
+    minDistinctVendorFamilies === undefined ||
+    minDistinctVendorFamilies < 1 ||
+    minDistinctVendorFamilies > 6
+  ) {
     return null;
   }
   return {
@@ -106,11 +141,14 @@ function toGlobalPolicy(draft: PolicyDraft, fallback: BelayGlobalPolicy): BelayG
     maxDeferredDebtPerBranch: maxDebt,
     softTimeoutMin: Math.min(softMin, hardMin),
     hardTimeoutMin: hardMin,
+    minSeatCount,
+    minDistinctVendorFamilies,
     gates: {
       fast: parseGateCommands(draft.gates.fast),
       milestone: parseGateCommands(draft.gates.milestone),
       holdout: parseGateCommands(draft.gates.holdout),
     },
+    producers: fallback.producers,
   };
 }
 
@@ -188,7 +226,7 @@ export function PolicyEditor({
       const committed = commitPendingChips(globalDraft);
       const next = toGlobalPolicy(committed, bundle.global);
       if (!next) {
-        setNotice("请填写有效的债务上限与超时分钟数（超时 >= 1）。");
+        setNotice("请填写有效的债务上限、超时分钟数（>= 1）与席位底线（1–6）。");
         return;
       }
       if (await actions.updateGlobalPolicy(next)) {
@@ -201,7 +239,7 @@ export function PolicyEditor({
       return;
     }
     const committed = commitPendingChips(projectDraft);
-    const result = await actions.updatePolicy(projectId, toProjectOverlay(committed));
+    const result = await actions.updatePolicy(projectId, toProjectOverlay(committed, bundle.project));
     if (result) {
       setProjectDraft(committed);
       setGlobInput("");
@@ -326,6 +364,26 @@ export function PolicyEditor({
               inputMode="numeric"
               placeholder={editingGlobal ? "必填" : `继承（${bundle.global.hardTimeoutMin}）`}
               onChange={(e) => patchActive({ hardTimeoutMin: e.target.value })}
+            />
+          </div>
+          <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+            <span className="block truncate">最少盲审席位数</span>
+            <Input
+              value={active.minSeatCount}
+              aria-label="最少盲审席位数"
+              inputMode="numeric"
+              placeholder={editingGlobal ? "必填（1–6）" : `继承（${bundle.global.minSeatCount}）`}
+              onChange={(e) => patchActive({ minSeatCount: e.target.value })}
+            />
+          </div>
+          <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+            <span className="block truncate">最少异构家族数</span>
+            <Input
+              value={active.minDistinctVendorFamilies}
+              aria-label="最少异构家族数"
+              inputMode="numeric"
+              placeholder={editingGlobal ? "必填（1–6）" : `继承（${bundle.global.minDistinctVendorFamilies}）`}
+              onChange={(e) => patchActive({ minDistinctVendorFamilies: e.target.value })}
             />
           </div>
         </div>

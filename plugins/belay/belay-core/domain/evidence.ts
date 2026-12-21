@@ -17,6 +17,7 @@ export const AUDIT_STATUSES = [
   "verified_with_debt",
   "gate_failed",
   "stale_gate",
+  "stale_scenario",
   "unverified_commit",
   "open_blocking_findings",
   "protected_violation",
@@ -28,6 +29,10 @@ export const FINDING_SEVERITIES = ["P0", "P1", "P2", "P3"] as const;
 export const FindingSeveritySchema = z.enum(FINDING_SEVERITIES);
 export type FindingSeverity = z.infer<typeof FindingSeveritySchema>;
 
+export const MIN_BLOCKING_SEVERITIES = ["P0", "P1", "P2"] as const;
+export const MinBlockingSeveritySchema = z.enum(MIN_BLOCKING_SEVERITIES);
+export type MinBlockingSeverity = z.infer<typeof MinBlockingSeveritySchema>;
+
 export const ArtifactFingerprintSchema = z.strictObject({
   headSha: GitCommitShaSchema.nullable(),
   treeSha: GitCommitShaSchema.nullable(),
@@ -38,6 +43,24 @@ export const ArtifactFingerprintSchema = z.strictObject({
   dirty: z.boolean(),
 });
 export type ArtifactFingerprint = z.infer<typeof ArtifactFingerprintSchema>;
+
+/** Canonical tree content anchor: excludes headSha, ignoredDigest, gitMetaDigest, and dirty. */
+export const CanonicalTreeContentAnchorSchema = z.strictObject({
+  treeSha: GitCommitShaSchema.nullable(),
+  statusDigest: Sha256HexSchema,
+  untrackedDigest: Sha256HexSchema,
+});
+export type CanonicalTreeContentAnchor = z.infer<typeof CanonicalTreeContentAnchorSchema>;
+
+export function extractCanonicalTreeAnchor(
+  fp: Pick<ArtifactFingerprint, "treeSha" | "statusDigest" | "untrackedDigest">,
+): CanonicalTreeContentAnchor {
+  return CanonicalTreeContentAnchorSchema.parse({
+    treeSha: fp.treeSha,
+    statusDigest: fp.statusDigest,
+    untrackedDigest: fp.untrackedDigest,
+  });
+}
 
 export const AcceptanceScenarioSchema = z.strictObject({
   scenarioId: ScenarioIdSchema,

@@ -79,7 +79,7 @@ describe("cockpit-logic", () => {
       assert.ok(AUDIT_STATUS_META[status].label.length > 0);
       const copy = auditBannerCopy({
         auditStatus: status,
-        scenarioCounts: { total: 4, pass: 3, fail: 1, blocked: 0 },
+        scenarioCounts: { total: 4, pass: 3, stale: 0, fail: 1, blocked: 0 },
         openBlockingFindings: 2,
         openDebtCount: 1,
         activeRoundCount: 0,
@@ -100,7 +100,7 @@ describe("cockpit-logic", () => {
   it("never claims all contracts passed when BLOCKED, FAIL, or zero scenarios exist", () => {
     const mkAudit = (
       auditStatus: "verified" | "verified_with_debt",
-      scenarioCounts: { total: number; pass: number; fail: number; blocked: number },
+      scenarioCounts: { total: number; pass: number; stale: number; fail: number; blocked: number },
       openDebtCount: number,
     ) =>
       auditBannerCopy({
@@ -113,34 +113,34 @@ describe("cockpit-logic", () => {
         hasSignoff: false,
       });
 
-    const debtBlocked = mkAudit("verified_with_debt", { total: 3, pass: 2, fail: 0, blocked: 1 }, 1);
+    const debtBlocked = mkAudit("verified_with_debt", { total: 3, pass: 2, stale: 0, fail: 0, blocked: 1 }, 1);
     assert.match(debtBlocked.heading, /1 项待偿债务.*1 项场景未通过/u);
     assert.doesNotMatch(debtBlocked.detail, /核心验收已通过/u);
     assert.match(debtBlocked.detail, /2\/3/u);
     assert.match(debtBlocked.detail, /BLOCKED 1/u);
 
-    const debtEmpty = mkAudit("verified_with_debt", { total: 0, pass: 0, fail: 0, blocked: 0 }, 2);
+    const debtEmpty = mkAudit("verified_with_debt", { total: 0, pass: 0, stale: 0, fail: 0, blocked: 0 }, 2);
     assert.match(debtEmpty.detail, /尚未登记验收场景/u);
     assert.doesNotMatch(debtEmpty.detail, /核心验收已通过/u);
 
-    const debtAllPass = mkAudit("verified_with_debt", { total: 2, pass: 2, fail: 0, blocked: 0 }, 1);
+    const debtAllPass = mkAudit("verified_with_debt", { total: 2, pass: 2, stale: 0, fail: 0, blocked: 0 }, 1);
     assert.match(debtAllPass.detail, /验收场景 2\/2 已通过/u);
 
-    const verifiedFail = mkAudit("verified", { total: 2, pass: 1, fail: 1, blocked: 0 }, 0);
+    const verifiedFail = mkAudit("verified", { total: 2, pass: 1, stale: 0, fail: 1, blocked: 0 }, 0);
     assert.match(verifiedFail.heading, /1 项场景待完成/u);
     assert.doesNotMatch(verifiedFail.heading, /全部契约通过/u);
     assert.match(verifiedFail.detail, /FAIL 1/u);
 
-    const verifiedEmpty = mkAudit("verified", { total: 0, pass: 0, fail: 0, blocked: 0 }, 0);
+    const verifiedEmpty = mkAudit("verified", { total: 0, pass: 0, stale: 0, fail: 0, blocked: 0 }, 0);
     assert.match(verifiedEmpty.heading, /尚未登记验收场景/u);
     assert.doesNotMatch(verifiedEmpty.heading, /全部契约通过/u);
 
-    const verifiedAllPass = mkAudit("verified", { total: 2, pass: 2, fail: 0, blocked: 0 }, 0);
+    const verifiedAllPass = mkAudit("verified", { total: 2, pass: 2, stale: 0, fail: 0, blocked: 0 }, 0);
     assert.equal(verifiedAllPass.heading, AUDIT_STATUS_META.verified.label);
 
     const unverifiedBlocked = auditBannerCopy({
       auditStatus: "unverified_commit",
-      scenarioCounts: { total: 3, pass: 2, fail: 0, blocked: 1 },
+      scenarioCounts: { total: 3, pass: 2, stale: 0, fail: 0, blocked: 1 },
       openBlockingFindings: 0,
       openDebtCount: 0,
       activeRoundCount: 0,
@@ -153,7 +153,7 @@ describe("cockpit-logic", () => {
 
     const unverifiedEmpty = auditBannerCopy({
       auditStatus: "unverified_commit",
-      scenarioCounts: { total: 0, pass: 0, fail: 0, blocked: 0 },
+      scenarioCounts: { total: 0, pass: 0, stale: 0, fail: 0, blocked: 0 },
       openBlockingFindings: 0,
       openDebtCount: 0,
       activeRoundCount: 0,
@@ -216,7 +216,7 @@ describe("cockpit-logic", () => {
     const base = {
       audit: {
         auditStatus: "verified" as const,
-        scenarioCounts: { total: 1, pass: 1, fail: 0, blocked: 0 },
+        scenarioCounts: { total: 1, pass: 1, stale: 0, fail: 0, blocked: 0 },
         openBlockingFindings: 0,
         openDebtCount: 0,
         activeRoundCount: 0,
@@ -259,7 +259,7 @@ describe("cockpit-logic", () => {
     );
     assert.equal(
       sessionAttentionTone(
-        { ...base, audit: { ...base.audit, scenarioCounts: { total: 2, pass: 1, fail: 1, blocked: 0 } } },
+        { ...base, audit: { ...base.audit, scenarioCounts: { total: 2, pass: 1, stale: 0, fail: 1, blocked: 0 } } },
         false,
       ),
       "warning",

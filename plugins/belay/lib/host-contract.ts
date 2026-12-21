@@ -32,6 +32,7 @@ export const verifySignedReceiptOutputSchema = z.strictObject({
     .nullable(),
   candidateSha: GitCommitShaSchema.nullable(),
   treeFingerprintDigest: Sha256HexSchema,
+  treeContentDigest: Sha256HexSchema,
   expectedArtifactDigest: Sha256HexSchema,
 });
 

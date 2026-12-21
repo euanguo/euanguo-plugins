@@ -3,12 +3,17 @@ import { type CommitJustification, evaluateCommitReadiness } from "../../kernel/
 import type { StoredCommitRecord } from "../ledger/store-workspace.ts";
 import {
   type CoreServiceContext,
+  digestCanonicalTreeContent,
   digestFingerprint,
   makePrefixedId,
   requireSession,
   resolveHost,
 } from "./context.ts";
 import { BelayServiceError, mapHostError } from "./errors.ts";
+import {
+  recordProtectedViolation,
+  recordProtectedViolationCleared,
+} from "./protected-violation.ts";
 import { createWorkspaceDebtOps } from "./workspace-debt-service.ts";
 import { createWorkspaceWorktreeOps } from "./workspace-worktree-service.ts";
 
@@ -111,6 +116,7 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
       );
     }
     const fp = await host.captureFingerprint({ repoPath: input.repoPath });
+    const treeContentDigest = digestCanonicalTreeContent(ctx.hash, fp);
     const trusted = await host.loadTrustedConfig({
       repoPath: input.repoPath,
       baseRef: baseRef ?? fp.headSha,
@@ -120,6 +126,9 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
       ...(baseRef !== null ? { baseRef } : {}),
       config: trusted.config,
     });
+    const hasProtectedPath = antiGoodhart.findings.some(
+      (finding) => finding.ruleId === "protected_path",
+    );
     const reviewFindings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
     const debts = ctx.stores.ledger.listDebts({
       repoPath: session.repoPath,
@@ -134,12 +143,40 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
       ...(input.expectedHeadSha !== undefined ? { expectedHeadSha: input.expectedHeadSha } : {}),
       actualHeadSha: fp.headSha,
       antiGoodhart,
+      minBlockingSeverity: trusted.config.minBlockingSeverity,
       ...(input.justifications !== undefined ? { justifications: input.justifications } : {}),
       reviewFindings,
       debts,
     });
     if (!decision.ok) {
+      if (decision.code === "PROTECTED_VIOLATION") {
+        recordProtectedViolation(ctx, {
+          sessionId: session.sessionId,
+          repoPath: session.repoPath,
+          headSha: fp.headSha,
+          treeContentDigest,
+          paths: decision.reasons,
+          source: "commit",
+        });
+      } else if (!hasProtectedPath && activeWt === null) {
+        recordProtectedViolationCleared(ctx, {
+          sessionId: session.sessionId,
+          repoPath: session.repoPath,
+          headSha: fp.headSha,
+          treeContentDigest,
+          source: "commit",
+        });
+      }
       throw new BelayServiceError(decision.code, decision.message);
+    }
+    if (!hasProtectedPath && activeWt === null) {
+      recordProtectedViolationCleared(ctx, {
+        sessionId: session.sessionId,
+        repoPath: session.repoPath,
+        headSha: fp.headSha,
+        treeContentDigest,
+        source: "commit",
+      });
     }
 
     let committed: Awaited<ReturnType<typeof host.localCommit>>;

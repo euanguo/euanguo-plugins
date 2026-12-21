@@ -11,6 +11,9 @@ export function toBelayServiceError(error: unknown): BelayServiceError {
   if (match?.[1] === "PROTECTED_CONFIG_DIRTY") {
     return new BelayServiceError("PROTECTED_CONFIG_DIRTY", message);
   }
+  if (match?.[1] === "CIRCUIT_BREAKER_TRIPPED") {
+    return new BelayServiceError("CIRCUIT_BREAKER_TRIPPED", message);
+  }
   if (
     match?.[1] === "PRODUCER_NOT_REGISTERED" ||
     match?.[1] === "INVALID_PRODUCER_CWD" ||

@@ -3,10 +3,11 @@ import type {
   AntiGoodhartReport,
   AntiGoodhartRuleId,
   DebtRecord,
+  MinBlockingSeverity,
   ReviewFindingRecord,
 } from "../domain/index.ts";
 import { openDebtsForBranch } from "./debt.ts";
-import { isBlockingFinding } from "./finding-reducer.ts";
+import { isBlockingFinding, SEVERITY_RANK } from "./finding-reducer.ts";
 
 /**
  * Pure commit readiness evaluator.
@@ -45,6 +46,7 @@ export interface CommitReadinessInput {
   readonly justifications?: readonly CommitJustification[];
   readonly reviewFindings?: readonly ReviewFindingRecord[];
   readonly debts?: readonly DebtRecord[];
+  readonly minBlockingSeverity?: MinBlockingSeverity;
 }
 
 export type CommitReadinessCode =
@@ -141,6 +143,7 @@ export function evaluateCommitReadiness(input: CommitReadinessInput): CommitRead
 
   const justifications = input.justifications ?? [];
   const strictLangs = input.strictLangs === true;
+  const minBlockingSeverity = input.minBlockingSeverity ?? "P1";
   const blockingAntiGoodhart: string[] = [];
   const excusedFindings: AntiGoodhartFinding[] = [];
 
@@ -149,7 +152,8 @@ export function evaluateCommitReadiness(input: CommitReadinessInput): CommitRead
     if (isDegradedLang && !strictLangs) {
       continue;
     }
-    const isBlockingSeverity = finding.severity === "P0" || finding.severity === "P1";
+    const isBlockingSeverity =
+      SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[minBlockingSeverity];
     const isUnexcusableRule = UNEXCUSABLE_ANTI_GOODHART_RULES.has(finding.ruleId);
     if (!isBlockingSeverity && !isUnexcusableRule) {
       continue;
@@ -172,7 +176,7 @@ export function evaluateCommitReadiness(input: CommitReadinessInput): CommitRead
   }
 
   const openBlocking = (input.reviewFindings ?? []).filter((finding) =>
-    isBlockingFinding(finding, "P1"),
+    isBlockingFinding(finding, minBlockingSeverity),
   );
   if (openBlocking.length > 0) {
     const keys = openBlocking.map((finding) => `${finding.severity}:${finding.findingKey}`);

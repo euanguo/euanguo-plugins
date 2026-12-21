@@ -40,6 +40,7 @@ import {
   BELAY_BB_MIGRATIONS,
   createBbMetaStore,
 } from "./bb-sqlite-adapter.ts";
+import { applyBelayMigrationsToLocalDb } from "./bb-sqlite-migrations.ts";
 import { registerBelayCli } from "./cli-register.ts";
 import { createBelayMentionProvider } from "./mention-provider.ts";
 import {
@@ -48,10 +49,14 @@ import {
   assertNoOpenBlockingFindingsForPolicy,
 } from "./policy-guards.ts";
 import { isRepoPathInProjectEnvironments } from "./run-target.ts";
-import { wrapMutatingRuntimeServices } from "./runtime-breaker.ts";
+import {
+  createCircuitBreakerObserver,
+  wrapMutatingRuntimeServices,
+} from "./runtime-breaker.ts";
 import {
   createRuntimeReviewCoordinator,
   failureDetail,
+  type ReviewWatchdogTimers,
   wrapSeatVerifier,
 } from "./runtime-review.ts";
 import {
@@ -75,6 +80,7 @@ export interface CreateBelayServerRuntimeOptions {
   readonly logger?: LoggerPort;
   readonly defaultHostId?: string;
   readonly registerSurfaces?: boolean;
+  readonly timers?: ReviewWatchdogTimers | undefined;
 }
 
 export function createBelayServerRuntime(options: CreateBelayServerRuntimeOptions) {
@@ -84,10 +90,15 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     bb.storage.migrate(rawDb as never, [...BELAY_BB_MIGRATIONS]);
   }
   const db = options.db ?? adaptBbSqliteDatabase(rawDb);
-  const stores = createBelayStores(db);
   if (options.db) {
-    for (const stmt of BELAY_BB_MIGRATIONS) db.exec(stmt);
+    applyBelayMigrationsToLocalDb(db, BELAY_BB_MIGRATIONS);
   }
+  try {
+    db.exec("PRAGMA recursive_triggers = ON;");
+  } catch {
+    /* best-effort for in-memory / minimal SQLite stubs */
+  }
+  const stores = createBelayStores(db);
   const metaStore = createBbMetaStore(db);
   const dataDir = options.dataDir ?? bb.storage.experimental_directory();
   const clock = options.clock ?? createBbClockPort();
@@ -145,7 +156,16 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   const baseVerifier = options.verifier ?? createBbVerifierPort(bb);
   const verifier = wrapSeatVerifier({ baseVerifier, stores, metaStore, spawnNonces });
 
-  const serviceCtx = { stores, hostRouter: hosts, clock, hash, verifier, authority, logger };
+  const serviceCtx = {
+    stores,
+    hostRouter: hosts,
+    clock,
+    hash,
+    verifier,
+    authority,
+    logger,
+    spillPort,
+  };
   const sessions = createSessionService(serviceCtx);
   const gates = createGateService(serviceCtx);
   const reviews = createReviewService(serviceCtx);
@@ -190,7 +210,38 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       return baseWorkspace.worktreeMerge(input);
     },
   };
-  const services = wrapMutatingRuntimeServices({ workspace, reviews, gates });
+  const breakerObserver = createCircuitBreakerObserver({
+    stores,
+    metaStore,
+    hosts,
+    clock,
+    hash,
+    getEffectivePolicy: policyOps.getEffectivePolicy,
+    logger,
+  });
+  const rawServices = wrapMutatingRuntimeServices(
+    { workspace, reviews, gates },
+    { observer: breakerObserver, stores },
+  );
+  const watchdogHolder: {
+    coordinator: ReturnType<typeof createRuntimeReviewCoordinator> | null;
+  } = { coordinator: null };
+  const reviewsWithWatchdog = {
+    ...rawServices.reviews,
+    async start(input: Parameters<typeof rawServices.reviews.start>[0]) {
+      const res = await rawServices.reviews.start(input);
+      watchdogHolder.coordinator?.scheduleRoundTimers(res.round);
+      return res;
+    },
+    async cancel(input: Parameters<typeof rawServices.reviews.cancel>[0]) {
+      try {
+        return await rawServices.reviews.cancel(input);
+      } finally {
+        watchdogHolder.coordinator?.clearRoundTimers(input.roundId);
+      }
+    },
+  };
+  const services = { ...rawServices, reviews: reviewsWithWatchdog };
   const detailOps = createSessionDetailHelpers({
     stores,
     metaStore,
@@ -217,10 +268,15 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     metaStore,
     reviews: services.reviews,
     clock,
+    hash,
     spawnNonces,
     revokeEscalatedWaivers: detailOps.revokeEscalatedWaivers,
     notify,
+    verifier,
+    hosts,
+    timers: options.timers,
   });
+  watchdogHolder.coordinator = reviewSeats;
 
   const runtimeCore: BelayActionRuntime = {
     stores,
@@ -241,6 +297,8 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       isRepoPathInProjectEnvironments(bb, projectId, repoPath),
     ...detailOps,
     notify,
+    assertBreakerAllowsMutation: (sessionId: string) => breakerObserver.assertAllows(sessionId),
+    recordCircuitBreakerObservation: (input) => breakerObserver.evaluate(input),
   };
   const router = createBelayActionRouter(runtimeCore);
   const registrar = createBelaySurfaceRegistrar({
@@ -253,7 +311,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     if (event.payload.phase !== "finished") return;
     const found = metaStore.findGateLedgerByJobId(event.payload.jobId);
     if (!found) return;
-    void gates
+    void services.gates
       .status({ sessionId: found.sessionId, ledgerId: found.ledgerId, hostId: event.hostId })
       .then(() => notify(found.sessionId))
       .catch((err: unknown) =>
@@ -265,12 +323,69 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     for (const running of metaStore.listRunningGateLedgers()) {
       const meta = metaStore.getSessionMeta(running.sessionId);
       if (meta?.hostId && meta.hostId !== hostId) continue;
-      void gates
+      void services.gates
         .status({ sessionId: running.sessionId, ledgerId: running.ledgerId, hostId })
         .then(() => notify(running.sessionId))
         .catch(() => undefined);
     }
   });
+
+  async function publishMainThreadAttention(threadId: string): Promise<void> {
+    const activeSession = stores.ledger
+      .listActiveSessions()
+      .find(
+        (session) =>
+          metaStore.getSessionMeta(session.sessionId)?.originThreadId === threadId,
+      );
+    if (!activeSession) return;
+    const meta = metaStore.getSessionMeta(activeSession.sessionId);
+    const policy = policyOps.getEffectivePolicy(meta?.projectId);
+    try {
+      const live = await sessions.inspectLiveStatus({
+        sessionId: activeSession.sessionId,
+        ...(meta?.hostId ? { hostId: meta.hostId } : {}),
+        minBlockingSeverity: policy.minBlockingSeverity,
+      });
+      const reasons: string[] = [];
+      if (live.auditStatus === "stale_gate" || live.staleGateTiers.length > 0) {
+        reasons.push("stale_gate");
+      }
+      if (
+        live.auditStatus === "protected_violation" ||
+        live.protectedViolations.length > 0
+      ) {
+        reasons.push("protected_violation");
+      }
+      const hasOpenP0 = stores.review
+        .listFindings({ sessionId: activeSession.sessionId })
+        .some(
+          (finding) =>
+            finding.severity === "P0" &&
+            (finding.status === "open" || finding.status === "disputed"),
+        );
+      if (hasOpenP0) reasons.push("open_p0");
+      if (reasons.length === 0) return;
+      bb.realtime?.publish("belay", {
+        kind: "attention",
+        sessionId: activeSession.sessionId,
+        auditStatus: live.auditStatus,
+        reasons,
+        at: clock.nowMs(),
+      });
+    } catch (error) {
+      logger.warn("belay main-thread idle attention check failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  async function handleThreadIdle(threadId: string): Promise<void> {
+    if (reviewSeats.isReviewSeatThread(threadId)) {
+      await reviewSeats.handleThreadIdle(threadId);
+      return;
+    }
+    await publishMainThreadAttention(threadId);
+  }
 
   function dispose(): void {
     unsubSignal();
@@ -284,7 +399,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     registrar.registerTools(bb);
     registerBelayCli(bb, runtimeCore, router.executeAction);
     bb.events.on("thread.idle", (event) => {
-      void reviewSeats.handleThreadIdle(event.thread.id);
+      void handleThreadIdle(event.thread.id);
     });
     bb.events.on("thread.failed", (event) => {
       void reviewSeats.settleOrFailSeat(event.thread.id, failureDetail(event));
@@ -304,7 +419,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       router.executeAction(name, input, caller),
     submitSeatFromTool: reviewSeats.submitSeatFromTool,
     configureAgent: reviewSeats.configureAgent,
-    handleThreadIdle: reviewSeats.handleThreadIdle,
+    handleThreadIdle,
     handleThreadFailed: reviewSeats.handleThreadFailed,
     dispose,
   };

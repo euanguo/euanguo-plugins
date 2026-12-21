@@ -15,6 +15,7 @@ export interface ReviewSeatView {
   readonly actorId: string | null;
   readonly providerId: string;
   readonly model: string;
+  readonly vendorFamily: string | null;
   readonly hasActiveToken: boolean;
   readonly verdict: "pass" | "fail" | null;
   readonly summary: string | null;
@@ -29,6 +30,7 @@ export function toSeatView(seat: StoredReviewSeat): ReviewSeatView {
     actorId: seat.actorId,
     providerId: seat.providerId,
     model: seat.model,
+    vendorFamily: seat.vendorFamily,
     hasActiveToken: seat.nonceHash !== null,
     verdict: seat.verdict,
     summary: seat.summary,
@@ -117,15 +119,17 @@ export function settleRoundInTransaction(
     }));
 
   const existingByKey = new Map(existingFindings.map((f) => [f.findingKey, f]));
-  const roundHeadCache = new Map<string, string | null>();
+  const roundSourceCache = new Map<string, StoredReviewRound | null>();
   const findingCreatedHeadShas: Record<string, string | null> = {};
+  const findingCreatedTreeContentDigests: Record<string, string | null> = {};
   for (const finding of existingFindings) {
-    let headSha = roundHeadCache.get(finding.roundId);
-    if (headSha === undefined) {
-      headSha = ctx.stores.review.getRound(finding.roundId)?.headSha ?? null;
-      roundHeadCache.set(finding.roundId, headSha);
+    let sourceRound = roundSourceCache.get(finding.roundId);
+    if (sourceRound === undefined) {
+      sourceRound = ctx.stores.review.getRound(finding.roundId);
+      roundSourceCache.set(finding.roundId, sourceRound);
     }
-    findingCreatedHeadShas[finding.findingKey] = headSha;
+    findingCreatedHeadShas[finding.findingKey] = sourceRound?.headSha ?? null;
+    findingCreatedTreeContentDigests[finding.findingKey] = sourceRound?.treeContentDigest ?? null;
   }
 
   const reduced = reduceReviewRound({
@@ -133,10 +137,13 @@ export function settleRoundInTransaction(
     roundId: round.roundId,
     roundHeadSha: round.headSha,
     findingCreatedHeadShas,
+    roundTreeContentDigest: round.treeContentDigest,
+    findingCreatedTreeContentDigests,
     existing: existingFindings,
     submissions,
     requiredSeats: round.requiredSeats,
     seatStatuses,
+    minBlockingSeverity: round.minBlockingSeverity,
     now: nowMs,
   });
 

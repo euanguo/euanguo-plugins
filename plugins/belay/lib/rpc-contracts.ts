@@ -28,6 +28,7 @@ import {
 export type { BelayActionAccess, BelayActionSpec };
 
 export const UI_ONLY_HIGH_AUTHORITY_ACTIONS = [
+  "profile.upsert",
   "review.waive",
   "debt.waive",
   "session.approve_signoff",

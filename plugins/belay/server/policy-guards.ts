@@ -4,7 +4,7 @@ import {
 } from "../belay-core/core/index.ts";
 import { isBlockingFinding } from "../belay-core/kernel/index.ts";
 import type { BelayConfig, ReviewFindingRecord } from "../belay-core/domain/index.ts";
-import type { BelayGatesPolicy, BlockingSeverity, SeatProfile } from "../lib/bb-policy.ts";
+import type { BelayGatesPolicy, BlockingSeverity } from "../lib/bb-policy.ts";
 import type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-types.ts";
 
 /**
@@ -91,43 +91,6 @@ export async function assertAstEngineAvailableForCommit(
     throw belayPolicyError(
       "AST_ENGINE_UNAVAILABLE",
       "Host `belay` CLI AST engine is unavailable; refusing commit/merge in degraded mode. Install `belay` CLI or set BELAY_ALLOW_DEGRADED_AST=1 on the host.",
-    );
-  }
-}
-
-export function validateAgentReviewSeats(input: {
-  readonly requestedSeats: readonly {
-    readonly seatKey: string;
-    readonly providerId: string;
-    readonly model: string;
-    readonly reasoningLevel?: string | undefined;
-  }[];
-  readonly enabledProfiles: readonly SeatProfile[];
-}): void {
-  const { requestedSeats, enabledProfiles } = input;
-  if (enabledProfiles.length === 0) return;
-  if (requestedSeats.length < enabledProfiles.length) {
-    throw belayPolicyError(
-      "POLICY_VIOLATION",
-      `Agent cannot reduce blind-review seat count below configured profile floor (${enabledProfiles.length}).`,
-    );
-  }
-  const allowedPairSet = new Set(enabledProfiles.map((p) => `${p.providerId}\u0000${p.model}`));
-  const coveredPairs = new Set<string>();
-  for (const seat of requestedSeats) {
-    const key = `${seat.providerId}\u0000${seat.model}`;
-    if (!allowedPairSet.has(key)) {
-      throw belayPolicyError(
-        "POLICY_VIOLATION",
-        `Agent cannot override blind-review seat with unconfigured model "${seat.providerId}:${seat.model}".`,
-      );
-    }
-    coveredPairs.add(key);
-  }
-  if (coveredPairs.size < allowedPairSet.size) {
-    throw belayPolicyError(
-      "POLICY_VIOLATION",
-      `Agent blind-review seats must cover all ${allowedPairSet.size} configured provider/model profile(s).`,
     );
   }
 }

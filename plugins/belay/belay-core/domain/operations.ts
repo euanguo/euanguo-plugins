@@ -160,6 +160,7 @@ export const ReviewSeatRecordSchema = z.strictObject({
   seatKey: z.string().trim().min(1).max(120),
   providerId: z.string().trim().min(1).max(120),
   model: z.string().trim().min(1).max(200),
+  vendorFamily: z.string().trim().min(1).max(64).nullable().optional(),
   status: ReviewSeatStatusSchema,
   nonceHash: Sha256HexSchema.nullable(),
   verdict: z.enum(["pass", "fail"]).nullable(),

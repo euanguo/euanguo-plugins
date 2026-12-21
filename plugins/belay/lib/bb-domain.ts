@@ -6,11 +6,13 @@ import {
   DebtRecordSchema,
   FindingSeveritySchema,
   GateLedgerRecordSchema,
+  MinBlockingSeveritySchema,
   ReviewFindingRecordSchema,
   ReviewRoundRecordSchema,
   ReviewSeatRecordSchema,
   SessionIdSchema,
   SessionRecordSchema,
+  Sha256HexSchema,
   WorktreeRecordSchema,
 } from "../belay-core/domain/index.ts";
 import { BelayGlobalPolicySchema, BelayProjectPolicySchema, EffectiveBelayPolicySchema } from "./bb-policy.ts";
@@ -54,6 +56,7 @@ export const BelayStoredEventViewSchema = z.strictObject({
 export type BelayStoredEventView = z.infer<typeof BelayStoredEventViewSchema>;
 
 export const BelaySeatViewSchema = ReviewSeatRecordSchema.omit({ nonceHash: true }).extend({
+  vendorFamily: z.string().trim().min(1).max(64).nullable(),
   actorId: z.string().trim().min(1).max(160).nullable(),
   hasActiveToken: z.boolean(),
 });
@@ -61,6 +64,8 @@ export type BelaySeatView = z.infer<typeof BelaySeatViewSchema>;
 
 export const BelayRoundDetailSchema = ReviewRoundRecordSchema.extend({
   repoPath: z.string().trim().min(1).max(4096),
+  treeContentDigest: Sha256HexSchema.nullable(),
+  minBlockingSeverity: MinBlockingSeveritySchema,
   rubricVersion: z.string().trim().min(1).max(64),
   softTimeoutMin: z.number().int().positive(),
   hardTimeoutMin: z.number().int().positive(),
@@ -89,9 +94,13 @@ export const BelaySessionAuditSchema = z.strictObject({
   scenarioCounts: z.strictObject({
     total: z.number().int().nonnegative(),
     pass: z.number().int().nonnegative(),
+    stale: z.number().int().nonnegative().default(0),
     fail: z.number().int().nonnegative(),
     blocked: z.number().int().nonnegative(),
   }),
+  staleScenarioIds: z.array(z.string()).max(200).optional(),
+  staleGateTiers: z.array(z.string()).max(16).optional(),
+  protectedViolations: z.array(z.string()).max(200).optional(),
   openBlockingFindings: z.number().int().nonnegative(),
   openDebtCount: z.number().int().nonnegative(),
   activeRoundCount: z.number().int().nonnegative(),
@@ -102,6 +111,7 @@ export type BelaySessionAudit = z.infer<typeof BelaySessionAuditSchema>;
 
 export const BelayGateLedgerViewSchema = GateLedgerRecordSchema.extend({
   repoPath: z.string().trim().min(1).max(4096),
+  treeContentDigest: Sha256HexSchema.nullable(),
   commandsDigest: z.string().trim().min(1).max(128),
   commands: z.array(z.union([z.string(), z.array(z.string())])),
 });

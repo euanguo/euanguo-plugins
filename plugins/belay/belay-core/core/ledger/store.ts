@@ -76,6 +76,7 @@ export interface StoredReceiptRecord {
   readonly producer: string;
   readonly candidateSha: string;
   readonly treeFingerprintDigest: string;
+  readonly treeContentDigest: string | null;
   readonly artifactDigest: string;
   readonly controlPassed: boolean;
   readonly verdict: AcceptanceVerdict;
@@ -98,6 +99,7 @@ function mapReceipt(row: Row): StoredReceiptRecord {
     producer: str(row, "producer"),
     candidateSha: str(row, "candidate_sha"),
     treeFingerprintDigest: str(row, "tree_fingerprint_digest"),
+    treeContentDigest: nstr(row, "tree_content_digest"),
     artifactDigest: str(row, "artifact_digest"),
     controlPassed: num(row, "control_passed") === 1,
     verdict: AcceptanceVerdictSchema.parse(str(row, "verdict")),
@@ -168,6 +170,19 @@ export function createBelayLedger(db: SqlDatabaseLike) {
           )
           .all(repoPath, n)
       : db.prepare(`SELECT * FROM belay_sessions ORDER BY updated_at DESC LIMIT ?`).all(n);
+    return (rows as Row[]).map(mapSession);
+  }
+
+  function listActiveSessions(repoPath?: string): SessionRecord[] {
+    const rows = repoPath
+      ? db
+          .prepare(
+            `SELECT * FROM belay_sessions WHERE repo_path = ? AND status = 'active' ORDER BY updated_at DESC`,
+          )
+          .all(repoPath)
+      : db
+          .prepare(`SELECT * FROM belay_sessions WHERE status = 'active' ORDER BY updated_at DESC`)
+          .all();
     return (rows as Row[]).map(mapSession);
   }
 
@@ -260,14 +275,15 @@ export function createBelayLedger(db: SqlDatabaseLike) {
     readonly receiptDigest: string;
     readonly receipt: ExternalEvidenceReceipt;
     readonly verdict: AcceptanceVerdict;
+    readonly treeContentDigest?: string | null;
     readonly nowMs: number;
   }): void {
     const targetScenarioId = input.scenarioId ?? input.receipt.scenarioId;
     runTx(db, () => {
       db.prepare(
         `INSERT OR IGNORE INTO belay_evidence_receipts
-           (receipt_digest, session_id, scenario_id, producer, candidate_sha, tree_fingerprint_digest, artifact_digest, control_passed, verdict, payload_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (receipt_digest, session_id, scenario_id, producer, candidate_sha, tree_fingerprint_digest, tree_content_digest, artifact_digest, control_passed, verdict, payload_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         input.receiptDigest,
         input.sessionId,
@@ -275,6 +291,7 @@ export function createBelayLedger(db: SqlDatabaseLike) {
         input.receipt.producer,
         input.receipt.candidateSha,
         input.receipt.treeFingerprintDigest,
+        input.treeContentDigest ?? null,
         input.receipt.artifactDigest,
         input.receipt.controlPassed ? 1 : 0,
         input.verdict,
@@ -391,8 +408,19 @@ export function createBelayLedger(db: SqlDatabaseLike) {
 
   function listEvents(sessionId: string, limit = 100): StoredEventRecord[] {
     const n = Math.max(1, Math.min(500, Math.trunc(limit)));
-    const sql = `SELECT * FROM belay_events WHERE session_id = ? ORDER BY created_at DESC LIMIT ?`;
+    const sql = `SELECT * FROM belay_events WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?`;
     return (db.prepare(sql).all(sessionId, n) as Row[]).map(mapEvent);
+  }
+
+  function getLatestProtectedViolationEvent(sessionId: string): StoredEventRecord | null {
+    const row = db
+      .prepare(
+        `SELECT * FROM belay_events
+         WHERE session_id = ? AND event_type IN ('protected_violation', 'protected_violation_cleared')
+         ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+      )
+      .get(sessionId);
+    return row ? mapEvent(row as Row) : null;
   }
 
   return {
@@ -401,6 +429,7 @@ export function createBelayLedger(db: SqlDatabaseLike) {
     getSessionById,
     getLatestSession,
     listSessions,
+    listActiveSessions,
     updateSessionStatus,
     updateSessionCheckpoint,
     putScenario,
@@ -415,6 +444,7 @@ export function createBelayLedger(db: SqlDatabaseLike) {
     resolveDebt,
     appendEvent,
     listEvents,
+    getLatestProtectedViolationEvent,
   };
 }
 

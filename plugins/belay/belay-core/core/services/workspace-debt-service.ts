@@ -1,8 +1,10 @@
 import {
+  type BelayConfig,
   canonicalJson,
   type DebtKind,
   type DebtRecord,
   type FindingSeverity,
+  type MinBlockingSeverity,
 } from "../../domain/index.ts";
 import {
   assertDeferrable,
@@ -14,7 +16,9 @@ import {
 } from "../../kernel/index.ts";
 import {
   type CoreServiceContext,
+  digestCanonicalTreeContent,
   digestFingerprint,
+  loadTrustedConfigSafe,
   makePrefixedId,
   requireSession,
   resolveHost,
@@ -193,6 +197,33 @@ export function createWorkspaceDebtOps(ctx: CoreServiceContext) {
     const { host } = await resolveHost(ctx.hostRouter, input.hostId);
     const fp = await host.captureFingerprint({ repoPath: input.repoPath });
     const treeFingerprintDigest = digestFingerprint(ctx.hash, fp);
+    const treeContentDigest = digestCanonicalTreeContent(ctx.hash, fp);
+    let trustedConfig: BelayConfig | null = null;
+    const configLoad = await loadTrustedConfigSafe(host, {
+      repoPath: input.repoPath,
+      baseRef: session.baseSha ?? fp.headSha,
+    });
+    if (configLoad.kind === "error") {
+      const detail =
+        configLoad.error instanceof Error ? configLoad.error.message : String(configLoad.error);
+      throw new BelayServiceError("INVALID_CONFIG", `Failed to load trusted config: ${detail}`);
+    }
+    if (configLoad.kind === "ok") {
+      if (configLoad.trusted.dirty) {
+        throw new BelayServiceError(
+          "PROTECTED_CONFIG_DIRTY",
+          ".belay/config.json is dirty or modified; restore it before resolving debts.",
+        );
+      }
+      trustedConfig = configLoad.trusted.config;
+    }
+    const minBlockingSeverity: MinBlockingSeverity = trustedConfig?.minBlockingSeverity ?? "P1";
+    const matchesAnchor = (contentDigest: string | null, fpDigest: string | null): boolean => {
+      if (contentDigest !== null) {
+        return contentDigest.toLowerCase() === treeContentDigest;
+      }
+      return fpDigest !== null && fpDigest.toLowerCase() === treeFingerprintDigest;
+    };
 
     if (input.authorityProof !== undefined) {
       if (ctx.authority === undefined) {
@@ -260,7 +291,7 @@ export function createWorkspaceDebtOps(ctx: CoreServiceContext) {
         !receipt.controlPassed ||
         receipt.scenarioId !== debt.scopeRef ||
         receipt.candidateSha.toLowerCase() !== headLower ||
-        receipt.treeFingerprintDigest.toLowerCase() !== treeFingerprintDigest ||
+        !matchesAnchor(receipt.treeContentDigest, receipt.treeFingerprintDigest) ||
         receiptSession?.repoPath !== debt.repoPath ||
         receiptSession.targetBranch !== debt.targetBranch
       ) {
@@ -275,11 +306,33 @@ export function createWorkspaceDebtOps(ctx: CoreServiceContext) {
         throw new BelayServiceError("EVIDENCE_VERIFICATION_FAILED", "Gate ledger not found.");
       }
       const gateSession = ctx.stores.ledger.getSessionById(gate.sessionId);
-      const trusted = await host.loadTrustedConfig({
-        repoPath: input.repoPath,
-        baseRef: session.baseSha ?? fp.headSha,
-      });
-      const expectedCommands = trusted.config.gates[gate.tier] ?? [];
+      if (trustedConfig === null) {
+        const retryLoad = await loadTrustedConfigSafe(host, {
+          repoPath: input.repoPath,
+          baseRef: session.baseSha ?? fp.headSha,
+        });
+        if (retryLoad.kind === "error") {
+          const detail =
+            retryLoad.error instanceof Error ? retryLoad.error.message : String(retryLoad.error);
+          throw new BelayServiceError("INVALID_CONFIG", `Failed to load trusted config: ${detail}`);
+        }
+        if (retryLoad.kind === "ok") {
+          if (retryLoad.trusted.dirty) {
+            throw new BelayServiceError(
+              "PROTECTED_CONFIG_DIRTY",
+              ".belay/config.json is dirty or modified; restore it before resolving debts.",
+            );
+          }
+          trustedConfig = retryLoad.trusted.config;
+        }
+      }
+      if (trustedConfig === null) {
+        throw new BelayServiceError(
+          "EVIDENCE_VERIFICATION_FAILED",
+          "Trusted config is unavailable to verify deferred gate commands.",
+        );
+      }
+      const expectedCommands = trustedConfig.gates[gate.tier] ?? [];
       const expectedCommandsDigest =
         expectedCommands.length > 0
           ? ctx.hash.sha256Hex(canonicalJson(expectedCommands)).toLowerCase()
@@ -289,7 +342,7 @@ export function createWorkspaceDebtOps(ctx: CoreServiceContext) {
         gate.tier !== debt.scopeRef ||
         gate.repoPath !== debt.repoPath ||
         gate.headSha?.toLowerCase() !== headLower ||
-        gate.treeFingerprintDigest?.toLowerCase() !== treeFingerprintDigest ||
+        !matchesAnchor(gate.treeContentDigest, gate.treeFingerprintDigest) ||
         gateSession?.targetBranch !== debt.targetBranch ||
         expectedCommandsDigest === null ||
         gate.commandsDigest.toLowerCase() !== expectedCommandsDigest
@@ -307,25 +360,29 @@ export function createWorkspaceDebtOps(ctx: CoreServiceContext) {
       const roundSession = ctx.stores.ledger.getSessionById(round.sessionId);
       const roundBlocking = ctx.stores.review
         .listFindings({ sessionId: round.sessionId })
-        .filter((f) => isBlockingFinding(f, "P1"));
+        .filter((f) => isBlockingFinding(f, minBlockingSeverity));
       const currentBlocking =
         round.sessionId === session.sessionId
           ? roundBlocking
           : ctx.stores.review
               .listFindings({ sessionId: session.sessionId })
-              .filter((f) => isBlockingFinding(f, "P1"));
+              .filter((f) => isBlockingFinding(f, minBlockingSeverity));
       const originBlocking =
         debt.originSessionId === session.sessionId
           ? currentBlocking
           : ctx.stores.review
               .listFindings({ sessionId: debt.originSessionId })
-              .filter((f) => isBlockingFinding(f, "P1"));
+              .filter((f) => isBlockingFinding(f, minBlockingSeverity));
       const originScoped = ctx.stores.review.getFinding(debt.originSessionId, debt.scopeRef);
+      const roundTreeMatches =
+        round.treeContentDigest !== null
+          ? round.treeContentDigest.toLowerCase() === treeContentDigest
+          : round.treeFingerprintDigest?.toLowerCase() === treeFingerprintDigest;
       if (
         round.status !== "passed" ||
         round.repoPath !== debt.repoPath ||
         round.headSha?.toLowerCase() !== headLower ||
-        round.treeFingerprintDigest?.toLowerCase() !== treeFingerprintDigest ||
+        !roundTreeMatches ||
         roundSession?.targetBranch !== debt.targetBranch ||
         roundBlocking.length > 0 ||
         currentBlocking.length > 0 ||

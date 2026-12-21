@@ -43,8 +43,8 @@ import {
   assertCallerProjectAccess,
   assertNoOpenBlockingFindingsForPolicy,
   belayPolicyError,
-  validateAgentReviewSeats,
 } from "./policy-guards.ts";
+import { resolveAndValidateReviewSeats } from "./review-seat-policy.ts";
 import { projectFindingView, projectGateLedgerView } from "./session-detail.ts";
 
 export type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-types.ts";
@@ -60,7 +60,7 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
       case "session.list":
         return toSessionListResult(runtime, input, caller);
       case "session.status":
-        return runtime.buildSessionDetail(strArg(input, "sessionId"), strArg(input, "repoPath"));
+        return await runtime.buildSessionDetail(strArg(input, "sessionId"), strArg(input, "repoPath"));
       case "catalog.list":
         return runtime.readCatalog(input as BelayCatalogInput);
       case "skills.list":
@@ -138,6 +138,7 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           repoPath: session.repoPath,
           ...(meta?.hostId ? { hostId: meta.hostId } : {}),
           status,
+          minBlockingSeverity: policy.minBlockingSeverity,
           ...(summary ? { summary } : {}),
         });
         runtime.notify(session.sessionId);
@@ -217,28 +218,15 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
             "Agent tools cannot downgrade blind-review isolationMode to 'inplace'; use 'snapshot'.",
           );
         }
-        let seats = input.seats as
-          | { seatKey: string; providerId: string; model: string; reasoningLevel?: string }[]
-          | undefined;
-        if (seats && caller.kind === "agent_tool") {
-          validateAgentReviewSeats({ requestedSeats: seats, enabledProfiles });
-        }
-        if (!seats) {
-          const wanted = input.profileIds as string[] | undefined;
-          const chosen = wanted ? enabledProfiles.filter((p) => wanted.includes(p.id)) : enabledProfiles;
-          if (caller.kind === "agent_tool" && wanted && chosen.length < enabledProfiles.length) {
-            throw belayPolicyError(
-              "POLICY_VIOLATION",
-              `Agent cannot shrink blind-review profile selection below configured floor (${enabledProfiles.length}).`,
-            );
-          }
-          seats = chosen.map((p) => ({
-            seatKey: p.seatKey,
-            providerId: p.providerId,
-            model: p.model,
-            ...(p.reasoningLevel ? { reasoningLevel: p.reasoningLevel } : {}),
-          }));
-        }
+        const seats = resolveAndValidateReviewSeats({
+          caller,
+          requestedSeats: input.seats as
+            | { seatKey: string; providerId: string; model: string; reasoningLevel?: string }[]
+            | undefined,
+          profileIds: input.profileIds as string[] | undefined,
+          enabledProfiles,
+          policy,
+        });
         const hardTimeoutMin = Math.min(
           (input.hardTimeoutMin as number | undefined) ?? policy.hardTimeoutMin,
           policy.hardTimeoutMin,
@@ -253,6 +241,7 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           repoPath: session.repoPath,
           ...(hostId ? { hostId } : {}),
           seats,
+          minBlockingSeverity: policy.minBlockingSeverity,
           isolationMode: requestedIsolation ?? "snapshot",
           softTimeoutMin,
           hardTimeoutMin,

@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { BASE_PROTECTED_GLOBS } from "../belay-core/domain/index.ts";
+import {
+  BASE_PROTECTED_GLOBS,
+  BelayProducerConfigSchema,
+} from "../belay-core/domain/index.ts";
 
 export const BlockingSeveritySchema = z.enum(["P0", "P1", "P2"]);
 export type BlockingSeverity = z.infer<typeof BlockingSeveritySchema>;
@@ -19,7 +22,12 @@ export const BelayGlobalPolicySchema = z.strictObject({
   maxDeferredDebtPerBranch: z.number().int().nonnegative().max(100).default(3),
   softTimeoutMin: z.number().int().min(1).max(240).default(10),
   hardTimeoutMin: z.number().int().min(1).max(240).default(30),
+  minSeatCount: z.number().int().min(1).max(6).default(1),
+  minDistinctVendorFamilies: z.number().int().min(1).max(6).default(1),
   gates: BelayGatesPolicySchema.default({ fast: [], milestone: [], holdout: [] }),
+  producers: z
+    .record(z.string().trim().min(1).max(120), BelayProducerConfigSchema)
+    .default({}),
 });
 export type BelayGlobalPolicy = z.infer<typeof BelayGlobalPolicySchema>;
 
@@ -31,7 +39,12 @@ export const BelayProjectPolicySchema = z.strictObject({
   maxDeferredDebtPerBranch: z.number().int().nonnegative().max(100).optional(),
   softTimeoutMin: z.number().int().min(1).max(240).optional(),
   hardTimeoutMin: z.number().int().min(1).max(240).optional(),
+  minSeatCount: z.number().int().min(1).max(6).optional(),
+  minDistinctVendorFamilies: z.number().int().min(1).max(6).optional(),
   gates: BelayGatesPolicySchema.partial().optional(),
+  producers: z
+    .record(z.string().trim().min(1).max(120), BelayProducerConfigSchema)
+    .optional(),
 });
 export type BelayProjectPolicy = z.infer<typeof BelayProjectPolicySchema>;
 
@@ -46,7 +59,10 @@ export const DEFAULT_BELAY_GLOBAL_POLICY: BelayGlobalPolicy = {
   maxDeferredDebtPerBranch: 3,
   softTimeoutMin: 10,
   hardTimeoutMin: 30,
+  minSeatCount: 1,
+  minDistinctVendorFamilies: 1,
   gates: { fast: [], milestone: [], holdout: [] },
+  producers: {},
 };
 
 const BLOCKING_RANK: Readonly<Record<BlockingSeverity, number>> = {
@@ -85,11 +101,14 @@ export function mergeBelayPoliciesMonotonic(
       ...g,
       protectedGlobs: mergeUniqueStrings([BASE_PROTECTED_GLOBS, g.protectedGlobs]),
       protectedBranches: mergeUniqueStrings([g.protectedBranches]),
+      minSeatCount: g.minSeatCount,
+      minDistinctVendorFamilies: g.minDistinctVendorFamilies,
       gates: {
         fast: mergeUniqueStrings([g.gates.fast]),
         milestone: mergeUniqueStrings([g.gates.milestone]),
         holdout: mergeUniqueStrings([g.gates.holdout]),
       },
+      producers: { ...g.producers },
     };
   }
   const p = BelayProjectPolicySchema.parse(project);
@@ -107,6 +126,19 @@ export function mergeBelayPoliciesMonotonic(
     p.softTimeoutMin !== undefined ? Math.min(g.softTimeoutMin, p.softTimeoutMin) : g.softTimeoutMin;
   const hardTimeoutMin =
     p.hardTimeoutMin !== undefined ? Math.min(g.hardTimeoutMin, p.hardTimeoutMin) : g.hardTimeoutMin;
+  const minSeatCount =
+    p.minSeatCount !== undefined ? Math.max(g.minSeatCount, p.minSeatCount) : g.minSeatCount;
+  const minDistinctVendorFamilies =
+    p.minDistinctVendorFamilies !== undefined
+      ? Math.max(g.minDistinctVendorFamilies, p.minDistinctVendorFamilies)
+      : g.minDistinctVendorFamilies;
+  // Producers are argv-only configs: global registrations are preserved as the
+  // monotonic floor; project policy may supplement new producer ids but cannot
+  // replace/weaken a globally registered producer.
+  const producers = { ...g.producers };
+  for (const [id, config] of Object.entries(p.producers ?? {})) {
+    if (!Object.hasOwn(producers, id)) producers[id] = config;
+  }
 
   return {
     protectedGlobs: mergeUniqueStrings([BASE_PROTECTED_GLOBS, g.protectedGlobs, p.protectedGlobs]),
@@ -116,11 +148,14 @@ export function mergeBelayPoliciesMonotonic(
     maxDeferredDebtPerBranch,
     softTimeoutMin: Math.min(softTimeoutMin, hardTimeoutMin),
     hardTimeoutMin,
+    minSeatCount,
+    minDistinctVendorFamilies,
     gates: {
       fast: mergeUniqueStrings([g.gates.fast, p.gates?.fast]),
       milestone: mergeUniqueStrings([g.gates.milestone, p.gates?.milestone]),
       holdout: mergeUniqueStrings([g.gates.holdout, p.gates?.holdout]),
     },
+    producers,
   };
 }
 
@@ -151,7 +186,6 @@ export const DEFAULT_SEAT_PROFILES: readonly SeatProfile[] = [
     providerId: "pi",
     model: "auto",
     reasoningLevel: "high",
-    vendorFamily: "primary",
     enabled: true,
   },
   {
@@ -162,7 +196,6 @@ export const DEFAULT_SEAT_PROFILES: readonly SeatProfile[] = [
     providerId: "codex",
     model: "auto",
     reasoningLevel: "high",
-    vendorFamily: "secondary",
     enabled: true,
   },
 ];

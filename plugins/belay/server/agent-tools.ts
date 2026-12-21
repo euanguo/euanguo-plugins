@@ -95,6 +95,7 @@ function toRpcRefusalCode(code: string): experimental_PluginRpcRefusal["code"] {
   }
   if (FORBIDDEN_ERROR_CODES.has(code)) return "forbidden";
   if (code === "INVALID_INPUT" || code === "VALIDATION_ERROR") return "invalid";
+  if (code === "CIRCUIT_BREAKER_TRIPPED") return "conflict";
   return "conflict";
 }
 

@@ -1,6 +1,7 @@
 import {
   CLOSURE_PROOF_MIN_LEN,
   type FindingSeverity,
+  type MinBlockingSeverity,
   type ReviewClosure,
   type ReviewFindingRecord,
   type ReviewRoundStatus,
@@ -48,11 +49,13 @@ export interface ReduceRoundInput {
   readonly roundId: string;
   readonly roundHeadSha?: string | null;
   readonly findingCreatedHeadShas?: Readonly<Record<string, string | null>>;
+  readonly roundTreeContentDigest?: string | null;
+  readonly findingCreatedTreeContentDigests?: Readonly<Record<string, string | null>>;
   readonly existing: readonly ReviewFindingRecord[];
   readonly submissions: readonly SeatSubmissionInput[];
   readonly requiredSeats: readonly string[];
   readonly seatStatuses: Readonly<Record<string, ReviewSeatStatus>>;
-  readonly minBlockingSeverity?: Exclude<FindingSeverity, "P3">;
+  readonly minBlockingSeverity?: MinBlockingSeverity;
   readonly now: number;
 }
 
@@ -81,28 +84,42 @@ export function strongerSeverity(left: FindingSeverity, right: FindingSeverity):
   return SEVERITY_RANK[left] <= SEVERITY_RANK[right] ? left : right;
 }
 
-function isDisputedBlocking(severity: FindingSeverity): boolean {
-  return severity === "P0" || severity === "P1";
+/** Monotonic tightening: higher rank blocks a wider severity range (P2 > P1 > P0). */
+export function tightenMinBlockingSeverity(
+  left: MinBlockingSeverity,
+  right: MinBlockingSeverity,
+): MinBlockingSeverity {
+  return SEVERITY_RANK[left] >= SEVERITY_RANK[right] ? left : right;
+}
+
+function isDisputedBlocking(
+  severity: FindingSeverity,
+  minBlockingSeverity: MinBlockingSeverity,
+): boolean {
+  return severity !== "P3" && SEVERITY_RANK[severity] <= SEVERITY_RANK[minBlockingSeverity];
 }
 
 /**
  * Blocking check: `P3` never blocks.
- * Open findings with rank `<= minBlockingSeverity` block; `disputed` P0/P1 also remain blocking.
+ * Open findings with rank `<= minBlockingSeverity` block; disputed findings also remain
+ * blocking while their severity is at or above `minBlockingSeverity` (e.g. disputed P2
+ * blocks when `minBlockingSeverity === "P2"`).
  */
 export function isBlockingFinding(
   finding: Pick<ReviewFindingRecord, "status" | "severity">,
-  minBlockingSeverity: Exclude<FindingSeverity, "P3"> = "P1",
+  minBlockingSeverity: MinBlockingSeverity = "P1",
 ): boolean {
   if (finding.severity === "P3") return false;
   const active =
     finding.status === "open" ||
-    (finding.status === "disputed" && isDisputedBlocking(finding.severity));
+    (finding.status === "disputed" && isDisputedBlocking(finding.severity, minBlockingSeverity));
   if (!active) return false;
   return SEVERITY_RANK[finding.severity] <= SEVERITY_RANK[minBlockingSeverity];
 }
 
 export function countOpenBySeverity(
   findings: readonly Pick<ReviewFindingRecord, "status" | "severity">[],
+  minBlockingSeverity: MinBlockingSeverity = "P1",
 ): {
   readonly openP0: number;
   readonly openP1: number;
@@ -116,7 +133,7 @@ export function countOpenBySeverity(
   for (const finding of findings) {
     if (
       finding.status !== "open" &&
-      !(finding.status === "disputed" && isDisputedBlocking(finding.severity))
+      !(finding.status === "disputed" && isDisputedBlocking(finding.severity, minBlockingSeverity))
     ) {
       continue;
     }
@@ -354,13 +371,20 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
           continue;
         }
         const createdHead = input.findingCreatedHeadShas?.[target.findingKey] ?? null;
-        if (
-          target.severity === "P0" &&
+        const sameHead =
           input.roundHeadSha !== undefined &&
           input.roundHeadSha !== null &&
           createdHead !== null &&
-          input.roundHeadSha.trim().toLowerCase() === createdHead.trim().toLowerCase()
-        ) {
+          input.roundHeadSha.trim().toLowerCase() === createdHead.trim().toLowerCase();
+        const createdTreeContent =
+          input.findingCreatedTreeContentDigests?.[target.findingKey] ?? null;
+        const sameTreeContent =
+          input.roundTreeContentDigest !== undefined &&
+          input.roundTreeContentDigest !== null &&
+          createdTreeContent !== null &&
+          input.roundTreeContentDigest.trim().toLowerCase() ===
+            createdTreeContent.trim().toLowerCase();
+        if (sameHead || sameTreeContent) {
           rejectedClosures.push({
             findingKey: closure.findingKey,
             seatKey: seat.seatKey,
@@ -382,7 +406,7 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
   }
 
   const findings = [...ledger.values()].sort((a, b) => a.findingKey.localeCompare(b.findingKey));
-  const counts = countOpenBySeverity(findings);
+  const counts = countOpenBySeverity(findings, minBlockingSeverity);
   const openBlocking = findings.filter((finding) =>
     isBlockingFinding(finding, minBlockingSeverity),
   ).length;

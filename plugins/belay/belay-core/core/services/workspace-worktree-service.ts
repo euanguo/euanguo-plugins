@@ -1,7 +1,17 @@
 import { evaluateBranchPromotion, evaluateCommitReadiness } from "../../kernel/index.ts";
 import type { StoredWorktreeRecord } from "../ledger/store-workspace.ts";
-import { type CoreServiceContext, makePrefixedId, requireSession, resolveHost } from "./context.ts";
+import {
+  type CoreServiceContext,
+  digestCanonicalTreeContent,
+  makePrefixedId,
+  requireSession,
+  resolveHost,
+} from "./context.ts";
 import { BelayServiceError, mapHostError } from "./errors.ts";
+import {
+  recordProtectedViolation,
+  recordProtectedViolationCleared,
+} from "./protected-violation.ts";
 
 /** Internal worktree operations composed into `createWorkspaceService`. */
 export function createWorkspaceWorktreeOps(ctx: CoreServiceContext) {
@@ -124,10 +134,21 @@ export function createWorkspaceWorktreeOps(ctx: CoreServiceContext) {
       ...(input.expectedHeadSha !== undefined ? { expectedHeadSha: input.expectedHeadSha } : {}),
       actualHeadSha: mainFp.headSha,
       antiGoodhart,
+      minBlockingSeverity: trusted.config.minBlockingSeverity,
       reviewFindings,
       debts,
     });
     if (!readiness.ok) {
+      if (readiness.code === "PROTECTED_VIOLATION") {
+        recordProtectedViolation(ctx, {
+          sessionId: session.sessionId,
+          repoPath: session.repoPath,
+          headSha: mainFp.headSha,
+          treeContentDigest: digestCanonicalTreeContent(ctx.hash, mainFp),
+          paths: readiness.reasons,
+          source: "worktree_merge",
+        });
+      }
       throw new BelayServiceError(readiness.code, readiness.message);
     }
     let merge: Awaited<ReturnType<typeof host.mergeWorktree>>;
@@ -152,6 +173,34 @@ export function createWorkspaceWorktreeOps(ctx: CoreServiceContext) {
         "MERGE_CONFLICT",
         `Merge conflict(s): ${merge.conflicts.join(", ")}.`,
       );
+    }
+    const mergedFp = await host.captureFingerprint({ repoPath: session.repoPath });
+    const mergedAudit = await host.evaluateAntiGoodhart({
+      repoPath: session.repoPath,
+      baseRef: session.baseSha,
+      config: trusted.config,
+    });
+    const mergedProtectedPaths = mergedAudit.findings
+      .filter((finding) => finding.ruleId === "protected_path")
+      .map((finding) => finding.path);
+    const mergedTreeContentDigest = digestCanonicalTreeContent(ctx.hash, mergedFp);
+    if (mergedProtectedPaths.length > 0) {
+      recordProtectedViolation(ctx, {
+        sessionId: session.sessionId,
+        repoPath: session.repoPath,
+        headSha: mergedFp.headSha,
+        treeContentDigest: mergedTreeContentDigest,
+        paths: mergedProtectedPaths,
+        source: "worktree_merge",
+      });
+    } else {
+      recordProtectedViolationCleared(ctx, {
+        sessionId: session.sessionId,
+        repoPath: session.repoPath,
+        headSha: mergedFp.headSha,
+        treeContentDigest: mergedTreeContentDigest,
+        source: "worktree_merge",
+      });
     }
     const now = ctx.clock.nowMs();
     ctx.stores.workspace.updateWorktreeStatus({

@@ -3,12 +3,14 @@ import type { HostJobSnapshot } from "../../ports/index.ts";
 import type { StoredGateLedger } from "../ledger/store-workspace.ts";
 import {
   type CoreServiceContext,
+  digestCanonicalTreeContent,
   digestFingerprint,
   makePrefixedId,
   requireSession,
   resolveHost,
 } from "./context.ts";
 import { BelayServiceError, mapHostError } from "./errors.ts";
+import { recordProtectedViolation } from "./protected-violation.ts";
 
 export interface GateServiceDeps extends CoreServiceContext {
   readonly pollIntervalMs?: number;
@@ -93,6 +95,17 @@ export function createGateService(deps: GateServiceDeps) {
       baseRef: session.baseSha ?? fingerprint.headSha,
     });
     if (trusted.dirty) {
+      recordProtectedViolation(
+        { stores: deps.stores, clock: deps.clock, hash: deps.hash },
+        {
+          sessionId: session.sessionId,
+          repoPath: session.repoPath,
+          headSha: fingerprint.headSha,
+          treeContentDigest: digestCanonicalTreeContent(deps.hash, fingerprint),
+          paths: [".belay/config.json"],
+          source: "gate",
+        },
+      );
       throw new BelayServiceError(
         "PROTECTED_CONFIG_DIRTY",
         ".belay/config.json is dirty or modified; restore it before running gates.",
@@ -107,6 +120,7 @@ export function createGateService(deps: GateServiceDeps) {
     }
     const commandsDigest = deps.hash.sha256Hex(canonicalJson(commands)).toLowerCase();
     const treeFingerprintDigest = digestFingerprint(deps.hash, fingerprint);
+    const treeContentDigest = digestCanonicalTreeContent(deps.hash, fingerprint);
 
     if (input.force !== true) {
       const fresh = deps.stores.workspace.findFreshPassedGate({
@@ -114,6 +128,7 @@ export function createGateService(deps: GateServiceDeps) {
         tier: input.tier,
         headSha: fingerprint.headSha,
         treeFingerprintDigest,
+        treeContentDigest,
         commandsDigest,
       });
       if (fresh !== null) {
@@ -146,6 +161,7 @@ export function createGateService(deps: GateServiceDeps) {
       jobId: started.jobId,
       headSha: fingerprint.headSha,
       treeFingerprintDigest,
+      treeContentDigest,
       commands: [...commands],
       commandsDigest,
       commandResults: [],

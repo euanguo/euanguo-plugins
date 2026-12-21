@@ -1,35 +1,31 @@
-import type { AuditStatus, DebtRecord, SessionRecord, SessionStatus } from "../../domain/index.ts";
+import type { MinBlockingSeverity, SessionRecord, SessionStatus } from "../../domain/index.ts";
 import { isBlockingFinding, openDebtsForBranch } from "../../kernel/index.ts";
-import type { StoredReviewRound } from "../ledger/store-review.ts";
-import type { StoredWorktreeRecord } from "../ledger/store-workspace.ts";
-import { type CoreServiceContext, makePrefixedId, requireSession, resolveHost } from "./context.ts";
-import { BelayServiceError } from "./errors.ts";
+import {
+  type CoreServiceContext,
+  digestCanonicalTreeContent,
+  loadTrustedConfigSafe,
+  makePrefixedId,
+  requireSession,
+  resolveHost,
+} from "./context.ts";
+import { BelayServiceError, mapHostError } from "./errors.ts";
+import { getActiveProtectedViolations, recordProtectedViolation } from "./protected-violation.ts";
+import {
+  computeAuditStatus,
+  hasFailedLatestTierGate,
+  inspectLiveSessionStatus,
+  type LiveSessionStatusInput,
+  type LiveSessionStatusResult,
+  parseBreakerState,
+  type SessionStatusInput,
+  type SessionStatusResult,
+} from "./session-live-status.ts";
 
 export interface SessionInitInput {
   readonly repoPath: string;
   readonly targetBranch: string;
   readonly title: string;
   readonly baseSha?: string | null;
-}
-
-export interface SessionStatusInput {
-  readonly repoPath?: string;
-  readonly sessionId?: string;
-}
-
-export interface SessionStatusResult {
-  readonly session: SessionRecord;
-  readonly scenarioCounts: {
-    readonly total: number;
-    readonly pass: number;
-    readonly fail: number;
-    readonly blocked: number;
-  };
-  readonly openBlockingFindings: number;
-  readonly openDebts: readonly DebtRecord[];
-  readonly activeRounds: readonly StoredReviewRound[];
-  readonly activeWorktrees: readonly StoredWorktreeRecord[];
-  readonly auditStatus: AuditStatus;
 }
 
 export interface SessionListInput {
@@ -43,42 +39,13 @@ export interface SessionFinishInput {
   readonly hostId?: string;
   readonly status: Extract<SessionStatus, "completed" | "paused" | "abandoned">;
   readonly summary?: string;
+  readonly minBlockingSeverity?: MinBlockingSeverity;
 }
 
 export interface SessionFinishResult {
   readonly session: SessionRecord;
   readonly cancelledRoundIds: readonly string[];
   readonly warnings: readonly string[];
-}
-
-function hasFailedLatestTierGate(
-  ledgers: readonly { readonly tier: string; readonly status: string }[],
-): boolean {
-  const seen = new Set<string>();
-  for (const ledger of ledgers) {
-    if (seen.has(ledger.tier)) continue;
-    seen.add(ledger.tier);
-    if (ledger.status === "failed" || ledger.status === "timed_out") {
-      return true;
-    }
-  }
-  return false;
-}
-
-function computeAuditStatus(input: {
-  readonly openBlockingFindings: number;
-  readonly hasFailedTierGate: boolean;
-  readonly openDebtCount: number;
-  readonly totalScenarios: number;
-  readonly nonPassScenarios: number;
-}): AuditStatus {
-  if (input.openBlockingFindings > 0) return "open_blocking_findings";
-  if (input.hasFailedTierGate) {
-    return "gate_failed";
-  }
-  if (input.openDebtCount > 0) return "verified_with_debt";
-  if (input.totalScenarios === 0 || input.nonPassScenarios > 0) return "unverified_commit";
-  return "verified";
 }
 
 export function createSessionService(ctx: CoreServiceContext) {
@@ -116,12 +83,15 @@ export function createSessionService(ctx: CoreServiceContext) {
 
   function status(input: SessionStatusInput): SessionStatusResult {
     const session = requireSession(ctx.stores, input);
+    const minBlockingSeverity = input.minBlockingSeverity ?? "P1";
     const scenarios = ctx.stores.ledger.listScenarios(session.sessionId);
     const pass = scenarios.filter((s) => s.verdict === "PASS").length;
     const fail = scenarios.filter((s) => s.verdict === "FAIL").length;
     const blocked = scenarios.filter((s) => s.verdict === "BLOCKED").length;
     const findings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
-    const openBlockingFindings = findings.filter((f) => isBlockingFinding(f, "P1")).length;
+    const openBlockingFindings = findings.filter((f) =>
+      isBlockingFinding(f, minBlockingSeverity),
+    ).length;
     const allDebts = ctx.stores.ledger.listDebts({
       repoPath: session.repoPath,
       targetBranch: session.targetBranch,
@@ -131,22 +101,34 @@ export function createSessionService(ctx: CoreServiceContext) {
     const activeRounds = ctx.stores.review.listRounds(session.sessionId, "running");
     const activeWorktrees = ctx.stores.workspace.listWorktrees(session.sessionId, "active");
     const gateLedgers = ctx.stores.workspace.listGateLedgers(session.sessionId);
+    const protectedViolations = getActiveProtectedViolations(ctx.stores, session.sessionId);
     const auditStatus = computeAuditStatus({
+      protectedViolationCount: protectedViolations.length,
       openBlockingFindings,
       hasFailedTierGate: hasFailedLatestTierGate(gateLedgers),
+      staleGateTierCount: 0,
+      staleScenarioCount: 0,
       openDebtCount: openDebts.length,
       totalScenarios: scenarios.length,
       nonPassScenarios: fail + blocked,
     });
     return {
       session,
-      scenarioCounts: { total: scenarios.length, pass, fail, blocked },
+      scenarioCounts: { total: scenarios.length, pass, stale: 0, fail, blocked },
+      staleScenarioIds: [],
+      staleGateTiers: [],
+      protectedViolations,
       openBlockingFindings,
       openDebts,
       activeRounds,
       activeWorktrees,
+      breaker: parseBreakerState(ctx, session.sessionId),
       auditStatus,
     };
+  }
+
+  function inspectLiveStatus(input: LiveSessionStatusInput): Promise<LiveSessionStatusResult> {
+    return inspectLiveSessionStatus(ctx, input);
   }
 
   function list(input: SessionListInput = {}): SessionRecord[] {
@@ -156,6 +138,75 @@ export function createSessionService(ctx: CoreServiceContext) {
   async function finish(input: SessionFinishInput): Promise<SessionFinishResult> {
     const session = requireSession(ctx.stores, input);
     if (input.status === "completed") {
+      const live = await inspectLiveSessionStatus(ctx, {
+        sessionId: session.sessionId,
+        ...(input.hostId !== undefined ? { hostId: input.hostId } : {}),
+        ...(input.minBlockingSeverity !== undefined
+          ? { minBlockingSeverity: input.minBlockingSeverity }
+          : {}),
+      });
+      const { host } = await resolveHost(ctx.hostRouter, input.hostId);
+      let finishFp: Awaited<ReturnType<typeof host.captureFingerprint>>;
+      try {
+        finishFp = await host.captureFingerprint({ repoPath: session.repoPath });
+      } catch (error) {
+        throw mapHostError(error);
+      }
+      const finishTreeDigest = digestCanonicalTreeContent(ctx.hash, finishFp);
+      const recordFinishViolation = (paths: readonly string[]): void => {
+        recordProtectedViolation(ctx, {
+          sessionId: session.sessionId,
+          repoPath: session.repoPath,
+          headSha: finishFp.headSha,
+          treeContentDigest: finishTreeDigest,
+          paths,
+          source: "finish",
+        });
+      };
+      const trustedLoad = await loadTrustedConfigSafe(host, {
+        repoPath: session.repoPath,
+        baseRef: session.baseSha,
+      });
+      if (trustedLoad.kind === "error") {
+        recordFinishViolation([".belay/config.json"]);
+        const detail =
+          trustedLoad.error instanceof Error
+            ? trustedLoad.error.message
+            : String(trustedLoad.error);
+        throw new BelayServiceError(
+          "PROTECTED_VIOLATION",
+          `Cannot complete session: trusted .belay/config.json is unreadable (${detail}).`,
+        );
+      }
+      if (trustedLoad.kind === "ok") {
+        if (trustedLoad.trusted.dirty) {
+          recordFinishViolation([".belay/config.json"]);
+          throw new BelayServiceError(
+            "PROTECTED_VIOLATION",
+            "Cannot complete session: .belay/config.json is dirty or modified.",
+          );
+        }
+        let mainAudit: Awaited<ReturnType<typeof host.evaluateAntiGoodhart>>;
+        try {
+          mainAudit = await host.evaluateAntiGoodhart({
+            repoPath: session.repoPath,
+            baseRef: session.baseSha,
+            config: trustedLoad.trusted.config,
+          });
+        } catch (error) {
+          throw mapHostError(error);
+        }
+        const protectedPaths = mainAudit.findings
+          .filter((finding) => finding.ruleId === "protected_path")
+          .map((finding) => finding.path);
+        if (protectedPaths.length > 0) {
+          recordFinishViolation(protectedPaths);
+          throw new BelayServiceError(
+            "PROTECTED_VIOLATION",
+            `Cannot complete session: active protected path violation(s): ${protectedPaths.slice(0, 8).join(", ")}.`,
+          );
+        }
+      }
       const scenarios = ctx.stores.ledger.listScenarios(session.sessionId);
       if (scenarios.length === 0) {
         throw new BelayServiceError(
@@ -171,9 +222,8 @@ export function createSessionService(ctx: CoreServiceContext) {
           `Cannot complete session: non-PASS scenario(s): ${detail}.`,
         );
       }
-      const runningForComplete = ctx.stores.review.listRounds(session.sessionId, "running");
-      if (runningForComplete.length > 0) {
-        const detail = runningForComplete.map((r) => r.roundId).join(", ");
+      if (live.activeRounds.length > 0) {
+        const detail = live.activeRounds.map((r) => r.roundId).join(", ");
         throw new BelayServiceError(
           "REVIEW_ROUND_RUNNING",
           `Cannot complete session while review round(s) are running: ${detail}.`,
@@ -188,32 +238,46 @@ export function createSessionService(ctx: CoreServiceContext) {
           `Cannot complete session while gate ledger(s) are running: ${detail}.`,
         );
       }
-      if (hasFailedLatestTierGate(gateLedgers)) {
+      if (live.protectedViolations.length > 0) {
         throw new BelayServiceError(
-          "GATE_FAILED",
-          "Cannot complete session: latest gate ledger for a tier failed or timed out.",
+          "PROTECTED_VIOLATION",
+          `Cannot complete session: active protected path violation(s): ${live.protectedViolations.slice(0, 8).join(", ")}.`,
         );
       }
-      const findings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
-      const blocking = findings.filter((f) => isBlockingFinding(f, "P1"));
-      if (blocking.length > 0) {
+      if (live.openBlockingFindings > 0) {
+        const findings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
+        const blocking = findings.filter((f) =>
+          isBlockingFinding(f, live.effectiveMinBlockingSeverity),
+        );
         const detail = blocking.map((f) => `${f.severity}:${f.findingKey}(${f.status})`).join(", ");
         throw new BelayServiceError(
           "OPEN_BLOCKING_FINDINGS",
           `Cannot complete session: ${blocking.length} open blocking finding(s): ${detail}.`,
         );
       }
-      const debts = ctx.stores.ledger.listDebts({
-        repoPath: session.repoPath,
-        targetBranch: session.targetBranch,
-        onlyOpen: true,
-      });
-      const openDebts = openDebtsForBranch(debts, session.repoPath, session.targetBranch);
-      if (openDebts.length > 0) {
-        const detail = openDebts.map((d) => d.debtId).join(", ");
+      if (hasFailedLatestTierGate(gateLedgers)) {
+        throw new BelayServiceError(
+          "GATE_FAILED",
+          "Cannot complete session: latest gate ledger for a tier failed or timed out.",
+        );
+      }
+      if (live.staleGateTiers.length > 0) {
+        throw new BelayServiceError(
+          "STALE_GATE",
+          `Cannot complete session: latest passed gate ledger(s) are stale for tier(s): ${live.staleGateTiers.join(", ")}.`,
+        );
+      }
+      if (live.staleScenarioIds.length > 0) {
+        throw new BelayServiceError(
+          "STALE_SCENARIO_RECEIPT",
+          `Cannot complete session: PASS scenario receipt(s) are stale for: ${live.staleScenarioIds.join(", ")}.`,
+        );
+      }
+      if (live.openDebts.length > 0) {
+        const detail = live.openDebts.map((d) => d.debtId).join(", ");
         throw new BelayServiceError(
           "OPEN_BRANCH_DEBT",
-          `Cannot complete session: ${openDebts.length} open debt(s) on (${session.repoPath}, ${session.targetBranch}): ${detail}.`,
+          `Cannot complete session: ${live.openDebts.length} open debt(s) on (${session.repoPath}, ${session.targetBranch}): ${detail}.`,
         );
       }
     }
@@ -295,7 +359,7 @@ export function createSessionService(ctx: CoreServiceContext) {
     return { session: updated, cancelledRoundIds, warnings };
   }
 
-  return { init, status, list, finish };
+  return { init, status, inspectLiveStatus, list, finish };
 }
 
 export type SessionService = ReturnType<typeof createSessionService>;

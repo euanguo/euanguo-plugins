@@ -2,8 +2,10 @@ import path from "node:path";
 import { execa } from "execa";
 import {
   type ArtifactFingerprint,
+  type BelayProducerConfig,
   type ExternalEvidenceReceipt,
   ExternalEvidenceReceiptSchema,
+  extractCanonicalTreeAnchor,
 } from "../belay-core/domain/index.ts";
 import { verifyReceiptSignature } from "../belay-host/crypto/receipt-signing.ts";
 import { captureArtifactFingerprint } from "../belay-host/git/fingerprint.ts";
@@ -26,6 +28,7 @@ export interface RunRegisteredProducerInput {
   readonly sessionBaseSha?: string | null;
   readonly producerId: string;
   readonly artifactPath?: string;
+  readonly policyProducers?: Readonly<Record<string, BelayProducerConfig>>;
 }
 
 export interface RunRegisteredProducerResult {
@@ -55,6 +58,7 @@ export interface VerifySignedReceiptResult {
   readonly signatureReason: "MISSING_SIGNATURE" | "UNKNOWN_KEY_ID" | "INVALID_SIGNATURE" | null;
   readonly candidateSha: string | null;
   readonly treeFingerprintDigest: string;
+  readonly treeContentDigest: string;
   readonly expectedArtifactDigest: string;
 }
 
@@ -94,7 +98,10 @@ export async function runRegisteredProducer(
   const config = loadBelayConfig(input.repoPath);
   const producer = Object.hasOwn(config.producers, input.producerId)
     ? config.producers[input.producerId]
-    : undefined;
+    : input.policyProducers !== undefined &&
+        Object.hasOwn(input.policyProducers, input.producerId)
+      ? input.policyProducers[input.producerId]
+      : undefined;
   const cmdBin = producer?.command[0];
   if (!producer || !cmdBin) {
     throw new AcceptError(
@@ -245,6 +252,7 @@ export async function verifySignedReceipt(
   const fp = await captureArtifactFingerprint(input.repoPath);
   const candidateSha = await readHeadSha(input.repoPath);
   const treeFingerprintDigest = hashArtifactFingerprint(fp);
+  const treeContentDigest = hashCanonicalJson(extractCanonicalTreeAnchor(fp));
   const expectedArtifactDigest =
     input.artifactPath !== undefined
       ? hashRegularFileNoFollow(
@@ -262,6 +270,7 @@ export async function verifySignedReceipt(
     signatureReason: sigCheck.valid ? null : (sigCheck.reason ?? "INVALID_SIGNATURE"),
     candidateSha,
     treeFingerprintDigest,
+    treeContentDigest,
     expectedArtifactDigest,
   };
 }

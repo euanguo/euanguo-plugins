@@ -1,12 +1,14 @@
 import {
   assessExternalReceipt,
   canonicalJson,
+  extractCanonicalTreeAnchor,
   type AcceptanceVerdict,
   type ExternalEvidenceReceipt,
 } from "../belay-core/index.ts";
 import { BelayServiceError } from "../belay-core/core/index.ts";
 import type { BelayActionRuntime } from "./action-runtime-types.ts";
 import { requireTargetSession as requireSession, resolveActionHost as resolveHost, strArg } from "./action-runtime-types.ts";
+import { circuitErrorSignature } from "./runtime-breaker.ts";
 
 export function handleScenarioAdd(runtime: BelayActionRuntime, input: Record<string, unknown>) {
   const session = requireSession(runtime, input);
@@ -89,42 +91,110 @@ export async function handleWorkspaceRollback(
 
 export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record<string, unknown>) {
   const session = requireSession(runtime, input);
-  const scenarioId = strArg(input, "scenarioId") ?? "";
-  const scenario = runtime.stores.ledger.getScenario(session.sessionId, scenarioId);
-  if (!scenario) {
-    throw new BelayServiceError("INVALID_INPUT", `Scenario "${scenarioId}" not found in session "${session.sessionId}".`);
-  }
-  const meta = runtime.metaStore.getSessionMeta(session.sessionId);
-  const { host } = await resolveHost(runtime, input, meta?.hostId);
-  const producerId = strArg(input, "producerId") ?? scenario.expectedProducer;
-  const artifactPath = strArg(input, "artifactPath");
-  const runRes = await host.runRegisteredProducer({
-    repoPath: session.repoPath,
-    sessionBaseSha: session.baseSha,
-    producerId,
-    ...(artifactPath ? { artifactPath } : {}),
-  });
-  const now = runtime.clock.nowMs();
-  if (
-    runRes.timedOut ||
-    runRes.drifted ||
-    runRes.malformedOutput ||
-    !runRes.report ||
-    !runRes.artifactDigest ||
-    !runRes.postFp.headSha
-  ) {
-    const reasons = [
-      ...(runRes.timedOut ? ["PRODUCER_TIMED_OUT"] : []),
-      ...(runRes.drifted ? ["WORKSPACE_DRIFTED"] : []),
-      ...(runRes.malformedOutput ? ["MALFORMED_REPORT"] : []),
-      ...(!runRes.report && !runRes.timedOut && !runRes.drifted
-        ? [`PRODUCER_EXIT_${runRes.exitCode ?? "unknown"}`]
-        : []),
-    ];
-    runtime.stores.ledger.updateScenarioVerdict({
+  runtime.assertBreakerAllowsMutation(session.sessionId);
+  try {
+    const scenarioId = strArg(input, "scenarioId") ?? "";
+    const scenario = runtime.stores.ledger.getScenario(session.sessionId, scenarioId);
+    if (!scenario) {
+      throw new BelayServiceError("INVALID_INPUT", `Scenario "${scenarioId}" not found in session "${session.sessionId}".`);
+    }
+    const meta = runtime.metaStore.getSessionMeta(session.sessionId);
+    const { host } = await resolveHost(runtime, input, meta?.hostId);
+    const policy = runtime.getEffectivePolicy(meta?.projectId);
+    const producerId = strArg(input, "producerId") ?? scenario.expectedProducer;
+    const artifactPath = strArg(input, "artifactPath");
+    const runRes = await host.runRegisteredProducer({
+      repoPath: session.repoPath,
+      sessionBaseSha: session.baseSha,
+      producerId,
+      policyProducers: policy.producers,
+      ...(artifactPath ? { artifactPath } : {}),
+    });
+    const now = runtime.clock.nowMs();
+    if (
+      runRes.timedOut ||
+      runRes.drifted ||
+      runRes.malformedOutput ||
+      !runRes.report ||
+      !runRes.artifactDigest ||
+      !runRes.postFp.headSha
+    ) {
+      const reasons = [
+        ...(runRes.timedOut ? ["PRODUCER_TIMED_OUT"] : []),
+        ...(runRes.drifted ? ["WORKSPACE_DRIFTED"] : []),
+        ...(runRes.malformedOutput ? ["MALFORMED_REPORT"] : []),
+        ...(!runRes.report && !runRes.timedOut && !runRes.drifted
+          ? [`PRODUCER_EXIT_${runRes.exitCode ?? "unknown"}`]
+          : []),
+      ];
+      runtime.stores.ledger.updateScenarioVerdict({
+        sessionId: session.sessionId,
+        scenarioId,
+        verdict: "BLOCKED",
+        nowMs: now,
+      });
+      runtime.stores.ledger.appendEvent({
+        eventId: runtime.hash.randomId("evt"),
+        sessionId: session.sessionId,
+        eventType: "accept_run",
+        payload: {
+          scenarioId,
+          producerId,
+          verdict: "BLOCKED",
+          receiptDigest: null,
+          drifted: runRes.drifted,
+          timedOut: runRes.timedOut,
+        },
+        nowMs: now,
+      });
+      const blockReasons = reasons.length > 0 ? reasons : ["PRODUCER_NO_REPORT"];
+      await runtime.recordCircuitBreakerObservation({
+        sessionId: session.sessionId,
+        errorSignature: `accept_blocked:${scenarioId}:${producerId}:${blockReasons.join(",")}`,
+      });
+      runtime.notify(session.sessionId);
+      return {
+        scenario: runtime.stores.ledger.getScenario(session.sessionId, scenarioId) ?? scenario,
+        verdict: "BLOCKED" as AcceptanceVerdict,
+        reasons: blockReasons,
+        receiptDigest: null,
+        drifted: runRes.drifted,
+        timedOut: runRes.timedOut,
+      };
+    }
+    const treeFingerprintDigest = runtime.hash.sha256Hex(canonicalJson(runRes.postFp)).toLowerCase();
+    const treeContentDigest = runtime.hash
+      .sha256Hex(canonicalJson(extractCanonicalTreeAnchor(runRes.postFp)))
+      .toLowerCase();
+    const receipt: ExternalEvidenceReceipt = {
+      scenarioId,
+      producer: producerId,
+      candidateSha: runRes.postFp.headSha,
+      treeFingerprintDigest,
+      artifactDigest: runRes.artifactDigest,
+      controlPassed: runRes.report.controlPassed,
+      checks: runRes.report.checks,
+      durationMs: runRes.durationMs,
+      ...(runRes.logPath ? { logPath: runRes.logPath } : {}),
+    };
+    const assessment = assessExternalReceipt(receipt, {
+      scenarioId,
+      expectedProducer: scenario.expectedProducer,
+      candidateSha: runRes.postFp.headSha,
+      treeFingerprintDigest,
+      artifactDigest: runRes.artifactDigest,
+      requiredChecks: scenario.requiredChecks,
+      trustVerified:
+        runRes.exitCode === 0 || Object.values(runRes.report.checks).some((v) => v === false),
+    });
+    const receiptDigest = runtime.hash.sha256Hex(canonicalJson(receipt)).toLowerCase();
+    runtime.stores.ledger.recordReceiptAndVerdict({
       sessionId: session.sessionId,
       scenarioId,
-      verdict: "BLOCKED",
+      receiptDigest,
+      receipt,
+      verdict: assessment.verdict,
+      treeContentDigest,
       nowMs: now,
     });
     runtime.stores.ledger.appendEvent({
@@ -134,77 +204,36 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
       payload: {
         scenarioId,
         producerId,
-        verdict: "BLOCKED",
-        receiptDigest: null,
-        drifted: runRes.drifted,
-        timedOut: runRes.timedOut,
+        verdict: assessment.verdict,
+        receiptDigest,
+        drifted: false,
+        timedOut: false,
       },
       nowMs: now,
+    });
+    await runtime.recordCircuitBreakerObservation({
+      sessionId: session.sessionId,
+      errorSignature:
+        assessment.verdict === "PASS"
+          ? null
+          : `accept_${assessment.verdict}:${scenarioId}:${assessment.reasons.join(",")}`,
     });
     runtime.notify(session.sessionId);
     return {
       scenario: runtime.stores.ledger.getScenario(session.sessionId, scenarioId) ?? scenario,
-      verdict: "BLOCKED" as AcceptanceVerdict,
-      reasons: reasons.length > 0 ? reasons : ["PRODUCER_NO_REPORT"],
-      receiptDigest: null,
-      drifted: runRes.drifted,
-      timedOut: runRes.timedOut,
-    };
-  }
-  const treeFingerprintDigest = runtime.hash.sha256Hex(canonicalJson(runRes.postFp)).toLowerCase();
-  const receipt: ExternalEvidenceReceipt = {
-    scenarioId,
-    producer: producerId,
-    candidateSha: runRes.postFp.headSha,
-    treeFingerprintDigest,
-    artifactDigest: runRes.artifactDigest,
-    controlPassed: runRes.report.controlPassed,
-    checks: runRes.report.checks,
-    durationMs: runRes.durationMs,
-    ...(runRes.logPath ? { logPath: runRes.logPath } : {}),
-  };
-  const assessment = assessExternalReceipt(receipt, {
-    scenarioId,
-    expectedProducer: scenario.expectedProducer,
-    candidateSha: runRes.postFp.headSha,
-    treeFingerprintDigest,
-    artifactDigest: runRes.artifactDigest,
-    requiredChecks: scenario.requiredChecks,
-    trustVerified:
-      runRes.exitCode === 0 || Object.values(runRes.report.checks).some((v) => v === false),
-  });
-  const receiptDigest = runtime.hash.sha256Hex(canonicalJson(receipt)).toLowerCase();
-  runtime.stores.ledger.recordReceiptAndVerdict({
-    sessionId: session.sessionId,
-    scenarioId,
-    receiptDigest,
-    receipt,
-    verdict: assessment.verdict,
-    nowMs: now,
-  });
-  runtime.stores.ledger.appendEvent({
-    eventId: runtime.hash.randomId("evt"),
-    sessionId: session.sessionId,
-    eventType: "accept_run",
-    payload: {
-      scenarioId,
-      producerId,
       verdict: assessment.verdict,
+      reasons: [...assessment.reasons],
       receiptDigest,
       drifted: false,
       timedOut: false,
-    },
-    nowMs: now,
-  });
-  runtime.notify(session.sessionId);
-  return {
-    scenario: runtime.stores.ledger.getScenario(session.sessionId, scenarioId) ?? scenario,
-    verdict: assessment.verdict,
-    reasons: [...assessment.reasons],
-    receiptDigest,
-    drifted: false,
-    timedOut: false,
-  };
+    };
+  } catch (error) {
+    await runtime.recordCircuitBreakerObservation({
+      sessionId: session.sessionId,
+      errorSignature: circuitErrorSignature(error),
+    });
+    throw error;
+  }
 }
 
 export async function handleAcceptVerify(
@@ -241,6 +270,7 @@ export async function handleAcceptVerify(
     receiptDigest: verified.receiptDigest,
     receipt: verified.receipt,
     verdict: assessment.verdict,
+    treeContentDigest: verified.treeContentDigest,
     nowMs: now,
   });
   runtime.stores.ledger.appendEvent({

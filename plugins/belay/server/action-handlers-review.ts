@@ -15,6 +15,7 @@ import {
 import type { BelayActionRuntime } from "./action-runtime-types.ts";
 import { requireTargetSession as requireSession, strArg } from "./action-runtime-types.ts";
 import { projectFindingView } from "./session-detail.ts";
+import { readSessionBreakerState } from "./runtime-breaker.ts";
 
 function parseBreakerState(raw: string | null): CircuitBreakerState {
   if (!raw) return createInitialCircuitBreakerState(0);
@@ -169,11 +170,27 @@ export async function handleResetBreaker(
   });
   if (!decision.granted) throw new BelayServiceError("AUTHORITY_REQUIRED", decision.reason ?? "Breaker reset denied.");
   const now = runtime.clock.nowMs();
-  const current = parseBreakerState(runtime.stores.loop.getLoopState(session.sessionId)?.stateJson ?? null);
-  const next = resetCircuitBreaker(current, { authorityGranted: true, nowMs: now });
+  const current = readSessionBreakerState(runtime.stores, session.sessionId, now);
+  const loopRaw = runtime.stores.loop.getLoopState(session.sessionId, "loop");
+  const interactiveRaw = runtime.stores.loop.getLoopState(session.sessionId, "interactive");
+  const nextLoop = resetCircuitBreaker(parseBreakerState(loopRaw?.stateJson ?? null), {
+    authorityGranted: true,
+    nowMs: now,
+  });
+  const nextInteractive = resetCircuitBreaker(parseBreakerState(interactiveRaw?.stateJson ?? null), {
+    authorityGranted: true,
+    nowMs: now,
+  });
   runtime.stores.loop.putLoopState({
     sessionId: session.sessionId,
-    stateJson: JSON.stringify(next),
+    scope: "loop",
+    stateJson: JSON.stringify(nextLoop),
+    updatedAt: now,
+  });
+  runtime.stores.loop.putLoopState({
+    sessionId: session.sessionId,
+    scope: "interactive",
+    stateJson: JSON.stringify(nextInteractive),
     updatedAt: now,
   });
   runtime.stores.ledger.updateSessionStatus(session.sessionId, session.status, now);
@@ -185,7 +202,7 @@ export async function handleResetBreaker(
     nowMs: now,
   });
   runtime.notify(session.sessionId);
-  return { breaker: next };
+  return { breaker: nextInteractive };
 }
 
 export async function handlePolicyUpdate(

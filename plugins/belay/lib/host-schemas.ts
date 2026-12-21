@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   ArtifactFingerprintSchema,
   BelayConfigSchema,
+  BelayProducerConfigSchema,
   DiffFileSummarySchema,
   DiffModeSchema,
   GateCommandResultSchema,
@@ -321,6 +322,9 @@ export const runRegisteredProducerInputSchema = z.strictObject({
   sessionBaseSha: GitCommitShaSchema.nullable().optional(),
   producerId: z.string().trim().min(1).max(120),
   artifactPath: z.string().trim().min(1).max(4096).optional(),
+  policyProducers: z
+    .record(z.string().trim().min(1).max(120), BelayProducerConfigSchema)
+    .optional(),
 });
 
 export const runRegisteredProducerOutputSchema = z.strictObject({

@@ -53,6 +53,12 @@ export const AUDIT_STATUS_META: Readonly<Record<AuditStatus, AuditStatusMeta>> =
     alertVariant: "default",
     showOpenBlocking: false,
   },
+  stale_scenario: {
+    label: "工作树有新改动，验收场景回执已过期",
+    tone: "amber",
+    alertVariant: "default",
+    showOpenBlocking: false,
+  },
   unverified_commit: {
     label: "当前 HEAD 未经宿主机门禁验证",
     tone: "amber",
@@ -78,7 +84,8 @@ export function auditBannerCopy(audit: BelaySessionAudit): {
   readonly detail: string;
 } {
   const { scenarioCounts } = audit;
-  const incomplete = scenarioCounts.blocked + scenarioCounts.fail;
+  const stale = scenarioCounts.stale ?? 0;
+  const incomplete = scenarioCounts.blocked + scenarioCounts.fail + stale;
   switch (audit.auditStatus) {
     case "verified":
       if (incomplete > 0) {
@@ -123,6 +130,11 @@ export function auditBannerCopy(audit: BelaySessionAudit): {
       return {
         heading: AUDIT_STATUS_META.stale_gate.label,
         detail: "工作树指纹已变化或尚未执行门禁，请重新运行 belay_verify(gate_run)。",
+      };
+    case "stale_scenario":
+      return {
+        heading: AUDIT_STATUS_META.stale_scenario.label,
+        detail: "工作树内容已变化导致验收场景回执过期，请重新运行 belay_verify(accept_run)。",
       };
     case "unverified_commit":
       if (incomplete > 0) {
@@ -310,6 +322,8 @@ export function sessionAttentionTone(
   if (
     detail.audit.openDebtCount > 0 ||
     detail.audit.scenarioCounts.fail > 0 ||
+    (detail.audit.scenarioCounts.stale ?? 0) > 0 ||
+    detail.audit.auditStatus === "stale_scenario" ||
     (requireSignoff && detail.meta.signoff === null)
   ) {
     return "warning";
