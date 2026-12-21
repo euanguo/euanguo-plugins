@@ -464,6 +464,47 @@ describe("contract, boundaries, and structure", () => {
       { encoding: "utf8" },
     );
     assert.equal(structureRes.status, 0, structureRes.stderr);
+
+    const tmpStruct = makeTempDir("belay-struct-soft-");
+    try {
+      mkdirSync(path.join(tmpStruct, "server"), { recursive: true });
+      writeFileSync(path.join(tmpStruct, "server", "cohesive.ts"), "export const x = 1;\n".repeat(1001));
+      const softRes = spawnSync(
+        process.execPath,
+        [path.join(PLUGIN_ROOT, "scripts", "check-structure.mjs"), "--root", tmpStruct],
+        { encoding: "utf8" },
+      );
+      assert.equal(softRes.status, 0, softRes.stderr);
+      assert.match(softRes.stderr, /soft warning/i);
+
+      mkdirSync(path.join(tmpStruct, ".belay"), { recursive: true });
+      writeFileSync(
+        path.join(tmpStruct, ".belay", "structure.json"),
+        JSON.stringify({ softLimit: 1000, overrides: { "server/cohesive.ts": 1500 } }),
+      );
+      const overrideRes = spawnSync(
+        process.execPath,
+        [path.join(PLUGIN_ROOT, "scripts", "check-structure.mjs"), "--root", tmpStruct],
+        { encoding: "utf8" },
+      );
+      assert.equal(overrideRes.status, 0, overrideRes.stderr);
+      assert.doesNotMatch(overrideRes.stderr, /soft warning/i);
+
+      const hardRes = spawnSync(
+        process.execPath,
+        [
+          path.join(PLUGIN_ROOT, "scripts", "check-structure.mjs"),
+          "--root",
+          tmpStruct,
+          "--hard-limit",
+          "1000",
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(hardRes.status, 1);
+    } finally {
+      rmSync(tmpStruct, { recursive: true, force: true });
+    }
   });
 
   it("boundary checker rejects synthetic @ast-grep, node:sqlite, and server->belay-host leaks", () => {
