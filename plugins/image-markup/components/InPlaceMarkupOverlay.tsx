@@ -126,7 +126,7 @@ function getObjectKind(obj: FabricObject | null | undefined): string {
 }
 
 function nearestStrokeSize(value: number): number {
-  let best: number = STROKE_SIZES[1].value;
+  let best: number = STROKE_SIZES[0].value;
   let bestDiff = Number.POSITIVE_INFINITY;
   for (const s of STROKE_SIZES) {
     const diff = Math.abs(s.value - value);
@@ -139,7 +139,7 @@ function nearestStrokeSize(value: number): number {
 }
 
 function nearestTextStrokeSize(fontSize: number): number {
-  let best: number = STROKE_SIZES[1].value;
+  let best: number = STROKE_SIZES[0].value;
   let bestDiff = Number.POSITIVE_INFINITY;
   for (const [swKey, fs] of Object.entries(TEXT_FONT_SIZES)) {
     const diff = Math.abs(fs - fontSize);
@@ -632,7 +632,7 @@ export function InPlaceMarkupOverlay({
   const colorRef = useRef(color);
   colorRef.current = color;
 
-  const [strokeWidth, setStrokeWidth] = useState<number>(4);
+  const [strokeWidth, setStrokeWidth] = useState<number>(2);
   const strokeWidthRef = useRef(strokeWidth);
   strokeWidthRef.current = strokeWidth;
 
