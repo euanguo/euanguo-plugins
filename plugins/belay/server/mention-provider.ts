@@ -9,7 +9,7 @@ import { resolveImplicitTarget } from "./run-target.ts";
  * host-discovered `agentskills.io` skill bundles with fair multi-skill budgets.
  */
 export const DEFAULT_MULTI_SKILL_BUDGET_CHARS = 8_000;
-const MAX_SEARCH_ITEMS = 20;
+const MAX_SEARCH_ITEMS = 30;
 
 export function formatRecipeMentionContext(recipe: BelayRecipe): string {
   return [

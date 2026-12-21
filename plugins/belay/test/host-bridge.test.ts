@@ -4,7 +4,10 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -17,14 +20,22 @@ import {
   signReceipt,
 } from "../belay-host/crypto/receipt-signing.ts";
 import { captureArtifactFingerprint } from "../belay-host/git/fingerprint.ts";
+import { auditSkillDirectory } from "../belay-host/skills/scanner.ts";
 import { hashArtifactFingerprint, hashCanonicalJson } from "../belay-host/support/hash.ts";
 import { assertNotTrackedAndCheckIgnored } from "../host/accept-helpers.ts";
 import { runRegisteredProducer, verifySignedReceipt } from "../host/accept-bridge.ts";
 import { evaluateAntiGoodhart } from "../host/anti-goodhart-bridge.ts";
+import {
+  discoverBundledAtomicSkills,
+  mergeWithBundledSkills,
+  resolveBundledAllowedRoot,
+} from "../host/bundled-skills.ts";
+import { BUNDLED_ATOMIC_SKILL_SPECS } from "../host/bundled-skills-data.ts";
 import { isBelayConfigDirty } from "../host/config-and-keys.ts";
 import { detectProjectGates } from "../host/gate-detect.ts";
 import { inspectWorkspace } from "../host/workspace-inspect.ts";
 import { spawnSync } from "node:child_process";
+import { BUILTIN_BELAY_RECIPES, BelayRecipeSchema } from "../lib/bb-policy.ts";
 import { belayHostContract } from "../lib/host-contract.ts";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -476,6 +487,91 @@ describe("contract, boundaries, and structure", () => {
       assert.match(res.stderr, /node:sqlite/u);
       assert.match(res.stderr, /belay-host/u);
       assert.match(res.stderr, /@ast-grep\/napi/u);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("bundled atomic skills & built-in recipes", () => {
+  it("keeps embedded skills byte-identical to skills/, materializes cleanly with 0 audit findings, and respects repo precedence", () => {
+    const tmp = makeTempDir("belay-bundled-skills-");
+    const repo = path.join(tmp, "repo");
+    const hostDataDir = path.join(tmp, "host-data");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(hostDataDir, { recursive: true });
+    try {
+      // Enforce 100% parity between plugins/belay/skills/* (excluding operator guide "belay") and bundled-skills-data.ts
+      const skillsRoot = path.join(PLUGIN_ROOT, "skills");
+      const diskSpecs: { name: string; files: Record<string, string> }[] = [];
+      for (const name of readdirSync(skillsRoot).sort()) {
+        if (name.startsWith(".") || name === "belay") continue;
+        const skillDir = path.join(skillsRoot, name);
+        if (!statSync(skillDir).isDirectory()) continue;
+        const files: Record<string, string> = {};
+        const walk = (cur: string, prefix: string) => {
+          for (const entry of readdirSync(cur).sort()) {
+            if (entry.startsWith(".")) continue;
+            const full = path.join(cur, entry);
+            const rel = prefix ? `${prefix}/${entry}` : entry;
+            if (statSync(full).isDirectory()) walk(full, rel);
+            else files[rel] = readFileSync(full, "utf8");
+          }
+        };
+        walk(skillDir, "");
+        diskSpecs.push({ name, files });
+      }
+      assert.deepEqual(BUNDLED_ATOMIC_SKILL_SPECS, diskSpecs);
+
+      const bundled = discoverBundledAtomicSkills(repo, hostDataDir);
+      const names = bundled.map((b) => b.name).sort();
+      assert.deepEqual(names, [
+        "poteto-daily-build",
+        "poteto-daily-frame",
+        "poteto-daily-review",
+        "story-path-hunt",
+      ]);
+      for (const bundle of bundled) {
+        assert.equal(bundle.source, "builtin");
+        assert.deepEqual(
+          bundle.auditFindings,
+          [],
+          `Expected 0 audit findings for bundled skill ${bundle.name}, got: ${JSON.stringify(bundle.auditFindings)}`,
+        );
+        const allowedRoot = resolveBundledAllowedRoot(bundle.rootDir, hostDataDir);
+        assert.ok(allowedRoot, `Expected allowedRoot for ${bundle.name}`);
+        const directAudit = auditSkillDirectory({
+          repoPath: repo,
+          dirPath: bundle.rootDir,
+          allowedRoot,
+        });
+        assert.deepEqual(directAudit.auditFindings, []);
+      }
+
+      // Escaping paths never receive bundled allowedRoot
+      assert.equal(resolveBundledAllowedRoot(tmp, hostDataDir), undefined);
+      assert.equal(
+        resolveBundledAllowedRoot(path.join(hostDataDir, "builtin-skills", "..", "other"), hostDataDir),
+        undefined,
+      );
+
+      // Repo skill with same name overrides builtin copy
+      const first = bundled[0];
+      assert.ok(first);
+      const repoOverride = {
+        ...first,
+        source: "repo_agents" as const,
+        rootDir: path.join(repo, ".agents", "skills", first.name),
+      };
+      const merged = mergeWithBundledSkills(repo, [repoOverride], hostDataDir);
+      const chosen = merged.find((b) => b.name === repoOverride.name);
+      assert.equal(chosen?.source, "repo_agents");
+      assert.equal(merged.length, bundled.length);
+
+      // All built-in recipes conform strictly to BelayRecipeSchema
+      const recipeIds = BUILTIN_BELAY_RECIPES.map((r) => BelayRecipeSchema.parse(r).id);
+      assert.ok(recipeIds.includes("poteto-flow"));
+      assert.ok(recipeIds.includes("release-story-hunt"));
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

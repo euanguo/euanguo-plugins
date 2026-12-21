@@ -26,6 +26,10 @@ import {
 import { mergeWorktree } from "./belay-host/worktree/seed-and-merge.ts";
 import { runRegisteredProducer, verifySignedReceipt } from "./host/accept-bridge.ts";
 import { evaluateAntiGoodhart } from "./host/anti-goodhart-bridge.ts";
+import {
+  mergeWithBundledSkills,
+  resolveBundledAllowedRoot,
+} from "./host/bundled-skills.ts";
 import { loadTrustedConfig } from "./host/config-and-keys.ts";
 import { detectProjectGates } from "./host/gate-detect.ts";
 import { inspectWorkspace } from "./host/workspace-inspect.ts";
@@ -79,13 +83,18 @@ export default experimental_defineHostEntry({
     },
     loadTrustedConfig: (input) => loadTrustedConfig(input),
     evaluateAntiGoodhart: (input) => evaluateAntiGoodhart(input),
-    listSkills: (input) => {
+    listSkills: (input, context) => {
       const discovered = discoverAndAuditSkills({
         repoPath: input.repoPath,
         ...(input.includeGlobal === undefined ? {} : { includeGlobal: input.includeGlobal }),
       });
+      const bundles = mergeWithBundledSkills(
+        input.repoPath,
+        discovered.bundles,
+        context.experimental_paths.dataDir,
+      );
       return {
-        skills: discovered.bundles.map((bundle) => ({
+        skills: bundles.map((bundle) => ({
           name: bundle.name,
           rootDir: bundle.rootDir,
           entryPath: bundle.entryPath,
@@ -94,17 +103,34 @@ export default experimental_defineHostEntry({
         })),
       };
     },
-    resolveSkillBundles: (input) => {
+    resolveSkillBundles: (input, context) => {
       const wanted = new Set(input.names);
       const discovered = discoverAndAuditSkills({
         repoPath: input.repoPath,
         includeGlobal: true,
       });
-      return { bundles: discovered.bundles.filter((bundle) => wanted.has(bundle.name)) };
+      const bundles = mergeWithBundledSkills(
+        input.repoPath,
+        discovered.bundles,
+        context.experimental_paths.dataDir,
+      );
+      return { bundles: bundles.filter((bundle) => wanted.has(bundle.name)) };
     },
-    auditSkillDirectory: (input) => ({
-      findings: [...auditSkillDirectory({ repoPath: input.repoPath, dirPath: input.dirPath }).auditFindings],
-    }),
+    auditSkillDirectory: (input, context) => {
+      const allowedRoot = resolveBundledAllowedRoot(
+        input.dirPath,
+        context.experimental_paths.dataDir,
+      );
+      return {
+        findings: [
+          ...auditSkillDirectory({
+            repoPath: input.repoPath,
+            dirPath: input.dirPath,
+            ...(allowedRoot ? { allowedRoot } : {}),
+          }).auditFindings,
+        ],
+      };
+    },
     hostJobStart: (input, context) => {
       const lease = context.experimental_retainWorker();
       const prevLeaseTokenFile = process.env.BELAY_LEASE_TOKEN_FILE;

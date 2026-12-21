@@ -4,7 +4,7 @@ import type { ListedSkillSummary } from "./catalog-logic.ts";
 /** Pure filtering, grouping, and `@belay` mention builders for the Composer picker. */
 
 export type ComposerFilterKind = "all" | "recipe" | "skill";
-export type ComposerGroupTier = "builtin" | "project" | "global";
+export type ComposerGroupTier = "builtin" | "builtin_skill" | "project" | "global";
 
 export type ComposerPickerItem =
   | { readonly kind: "recipe"; readonly key: string; readonly item: BelayRecipe }
@@ -24,6 +24,7 @@ export interface BelayMentionPart {
 
 const GROUP_META: readonly { readonly tier: ComposerGroupTier; readonly label: string }[] = [
   { tier: "builtin", label: "校验配方" },
+  { tier: "builtin_skill", label: "内置技能" },
   { tier: "project", label: "项目技能" },
   { tier: "global", label: "全局技能" },
 ];
@@ -31,7 +32,7 @@ const GROUP_META: readonly { readonly tier: ComposerGroupTier; readonly label: s
 export function groupTierOfSkillSource(source: ListedSkillSummary["source"]): ComposerGroupTier {
   if (source === "repo_agents") return "project";
   if (source === "global_agents") return "global";
-  return "builtin";
+  return "builtin_skill";
 }
 
 function matchesQuery(needle: string, fields: readonly (string | undefined)[]): boolean {
@@ -48,6 +49,7 @@ export function filterAndGroupComposerItems(
   const needle = query.trim().toLowerCase();
   const buckets = new Map<ComposerGroupTier, ComposerPickerItem[]>([
     ["builtin", []],
+    ["builtin_skill", []],
     ["project", []],
     ["global", []],
   ]);

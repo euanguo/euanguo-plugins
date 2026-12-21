@@ -6,8 +6,8 @@ This document is the source of truth for `plugins/belay/`'s layer boundaries, RP
 
 - `belay-core/`: Pure mirrored domain schemas, kernel reducers, SQLite ledger store contract, and services. Zero `node:*`, `@get-bb/*`, `react`, or outer layers.
 - `belay-host/`: Non-native host physics (git inspection, fingerprints, detached jobs, snapshot/worktree lifecycle, skill discovery & audit). Zero `@ast-grep/*`, SQLite drivers, `@get-bb/*`, or UI imports.
-- `lib/`: Pure shared contracts (`rpc-contracts.ts`, `bb-domain.ts`, `bb-policy.ts`, `host-schemas.ts`, `icon-names.ts`).
-- `host/` & `host.ts`: Machine-side host adapter bridging Anti-Goodhart checks to the external `belay` CLI.
+- `lib/`: Pure shared contracts (`rpc-contracts.ts`, `bb-domain.ts`, `bb-policy.ts`, `belay-recipes.ts`, `host-schemas.ts`, `icon-names.ts`).
+- `host/` & `host.ts`: Machine-side host adapter bridging Anti-Goodhart checks to the external `belay` CLI and merging plugin-bundled atomic skills (`host/bundled-skills.ts`, `source: "builtin"`, overridden by repo/global/lockfile bundles of the same name).
 - `server/` & `server.ts`: BB server runtime wiring Belay services into BB SQLite, `belay.*` RPC handlers, 4+1 ACI agent tools, CLI commands, and the `@belay` mention provider.
 - `hooks/`, `components/`, `app.tsx`: Pure React UI consuming `BELAY_ACTIONS` / `toBelayRpcMethodName` and `@bb-ui/*` primitives only (zero raw `<button>`/`<input>`/`<select>`/`<textarea>`, zero `node:*`, zero server/host imports).
 - Every hand-written `.ts`/`.tsx` file stays `<= 500` lines.
@@ -39,7 +39,7 @@ Monotonic policy merging (`lib/bb-policy.ts`) enforces that project overlays can
 
 - **Parent/regular threads**: `belay_session`, `belay_verify`, `belay_review`, `belay_workspace` (all `format: "concise" | "detailed"`, compact plain-text/TOON output, spill-to-file handles, implicit context binding).
 - **Active review seat threads only**: `belay_submit_review` (enforced by `bb.agents.configure` and single-use hashed seat tokens).
-- **`@belay` mention provider** (`server/mention-provider.ts`): resolves `recipe:<id>` built-in recipes and `skills:<projectId>:<names>` bundles with fair character-budget splitting across multi-skill mentions.
+- **`@belay` mention provider** (`server/mention-provider.ts`): resolves `recipe:<id>` built-in recipes (`verified-delivery`, `poteto-flow`, `release-story-hunt`, `tdd-bugfix`, `blind-review`, `skill-audit`) and `skills:<projectId>:<names>` bundles (repo, global, lockfile, plus plugin-bundled `builtin` atomic skills `poteto-daily-frame`, `poteto-daily-build`, `poteto-daily-review`, `story-path-hunt`) with fair character-budget splitting across multi-skill mentions.
 
 ## 5. UI Surfaces & Realtime (`app.tsx`, `hooks/`, `components/`)
 

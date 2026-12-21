@@ -336,18 +336,26 @@ describe("composer-picker-logic", () => {
   it("maps skill sources to tier groups accurately", () => {
     assert.equal(groupTierOfSkillSource("repo_agents"), "project");
     assert.equal(groupTierOfSkillSource("global_agents"), "global");
-    assert.equal(groupTierOfSkillSource("lockfile"), "builtin");
-    assert.equal(groupTierOfSkillSource("builtin"), "builtin");
+    assert.equal(groupTierOfSkillSource("lockfile"), "builtin_skill");
+    assert.equal(groupTierOfSkillSource("builtin"), "builtin_skill");
   });
 
   it("filters and groups built-in recipes and discovered skills", () => {
     const allGroups = filterAndGroupComposerItems(BUILTIN_BELAY_RECIPES, skills, "", "all");
-    assert.deepEqual(allGroups.map((g) => g.tier), ["builtin", "project", "global"]);
+    assert.deepEqual(allGroups.map((g) => g.tier), ["builtin", "builtin_skill", "project", "global"]);
     assert.equal(flattenPickerItems(allGroups).length, BUILTIN_BELAY_RECIPES.length + skills.length);
 
     const recipeOnly = filterAndGroupComposerItems(BUILTIN_BELAY_RECIPES, skills, "blind-review", "recipe");
     assert.equal(flattenPickerItems(recipeOnly).length, 1);
     assert.equal(flattenPickerItems(recipeOnly)[0]?.kind, "recipe");
+
+    const potetoMatch = filterAndGroupComposerItems(BUILTIN_BELAY_RECIPES, skills, "poteto-flow", "recipe");
+    assert.equal(flattenPickerItems(potetoMatch).length, 1);
+    assert.equal(flattenPickerItems(potetoMatch)[0]?.kind, "recipe");
+
+    const storyMatch = filterAndGroupComposerItems(BUILTIN_BELAY_RECIPES, skills, "release-story-hunt", "recipe");
+    assert.equal(flattenPickerItems(storyMatch).length, 1);
+    assert.equal(flattenPickerItems(storyMatch)[0]?.kind, "recipe");
 
     const stepMatch = filterAndGroupComposerItems(BUILTIN_BELAY_RECIPES, skills, "blind", "recipe");
     assert.equal(flattenPickerItems(stepMatch).length, 2);
