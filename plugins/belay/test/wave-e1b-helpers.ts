@@ -10,11 +10,11 @@ import {
 import type {
   ClockPort,
   SqlDatabaseLike,
+  TimerPort,
   VerifierPort,
   VerifierSpawnRequest,
 } from "../belay-core/ports/index.ts";
 import type { BelayBbHostPort, BelayBbHostRouter } from "../server/bb-adapters.ts";
-import type { ReviewWatchdogTimers } from "../server/runtime-review.ts";
 
 export const REPO_PATH = "/Users/example/acme-app";
 export const BASE_SHA = "1111111111111111111111111111111111111111";
@@ -89,7 +89,7 @@ export interface FakeTimerEntry {
 }
 
 export interface FakeTimers {
-  readonly timers: ReviewWatchdogTimers;
+  readonly timers: TimerPort;
   readonly active: Map<number, FakeTimerEntry>;
   readonly clearedIds: number[];
   fire(ms: number): void;

@@ -7,6 +7,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@bb-ui/switch";
 import { Textarea } from "@bb-ui/textarea";
 import { BASE_PROTECTED_GLOBS, type GateTier } from "../../belay-core/domain/index.ts";
+import type {
+  AutoArchiveSeatsPolicy,
+  GateRequirementTier,
+} from "../../belay-core/domain/index.ts";
 import type { BelayGlobalPolicy, BelayProjectPolicy, BlockingSeverity } from "../../lib/bb-policy.ts";
 import type { BelayActionState, BelayPolicyBundleView } from "../../hooks/use-belay-data.ts";
 import {
@@ -28,6 +32,31 @@ const TIERS: readonly { readonly tier: GateTier; readonly label: string; readonl
   { tier: "holdout", label: "最终验收", hint: "收敛前跑：端到端、验收脚本" },
 ];
 
+const GATE_TIER_CHOICES: readonly { readonly value: GateRequirementTier; readonly label: string }[] = [
+  { value: "none", label: "不要求" },
+  { value: "fast", label: "快速" },
+  { value: "milestone", label: "里程碑" },
+];
+
+const ARCHIVE_CHOICES: readonly { readonly value: AutoArchiveSeatsPolicy; readonly label: string }[] = [
+  { value: "all", label: "全部归档" },
+  { value: "clean_only", label: "仅干净轮" },
+  { value: "never", label: "从不归档" },
+];
+
+const TRI_STATE_CHOICES = [
+  { value: "on", label: "开启" },
+  { value: "off", label: "关闭" },
+] as const;
+
+function parseGateTier(raw: string, fallback: GateRequirementTier): GateRequirementTier {
+  return raw === "none" || raw === "fast" || raw === "milestone" ? raw : fallback;
+}
+
+function parseArchivePolicy(raw: string, fallback: AutoArchiveSeatsPolicy): AutoArchiveSeatsPolicy {
+  return raw === "all" || raw === "clean_only" || raw === "never" ? raw : fallback;
+}
+
 interface GateDraft {
   readonly fast: string;
   readonly milestone: string;
@@ -44,6 +73,11 @@ interface PolicyDraft {
   readonly hardTimeoutMin: string;
   readonly minSeatCount: string;
   readonly minDistinctVendorFamilies: string;
+  readonly commitGateTier: string;
+  readonly finishGateTier: string;
+  readonly requireAcceptanceScenarios: string;
+  readonly autoArchiveReviewSeats: string;
+  readonly notifyParentOnAsyncSettle: string;
   readonly gates: GateDraft;
 }
 
@@ -62,6 +96,21 @@ function draftOf(policy: BelayGlobalPolicy | BelayProjectPolicy | null): PolicyD
       policy?.minDistinctVendorFamilies !== undefined
         ? String(policy.minDistinctVendorFamilies)
         : "",
+    commitGateTier: policy?.commitGateTier ?? "",
+    finishGateTier: policy?.finishGateTier ?? "",
+    requireAcceptanceScenarios:
+      policy?.requireAcceptanceScenarios === undefined
+        ? ""
+        : policy.requireAcceptanceScenarios
+          ? "on"
+          : "off",
+    autoArchiveReviewSeats: policy?.autoArchiveReviewSeats ?? "",
+    notifyParentOnAsyncSettle:
+      policy?.notifyParentOnAsyncSettle === undefined
+        ? ""
+        : policy.notifyParentOnAsyncSettle
+          ? "on"
+          : "off",
     gates: {
       fast: gateCommandsText(policy?.gates?.fast),
       milestone: gateCommandsText(policy?.gates?.milestone),
@@ -112,6 +161,19 @@ function toProjectOverlay(
       ? { allowAutoCloseDisprovedP1: existing.allowAutoCloseDisprovedP1 }
       : {}),
     ...(existing?.producers !== undefined ? { producers: existing.producers } : {}),
+    ...(draft.commitGateTier
+      ? { commitGateTier: draft.commitGateTier as GateRequirementTier }
+      : {}),
+    ...(draft.finishGateTier
+      ? { finishGateTier: draft.finishGateTier as GateRequirementTier }
+      : {}),
+    ...(draft.requireAcceptanceScenarios ? { requireAcceptanceScenarios: true } : {}),
+    ...(draft.autoArchiveReviewSeats
+      ? { autoArchiveReviewSeats: draft.autoArchiveReviewSeats as AutoArchiveSeatsPolicy }
+      : {}),
+    ...(draft.notifyParentOnAsyncSettle
+      ? { notifyParentOnAsyncSettle: draft.notifyParentOnAsyncSettle === "on" }
+      : {}),
     ...(fast.length > 0 || milestone.length > 0 || holdout.length > 0
       ? { gates: { ...(fast.length > 0 ? { fast } : {}), ...(milestone.length > 0 ? { milestone } : {}), ...(holdout.length > 0 ? { holdout } : {}) } }
       : {}),
@@ -151,6 +213,19 @@ function toGlobalPolicy(draft: PolicyDraft, fallback: BelayGlobalPolicy): BelayG
     minDistinctVendorFamilies,
     maxDisproveRoundsPerFinding: fallback.maxDisproveRoundsPerFinding,
     allowAutoCloseDisprovedP1: fallback.allowAutoCloseDisprovedP1,
+    commitGateTier: parseGateTier(draft.commitGateTier, fallback.commitGateTier),
+    finishGateTier: parseGateTier(draft.finishGateTier, fallback.finishGateTier),
+    requireAcceptanceScenarios:
+      draft.requireAcceptanceScenarios === "on" ||
+      (draft.requireAcceptanceScenarios !== "off" && fallback.requireAcceptanceScenarios),
+    autoArchiveReviewSeats: parseArchivePolicy(
+      draft.autoArchiveReviewSeats,
+      fallback.autoArchiveReviewSeats,
+    ),
+    notifyParentOnAsyncSettle:
+      draft.notifyParentOnAsyncSettle === ""
+        ? fallback.notifyParentOnAsyncSettle
+        : draft.notifyParentOnAsyncSettle === "on",
     gates: {
       fast: parseGateCommands(draft.gates.fast),
       milestone: parseGateCommands(draft.gates.milestone),
@@ -393,6 +468,114 @@ export function PolicyEditor({
               placeholder={editingGlobal ? "必填（1–6）" : `继承（${bundle.global.minDistinctVendorFamilies}）`}
               onChange={(e) => patchActive({ minDistinctVendorFamilies: e.target.value })}
             />
+          </div>
+        </div>
+
+        <div className="grid min-w-0 grid-cols-1 gap-2 @min-[28rem]:grid-cols-2 @min-[48rem]:grid-cols-3">
+          <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+            <span className="block truncate">提交门禁档位</span>
+            <Select
+              value={active.commitGateTier || NO_VALUE}
+              onValueChange={(value) => patchActive({ commitGateTier: value === NO_VALUE ? "" : value })}
+            >
+              <SelectTrigger aria-label="提交门禁档位" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue placeholder="继承全局" />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                {editingGlobal ? null : (
+                  <SelectItem value={NO_VALUE}>继承全局（{bundle.global.commitGateTier}）</SelectItem>
+                )}
+                {GATE_TIER_CHOICES.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+            <span className="block truncate">收尾门禁档位</span>
+            <Select
+              value={active.finishGateTier || NO_VALUE}
+              onValueChange={(value) => patchActive({ finishGateTier: value === NO_VALUE ? "" : value })}
+            >
+              <SelectTrigger aria-label="收尾门禁档位" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue placeholder="继承全局" />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                {editingGlobal ? null : (
+                  <SelectItem value={NO_VALUE}>继承全局（{bundle.global.finishGateTier}）</SelectItem>
+                )}
+                {GATE_TIER_CHOICES.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+            <span className="block truncate">盲审席位归档</span>
+            <Select
+              value={active.autoArchiveReviewSeats || NO_VALUE}
+              onValueChange={(value) =>
+                patchActive({ autoArchiveReviewSeats: value === NO_VALUE ? "" : value })
+              }
+            >
+              <SelectTrigger aria-label="盲审席位归档" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue placeholder="继承全局" />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                {editingGlobal ? null : (
+                  <SelectItem value={NO_VALUE}>继承全局（{bundle.global.autoArchiveReviewSeats}）</SelectItem>
+                )}
+                {ARCHIVE_CHOICES.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+            <span className="block truncate">强制验收场景</span>
+            <Select
+              value={active.requireAcceptanceScenarios || NO_VALUE}
+              onValueChange={(value) =>
+                patchActive({ requireAcceptanceScenarios: value === NO_VALUE ? "" : value })
+              }
+            >
+              <SelectTrigger aria-label="强制验收场景" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue placeholder="继承全局" />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                {editingGlobal ? null : (
+                  <SelectItem value={NO_VALUE}>
+                    继承全局（{bundle.global.requireAcceptanceScenarios ? "开启" : "关闭"}）
+                  </SelectItem>
+                )}
+                {TRI_STATE_CHOICES.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-0 space-y-1 text-[11px] text-muted-foreground">
+            <span className="block truncate">异步结算唤醒父线程</span>
+            <Select
+              value={active.notifyParentOnAsyncSettle || NO_VALUE}
+              onValueChange={(value) =>
+                patchActive({ notifyParentOnAsyncSettle: value === NO_VALUE ? "" : value })
+              }
+            >
+              <SelectTrigger aria-label="异步结算唤醒父线程" className={SELECT_TRIGGER_CLASS}>
+                <SelectValue placeholder="继承全局" />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                {editingGlobal ? null : (
+                  <SelectItem value={NO_VALUE}>
+                    继承全局（{bundle.global.notifyParentOnAsyncSettle ? "开启" : "关闭"}）
+                  </SelectItem>
+                )}
+                {TRI_STATE_CHOICES.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         </div>
 

@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import {
-  formatAciError,
+  BelayServiceError,
   formatAciOutput,
   formatKv,
   formatToonTable,
@@ -16,6 +16,7 @@ import {
   formatReviewRoundAci,
 } from "./agent-format.ts";
 import { assertCallerProjectAccess } from "./policy-guards.ts";
+import type { BelayRpcTarget } from "./run-target.ts";
 import { projectFindingView } from "./session-detail.ts";
 import type { belayReviewToolSchema, belayWorkspaceToolSchema } from "./tool-schemas.ts";
 
@@ -28,13 +29,10 @@ export interface ToolCallContext {
     caller: BelayActionCaller,
   ) => Promise<unknown>;
   readonly caller: BelayActionCaller;
-  readonly target: {
-    readonly projectId?: string;
-    readonly hostId?: string;
-    readonly environmentId?: string;
-    readonly repoPath?: string;
-  };
+  /** Strict-RPC-safe target: `baseBranch` is structurally excluded (see `pickRpcTarget`). */
+  readonly target: BelayRpcTarget;
   readonly format: AciFormat;
+  readonly threadBaseBranch?: string | undefined;
 }
 
 export async function executeBelayReviewTool(
@@ -43,6 +41,18 @@ export async function executeBelayReviewTool(
 ): Promise<string> {
   const { executeAction, caller, target, format, runtime } = ctx;
   const fmt = { format, spillPort: runtime.spillPort };
+  // Implicit target: resolve the active session for the target repo (never require an opaque id).
+  const resolveSession = async () => {
+    const found = input.sessionId
+      ? runtime.stores.ledger.getSessionById(input.sessionId)
+      : runtime.stores.ledger.getLatestSession(target.repoPath);
+    if (!found) throw new BelayServiceError("NO_SESSION", "initialize a Belay session first.");
+    await assertCallerProjectAccess(runtime, caller, {
+      sessionId: found.sessionId,
+      repoPath: found.repoPath,
+    });
+    return found;
+  };
   switch (input.action) {
     case "start": {
       const res = (await executeAction(
@@ -58,11 +68,12 @@ export async function executeBelayReviewTool(
           ...(input.hardTimeoutMin !== undefined ? { hardTimeoutMin: input.hardTimeoutMin } : {}),
           ...(input.intent ? { intent: input.intent } : {}),
           ...(input.diffBaseRef ? { diffBaseRef: input.diffBaseRef } : {}),
+          ...(input.diffScope ? { diffScope: input.diffScope } : {}),
           ...target,
         },
         caller,
-      )) as { round: BelayRoundDetail };
-      return formatReviewRoundAci(res.round, fmt);
+      )) as { round: BelayRoundDetail; warnings?: readonly string[] };
+      return formatReviewRoundAci(res.round, fmt, res.warnings ?? []);
     }
     case "status": {
       const detail = (await executeAction(
@@ -81,7 +92,7 @@ export async function executeBelayReviewTool(
     }
     case "cancel": {
       if (!input.roundId) {
-        return formatAciError(new Error("INVALID_INPUT: roundId is required for cancel."));
+        throw new BelayServiceError("INVALID_INPUT", "roundId is required for cancel.");
       }
       const res = (await executeAction(
         "review.cancel",
@@ -107,24 +118,33 @@ export async function executeBelayReviewTool(
       const filtered: ReviewFindingRecord[] = runtime.reviews
         .findings({
           sessionId: detail.session.sessionId,
-          ...(input.statusFilter ? { status: input.statusFilter } : {}),
+          ...(input.status ?? input.statusFilter
+            ? { status: input.status ?? input.statusFilter }
+            : {}),
           ...(input.severity ? { severity: input.severity } : {}),
           ...(input.findingKey ? { findingKey: input.findingKey } : {}),
-          ...(input.lensFilter ? { lens: input.lensFilter } : {}),
+          ...(input.lens ?? input.lensFilter ? { lens: input.lens ?? input.lensFilter } : {}),
           ...(input.limit ? { limit: input.limit } : {}),
         })
         .map(projectFindingView);
       return formatFindingsAci(filtered, fmt);
     }
     case "dispute": {
-      if (!input.sessionId || !input.findingKey || !input.reason) {
-        return formatAciError(
-          new Error("INVALID_INPUT: sessionId, findingKey, and reason are required for dispute."),
+      if (!input.findingKey || !input.reason) {
+        throw new BelayServiceError(
+          "INVALID_INPUT",
+          "findingKey and reason are required for dispute.",
         );
       }
+      // `sessionId` is implicit: resolve the active session for the target repo.
+      const disputeSession = await resolveSession();
       const res = (await executeAction(
         "review.dispute",
-        { sessionId: input.sessionId, findingKey: input.findingKey, reason: input.reason },
+        {
+          sessionId: disputeSession.sessionId,
+          findingKey: input.findingKey,
+          reason: input.reason,
+        },
         caller,
       )) as { finding: ReviewFindingRecord };
       return formatKv([
@@ -203,7 +223,7 @@ export async function executeBelayWorkspaceTool(
       }
       case "worktree_create": {
         if (!input.label) {
-          return formatAciError(new Error("INVALID_INPUT: label is required for worktree_create."));
+          throw new BelayServiceError("INVALID_INPUT", "label is required for worktree_create.");
         }
         const session = await resolveSession();
         const hostId = resolveHostId(session.sessionId);
@@ -236,9 +256,7 @@ export async function executeBelayWorkspaceTool(
       }
       case "worktree_merge": {
         if (!input.worktreeId) {
-          return formatAciError(
-            new Error("INVALID_INPUT: worktreeId is required for worktree_merge."),
-          );
+          throw new BelayServiceError("INVALID_INPUT", "worktreeId is required for worktree_merge.");
         }
         const session = await resolveSession();
         const hostId = resolveHostId(session.sessionId);
@@ -255,15 +273,20 @@ export async function executeBelayWorkspaceTool(
         ]);
       }
       case "worktree_cleanup": {
-        if (!input.sessionId || !input.worktreeId) {
-          return formatAciError(
-            new Error("INVALID_INPUT: sessionId and worktreeId are required."),
+        if (!input.worktreeId) {
+          throw new BelayServiceError(
+            "INVALID_INPUT",
+            "worktreeId is required for worktree_cleanup.",
           );
         }
+        // `sessionId` is implicit: resolve the active session for the target repo.
+        const cleanupSession = input.sessionId
+          ? ({ sessionId: input.sessionId } as const)
+          : { sessionId: (await resolveSession()).sessionId };
         const res = (await executeAction(
           "workspace.worktree_cleanup",
           {
-            sessionId: input.sessionId,
+            sessionId: cleanupSession.sessionId,
             worktreeId: input.worktreeId,
             ...(input.deleteBranch !== undefined ? { deleteBranch: input.deleteBranch } : {}),
             ...(input.force !== undefined ? { force: input.force } : {}),
@@ -277,7 +300,7 @@ export async function executeBelayWorkspaceTool(
       }
       case "commit": {
         if (!input.message) {
-          return formatAciError(new Error("INVALID_INPUT: message is required for commit."));
+          throw new BelayServiceError("INVALID_INPUT", "message is required for commit.");
         }
         const session = await resolveSession();
         const hostId = resolveHostId(session.sessionId);
@@ -288,6 +311,7 @@ export async function executeBelayWorkspaceTool(
           message: input.message,
           ...(input.paths ? { paths: input.paths } : {}),
           ...(input.expectedHeadSha ? { expectedHeadSha: input.expectedHeadSha } : {}),
+          ...(input.justifications ? { justifications: input.justifications } : {}),
           ...(input.reversibility ? { reversibility: input.reversibility } : {}),
         });
         return formatKv([
@@ -299,8 +323,9 @@ export async function executeBelayWorkspaceTool(
       }
       case "verify_tree": {
         if (!input.expectedTreeSha) {
-          return formatAciError(
-            new Error("INVALID_INPUT: expectedTreeSha is required for verify_tree."),
+          throw new BelayServiceError(
+            "INVALID_INPUT",
+            "expectedTreeSha is required for verify_tree.",
           );
         }
         const repoPath = target.repoPath ?? (await resolveSession()).repoPath;
@@ -331,8 +356,9 @@ export async function executeBelayWorkspaceTool(
       }
       case "debt_add": {
         if (!input.kind || !input.scopeRef || !input.reason) {
-          return formatAciError(
-            new Error("INVALID_INPUT: kind, scopeRef, and reason are required for debt_add."),
+          throw new BelayServiceError(
+            "INVALID_INPUT",
+            "kind, scopeRef, and reason are required for debt_add.",
           );
         }
         const res = (await executeAction(

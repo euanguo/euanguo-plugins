@@ -14,6 +14,7 @@ import {
   ReviewRoundRecordSchema,
   ReviewSeatRecordSchema,
   Sha256HexSchema,
+  StoredReviewDiffScopeSchema,
 } from "../../domain/index.ts";
 import type { SqlDatabaseLike } from "../../ports/index.ts";
 import { BelayServiceError } from "../services/errors.ts";
@@ -109,8 +110,8 @@ export function createReviewStore(db: SqlDatabaseLike) {
     runTx(db, () => {
       db.prepare(
         `INSERT INTO belay_review_rounds
-           (round_id, session_id, repo_path, status, isolation_mode, snapshot_path, snapshot_tree_sha, head_sha, tree_fingerprint_digest, tree_content_digest, min_blocking_severity, mode, target_finding_keys_json, allow_auto_close_disproved_p1, required_seats_json, intent, rubric_version, soft_timeout_min, hard_timeout_min, summary, created_at, settled_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (round_id, session_id, repo_path, status, isolation_mode, snapshot_path, snapshot_tree_sha, head_sha, tree_fingerprint_digest, tree_content_digest, min_blocking_severity, mode, diff_scope, target_finding_keys_json, allow_auto_close_disproved_p1, required_seats_json, intent, rubric_version, soft_timeout_min, hard_timeout_min, summary, notified_at, terminal_handled_at, created_at, settled_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         validRound.roundId,
         validRound.sessionId,
@@ -126,6 +127,7 @@ export function createReviewStore(db: SqlDatabaseLike) {
         round.treeContentDigest === null ? null : normalizeNonceHash(round.treeContentDigest),
         MinBlockingSeveritySchema.parse(round.minBlockingSeverity),
         mode,
+        StoredReviewDiffScopeSchema.parse(round.diffScope ?? "wave"),
         targetFindingKeys.length > 0 ? JSON.stringify(targetFindingKeys) : null,
         round.allowAutoCloseDisprovedP1 === true ? 1 : 0,
         JSON.stringify(validRound.requiredSeats),
@@ -134,6 +136,8 @@ export function createReviewStore(db: SqlDatabaseLike) {
         round.softTimeoutMin,
         round.hardTimeoutMin,
         validRound.summary,
+        round.notifiedAt ?? null,
+        round.terminalHandledAt ?? null,
         validRound.createdAt,
         validRound.finishedAt,
         round.updatedAt,
@@ -214,6 +218,49 @@ export function createReviewStore(db: SqlDatabaseLike) {
         ? db.prepare(sql).all(sessionId, status)
         : db.prepare(sql).all(sessionId);
     return (rows as Row[]).map(mapRound);
+  }
+
+  /** All still-running review rounds (oldest first) for startup reconciliation. */
+  function listRunningRounds(): StoredReviewRound[] {
+    const rows = db
+      .prepare(
+        `SELECT * FROM belay_review_rounds WHERE status = 'running' ORDER BY created_at ASC, rowid ASC`,
+      )
+      .all();
+    return (rows as Row[]).map(mapRound);
+  }
+
+  /** Atomically claims terminal review side-effects exactly once per round. */
+  function claimReviewRoundTerminalHandled(roundId: string, nowMs: number): boolean {
+    const res = db
+      .prepare(
+        `UPDATE belay_review_rounds SET terminal_handled_at = ?
+         WHERE round_id = ? AND terminal_handled_at IS NULL`,
+      )
+      .run(nowMs, roundId);
+    return Number(res.changes) > 0;
+  }
+
+  /** Atomically claims the review settle-notification lock (`notified_at IS NULL`). */
+  function markReviewRoundNotified(roundId: string, nowMs: number): boolean {
+    const res = db
+      .prepare(
+        `UPDATE belay_review_rounds SET notified_at = ?
+         WHERE round_id = ? AND notified_at IS NULL`,
+      )
+      .run(nowMs, roundId);
+    return Number(res.changes) > 0;
+  }
+
+  /** Releases a claimed review notification lock so a later reconcile pass can retry. */
+  function releaseReviewRoundNotified(roundId: string, expectedNotifiedAt: number): boolean {
+    const res = db
+      .prepare(
+        `UPDATE belay_review_rounds SET notified_at = NULL
+         WHERE round_id = ? AND notified_at = ?`,
+      )
+      .run(roundId, expectedNotifiedAt);
+    return Number(res.changes) > 0;
   }
 
   function updateRoundStatus(input: {
@@ -382,6 +429,10 @@ export function createReviewStore(db: SqlDatabaseLike) {
     getRound,
     getLatestRound,
     listRounds,
+    listRunningRounds,
+    claimReviewRoundTerminalHandled,
+    markReviewRoundNotified,
+    releaseReviewRoundNotified,
     updateRoundStatus,
     listSeats,
     getSeat,

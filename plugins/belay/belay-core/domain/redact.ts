@@ -37,10 +37,25 @@ export function redactSecrets(text: string): string {
     .replace(NPM_TOKEN_RE, "[REDACTED_TOKEN]");
 }
 
-/**
- * Escapes XML closing tags (`</` -> `<\/`) and folds unsafe ASCII control
- * characters (preserving `\n` and `\t`) so untrusted data cannot break prompt tags.
- */
+/** Belay structured prompt tags that must never be re-opened from untrusted data. */
+const BELAY_STRUCTURED_TAGS = [
+  "ledger_open_findings",
+  "untrusted_data",
+  "seat_guidance",
+  "decision_audit_digest",
+  "target_context",
+  "target_finding",
+  "round_intent",
+  "diff_stat",
+  "diff_preview",
+] as const;
+
+const BELAY_BARE_OPEN_TAG_RE = new RegExp(
+  `<(?=(?:${BELAY_STRUCTURED_TAGS.join("|")})(?=[\\s>]))`,
+  "giu",
+);
+
+/** Folds unsafe ASCII control characters while preserving `\n` and `\t`. */
 function foldControlChars(text: string): string {
   let out = "";
   for (let index = 0; index < text.length; index += 1) {
@@ -59,7 +74,14 @@ function foldControlChars(text: string): string {
   return out;
 }
 
+/**
+ * Escapes XML closing tags (`</` -> `<\/`) and neutralizes Belay structured bare open tags
+ * (`<untrusted_data` -> `&lt;untrusted_data`), so an unclosed tag in untrusted data can never
+ * swallow later prompt sections, then folds unsafe ASCII control characters.
+ */
 export function escapePromptData(text: string): string {
   const normalized = text.replace(/\r\n?/gu, "\n");
-  return foldControlChars(normalized).replace(/<\//gu, "<\\/");
+  return foldControlChars(normalized)
+    .replace(/<\//gu, "<\\/")
+    .replace(BELAY_BARE_OPEN_TAG_RE, "&lt;");
 }

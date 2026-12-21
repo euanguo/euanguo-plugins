@@ -7,13 +7,24 @@ import {
   LensTagSchema,
   type MinBlockingSeverity,
   MinBlockingSeveritySchema,
+  type ReviewDiffScopeInput,
+  ReviewDiffScopeInputSchema,
   type ReviewIsolationMode,
   type ReviewRoundMode,
   ReviewRoundModeSchema,
   SeatKeySchema,
+  type StoredReviewDiffScope,
 } from "../../domain/index.ts";
-import { tightenMinBlockingSeverity } from "../../kernel/index.ts";
-import type { StoredReviewRound, StoredReviewSeat } from "../ledger/store-review.ts";
+import {
+  isBlockingFinding,
+  matchesStrictFindingIdentity,
+  tightenMinBlockingSeverity,
+} from "../../kernel/index.ts";
+import type {
+  StoredReviewFinding,
+  StoredReviewRound,
+  StoredReviewSeat,
+} from "../ledger/store-review.ts";
 import {
   type CoreServiceContext,
   digestCanonicalTreeContent,
@@ -26,7 +37,12 @@ import {
 import { createDecisionService } from "./decision-service.ts";
 import { BelayServiceError, mapHostError } from "./errors.ts";
 import { resolveDisprovePolicy, verifyDisproveSnapshotAnchor } from "./review-disprove-guards.ts";
-import { type BuiltReviewSeatPrompt, buildReviewSeatPrompt } from "./review-prompt-builder.ts";
+import {
+  type BuiltReviewSeatPrompt,
+  buildReviewSeatPrompt,
+  type OpenFindingOriginTrust,
+  type PriorOpenFinding,
+} from "./review-prompt-builder.ts";
 import {
   prepareDisproveRoundStart,
   type ReviewSeatView,
@@ -75,6 +91,8 @@ export interface ReviewStartInput {
   readonly minBlockingSeverity?: MinBlockingSeverity;
   readonly intent?: string;
   readonly diffBaseRef?: string;
+  /** Diff window when `diffBaseRef` is omitted: `wave` (default) or `session`. */
+  readonly diffScope?: ReviewDiffScopeInput;
   readonly mode?: ReviewRoundMode;
   readonly targetFindingKeys?: readonly string[];
   readonly maxDisproveRoundsPerFinding?: number;
@@ -84,6 +102,56 @@ export interface ReviewStartInput {
 export interface ReviewStartResult {
   readonly round: StoredReviewRound;
   readonly seats: readonly ReviewSeatView[];
+  /** Non-fatal launch warnings (e.g. untrusted guidance that cannot close P0/P1). */
+  readonly warnings: readonly string[];
+}
+
+export const UNTRUSTED_INSTRUCTIONS_WARNING_PREFIX = "UNTRUSTED_INSTRUCTIONS_NO_P0_P1_CLOSURE";
+
+function resolveOriginTrust(
+  seats: readonly StoredReviewSeat[],
+  finding: StoredReviewFinding,
+): OpenFindingOriginTrust {
+  const raisers = seats.filter(
+    (seat) =>
+      seat.status === "submitted" &&
+      seat.findings.some((submitted) => matchesStrictFindingIdentity(finding, submitted)),
+  );
+  const effective =
+    raisers.length > 0 ? raisers : seats.filter((seat) => finding.raisedBy.includes(seat.seatKey));
+  if (effective.length === 0) return "trusted";
+  return effective.every((seat) => (seat.guidanceTrust ?? "trusted") === "untrusted_agent")
+    ? "untrusted"
+    : "trusted";
+}
+
+function buildPriorOpenFindings(
+  deps: ReviewServiceDeps,
+  sessionId: string,
+): readonly PriorOpenFinding[] {
+  const seatsByRound = new Map<string, readonly StoredReviewSeat[]>();
+  const findings = deps.stores.review.listUnresolvedFindings(sessionId);
+  return findings.map((finding) => {
+    let seats = seatsByRound.get(finding.roundId);
+    if (seats === undefined) {
+      seats = deps.stores.review.listSeats(finding.roundId);
+      seatsByRound.set(finding.roundId, seats);
+    }
+    return {
+      findingKey: finding.findingKey,
+      severity: finding.severity,
+      status: finding.status,
+      defectClass: finding.defectClass,
+      file: finding.file,
+      line: finding.line,
+      symbol: finding.symbol,
+      title: finding.title,
+      detail: finding.detail,
+      evidence: [...finding.evidence],
+      disputeReason: finding.disputeReason,
+      originTrust: resolveOriginTrust(seats, finding),
+    };
+  });
 }
 
 function resolveSeatSpecs(
@@ -174,6 +242,14 @@ export async function launchReviewRound(
     throw new BelayServiceError("INVALID_INPUT", `Unsupported review mode "${input.mode}".`);
   }
   const mode = parsedMode.data;
+  const parsedDiffScope = ReviewDiffScopeInputSchema.safeParse(input.diffScope ?? "wave");
+  if (!parsedDiffScope.success) {
+    throw new BelayServiceError(
+      "INVALID_INPUT",
+      `Unsupported diffScope "${input.diffScope}". Supported: ${ReviewDiffScopeInputSchema.options.join(", ")}.`,
+    );
+  }
+  const requestedDiffScope: ReviewDiffScopeInput = parsedDiffScope.data;
   if (mode === "review" && (input.targetFindingKeys?.length ?? 0) > 0) {
     throw new BelayServiceError(
       "INVALID_INPUT",
@@ -249,6 +325,22 @@ export async function launchReviewRound(
     requestedMin !== undefined
       ? tightenMinBlockingSeverity(configMinBlockingSeverity, requestedMin)
       : configMinBlockingSeverity;
+  const explicitDiffBaseRef =
+    input.diffBaseRef !== undefined && input.diffBaseRef.trim().length > 0
+      ? input.diffBaseRef.trim()
+      : null;
+  const diffScope: StoredReviewDiffScope =
+    explicitDiffBaseRef !== null ? "explicit" : requestedDiffScope;
+  const sessionBaseSha = session.baseSha ?? fingerprint.headSha;
+  const diffBaseSha =
+    diffScope === "session"
+      ? sessionBaseSha
+      : (session.waveBaseSha ?? session.baseSha ?? fingerprint.headSha);
+  const priorOpenFindings: readonly PriorOpenFinding[] =
+    mode === "review" ? buildPriorOpenFindings(deps, session.sessionId) : [];
+  const openBlockingCount = priorOpenFindings.filter((finding) =>
+    isBlockingFinding(finding, minBlockingSeverity),
+  ).length;
   const isolationMode: ReviewIsolationMode = input.isolationMode ?? "snapshot";
   let targetFindingKeys: readonly string[] = [];
   let disprovePromptTargets:
@@ -356,8 +448,12 @@ export async function launchReviewRound(
         ...(spec.instructions !== undefined ? { instructions: spec.instructions } : {}),
         ...(spec.instructionsFile !== undefined ? { instructionsFile: spec.instructionsFile } : {}),
         ...(spec.skillNames !== undefined ? { skillNames: spec.skillNames } : {}),
-        ...(input.diffBaseRef !== undefined ? { diffBaseRef: input.diffBaseRef } : {}),
-        baseSha: session.baseSha ?? fingerprint.headSha,
+        ...(explicitDiffBaseRef !== null ? { diffBaseRef: explicitDiffBaseRef } : {}),
+        diffScope,
+        diffBaseSha,
+        sessionBaseSha,
+        ...(priorOpenFindings.length > 0 ? { priorOpenFindings } : {}),
+        baseSha: sessionBaseSha,
         host,
         hash: deps.hash,
         ...(deps.spillPort !== undefined ? { spillPort: deps.spillPort } : {}),
@@ -419,6 +515,7 @@ export async function launchReviewRound(
     treeContentDigest: roundTreeContentDigest,
     minBlockingSeverity,
     mode,
+    diffScope,
     targetFindingKeys: [...targetFindingKeys],
     allowAutoCloseDisprovedP1: policy.allowAutoCloseDisprovedP1,
     requiredSeats: resolvedSeats.map((seat) => seat.seatKey),
@@ -430,6 +527,8 @@ export async function launchReviewRound(
     createdAt: now,
     finishedAt: null,
     updatedAt: now,
+    notifiedAt: null,
+    terminalHandledAt: null,
   };
 
   try {
@@ -493,6 +592,15 @@ export async function launchReviewRound(
     throw new BelayServiceError("SEAT_SPAWN_FAILED", `Failed to spawn review seat: ${message}`);
   }
 
+  const warnings: string[] = [];
+  if (mode === "review" && openBlockingCount > 0) {
+    for (const spec of resolvedSeats) {
+      if (promptsBySeat.get(spec.seatKey)?.guidanceTrust !== "untrusted_agent") continue;
+      warnings.push(
+        `${UNTRUSTED_INSTRUCTIONS_WARNING_PREFIX}: seat "${spec.seatKey}" has untrusted agent guidance and cannot close prior P0/P1 findings; omit free instructions to rely on server-injected <ledger_open_findings>.`,
+      );
+    }
+  }
   const finalSeats = deps.stores.review.listSeats(roundId).map(toSeatView);
-  return { round, seats: finalSeats };
+  return { round, seats: finalSeats, warnings };
 }

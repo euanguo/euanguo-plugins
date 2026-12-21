@@ -1,7 +1,7 @@
 /** Local SQLite ledger schema version (PRAGMA user_version). */
-export const BELAY_LOCAL_SCHEMA_VERSION = 6;
+export const BELAY_LOCAL_SCHEMA_VERSION = 8;
 
-/** Clean single-baseline v6 DDL (5 minimal primitives; zero legacy migrations). */
+/** Clean single-baseline v8 DDL (5 minimal primitives; zero legacy migrations). */
 export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS belay_sessions (
     session_id TEXT PRIMARY KEY,
@@ -11,6 +11,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     status TEXT NOT NULL,
     base_sha TEXT,
     checkpoint_sha TEXT,
+    wave_base_sha TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
@@ -121,6 +122,8 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     results_json TEXT NOT NULL,
     job_id TEXT,
     log_path TEXT,
+    notified_at INTEGER,
+    terminal_handled_at INTEGER,
     started_at INTEGER NOT NULL,
     finished_at INTEGER,
     updated_at INTEGER NOT NULL,
@@ -132,6 +135,8 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
    ON belay_gate_ledgers(repo_path, tier, head_sha, tree_fingerprint_digest, commands_digest, status)`,
   `CREATE INDEX IF NOT EXISTS idx_belay_gate_ledgers_fresh_content
    ON belay_gate_ledgers(repo_path, tier, head_sha, tree_content_digest, commands_digest, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_gate_ledgers_fresh_tree
+   ON belay_gate_ledgers(repo_path, tier, tree_content_digest, commands_digest, status)`,
   `CREATE TABLE IF NOT EXISTS belay_review_rounds (
     round_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -145,6 +150,7 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     tree_content_digest TEXT,
     min_blocking_severity TEXT NOT NULL DEFAULT 'P1',
     mode TEXT NOT NULL DEFAULT 'review',
+    diff_scope TEXT NOT NULL DEFAULT 'wave' CHECK(diff_scope IN ('wave', 'session', 'explicit')),
     target_finding_keys_json TEXT,
     allow_auto_close_disproved_p1 INTEGER NOT NULL DEFAULT 0,
     required_seats_json TEXT NOT NULL,
@@ -153,6 +159,8 @@ export const BELAY_SCHEMA_V1_STATEMENTS: readonly string[] = [
     soft_timeout_min INTEGER NOT NULL,
     hard_timeout_min INTEGER NOT NULL,
     summary TEXT,
+    notified_at INTEGER,
+    terminal_handled_at INTEGER,
     created_at INTEGER NOT NULL,
     settled_at INTEGER,
     updated_at INTEGER NOT NULL,

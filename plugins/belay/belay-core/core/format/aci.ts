@@ -138,7 +138,14 @@ function toSingleLineHint(raw: string): string {
 }
 
 /** Formats any thrown value as a concise 2-line ACI error (`error: <CODE>\nhint: <message>`). */
-export function formatAciError(err: unknown): string {
+export function formatAciError(err: unknown, usageHint?: string): string {
+  const base = formatAciErrorBase(err);
+  if (usageHint === undefined || usageHint.trim().length === 0) return base;
+  if (!/^error: INVALID_INPUT$/mu.test(base)) return base;
+  return `${base}\nusage: ${toSingleLineHint(usageHint)}`;
+}
+
+function formatAciErrorBase(err: unknown): string {
   if (typeof err === "object" && err !== null) {
     const maybeIssues = (err as { issues?: unknown }).issues;
     if (Array.isArray(maybeIssues) && maybeIssues.length > 0) {

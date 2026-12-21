@@ -1,5 +1,6 @@
 import {
   type ArtifactFingerprint,
+  type CanonicalTreeAnchorSource,
   canonicalJson,
   extractCanonicalTreeAnchor,
   type SessionRecord,
@@ -11,7 +12,9 @@ import type {
   HostPort,
   HostRouter,
   LoggerPort,
+  NotificationPort,
   SpillPort,
+  TimerPort,
   VerifierPort,
 } from "../../ports/index.ts";
 import type { BelayLedger } from "../ledger/store.ts";
@@ -39,6 +42,10 @@ export interface CoreServiceContext {
   readonly authority?: AuthorityPort;
   readonly logger?: LoggerPort;
   readonly spillPort?: SpillPort;
+  /** Parent-thread settle wakeup delivery (host/plugin supplied). */
+  readonly notifier?: NotificationPort;
+  /** Pure timer factory for Core-owned review round watchdogs. */
+  readonly timers?: TimerPort;
 }
 
 export function requireSession(
@@ -115,7 +122,7 @@ export function digestFingerprint(hash: HashPort, fingerprint: ArtifactFingerpri
 
 export function digestCanonicalTreeContent(
   hash: HashPort,
-  fingerprint: Pick<ArtifactFingerprint, "treeSha" | "statusDigest" | "untrackedDigest">,
+  fingerprint: CanonicalTreeAnchorSource,
 ): string {
   return hash.sha256Hex(canonicalJson(extractCanonicalTreeAnchor(fingerprint))).toLowerCase();
 }

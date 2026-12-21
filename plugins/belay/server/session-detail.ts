@@ -37,6 +37,8 @@ export function projectGateLedgerView(g: StoredGateLedger) {
     commandsDigest: g.commandsDigest,
     commandResults: [...g.commandResults],
     logPath: g.logPath,
+    notifiedAt: g.notifiedAt ?? null,
+    terminalHandledAt: g.terminalHandledAt ?? null,
     createdAt: g.createdAt,
     finishedAt: g.finishedAt,
   };
@@ -163,6 +165,10 @@ export function createSessionDetailHelpers(deps: {
     return revoked.map((item) => item.findingKey);
   }
 
+  /**
+   * Builds the cockpit projection. When the owning host is offline the live-tree probe is
+   * degraded to the host-free ledger view: the audit NEVER claims `verified` without a live tree.
+   */
   async function buildSessionDetail(
     sessionId?: string,
     repoPath?: string,
@@ -175,11 +181,31 @@ export function createSessionDetailHelpers(deps: {
     const meta = metaStore.getSessionMeta(sid) ?? defaultSessionMeta(sid, initial.session.updatedAt);
     const policy = getEffectivePolicy(meta.projectId);
     revokeEscalatedWaivers(sid);
-    const live = await sessions.inspectLiveStatus({
-      sessionId: sid,
-      ...(meta.hostId ? { hostId: meta.hostId } : {}),
-      minBlockingSeverity: policy.minBlockingSeverity,
-    });
+    let live: Awaited<ReturnType<typeof sessions.inspectLiveStatus>>;
+    let hostOffline = false;
+    try {
+      live = await sessions.inspectLiveStatus({
+        sessionId: sid,
+        ...(meta.hostId ? { hostId: meta.hostId } : {}),
+        minBlockingSeverity: policy.minBlockingSeverity,
+      });
+    } catch {
+      hostOffline = true;
+      const offline = sessions.status({
+        sessionId: sid,
+        minBlockingSeverity: policy.minBlockingSeverity,
+      });
+      live = {
+        ...offline,
+        // Never report a stale host-free snapshot as `verified`.
+        auditStatus: offline.auditStatus === "verified" ? "unverified_commit" : offline.auditStatus,
+        hostId: meta.hostId ?? "host_unresolved",
+        liveHeadSha: null,
+        liveTreeContentDigest: "",
+        liveTreeFingerprintDigest: "",
+        effectiveMinBlockingSeverity: policy.minBlockingSeverity,
+      };
+    }
     const scenarios = stores.ledger.listScenarios(sid);
     const debts = stores.ledger.listDebts({
       repoPath: live.session.repoPath,
@@ -197,6 +223,9 @@ export function createSessionDetailHelpers(deps: {
       headSha: r.headSha,
       treeContentDigest: r.treeContentDigest,
       minBlockingSeverity: r.minBlockingSeverity,
+      diffScope: r.diffScope ?? "wave",
+      notifiedAt: r.notifiedAt ?? null,
+      terminalHandledAt: r.terminalHandledAt ?? null,
       requiredSeats: [...r.requiredSeats],
       intent: r.intent ?? null,
       mode: r.mode ?? "review",
@@ -236,6 +265,7 @@ export function createSessionDetailHelpers(deps: {
     const breaker = {
       ...breakerRaw,
       seenProgressDigests: [...breakerRaw.seenProgressDigests],
+      seenFailedKeys: [...(breakerRaw.seenFailedKeys ?? [])],
       passedScenarioIds: [...breakerRaw.passedScenarioIds],
       everPassedScenarioIds: [...breakerRaw.everPassedScenarioIds],
     };
@@ -253,6 +283,11 @@ export function createSessionDetailHelpers(deps: {
         },
         staleScenarioIds: [...live.staleScenarioIds],
         staleGateTiers: [...live.staleGateTiers],
+        missingRequiredGateTiers: [...live.missingRequiredGateTiers],
+        commitGateTier: policy.commitGateTier,
+        finishGateTier: policy.finishGateTier,
+        requireAcceptanceScenarios: live.requireAcceptanceScenarios,
+        hostOffline,
         protectedViolations: [...live.protectedViolations],
         openBlockingFindings: live.openBlockingFindings,
         openDebtCount: live.openDebts.length,

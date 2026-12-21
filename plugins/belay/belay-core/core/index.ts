@@ -19,6 +19,7 @@ export {
   redactSecrets,
 } from "./format/aci.ts";
 export { formatResumeCapsule } from "./format/resume-capsule-format.ts";
+export { getBelayToolActionUsage } from "./format/tool-usage.ts";
 export {
   applyBelaySchema,
   BELAY_LOCAL_SCHEMA_VERSION,
@@ -52,6 +53,22 @@ export {
   type StoredWorktreeRecord,
   type WorkspaceStore,
 } from "./ledger/store-workspace.ts";
+export {
+  type BreakerEvaluateInput,
+  type BreakerEvaluation,
+  type BreakerResetInput,
+  type BreakerService,
+  type BreakerServiceDeps,
+  type BreakerWrappableServices,
+  circuitErrorSignature,
+  createBreakerService,
+  gateResultErrorSignature,
+  IGNORED_BREAKER_ERROR_CODES,
+  type InteractiveBreakerServices,
+  isIgnoredBreakerError,
+  reviewResultErrorSignature,
+  wrapServicesWithInteractiveBreaker,
+} from "./services/breaker-service.ts";
 export type { BelayStores, CoreServiceContext } from "./services/context.ts";
 export {
   createDecisionService,
@@ -64,13 +81,29 @@ export {
 } from "./services/errors.ts";
 export {
   createGateService,
+  DEFAULT_GATE_WAIT_SEC,
   type GateCancelInput,
   type GateRunInput,
   type GateRunResult,
   type GateService,
   type GateServiceDeps,
   type GateStatusInput,
+  resolveGateWaitSec,
 } from "./services/gate-service.ts";
+export {
+  createLifecycleService,
+  type LifecycleGateResult,
+  type LifecycleNotifyResult,
+  type LifecyclePolicy,
+  type LifecycleReviewResult,
+  type LifecycleSeatTerminal,
+  type LifecycleService,
+  type LifecycleServiceDeps,
+  type LifecycleTerminalOutcome,
+  MAX_NOTIFY_ATTEMPTS,
+  type ReconcileRunningOptions,
+  type ReconcileRunningResult,
+} from "./services/lifecycle-service.ts";
 export {
   getActiveProtectedViolations,
   type ProtectedViolationSource,
@@ -83,6 +116,8 @@ export {
   type BuildReviewSeatPromptInput,
   type BuiltReviewSeatPrompt,
   buildReviewSeatPrompt,
+  type OpenFindingOriginTrust,
+  type PriorOpenFinding,
 } from "./services/review-prompt-builder.ts";
 export {
   createReviewService,
@@ -99,6 +134,7 @@ export {
   type ReviewStatusInput,
   type ReviewSubmitSeatInput,
   type ReviewSubmitSeatResult,
+  UNTRUSTED_INSTRUCTIONS_WARNING_PREFIX,
 } from "./services/review-service.ts";
 export {
   formatSessionStatus,

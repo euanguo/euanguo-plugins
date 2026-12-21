@@ -43,6 +43,13 @@ const ALLOWED_SUBCOMMAND_SET = new Set<string>(ALLOWED_GIT_SUBCOMMANDS);
 
 const ENV_ALLOWLIST = ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot", "USER", "LOGNAME"] as const;
 
+/** Only explicit isolated object/index overrides may bypass the scrubbed `GIT_*` environment. */
+const EXTRA_ENV_ALLOWLIST = new Set([
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+]);
+
 const FORBIDDEN_OPTION_EXACT = new Set([
   "-c",
   "-C",
@@ -111,6 +118,8 @@ export interface GitInvocation {
   readonly allowNonZeroExit?: boolean;
   /** Extra internal `git -c key=value` overrides (never caller-supplied). */
   readonly configOverrides?: readonly (readonly [string, string])[];
+  /** Explicit isolated env overrides (e.g. GIT_INDEX_FILE/GIT_OBJECT_DIRECTORY). */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
 export interface GitResult {
@@ -165,6 +174,18 @@ function assertReadOnlyConfigArgs(args: readonly string[]): void {
   );
 }
 
+function assertAllowedExtraEnv(extraEnv: Readonly<Record<string, string>> | undefined): void {
+  if (extraEnv === undefined) return;
+  for (const key of Object.keys(extraEnv)) {
+    if (!EXTRA_ENV_ALLOWLIST.has(key)) {
+      throw new GitError(
+        "GIT_SUBCOMMAND_FORBIDDEN",
+        `Disallowed extraEnv key (would bypass GIT_* scrubbing): ${key}`,
+      );
+    }
+  }
+}
+
 function assertSafeArgs(subcommand: AllowedGitSubcommand, args: readonly string[]): void {
   if (subcommand === "config") {
     assertReadOnlyConfigArgs(args);
@@ -198,6 +219,11 @@ function buildScrubbedEnv(invocation: GitInvocation): Record<string, string> {
   env.LANGUAGE = "C";
   env.GIT_TERMINAL_PROMPT = "0";
   env.GIT_CONFIG_NOSYSTEM = "1";
+  if (invocation.extraEnv !== undefined) {
+    for (const [key, value] of Object.entries(invocation.extraEnv)) {
+      env[key] = value;
+    }
+  }
   if (invocation.gitIndexFile !== undefined) {
     env.GIT_INDEX_FILE = path.resolve(invocation.gitIndexFile);
   }
@@ -346,6 +372,7 @@ export async function runGit(invocation: GitInvocation): Promise<GitResult> {
   }
   const rawArgs = invocation.args ?? [];
   assertSafeArgs(invocation.subcommand, rawArgs);
+  assertAllowedExtraEnv(invocation.extraEnv);
 
   const timeoutMs = invocation.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
   const emptyHooksDir = resolveEmptyHooksPath();

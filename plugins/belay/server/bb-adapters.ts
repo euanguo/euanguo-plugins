@@ -2,11 +2,17 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { BelayServiceError } from "../belay-core/core/index.ts";
 import type { BelayProducerConfig, HostJobProgress } from "../belay-core/domain/index.ts";
 import type {
+  BelayLifecycleNotification,
   HostPort,
   HostRouter,
+  LoggerPort,
+  NotificationPort,
+  NotifyParentResult,
+  TimerPort,
   VerifierPort,
   VerifierSpawnRequest,
 } from "../belay-core/ports/index.ts";
+import type { BbMetaStore } from "./bb-sqlite-adapter.ts";
 import {
   belayHostContract,
   belayHostSignals,
@@ -265,13 +271,44 @@ function mapThreadStatus(
   return "running";
 }
 
+/**
+ * Any mention of a socket/transport/session/message problem means the error is NOT a definitive
+ * "the thread does not exist" signal, even when it names the target thread.
+ */
+const TRANSIENT_THREAD_ERROR_HINT =
+  /socket|ipc|transport|econn\w*|epipe|etimedout|timed out|timeout|retry|retrying|reconnect|channel|session not found|message deleted|rate limit/iu;
+
+function errorCodeOf(error: unknown): string | null {
+  const raw = (error as { code?: unknown } | null)?.code;
+  return typeof raw === "string" && raw.trim().length > 0 ? raw.trim().toLowerCase() : null;
+}
+
+/**
+ * Definitive thread-missing classification.
+ *
+ * Preference order: structured SDK `code === "thread_not_found"` → transport hints → HTTP 404
+ * (only without a contradictory structured code) → a strictly anchored message fallback. A
+ * transient IPC error that merely mentions a missing socket/session/message must stay transient
+ * so `NotificationPort` releases `notified_at` and Core retries instead of dropping the wakeup.
+ */
 function isThreadMissing(error: unknown): boolean {
-  const code =
-    (error as { status?: number; statusCode?: number } | null)?.status ??
-    (error as { statusCode?: number } | null)?.statusCode;
-  if (code === 404) return true;
+  const code = errorCodeOf(error);
+  if (code === "thread_not_found") return true;
+  const status =
+    (error as { status?: unknown } | null)?.status ??
+    (error as { statusCode?: unknown } | null)?.statusCode;
+  const message = (error instanceof Error ? error.message : String(error)).trim();
+  if (TRANSIENT_THREAD_ERROR_HINT.test(message)) return false;
+  if (status === 404 && (code === null || code === "not_found")) return true;
+  if (code !== null && code !== "not_found" && code !== "404") return false;
+  return /^(?:thread_not_found|(?:bb:\s*)?thread\s+(?:["'`]?[\w.:-]+["'`]?\s+)?(?:not\s+found|does\s+not\s+exist|(?:was|is|has\s+been)\s+deleted)\b)/iu.test(
+    message,
+  );
+}
+
+function isThreadAlreadyArchived(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /thread_not_found|thread[^\n]*(?:not found|does not exist|deleted)/iu.test(message);
+  return /already[^\n]*archiv|archiv[^\n]*already/iu.test(message);
 }
 
 async function environmentMatchesRepoPath(
@@ -300,6 +337,9 @@ async function environmentMatchesRepoPath(
 
 export function createBbVerifierPort(bb: BbPluginApi): VerifierPort {
   return {
+    // P0-1: spawn nonces live only in this process's memory, so a pre-restart running round
+    // can never validate an old seat token — Core must fail such rounds closed on reconcile.
+    tokensSurviveRestart: false,
     async spawnSeat(req: VerifierSpawnRequest) {
       if (!isResolvedHostId(req.hostId)) {
         throw new BelayServiceError("HOST_ERROR", "review seat spawn requires an explicit hostId");
@@ -373,6 +413,79 @@ export function createBbVerifierPort(bb: BbPluginApi): VerifierPort {
       } catch (error) {
         if (!isThreadMissing(error)) throw error;
       }
+    },
+    /** Best-effort: a settled seat thread is archived, never blocking round settlement. */
+    async archiveSeat(actorId: string): Promise<void> {
+      try {
+        await bb.sdk.threads.archive({ threadId: actorId });
+      } catch (error) {
+        if (isThreadMissing(error) || isThreadAlreadyArchived(error)) return;
+        throw error;
+      }
+    },
+  };
+}
+
+/**
+ * Core `NotificationPort`: delivers ONE `[belay_gate]`/`[belay_review]` settle wakeup to the
+ * session's origin thread, always mirrors it to UI realtime, and classifies transport failures
+ * so Core can decide between dropping the claim and bounded retry.
+ */
+export function createBbNotificationPort(
+  bb: BbPluginApi,
+  deps: {
+    readonly metaStore: BbMetaStore;
+    readonly notify: (sessionId?: string | null) => void;
+    readonly isAuthorizedSeatThread: (threadId: string) => boolean;
+    readonly logger?: LoggerPort | undefined;
+  },
+): NotificationPort {
+  async function notifyParent(
+    event: BelayLifecycleNotification,
+  ): Promise<NotifyParentResult | undefined> {
+    // The UI badge refresh is independent of parent-thread delivery.
+    deps.notify(event.sessionId);
+    const originThreadId = deps.metaStore.getSessionMeta(event.sessionId)?.originThreadId ?? null;
+    if (originThreadId === null || originThreadId.length === 0) {
+      return { permanentFailure: true };
+    }
+    // A review seat must never be woken as the authoritative parent of its own round.
+    if (deps.isAuthorizedSeatThread(originThreadId)) {
+      return { permanentFailure: true };
+    }
+    try {
+      await bb.sdk.threads.send({
+        threadId: originThreadId,
+        mode: "auto",
+        input: [{ type: "text", text: event.formattedText, mentions: [] }],
+      });
+      return undefined;
+    } catch (error) {
+      if (isThreadMissing(error)) {
+        deps.logger?.warn("belay notify parent thread missing", {
+          sessionId: event.sessionId,
+          entityId: event.entityId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { permanentFailure: true };
+      }
+      // Transient transport/IPC failure: rethrow so Core releases `notified_at` and retries.
+      throw error;
+    }
+  }
+  return { notifyParent };
+}
+
+/** Thin `TimerPort`: unref'd so review watchdogs never keep the plugin process alive. */
+export function createBbTimerPort(): TimerPort {
+  return {
+    setTimeout(callback, ms) {
+      const handle = setTimeout(callback, ms);
+      (handle as { readonly unref?: () => void }).unref?.();
+      return handle;
+    },
+    clearTimeout(handle) {
+      clearTimeout(handle as ReturnType<typeof setTimeout>);
     },
   };
 }

@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { FindingSeverity, ReviewFindingRecord } from "../belay-core/domain/index.ts";
 import type { SqlDatabaseLike, SqlRunResult, SqlStatementLike } from "../belay-core/ports/index.ts";
 import type { BelayFindingWaiver, BelaySessionMeta, BelaySignoff } from "../lib/bb-domain.ts";
@@ -62,6 +63,14 @@ type Row = Record<string, unknown>;
 
 function strOrNull(value: unknown): string | null {
   return typeof value === "string" ? value : null;
+}
+
+/** Lexical repo-path normalization so `/repo`, `/repo/`, and `/repo/.` resolve identically. */
+function normalizeRepoPath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return "";
+  const resolved = trimmed.startsWith("/") ? path.resolve(trimmed) : trimmed;
+  return resolved.length > 1 ? resolved.replace(/\/+$/u, "") : resolved;
 }
 
 function numVal(value: unknown): number {
@@ -251,17 +260,31 @@ export function createBbMetaStore(db: SqlDatabaseLike) {
     return revoked;
   }
 
+  /**
+   * Resolves the owning project for a repo path, including linked worktree checkouts.
+   * A worktree slice inherits the exact project policy of the session that created it instead
+   * of silently falling back to the global policy.
+   */
   function findLatestProjectIdByRepoPath(repoPath: string): string | null {
+    const normalized = normalizeRepoPath(repoPath);
+    if (normalized.length === 0) return null;
     const row = db
       .prepare(
         `SELECT m.project_id
          FROM belay_bb_session_meta m
          JOIN belay_sessions s ON s.session_id = m.session_id
-         WHERE s.repo_path = ? AND m.project_id IS NOT NULL
-         ORDER BY s.updated_at DESC
+         WHERE m.project_id IS NOT NULL
+           AND (
+             rtrim(s.repo_path, '/') = ?
+             OR EXISTS (
+               SELECT 1 FROM belay_worktrees w
+               WHERE w.session_id = s.session_id AND rtrim(w.worktree_path, '/') = ?
+             )
+           )
+         ORDER BY CASE WHEN rtrim(s.repo_path, '/') = ? THEN 0 ELSE 1 END, s.updated_at DESC
          LIMIT 1`,
       )
-      .get(repoPath) as Row | undefined;
+      .get(normalized, normalized, normalized) as Row | undefined;
     return row ? strOrNull(row["project_id"]) : null;
   }
 

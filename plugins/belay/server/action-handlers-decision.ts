@@ -10,6 +10,8 @@ import {
   type DecisionActorKind,
   type SessionRecord,
 } from "../belay-core/domain/index.ts";
+import { MinBlockingSeveritySchema } from "../belay-core/domain/index.ts";
+import { tightenBlockingSeverity } from "../lib/bb-policy.ts";
 import type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-types.ts";
 import { requireTargetSession, strArg } from "./action-runtime-types.ts";
 
@@ -49,10 +51,18 @@ export async function handleSessionResume(
   const policy = runtime.getEffectivePolicy(meta?.projectId);
   const format = parseResumeFormat(input);
   const hostId = strArg(input, "hostId") ?? meta?.hostId;
+  // A caller may only RAISE the blocking floor; the effective policy is the hard floor.
+  const requestedSeverity = MinBlockingSeveritySchema.safeParse(input.minBlockingSeverity);
+  const minBlockingSeverity = tightenBlockingSeverity(
+    policy.minBlockingSeverity,
+    requestedSeverity.success ? requestedSeverity.data : undefined,
+  );
   const text = await runtime.decisions.buildResume({
     sessionId: session.sessionId,
     format,
-    minBlockingSeverity: policy.minBlockingSeverity,
+    minBlockingSeverity,
+    // Human delivery sign-off state is passed explicitly: Core never infers it from liveness.
+    signoffStatus: meta?.signoff ? "approved" : "none",
     ...(hostId ? { hostId } : {}),
   });
   const spillMatch = /^spill:\s+(.+)$/mu.exec(text);

@@ -9,10 +9,14 @@ import {
   type BenchmarkRequirement,
   type ExternalEvidenceReceipt,
 } from "../belay-core/index.ts";
-import { BelayServiceError } from "../belay-core/core/index.ts";
+import { BelayServiceError, circuitErrorSignature } from "../belay-core/core/index.ts";
+import type { BelaySessionDetail } from "../lib/bb-domain.ts";
 import type { BelayActionRuntime } from "./action-runtime-types.ts";
-import { requireTargetSession as requireSession, resolveActionHost as resolveHost, strArg } from "./action-runtime-types.ts";
-import { circuitErrorSignature } from "./runtime-breaker.ts";
+import {
+  requireTargetSession as requireSession,
+  resolveActionHost as resolveHost,
+  strArg,
+} from "./action-runtime-types.ts";
 
 function mergeBenchmarkAssessment(
   verdict: AcceptanceVerdict,
@@ -267,10 +271,16 @@ export async function handleAcceptRun(runtime: BelayActionRuntime, input: Record
       timedOut: false,
     };
   } catch (error) {
-    await runtime.recordCircuitBreakerObservation({
-      sessionId: session.sessionId,
-      errorSignature: circuitErrorSignature(error),
-    });
+    // `circuitErrorSignature` is `null` for guard/validation/precondition refusals. Feeding a
+    // `null` signature would be interpreted as a PASSING observation and erase the failure streak
+    // (fail-open anti-spin hole) — so ignored errors must contribute NO observation at all.
+    const errorSignature = circuitErrorSignature(error);
+    if (errorSignature !== null) {
+      await runtime.recordCircuitBreakerObservation({
+        sessionId: session.sessionId,
+        errorSignature,
+      });
+    }
     throw error;
   }
 }
@@ -364,4 +374,47 @@ export async function handleWorkspaceVerifyTree(
       : {}),
     ...(hostId ? { hostId } : {}),
   });
+}
+
+/**
+ * `audit` window for `belay_verify(audit)` / `session.status`: forwards the caller's
+ * `baseRef` / `scopeGlobs` / `strictLangs` to the host Anti-Goodhart evaluator. Pure read —
+ * the report is attached to the session detail for ACI/UI rendering.
+ *
+ * The trusted config is loaded through the policy-wrapped port, so the evaluator sees the same
+ * effective, monotonically tightened `protectedGlobs`/`scopeGlobs` the commit guard uses.
+ */
+export async function handleSessionAudit(
+  runtime: BelayActionRuntime,
+  input: Record<string, unknown>,
+  detail: BelaySessionDetail,
+): Promise<BelaySessionDetail> {
+  const baseRef = strArg(input, "baseRef");
+  const scopeGlobs = Array.isArray(input.scopeGlobs)
+    ? (input.scopeGlobs as string[]).filter((value) => typeof value === "string")
+    : undefined;
+  const strictLangs = typeof input.strictLangs === "boolean" ? input.strictLangs : undefined;
+  const requested = input.includeAntiGoodhart === true;
+  if (
+    !requested &&
+    baseRef === undefined &&
+    scopeGlobs === undefined &&
+    strictLangs === undefined
+  ) {
+    return detail;
+  }
+  const meta = runtime.metaStore.getSessionMeta(detail.session.sessionId);
+  const { host } = await resolveHost(runtime, input, meta?.hostId);
+  const trusted = await host.loadTrustedConfig({
+    repoPath: detail.session.repoPath,
+    ...(baseRef !== undefined ? { baseRef } : {}),
+  });
+  const report = await host.evaluateAntiGoodhart({
+    repoPath: detail.session.repoPath,
+    config: trusted.config,
+    ...(baseRef !== undefined ? { baseRef } : {}),
+    ...(scopeGlobs !== undefined && scopeGlobs.length > 0 ? { scopeGlobs } : {}),
+    ...(strictLangs !== undefined ? { strictLangs } : {}),
+  });
+  return { ...detail, antiGoodhart: report };
 }

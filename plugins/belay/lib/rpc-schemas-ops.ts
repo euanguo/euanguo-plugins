@@ -17,6 +17,7 @@ import {
   GateTierSchema,
   GitCommitShaSchema,
   GitRefSchema,
+  MinBlockingSeveritySchema,
   ReviewFindingRecordSchema,
   ReviewIsolationModeSchema,
   ReviewRoundIdSchema,
@@ -73,6 +74,8 @@ export const BELAY_MUTATION_ACTIONS = {
     input: z.strictObject({
       sessionId: SessionIdSchema.optional(),
       format: z.enum(["concise", "detailed"]).optional(),
+      /** Caller floor: strictly tightened against the effective policy, never widened. */
+      minBlockingSeverity: MinBlockingSeveritySchema.optional(),
       ...BelayTargetFields,
     }),
     output: z.strictObject({
@@ -223,10 +226,25 @@ export const BELAY_MUTATION_ACTIONS = {
       timeoutMs: z.number().int().min(1000).max(21_600_000).optional(),
       ...BelayTargetFields,
     }),
-    output: z.strictObject({ ledger: BelayGateLedgerViewSchema, reused: z.boolean() }),
+    output: z.strictObject({
+      ledger: BelayGateLedgerViewSchema,
+      reused: z.boolean(),
+      asyncWakeup: z.boolean(),
+    }),
     access: "standard",
     retryable: false,
     summary: "Run a host-verified gate tier against clean trusted .belay/config.json",
+  }),
+  "gate.status": defineBelayAction({
+    input: z.strictObject({
+      sessionId: SessionIdSchema.optional(),
+      ledgerId: GateLedgerIdSchema.optional(),
+      ...BelayTargetFields,
+    }),
+    output: z.strictObject({ ledger: BelayGateLedgerViewSchema }),
+    access: "standard",
+    retryable: true,
+    summary: "Poll a host gate job, persist its terminal snapshot, and reclaim a missed settle",
   }),
   "gate.cancel": defineBelayAction({
     input: z.strictObject({
@@ -251,9 +269,13 @@ export const BELAY_MUTATION_ACTIONS = {
       hardTimeoutMin: z.number().int().min(1).max(240).optional(),
       intent: z.string().trim().max(500).optional(),
       diffBaseRef: GitRefSchema.optional(),
+      diffScope: z.enum(["wave", "session"]).optional(),
       ...BelayTargetFields,
     }),
-    output: z.strictObject({ round: BelayRoundDetailSchema }),
+    output: z.strictObject({
+      round: BelayRoundDetailSchema,
+      warnings: z.array(z.string()).max(32),
+    }),
     access: "standard",
     retryable: false,
     summary: "Start a blind review round with hashed one-time seat tokens",

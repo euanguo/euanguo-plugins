@@ -24,6 +24,7 @@ function mapSession(row: Row): SessionRecord {
     status: str(row, "status"),
     baseSha: nstr(row, "base_sha"),
     checkpointSha: nstr(row, "checkpoint_sha"),
+    waveBaseSha: nstr(row, "wave_base_sha"),
     createdAt: num(row, "created_at"),
     updatedAt: num(row, "updated_at"),
   });
@@ -103,14 +104,15 @@ export function createBelayLedger(db: SqlDatabaseLike) {
   function putSession(session: SessionRecord): void {
     const valid = SessionRecordSchema.parse(session);
     db.prepare(
-      `INSERT INTO belay_sessions (session_id, repo_path, target_branch, title, status, base_sha, checkpoint_sha, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO belay_sessions (session_id, repo_path, target_branch, title, status, base_sha, checkpoint_sha, wave_base_sha, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id) DO UPDATE SET
          target_branch = excluded.target_branch,
          title = excluded.title,
          status = excluded.status,
          base_sha = excluded.base_sha,
          checkpoint_sha = excluded.checkpoint_sha,
+         wave_base_sha = COALESCE(excluded.wave_base_sha, belay_sessions.wave_base_sha),
          updated_at = excluded.updated_at`,
     ).run(
       valid.sessionId,
@@ -120,6 +122,7 @@ export function createBelayLedger(db: SqlDatabaseLike) {
       valid.status,
       valid.baseSha,
       valid.checkpointSha,
+      valid.waveBaseSha ?? valid.baseSha ?? null,
       valid.createdAt,
       valid.updatedAt,
     );
@@ -178,6 +181,14 @@ export function createBelayLedger(db: SqlDatabaseLike) {
     const res = db
       .prepare(`UPDATE belay_sessions SET checkpoint_sha = ?, updated_at = ? WHERE session_id = ?`)
       .run(checkpointSha, nowMs, sessionId);
+    return Number(res.changes) > 0;
+  }
+
+  /** Advances the guarded wave boundary after a main-branch commit or worktree merge. */
+  function updateSessionWaveBase(sessionId: string, waveBaseSha: string, nowMs: number): boolean {
+    const res = db
+      .prepare(`UPDATE belay_sessions SET wave_base_sha = ?, updated_at = ? WHERE session_id = ?`)
+      .run(waveBaseSha, nowMs, sessionId);
     return Number(res.changes) > 0;
   }
 
@@ -344,6 +355,7 @@ export function createBelayLedger(db: SqlDatabaseLike) {
     listActiveSessions,
     updateSessionStatus,
     updateSessionCheckpoint,
+    updateSessionWaveBase,
     putScenario: scenarios.putScenario,
     getScenario: scenarios.getScenario,
     listScenarios: scenarios.listScenarios,

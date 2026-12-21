@@ -4,13 +4,18 @@ import {
 } from "../belay-core/core/index.ts";
 import { isBlockingFinding } from "../belay-core/kernel/index.ts";
 import type { BelayConfig, ReviewFindingRecord } from "../belay-core/domain/index.ts";
-import type { BelayGatesPolicy, BlockingSeverity } from "../lib/bb-policy.ts";
+import {
+  mergeUniqueStrings,
+  tightenBlockingSeverity,
+  tightenGateTier,
+  type BlockingSeverity,
+  type EffectiveBelayPolicy,
+} from "../lib/bb-policy.ts";
 import type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-types.ts";
 
 /**
- * Runtime policy enforcement guards that wrap pure `belay-core/` without
- * modifying mirrored files: AST engine fail-closed check, monotonic
- * `minBlockingSeverity`, UI `policy.gates` fallback, seat floor validation,
+ * Runtime policy enforcement guards that wrap pure `belay-core/` without modifying mirrored
+ * files: AST engine fail-closed check, the full monotonic policy overlay, seat floor validation,
  * and cross-project agent isolation.
  */
 export type BelayPolicyErrorCode =
@@ -25,28 +30,57 @@ export function belayPolicyError(
   return new BelayServiceError(code as BelayServiceErrorCode, message);
 }
 
-/** Merges UI-persisted `policy.gates` into empty tiers of a clean `.belay/config.json`. */
-export function applyPolicyGatesFallback(
+/**
+ * Full monotonic policy overlay (replaces the gates-only fallback).
+ *
+ * The host-loaded `.belay/config.json` is the repo-local floor; the effective BB policy may only
+ * tighten it: gate tiers ratchet up (`none < fast < milestone`), `minBlockingSeverity` rises,
+ * `requireAcceptanceScenarios` latches on, disproof budgets only shrink, and gate command lists
+ * are unioned. `autoArchiveReviewSeats` / `notifyParentOnAsyncSettle` are operational
+ * preferences that follow the effective policy verbatim.
+ */
+export function applyPolicyConfigOverlay(
   loaded: { readonly config: BelayConfig; readonly dirty: boolean },
-  policyGates: BelayGatesPolicy | null | undefined,
+  policy: EffectiveBelayPolicy | null | undefined,
 ): { readonly config: BelayConfig; readonly dirty: boolean } {
-  if (loaded.dirty || !policyGates) return loaded;
+  if (loaded.dirty || !policy) return loaded;
+  const config = loaded.config;
   const tiers = ["fast", "milestone", "holdout"] as const;
-  let changed = false;
-  const mergedGates: { fast?: string[]; milestone?: string[]; holdout?: string[] } = {
-    ...(loaded.config.gates.fast ? { fast: [...loaded.config.gates.fast] } : {}),
-    ...(loaded.config.gates.milestone ? { milestone: [...loaded.config.gates.milestone] } : {}),
-    ...(loaded.config.gates.holdout ? { holdout: [...loaded.config.gates.holdout] } : {}),
-  };
+  const mergedGates: { fast?: string[]; milestone?: string[]; holdout?: string[] } = {};
   for (const tier of tiers) {
-    const existing = mergedGates[tier];
-    const fallback = policyGates[tier];
-    if ((!existing || existing.length === 0) && fallback.length > 0) {
-      mergedGates[tier] = [...fallback];
-      changed = true;
-    }
+    const merged = mergeUniqueStrings([[...(config.gates[tier] ?? []), ...policy.gates[tier]]]);
+    if (merged.length > 0) mergedGates[tier] = merged;
   }
-  return changed ? { dirty: false, config: { ...loaded.config, gates: mergedGates } } : loaded;
+  const producers: BelayConfig["producers"] = { ...policy.producers };
+  for (const [id, producer] of Object.entries(config.producers)) {
+    producers[id] = producer;
+  }
+  const next: BelayConfig = {
+    ...config,
+    protectedGlobs: mergeUniqueStrings([[...config.protectedGlobs, ...policy.protectedGlobs]]),
+    protectedBranches: mergeUniqueStrings([[...config.protectedBranches, ...policy.protectedBranches]]),
+    maxDeferredDebtPerBranch: Math.min(
+      config.maxDeferredDebtPerBranch,
+      policy.maxDeferredDebtPerBranch,
+    ),
+    minBlockingSeverity: tightenBlockingSeverity(
+      config.minBlockingSeverity,
+      policy.minBlockingSeverity,
+    ),
+    gates: mergedGates,
+    producers,
+    maxDisproveRoundsPerFinding: Math.min(
+      config.maxDisproveRoundsPerFinding,
+      policy.maxDisproveRoundsPerFinding,
+    ),
+    allowAutoCloseDisprovedP1: config.allowAutoCloseDisprovedP1 && policy.allowAutoCloseDisprovedP1,
+    commitGateTier: tightenGateTier(config.commitGateTier, policy.commitGateTier),
+    finishGateTier: tightenGateTier(config.finishGateTier, policy.finishGateTier),
+    requireAcceptanceScenarios: config.requireAcceptanceScenarios || policy.requireAcceptanceScenarios,
+    autoArchiveReviewSeats: policy.autoArchiveReviewSeats,
+    notifyParentOnAsyncSettle: policy.notifyParentOnAsyncSettle,
+  };
+  return { dirty: false, config: next };
 }
 
 export function assertNoOpenBlockingFindingsForPolicy(

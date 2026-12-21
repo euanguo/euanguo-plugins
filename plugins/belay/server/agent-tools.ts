@@ -7,6 +7,7 @@ import {
   BelayServiceError,
   formatAciError,
   formatKv,
+  getBelayToolActionUsage,
 } from "../belay-core/core/index.ts";
 import type { AcceptanceScenario } from "../belay-core/domain/index.ts";
 import type { BelaySessionDetail } from "../lib/bb-domain.ts";
@@ -150,9 +151,34 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
       description:
         "Inspect Belay audit status, run host-verified gates, manage flat PASS/FAIL/BLOCKED acceptance scenarios with optional seam/benchmark contracts, and verify registered producers or signed receipts.",
       parameters: belayVerifyToolSchema,
-      execute: (input, ctx) =>
-        runTool(ctx, input, async ({ caller, target, format }) => {
+      execute: (rawInput, ctx) =>
+        runTool("belay_verify", belayVerifyToolSchema, ctx, rawInput, async ({ input, caller, target, format }) => {
           const fmt = { format, spillPort: runtime.spillPort };
+          /**
+           * `gate_status` is a host poll, not a DB read: it applies the terminal snapshot and lets
+           * `gatesWithReclaim` claim any missed settle (single breaker feed + single wakeup).
+           * `GATE_NOT_FOUND` still throws before the lifecycle; only the implicit "latest ledger"
+           * lookup degrades to an empty result.
+           */
+          const readGateStatus = async (args: {
+            readonly ledgerId: string | undefined;
+            readonly payload: Record<string, unknown>;
+          }): Promise<{ readonly ledger: Parameters<typeof formatGateLedgerAci>[0] } | null> => {
+            try {
+              return (await executeAction("gate.status", args.payload, caller)) as {
+                ledger: Parameters<typeof formatGateLedgerAci>[0];
+              };
+            } catch (error) {
+              if (
+                args.ledgerId === undefined &&
+                error instanceof BelayServiceError &&
+                error.code === "GATE_NOT_FOUND"
+              ) {
+                return null;
+              }
+              throw error;
+            }
+          };
           switch (input.action) {
             case "audit": {
               const detail = (await executeAction(
@@ -160,6 +186,12 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
                 {
                   ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                   ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
+                  // `audit` always runs the host Anti-Goodhart evaluation (with the effective,
+                  // policy-overlaid config), not just a DB snapshot read.
+                  includeAntiGoodhart: true,
+                  ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+                  ...(input.scopeGlobs ? { scopeGlobs: input.scopeGlobs } : {}),
+                  ...(input.strictLangs !== undefined ? { strictLangs: input.strictLangs } : {}),
                 },
                 caller,
               )) as BelaySessionDetail;
@@ -167,7 +199,7 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
             }
             case "gate_run": {
               if (!input.tier) {
-                return formatAciError(new Error("INVALID_INPUT: tier is required for gate_run."));
+                throw new BelayServiceError("INVALID_INPUT", "tier is required for gate_run.");
               }
               const res = (await executeAction(
                 "gate.run",
@@ -179,27 +211,28 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
                   ...target,
                 },
                 caller,
-              )) as { ledger: Parameters<typeof formatGateLedgerAci>[0]; reused: boolean };
-              return formatGateLedgerAci(res.ledger, res.reused, fmt);
+              )) as {
+                ledger: Parameters<typeof formatGateLedgerAci>[0];
+                reused: boolean;
+                asyncWakeup: boolean;
+              };
+              return formatGateLedgerAci(res.ledger, res.reused, fmt, res.asyncWakeup);
             }
             case "gate_status": {
-              const detail = (await executeAction(
-                "session.status",
-                {
+              const res = await readGateStatus({
+                ledgerId: input.ledgerId,
+                payload: {
                   ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                  ...(input.ledgerId ? { ledgerId: input.ledgerId } : {}),
                   ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
                 },
-                caller,
-              )) as BelaySessionDetail;
-              const ledger = input.ledgerId
-                ? detail.gateLedgers.find((g) => g.ledgerId === input.ledgerId)
-                : detail.gateLedgers[0];
-              if (!ledger) return "gates(0): none recorded";
-              return formatGateLedgerAci(ledger, false, fmt);
+              });
+              if (res === null) return "gates(0): none recorded";
+              return formatGateLedgerAci(res.ledger, false, fmt);
             }
             case "gate_cancel": {
               if (!input.ledgerId) {
-                return formatAciError(new Error("INVALID_INPUT: ledgerId is required for gate_cancel."));
+                throw new BelayServiceError("INVALID_INPUT", "ledgerId is required for gate_cancel.");
               }
               const res = (await executeAction(
                 "gate.cancel",
@@ -214,8 +247,9 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
             }
             case "scenario_add": {
               if (!input.scenarioId || !input.title || !input.expectedProducer || !input.requiredChecks) {
-                return formatAciError(
-                  new Error("INVALID_INPUT: scenarioId, title, expectedProducer, and requiredChecks are required."),
+                throw new BelayServiceError(
+                  "INVALID_INPUT",
+                  "scenarioId, title, expectedProducer, and requiredChecks are required.",
                 );
               }
               const res = (await executeAction(
@@ -256,7 +290,7 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
             }
             case "accept_run": {
               if (!input.scenarioId) {
-                return formatAciError(new Error("INVALID_INPUT: scenarioId is required for accept_run."));
+                throw new BelayServiceError("INVALID_INPUT", "scenarioId is required for accept_run.");
               }
               const res = (await executeAction(
                 "accept.run",
@@ -279,8 +313,9 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
             }
             case "accept_verify": {
               if (!input.scenarioId || !input.receiptPath) {
-                return formatAciError(
-                  new Error("INVALID_INPUT: scenarioId and receiptPath are required for accept_verify."),
+                throw new BelayServiceError(
+                  "INVALID_INPUT",
+                  "scenarioId and receiptPath are required for accept_verify.",
                 );
               }
               const res = (await executeAction(
@@ -310,8 +345,10 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
       description:
         "Start isolated blind review rounds, check seat status, inspect findings, or file one evidence-backed dispute. Waiving P0/P1 findings is UI-only.",
       parameters: belayReviewToolSchema,
-      execute: (input, ctx) =>
-        runTool(ctx, input, (callCtx) => executeBelayReviewTool(input, { runtime, executeAction, ...callCtx })),
+      execute: (rawInput, ctx) =>
+        runTool("belay_review", belayReviewToolSchema, ctx, rawInput, ({ input, ...callCtx }) =>
+          executeBelayReviewTool(input, { runtime, executeAction, ...callCtx }),
+        ),
     });
 
     bb.agents.registerTool({
@@ -319,8 +356,10 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
       description:
         "Inspect workspace fingerprints, save checkpoints/rollbacks, verify clean-tree invariants, manage slice worktrees, perform guarded local commits (no push) with optional reversibility, and track branch debt.",
       parameters: belayWorkspaceToolSchema,
-      execute: (input, ctx) =>
-        runTool(ctx, input, (callCtx) => executeBelayWorkspaceTool(input, { runtime, executeAction, ...callCtx })),
+      execute: (rawInput, ctx) =>
+        runTool("belay_workspace", belayWorkspaceToolSchema, ctx, rawInput, ({ input, ...callCtx }) =>
+          executeBelayWorkspaceTool(input, { runtime, executeAction, ...callCtx }),
+        ),
     });
 
     bb.agents.registerTool({
@@ -328,7 +367,11 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
       description:
         "Submit a blind-review verdict with findings, explicit closures, and verified disproofs. Available exclusively to active Belay review seat threads.",
       parameters: belaySubmitReviewToolSchema,
-      execute: async (input, ctx) => {
+      execute: async (rawInput, ctx) => {
+        const usage = () => getBelayToolActionUsage("belay_submit_review");
+        const parsed = belaySubmitReviewToolSchema.safeParse(rawInput ?? {});
+        if (!parsed.success) return formatAciError(parsed.error, usage());
+        const input = parsed.data;
         try {
           const res = await deps.submitSeatFromTool(ctx.threadId ?? "", {
             roundId: input.roundId,
@@ -346,7 +389,7 @@ export function createBelaySurfaceRegistrar(deps: BelayExecutorDeps) {
             ["warnings", res.warnings.length > 0 ? res.warnings.join("; ") : undefined],
           ]);
         } catch (err) {
-          return formatAciError(err);
+          return formatAciError(err, usage());
         }
       },
     });

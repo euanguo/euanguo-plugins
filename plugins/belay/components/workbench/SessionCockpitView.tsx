@@ -233,6 +233,12 @@ export function SessionCockpitView({
                   <span>
                     {shortSha(detail.session.baseSha)} → {shortSha(headSha)}
                   </span>
+                  {detail.session.waveBaseSha && detail.session.waveBaseSha !== detail.session.baseSha ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="shrink-0">wave {shortSha(detail.session.waveBaseSha)}</span>
+                    </>
+                  ) : null}
                   <span aria-hidden="true">·</span>
                   <span className="shrink-0">迭代 {detail.breaker.totalIterations}</span>
                 </p>
@@ -299,6 +305,8 @@ export function SessionCockpitView({
             <AuditStatusBanner
               audit={detail.audit}
               headSha={headSha}
+              baseSha={detail.session.baseSha}
+              waveBaseSha={detail.session.waveBaseSha ?? null}
               protectedViolations={protectedViolations}
               signoffRequired={policyQuery.data?.effective.requireSignoff ?? false}
               onRequestSignoff={() => { actions.reset(); setSignoffOpen(true); }}

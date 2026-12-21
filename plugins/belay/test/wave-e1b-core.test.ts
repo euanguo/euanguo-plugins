@@ -409,18 +409,6 @@ describe("Wave E1b runtime CircuitBreaker", () => {
         "reviews.start",
       );
       await expectTripped(
-        () =>
-          runtime.submitSeatFromTool(actorId, {
-            roundId: round.round.roundId,
-            seatKey: "seat-a",
-            verdict: "pass",
-            summary: "Should be blocked",
-            findings: [],
-            closures: [],
-          }),
-        "submitSeatFromTool",
-      );
-      await expectTripped(
         () => runtime.gates.run({ sessionId, repoPath: REPO_PATH, tier: "fast" }),
         "gates.run",
       );
@@ -443,6 +431,22 @@ describe("Wave E1b runtime CircuitBreaker", () => {
       assert.equal(checkpoint.checkpointId, "ckpt_sample0001");
       await runtime.reviews.cancel({ sessionId, roundId: round.round.roundId });
       assert.equal(runtime.stores.review.getRound(round.round.roundId)?.status, "cancelled");
+
+      // P0-2: seat evidence submission is strictly EXEMPT from breaker interception. With the
+      // breaker still TRIPPED, the only failure left is the seat's own terminal state.
+      await assert.rejects(
+        () =>
+          runtime.submitSeatFromTool(actorId, {
+            roundId: round.round.roundId,
+            seatKey: "seat-a",
+            verdict: "pass",
+            summary: "Never blocked by the breaker",
+            findings: [],
+            closures: [],
+          }),
+        (err: { code?: string }) => err.code === "SEAT_NOT_RUNNING",
+        "submitSeatFromTool must never be intercepted by the breaker (P0-2)",
+      );
 
       // Reset via verified UI clears both interactive and loop scopes.
       runtime.stores.loop.putLoopState({
@@ -532,12 +536,13 @@ describe("Wave E1b runtime CircuitBreaker", () => {
           ? (JSON.parse(row.stateJson) as {
               status: string;
               totalIterations: number;
+              consecutiveSameErrorCount: number;
               tripReason: string | null;
             })
           : null;
       };
 
-      for (let i = 1; i <= 4; i += 1) {
+      for (let i = 1; i <= 3; i += 1) {
         const res = await runtime.gates.run({
           sessionId,
           repoPath: REPO_PATH,
@@ -568,7 +573,8 @@ describe("Wave E1b runtime CircuitBreaker", () => {
       const tripped = readInteractive();
       assert.ok(tripped);
       assert.equal(tripped.status, "TRIPPED");
-      assert.equal(tripped.tripReason, "NO_PROGRESS_LIMIT");
+      assert.equal(tripped.consecutiveSameErrorCount, 3);
+      assert.equal(tripped.tripReason, "REPEATED_ERROR_LIMIT");
       await assert.rejects(
         () => runtime.gates.run({ sessionId, repoPath: REPO_PATH, tier: "fast" }),
         (err: { code?: string }) => err.code === "CIRCUIT_BREAKER_TRIPPED",

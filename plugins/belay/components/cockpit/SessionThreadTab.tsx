@@ -178,6 +178,8 @@ export function SessionThreadTab({ threadId }: ExperimentalThreadTabProps) {
             <AuditStatusBanner
               audit={detail.audit}
               headSha={headSha}
+              baseSha={detail.session.baseSha}
+              waveBaseSha={detail.session.waveBaseSha ?? null}
               protectedViolations={protectedViolations}
               signoffRequired={policyQuery.data?.effective.requireSignoff ?? false}
               onRequestSignoff={() => { actions.reset(); setSignoffOpen(true); }}

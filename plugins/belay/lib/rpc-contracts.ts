@@ -57,6 +57,12 @@ const BELAY_READ_ACTIONS = {
     input: z.strictObject({
       sessionId: SessionIdSchema.optional(),
       repoPath: z.string().trim().min(1).max(4096).optional(),
+      /** Force the host Anti-Goodhart evaluation even without a custom window. */
+      includeAntiGoodhart: z.boolean().optional(),
+      /** Anti-Goodhart `audit` window: forwarded to the host evaluator, never widens policy. */
+      baseRef: GitRefSchema.optional(),
+      scopeGlobs: z.array(z.string().trim().min(1).max(512)).min(1).max(64).optional(),
+      strictLangs: z.boolean().optional(),
     }),
     output: BelaySessionDetailSchema,
     access: "standard",

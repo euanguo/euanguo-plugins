@@ -54,11 +54,13 @@ function sanitizeLine(line: string): string {
 
 function renderTier1(tier1: Tier1): string[] {
   const counts = tier1.counts;
+  const waveBaseSha = tier1.waveBaseSha;
   return [
     `session: ${tier1.sessionId} (${tier1.sessionStatus})`,
     `title: ${tier1.sessionTitle}`,
     `branch: ${tier1.branch} repo: ${tier1.repoName}`,
     `base: ${tier1.baseSha ?? "none"} ckpt: ${tier1.checkpointSha ?? "none"} head: ${tier1.headSha ?? "none"}`,
+    ...(waveBaseSha !== null && waveBaseSha !== undefined ? [`wave_base: ${waveBaseSha}`] : []),
     `audit: ${tier1.auditStatus} min: ${tier1.minBlockingSeverity}`,
     `stale: gate=${tier1.staleGateTiers.join("|") || "none"} scen=${tier1.staleScenarioIds.join("|") || "none"}`,
     `protected: ${tier1.protectedViolations.join("|") || "none"}`,
@@ -241,6 +243,19 @@ function foldedLine(
   return entries.length > 0 ? `folded: ${entries.join(" ")}` : null;
 }
 
+function clipUtf8(text: string, maxBytes: number): string {
+  if (utf8ByteLength(text) <= maxBytes) return text;
+  let out = "";
+  let bytes = 0;
+  for (const char of text) {
+    const size = utf8ByteLength(char);
+    if (bytes + size > maxBytes) break;
+    out += char;
+    bytes += size;
+  }
+  return out;
+}
+
 async function spillFooter(input: {
   readonly spillPort: SpillPort | undefined;
   readonly spillName: string;
@@ -311,5 +326,17 @@ export async function formatResumeCapsule(input: {
     if (!dropped) break;
     text = assemble();
   }
-  return text;
+  // Unbreakable byte budget: tier1/tier2/spill lines cannot be dropped, so an extreme
+  // spill path can still overflow. Clip the spill line first, then fail closed at a
+  // UTF-8 boundary — `utf8ByteLength(text) <= limit` always holds.
+  if (utf8ByteLength(text) > limit) {
+    const folded = foldedLine(input.data, sections, selected);
+    const head = [
+      ...renderBody(tier1Lines, tier2Lines, sections, selected),
+      ...(folded !== null ? [folded] : []),
+    ].join("\n");
+    const remaining = limit - utf8ByteLength(head) - 1;
+    text = remaining > 0 ? `${head}\n${clipUtf8(spillLine, remaining)}` : head;
+  }
+  return utf8ByteLength(text) <= limit ? text : clipUtf8(text, limit);
 }

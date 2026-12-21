@@ -1,8 +1,18 @@
-import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   type ArtifactFingerprint,
   ArtifactFingerprintSchema,
+  EMPTY_SUBMODULE_DIGEST,
   extractCanonicalTreeAnchor,
   type VerifyTreeInvariantInput,
   VerifyTreeInvariantInputSchema,
@@ -119,6 +129,187 @@ function hashPathList(realRoot: string, relPaths: readonly string[]): string {
   return hashCanonicalJson(entries);
 }
 
+/** Empty tree object SHA (`git hash-object -t tree /dev/null`). */
+const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/** Git discovers submodule dirtiness only when ignoreSubmodules is explicitly disabled. */
+const SUBMODULE_CONFIG_OVERRIDES: readonly (readonly [string, string])[] = [
+  ["diff.ignoreSubmodules", "none"],
+];
+
+interface SubmoduleStateRecord {
+  readonly path: string;
+  /** Working-tree submodule HEAD (never the superproject index gitlink). */
+  readonly headSha: string | null;
+  readonly initialized: boolean;
+  readonly statusExitCode: number;
+  readonly diffExitCode: number;
+  readonly status: string;
+  readonly diff: string;
+  readonly untrackedDigest: string;
+}
+
+/** Deterministic Unicode code-point order (never locale-dependent `localeCompare`). */
+function compareCodePoints(a: string, b: string): number {
+  const left = [...a];
+  const right = [...b];
+  const shared = Math.min(left.length, right.length);
+  for (let index = 0; index < shared; index += 1) {
+    const delta = (left[index]?.codePointAt(0) ?? 0) - (right[index]?.codePointAt(0) ?? 0);
+    if (delta !== 0) return delta < 0 ? -1 : 1;
+  }
+  return left.length - right.length;
+}
+
+/** Git's alternate-objects list treats `:` as a separator; quote paths containing it. */
+function quoteAlternateObjectsPath(dir: string): string {
+  if (!dir.includes(":") && !dir.includes('"') && !dir.includes("\\")) return dir;
+  return `"${dir.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+/**
+ * Deterministically hashes submodule state from the **working tree** (submodule HEAD + dirty
+ * tracked diff + untracked bytes) under `diff.ignoreSubmodules=none`, so an unstaged submodule
+ * pointer move keeps `treeContentDigest` stable across dirty tree → commit.
+ */
+async function captureSubmoduleDigest(
+  repoRoot: string,
+  configOverrides: readonly (readonly [string, string])[],
+): Promise<string> {
+  const stageRes = await runGit({
+    cwd: repoRoot,
+    subcommand: "ls-files",
+    args: ["--stage", "-z"],
+  });
+  const records: SubmoduleStateRecord[] = [];
+  for (const entry of stageRes.stdout.split("\0")) {
+    if (entry.length === 0) continue;
+    const tabIdx = entry.indexOf("\t");
+    if (tabIdx === -1) continue;
+    const meta = entry.slice(0, tabIdx).split(" ");
+    if (meta[0] !== "160000") continue;
+    const relPath = normalizeRepoRelPath(entry.slice(tabIdx + 1));
+    if (relPath.length === 0) continue;
+    const absPath = path.resolve(repoRoot, relPath);
+    let isDirectory = false;
+    try {
+      isDirectory = lstatSync(absPath).isDirectory();
+    } catch (err) {
+      if (getErrnoCode(err) !== "ENOENT") throw err;
+    }
+    if (!isDirectory) {
+      records.push({
+        path: relPath,
+        headSha: null,
+        initialized: false,
+        statusExitCode: 0,
+        diffExitCode: 0,
+        status: "",
+        diff: "",
+        untrackedDigest: hashCanonicalJson([]),
+      });
+      continue;
+    }
+    const headRes = await runGit({
+      cwd: absPath,
+      subcommand: "rev-parse",
+      args: ["--verify", "--quiet", "HEAD"],
+      allowNonZeroExit: true,
+    });
+    const workingHead =
+      headRes.exitCode === 0 && headRes.stdout.trim().length > 0
+        ? headRes.stdout.trim().toLowerCase()
+        : null;
+    const statusRes = await runGit({
+      cwd: absPath,
+      subcommand: "status",
+      args: ["--porcelain=v1", "-z", "-uall"],
+      configOverrides,
+      allowNonZeroExit: true,
+    });
+    const diffRes = await runGit({
+      cwd: absPath,
+      subcommand: "diff",
+      args: ["--no-color", "--binary", "HEAD", "--"],
+      configOverrides,
+      allowNonZeroExit: true,
+    });
+    const untrackedRes = await runGit({
+      cwd: absPath,
+      subcommand: "ls-files",
+      args: ["--others", "--exclude-standard", "-z"],
+      allowNonZeroExit: true,
+    });
+    records.push({
+      path: relPath,
+      headSha: workingHead,
+      initialized: true,
+      statusExitCode: statusRes.exitCode,
+      diffExitCode: diffRes.exitCode,
+      status: statusRes.stdout,
+      diff: diffRes.stdout,
+      untrackedDigest: hashPathList(absPath, splitNullPaths(untrackedRes.stdout)),
+    });
+  }
+  if (records.length === 0) return EMPTY_SUBMODULE_DIGEST;
+  records.sort((a, b) => compareCodePoints(a.path, b.path));
+  return hashCanonicalJson(records);
+}
+
+/**
+ * Content-addressed tree SHA of the on-disk working tree (tracked + non-ignored untracked),
+ * computed from a brand-new temp index and isolated object directory so the real
+ * `.git/index`, `.git/objects`, `.git/ORIG_HEAD`, and reflogs receive ZERO writes.
+ */
+async function captureWorktreeTreeSha(input: {
+  readonly repoRoot: string;
+  readonly headSha: string | null;
+  readonly treeSha: string | null;
+  readonly dirty: boolean;
+  readonly configOverrides: readonly (readonly [string, string])[];
+}): Promise<string> {
+  if (!input.dirty) {
+    return input.headSha !== null && input.treeSha !== null ? input.treeSha : EMPTY_TREE_SHA;
+  }
+  let tempRoot: string | null = null;
+  try {
+    const objectsRes = await runGit({
+      cwd: input.repoRoot,
+      subcommand: "rev-parse",
+      args: ["--git-path", "objects"],
+    });
+    const realObjectsDir = path.resolve(input.repoRoot, objectsRes.stdout.trim());
+    tempRoot = mkdtempSync(path.join(tmpdir(), "belay-tree-"));
+    chmodSync(tempRoot, 0o700);
+    const tempObjects = path.join(tempRoot, "objects");
+    mkdirSync(tempObjects, { recursive: true });
+    const extraEnv = {
+      GIT_INDEX_FILE: path.join(tempRoot, "index"),
+      GIT_OBJECT_DIRECTORY: tempObjects,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: quoteAlternateObjectsPath(realObjectsDir),
+    };
+    // Fresh empty index (no `reset`): stages the entire working tree without touching .git/.
+    await runGit({
+      cwd: input.repoRoot,
+      subcommand: "add",
+      args: ["-A", "--", "."],
+      configOverrides: input.configOverrides,
+      extraEnv,
+    });
+    const treeRes = await runGit({
+      cwd: input.repoRoot,
+      subcommand: "write-tree",
+      configOverrides: input.configOverrides,
+      extraEnv,
+    });
+    return treeRes.stdout.trim().toLowerCase();
+  } finally {
+    if (tempRoot !== null) {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  }
+}
+
 /** Hashes exact file contents (or symlink targets) for targeted repo-relative paths. */
 export function captureScopedFileHashes(
   repoPath: string,
@@ -144,13 +335,19 @@ export async function captureArtifactFingerprint(
   options?: CaptureFingerprintOptions,
 ): Promise<ArtifactFingerprint> {
   const realRoot = realpathSync(path.resolve(repoPath));
-  const headSha = await readHeadSha(realRoot);
-  const treeSha = headSha === null ? null : await readTreeSha(realRoot);
-  const gitConfig =
-    options?.configOverrides !== undefined ? { configOverrides: options.configOverrides } : {};
+  // Anchor the fingerprint to the full repository root even when a subdirectory is passed.
+  const main = await resolveMainRepositoryRoot(realRoot);
+  const repoRoot = main.repoRoot;
+  const headSha = await readHeadSha(repoRoot);
+  const treeSha = headSha === null ? null : await readTreeSha(repoRoot);
+  const configOverrides: readonly (readonly [string, string])[] = [
+    ...SUBMODULE_CONFIG_OVERRIDES,
+    ...(options?.configOverrides ?? []),
+  ];
+  const gitConfig = { configOverrides };
 
   const statusRes = await runGit({
-    cwd: realRoot,
+    cwd: repoRoot,
     subcommand: "status",
     args: ["--porcelain=v1", "-z", "-uall"],
     ...gitConfig,
@@ -159,7 +356,7 @@ export async function captureArtifactFingerprint(
   let diffDigestInput: unknown;
   if (headSha !== null) {
     const diffRes = await runGit({
-      cwd: realRoot,
+      cwd: repoRoot,
       subcommand: "diff",
       args: ["--no-color", "--binary", "HEAD", "--"],
       ...gitConfig,
@@ -167,13 +364,13 @@ export async function captureArtifactFingerprint(
     diffDigestInput = { status: statusRes.stdout, diff: diffRes.stdout };
   } else {
     const cachedRes = await runGit({
-      cwd: realRoot,
+      cwd: repoRoot,
       subcommand: "diff",
       args: ["--no-color", "--binary", "--cached", "--"],
       ...gitConfig,
     });
     const worktreeRes = await runGit({
-      cwd: realRoot,
+      cwd: repoRoot,
       subcommand: "diff",
       args: ["--no-color", "--binary", "--"],
       ...gitConfig,
@@ -186,24 +383,24 @@ export async function captureArtifactFingerprint(
   }
 
   const untrackedRes = await runGit({
-    cwd: realRoot,
+    cwd: repoRoot,
     subcommand: "ls-files",
     args: ["--others", "--exclude-standard", "-z"],
   });
-  const untrackedDigest = hashPathList(realRoot, splitNullPaths(untrackedRes.stdout));
+  const untrackedDigest = hashPathList(repoRoot, splitNullPaths(untrackedRes.stdout));
 
   const ignoredRes = await runGit({
-    cwd: realRoot,
+    cwd: repoRoot,
     subcommand: "ls-files",
     args: ["--others", "--ignored", "--exclude-standard", "-z"],
   });
-  const exclusions = normalizeExclusions(realRoot, options?.excludeIgnoredPaths);
+  const exclusions = normalizeExclusions(repoRoot, options?.excludeIgnoredPaths);
   const ignoredPaths = splitNullPaths(ignoredRes.stdout).filter((p) => !isExcluded(p, exclusions));
-  const ignoredDigest = hashPathList(realRoot, ignoredPaths);
+  const ignoredDigest = hashPathList(repoRoot, ignoredPaths);
 
-  const branch = await readCurrentBranch(realRoot);
+  const branch = await readCurrentBranch(repoRoot);
   const localConfigRes = await runGit({
-    cwd: realRoot,
+    cwd: repoRoot,
     subcommand: "config",
     args: ["--list", "--local"],
     allowNonZeroExit: true,
@@ -215,6 +412,18 @@ export async function captureArtifactFingerprint(
     localConfig: localConfigRes.exitCode === 0 ? localConfigRes.stdout : "",
   });
 
+  const dirty = statusRes.stdout.length > 0;
+  const [submoduleDigest, worktreeTreeSha] = await Promise.all([
+    captureSubmoduleDigest(repoRoot, configOverrides),
+    captureWorktreeTreeSha({
+      repoRoot,
+      headSha,
+      treeSha,
+      dirty,
+      configOverrides,
+    }),
+  ]);
+
   return ArtifactFingerprintSchema.parse({
     headSha,
     treeSha,
@@ -222,7 +431,9 @@ export async function captureArtifactFingerprint(
     untrackedDigest,
     ignoredDigest,
     gitMetaDigest,
-    dirty: statusRes.stdout.length > 0,
+    dirty,
+    worktreeTreeSha,
+    submoduleDigest,
   });
 }
 

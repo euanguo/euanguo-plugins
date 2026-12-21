@@ -235,13 +235,24 @@ export function reduceReviewRound(input: ReduceRoundInput): ReduceRoundResult {
           input.roundHeadSha.trim().toLowerCase() === createdHead.trim().toLowerCase();
         const createdTreeContent =
           input.findingCreatedTreeContentDigests?.[target.findingKey] ?? null;
+        const roundTreeContent = input.roundTreeContentDigest ?? null;
         const sameTreeContent =
-          input.roundTreeContentDigest !== undefined &&
-          input.roundTreeContentDigest !== null &&
+          roundTreeContent !== null &&
           createdTreeContent !== null &&
-          input.roundTreeContentDigest.trim().toLowerCase() ===
-            createdTreeContent.trim().toLowerCase();
-        if (sameHead || sameTreeContent) {
+          roundTreeContent.trim().toLowerCase() === createdTreeContent.trim().toLowerCase();
+        if (createdTreeContent !== null && roundTreeContent !== null) {
+          // Content-addressed closure: only byte-identical tree content is stale, so an
+          // uncommitted fix (same HEAD, new tree) closes while empty commits never do.
+          if (sameTreeContent) {
+            rejectedClosures.push({
+              findingKey: closure.findingKey,
+              seatKey: seat.seatKey,
+              reason: "stale_head_closure",
+            });
+            continue;
+          }
+        } else if (sameHead) {
+          // Legacy rows without tree content digests fall back to HEAD equality.
           rejectedClosures.push({
             findingKey: closure.findingKey,
             seatKey: seat.seatKey,

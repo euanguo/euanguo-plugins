@@ -41,20 +41,51 @@ export const ArtifactFingerprintSchema = z.strictObject({
   ignoredDigest: Sha256HexSchema,
   gitMetaDigest: Sha256HexSchema,
   dirty: z.boolean(),
+  /** True Git tree SHA of tracked + non-ignored untracked working-tree bytes (Option 2A). */
+  worktreeTreeSha: GitCommitShaSchema.nullable().optional(),
+  /** Deterministic SHA-256 of dirty submodule state under `diff.ignoreSubmodules=none`. */
+  submoduleDigest: Sha256HexSchema.optional(),
 });
 export type ArtifactFingerprint = z.infer<typeof ArtifactFingerprintSchema>;
 
-/** Canonical tree content anchor: excludes headSha, ignoredDigest, gitMetaDigest, and dirty. */
-export const CanonicalTreeContentAnchorSchema = z.strictObject({
-  treeSha: GitCommitShaSchema.nullable(),
-  statusDigest: Sha256HexSchema,
-  untrackedDigest: Sha256HexSchema,
-});
+/** Canonical digest of an empty submodule-state record list (`hashCanonicalJson([])`). */
+export const EMPTY_SUBMODULE_DIGEST =
+  "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+
+/**
+ * Canonical tree content anchor: excludes headSha, branch, ignoredDigest, gitMetaDigest and dirty.
+ * Content-addressed `(worktreeTreeSha, submoduleDigest)` is byte-equal across dirty tree → commit.
+ * Legacy/synthetic fingerprints fall back to `(treeSha, statusDigest, untrackedDigest)`.
+ */
+export const CanonicalTreeContentAnchorSchema = z.union([
+  z.strictObject({
+    worktreeTreeSha: GitCommitShaSchema.nullable(),
+    submoduleDigest: Sha256HexSchema,
+  }),
+  z.strictObject({
+    treeSha: GitCommitShaSchema.nullable(),
+    statusDigest: Sha256HexSchema,
+    untrackedDigest: Sha256HexSchema,
+  }),
+]);
 export type CanonicalTreeContentAnchor = z.infer<typeof CanonicalTreeContentAnchorSchema>;
 
+/** Fingerprint fields required to derive the canonical tree content anchor. */
+export type CanonicalTreeAnchorSource = Pick<
+  ArtifactFingerprint,
+  "treeSha" | "statusDigest" | "untrackedDigest"
+> &
+  Partial<Pick<ArtifactFingerprint, "worktreeTreeSha" | "submoduleDigest">>;
+
 export function extractCanonicalTreeAnchor(
-  fp: Pick<ArtifactFingerprint, "treeSha" | "statusDigest" | "untrackedDigest">,
+  fp: CanonicalTreeAnchorSource,
 ): CanonicalTreeContentAnchor {
+  if (fp.worktreeTreeSha !== undefined) {
+    return CanonicalTreeContentAnchorSchema.parse({
+      worktreeTreeSha: fp.worktreeTreeSha,
+      submoduleDigest: fp.submoduleDigest ?? EMPTY_SUBMODULE_DIGEST,
+    });
+  }
   return CanonicalTreeContentAnchorSchema.parse({
     treeSha: fp.treeSha,
     statusDigest: fp.statusDigest,
@@ -158,6 +189,8 @@ export const SessionRecordSchema = z.strictObject({
   status: SessionStatusSchema,
   baseSha: GitCommitShaSchema.nullable(),
   checkpointSha: GitCommitShaSchema.nullable(),
+  /** Last guarded wave boundary (init base, main-branch commit, or worktree merge). */
+  waveBaseSha: GitCommitShaSchema.nullable().optional(),
   createdAt: z.number().int().nonnegative(),
   updatedAt: z.number().int().nonnegative(),
 });

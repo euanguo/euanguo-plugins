@@ -16,6 +16,8 @@ import {
   ReviewSeatRecordSchema,
   ReviewSubmittedFindingSchema,
   Sha256HexSchema,
+  type StoredReviewDiffScope,
+  StoredReviewDiffScopeSchema,
 } from "../../domain/index.ts";
 import {
   nnum,
@@ -37,6 +39,12 @@ export interface StoredReviewRound extends ReviewRoundRecord {
   readonly hardTimeoutMin: number;
   readonly allowAutoCloseDisprovedP1?: boolean;
   readonly updatedAt: number;
+  /** Resolved diff window for this round (`wave` default, `session`, or explicit base ref). */
+  readonly diffScope?: StoredReviewDiffScope;
+  /** Epoch ms at which a settle notification was atomically claimed (null = unclaimed). */
+  readonly notifiedAt?: number | null;
+  /** Epoch ms at which terminal side-effects were atomically claimed. */
+  readonly terminalHandledAt?: number | null;
 }
 
 export interface StoredReviewSeat extends ReviewSeatRecord {
@@ -55,6 +63,11 @@ function mapSkillNames(row: Row): readonly string[] {
 
 export function normalizeNonceHash(raw: string): string {
   return Sha256HexSchema.parse(raw).toLowerCase();
+}
+
+function parseDiffScope(raw: string): StoredReviewDiffScope {
+  const parsed = StoredReviewDiffScopeSchema.safeParse(raw);
+  return parsed.success ? parsed.data : "wave";
 }
 
 export function mapRound(row: Row): StoredReviewRound {
@@ -90,6 +103,9 @@ export function mapRound(row: Row): StoredReviewRound {
     targetFindingKeys,
     allowAutoCloseDisprovedP1: num(row, "allow_auto_close_disproved_p1") === 1,
     updatedAt: num(row, "updated_at"),
+    diffScope: parseDiffScope(str(row, "diff_scope")),
+    notifiedAt: nnum(row, "notified_at"),
+    terminalHandledAt: nnum(row, "terminal_handled_at"),
   };
 }
 

@@ -158,7 +158,12 @@ function computeNext(input: {
     (blocker) => blocker.status === "open" || blocker.status === "disputed",
   );
   if (input.openOrDisputedCount > 0 && firstOpen !== undefined) {
-    return `fix ${input.openOrDisputedCount} open/disputed blocking finding(s), starting ${firstOpen.severity}:${firstOpen.findingKey}`;
+    const topKeys = input.blockers
+      .filter((blocker) => blocker.status === "open" || blocker.status === "disputed")
+      .slice(0, 2)
+      .map((blocker) => `${blocker.severity}:${blocker.findingKey}`)
+      .join(",");
+    return `fix ${input.openOrDisputedCount} open/disputed blocking finding(s): ${topKeys}`;
   }
   if (input.disprovedOnly) {
     const first = input.blockers[0];
@@ -275,6 +280,7 @@ export function buildResumeCapsuleData(input: ResumeCapsuleInput): ResumeCapsule
     branch: clip(input.session.targetBranch, T1_BRANCH_BYTES),
     repoName: clip(repoNameFromPath(input.session.repoPath), T1_REPO_BYTES),
     baseSha: shortSha(input.session.baseSha),
+    waveBaseSha: shortSha(input.session.waveBaseSha ?? null),
     checkpointSha: shortSha(input.session.checkpointSha),
     headSha: shortSha(input.session.headSha),
     auditStatus: input.auditStatus,

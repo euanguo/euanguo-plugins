@@ -481,6 +481,14 @@ describe("belay server runtime E2E", () => {
       const settledCfg = runtime.configureAgent(makeAgentCfgCtx(seatRow.actor_id, seatMeta)) as { tools: string[]; skills: string[] };
       assert.deepEqual(settledCfg.tools, []);
 
+      // Completing a session requires the effective finish gate tier (default `milestone`).
+      const milestoneRes = (await runtime.executeAction(
+        "gate.run",
+        { sessionId, tier: "milestone", waitSec: 2 },
+        agentToolCaller({}),
+      )) as { ledger: { status: string } };
+      assert.equal(milestoneRes.ledger.status, "passed");
+
       // Session finishes cleanly
       const finished = (await runtime.executeAction(
         "session.finish",
@@ -668,6 +676,7 @@ describe("belay server runtime E2E", () => {
       await runtime.executeAction("accept.run", { sessionId, scenarioId: "scn-1" }, agentToolCaller({}));
       await runtime.executeAction("review.waive", { sessionId, findingKey: "sec:null-check", reason: "Re-waived at P0" }, uiRpcCaller(true));
       await runtime.executeAction("debt.waive", payloads["debt.waive"], uiRpcCaller(true));
+      await runtime.executeAction("gate.run", { sessionId, tier: "milestone", waitSec: 2 }, agentToolCaller({}));
       await assert.rejects(
         () => runtime.executeAction("session.finish", { sessionId, status: "completed" }, agentToolCaller({})),
         (err: { code?: string }) => err.code === "AUTHORITY_REQUIRED",
@@ -716,6 +725,12 @@ describe("belay server runtime E2E", () => {
         agentToolCaller({}),
       );
       await runtime.executeAction("accept.run", { sessionId: s2.session.sessionId, scenarioId: "scn-2" }, agentToolCaller({}));
+      // A fresh passed finish-tier gate is required before the debt guard can be observed.
+      await runtime.executeAction(
+        "gate.run",
+        { sessionId: s2.session.sessionId, tier: "milestone", waitSec: 2 },
+        agentToolCaller({}),
+      );
 
       // Open debt from s1 blocks s2 completion
       await assert.rejects(

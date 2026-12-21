@@ -56,7 +56,7 @@ export interface ValidateDisproveRoundStartInput {
 export interface ValidatedDisproveRoundStart {
   readonly targetFindingKeys: readonly string[];
   readonly targets: readonly StoredReviewFinding[];
-  readonly anchor: { readonly headSha: string | null; readonly treeContentDigest: string };
+  readonly anchor: { readonly headSha: string | null; readonly treeContentDigest: string | null };
 }
 
 export function resolveDisprovePolicy(
@@ -86,6 +86,22 @@ export function resolveDisprovePolicy(
 function normalizeSha(value: string | null | undefined): string | null {
   const trimmed = value?.trim().toLowerCase();
   return trimmed !== undefined && trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Tree-content digest is the primary anchor; HEAD equality is used only when either side is a
+ * legacy row without a tree digest. A one-sided tree digest fails closed.
+ */
+function anchorsMatch(
+  a: { readonly headSha: string | null; readonly treeContentDigest: string | null },
+  b: { readonly headSha: string | null; readonly treeContentDigest: string | null },
+): boolean {
+  const aTree = normalizeSha(a.treeContentDigest);
+  const bTree = normalizeSha(b.treeContentDigest);
+  if (aTree !== null || bTree !== null) {
+    return aTree !== null && bTree !== null && aTree === bTree;
+  }
+  return normalizeSha(a.headSha) === normalizeSha(b.headSha);
 }
 
 function nonEmptyVendor(value: string | null | undefined): string | null {
@@ -164,7 +180,11 @@ export function validateDisproveRoundStart(
   const origins: DisproveTargetOrigin[] = [];
   for (const key of targets) {
     const origin = input.targetOrigins[key];
-    if (origin === undefined || normalizeSha(origin.createdTreeContentDigest) === null) {
+    if (
+      origin === undefined ||
+      (normalizeSha(origin.createdHeadSha) === null &&
+        normalizeSha(origin.createdTreeContentDigest) === null)
+    ) {
       throw new BelayServiceError(
         "DISPROVE_HEAD_DRIFT",
         `Target finding "${key}" has no verifiable origin tree anchor.`,
@@ -178,14 +198,20 @@ export function validateDisproveRoundStart(
   }
   const anchorHead = normalizeSha(first.createdHeadSha);
   const anchorTree = normalizeSha(first.createdTreeContentDigest);
+  const firstAnchor = {
+    headSha: first.createdHeadSha,
+    treeContentDigest: first.createdTreeContentDigest,
+  };
   for (const origin of origins) {
     if (
-      normalizeSha(origin.createdHeadSha) !== anchorHead ||
-      normalizeSha(origin.createdTreeContentDigest) !== anchorTree
+      !anchorsMatch(firstAnchor, {
+        headSha: origin.createdHeadSha,
+        treeContentDigest: origin.createdTreeContentDigest,
+      })
     ) {
       throw new BelayServiceError(
         "DISPROVE_MIXED_TARGET_HEADS",
-        "All target findings must share a single (createdHeadSha, createdTreeContentDigest) anchor.",
+        "All target findings must share a single tree-content (or legacy HEAD) anchor.",
       );
     }
   }
@@ -196,13 +222,13 @@ export function validateDisproveRoundStart(
     input.roundTreeContentDigest !== undefined
       ? normalizeSha(input.roundTreeContentDigest)
       : liveTree;
-  if (anchorHead !== liveHead || anchorTree !== liveTree) {
+  if (!anchorsMatch(firstAnchor, { headSha: liveHead, treeContentDigest: liveTree })) {
     throw new BelayServiceError(
       "DISPROVE_HEAD_DRIFT",
-      "Live workspace HEAD/tree anchor drifted from target finding origin anchor.",
+      "Live workspace tree anchor drifted from target finding origin anchor.",
     );
   }
-  if (roundHead !== anchorHead || roundTree !== anchorTree) {
+  if (!anchorsMatch(firstAnchor, { headSha: roundHead, treeContentDigest: roundTree })) {
     throw new BelayServiceError(
       "DISPROVE_HEAD_DRIFT",
       "Round anchor does not match target finding origin anchor.",
@@ -344,12 +370,12 @@ export function validateDisproveRoundStart(
   return {
     targetFindingKeys: targets,
     targets: targetFindings,
-    anchor: { headSha: anchorHead, treeContentDigest: anchorTree as string },
+    anchor: { headSha: anchorHead, treeContentDigest: anchorTree },
   };
 }
 
 export function verifyDisproveSnapshotAnchor(input: {
-  readonly anchor: { readonly headSha: string | null; readonly treeContentDigest: string };
+  readonly anchor: { readonly headSha: string | null; readonly treeContentDigest: string | null };
   readonly snapshot: {
     readonly headSha: string;
     readonly snapshotTreeContentDigest?: string | null;
@@ -357,11 +383,12 @@ export function verifyDisproveSnapshotAnchor(input: {
 }): void {
   const snapHead = normalizeSha(input.snapshot.headSha);
   const snapTree = normalizeSha(input.snapshot.snapshotTreeContentDigest);
-  if (
-    snapHead !== normalizeSha(input.anchor.headSha) ||
-    snapTree === null ||
-    snapTree !== normalizeSha(input.anchor.treeContentDigest)
-  ) {
+  const anchorTree = normalizeSha(input.anchor.treeContentDigest);
+  const drift =
+    anchorTree !== null
+      ? snapTree === null || snapTree !== anchorTree
+      : snapHead !== normalizeSha(input.anchor.headSha);
+  if (drift) {
     throw new BelayServiceError(
       "DISPROVE_HEAD_DRIFT",
       "Review snapshot anchor does not match target finding origin anchor.",
@@ -408,8 +435,10 @@ export async function verifyDisproveSubmissionBeforeSettle(
     );
   }
   if (
-    liveHead !== normalizeSha(round.headSha) ||
-    liveTree !== normalizeSha(round.treeContentDigest)
+    !anchorsMatch(
+      { headSha: round.headSha, treeContentDigest: round.treeContentDigest },
+      { headSha: liveHead, treeContentDigest: liveTree },
+    )
   ) {
     throw new BelayServiceError(
       "DISPROVE_HEAD_DRIFT",

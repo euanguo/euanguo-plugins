@@ -13,6 +13,7 @@ import {
   handleAcceptRun,
   handleAcceptVerify,
   handleScenarioAdd,
+  handleSessionAudit,
   handleWorkspaceCheckpoint,
   handleWorkspaceRollback,
   handleWorkspaceVerifyTree,
@@ -70,8 +71,13 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
     switch (name) {
       case "session.list":
         return toSessionListResult(runtime, input, caller);
-      case "session.status":
-        return await runtime.buildSessionDetail(strArg(input, "sessionId"), strArg(input, "repoPath"));
+      case "session.status": {
+        const detail = await runtime.buildSessionDetail(
+          strArg(input, "sessionId"),
+          strArg(input, "repoPath"),
+        );
+        return await handleSessionAudit(runtime, input, detail);
+      }
       case "session.resume":
         return await handleSessionResume(runtime, input);
       case "decision.add":
@@ -210,7 +216,25 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           ...(typeof input.timeoutMs === "number" ? { timeoutMs: input.timeoutMs } : {}),
         });
         runtime.notify(session.sessionId);
-        return { ledger: projectGateLedgerView(res.ledger), reused: res.reused };
+        return {
+          ledger: projectGateLedgerView(res.ledger),
+          reused: res.reused,
+          asyncWakeup: res.asyncWakeup,
+        };
+      }
+      case "gate.status": {
+        const session = requireTargetSession(runtime, input);
+        const meta = runtime.metaStore.getSessionMeta(session.sessionId);
+        const hostId = strArg(input, "hostId") ?? meta?.hostId;
+        const ledgerId = strArg(input, "ledgerId");
+        // Read-only poll: `runtime.gates.status` applies the terminal host snapshot and reclaims
+        // any missed settle (single breaker feed + single wakeup) — never a plugin-side notify.
+        const ledger = await runtime.gates.status({
+          sessionId: session.sessionId,
+          ...(ledgerId ? { ledgerId } : {}),
+          ...(hostId ? { hostId } : {}),
+        });
+        return { ledger: projectGateLedgerView(ledger) };
       }
       case "gate.cancel": {
         const session = requireTargetSession(runtime, input);
@@ -235,6 +259,13 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           throw belayPolicyError(
             "POLICY_VIOLATION",
             "Agent tools cannot downgrade blind-review isolationMode to 'inplace'; use 'snapshot'.",
+          );
+        }
+        const diffScope = input.diffScope as "wave" | "session" | undefined;
+        if (diffScope !== undefined && diffScope !== "wave" && diffScope !== "session") {
+          throw new BelayServiceError(
+            "INVALID_INPUT",
+            `Unsupported diffScope "${String(input.diffScope)}"; use "wave" or "session".`,
           );
         }
         const seats = resolveAndValidateReviewSeats({
@@ -298,9 +329,13 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
           allowAutoCloseDisprovedP1: policy.allowAutoCloseDisprovedP1,
           ...(intent !== undefined ? { intent } : {}),
           ...(resolvedDiffBaseRef !== undefined ? { diffBaseRef: resolvedDiffBaseRef } : {}),
+          ...(diffScope !== undefined && resolvedDiffBaseRef === undefined ? { diffScope } : {}),
         });
         runtime.notify(session.sessionId);
-        return { round: toRoundDetail(runtime, started.round.roundId) };
+        return {
+          round: toRoundDetail(runtime, started.round.roundId),
+          warnings: [...started.warnings],
+        };
       }
       case "review.cancel": {
         const session = requireTargetSession(runtime, input);

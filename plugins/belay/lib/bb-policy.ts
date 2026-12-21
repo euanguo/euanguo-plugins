@@ -1,12 +1,23 @@
 import { z } from "zod";
 import {
+  AutoArchiveSeatsPolicySchema,
   BASE_PROTECTED_GLOBS,
   BelayProducerConfigSchema,
+  GateRequirementTierSchema,
   SeatKeySchema,
+  type AutoArchiveSeatsPolicy,
+  type GateRequirementTier,
 } from "../belay-core/domain/index.ts";
 
 export const BlockingSeveritySchema = z.enum(["P0", "P1", "P2"]);
 export type BlockingSeverity = z.infer<typeof BlockingSeveritySchema>;
+
+/** Monotonic gate requirement ladder (`none < fast < milestone`). */
+export const GATE_TIER_RANK: Readonly<Record<GateRequirementTier, number>> = {
+  none: 0,
+  fast: 1,
+  milestone: 2,
+};
 
 export const BelayGatesPolicySchema = z.strictObject({
   fast: z.array(z.string().trim().min(1).max(1000)).max(32).default([]),
@@ -27,6 +38,16 @@ export const BelayGlobalPolicySchema = z.strictObject({
   minDistinctVendorFamilies: z.number().int().min(1).max(6).default(1),
   maxDisproveRoundsPerFinding: z.number().int().min(0).max(5).default(1),
   allowAutoCloseDisprovedP1: z.boolean().default(false),
+  /** Minimum gate tier a guarded commit must satisfy on the exact current tree. */
+  commitGateTier: GateRequirementTierSchema.default("fast"),
+  /** Minimum gate tier required before `session.finish(status="completed")`. */
+  finishGateTier: GateRequirementTierSchema.default("milestone"),
+  /** Ratchet: once true, every session needs at least one PASS acceptance scenario. */
+  requireAcceptanceScenarios: z.boolean().default(false),
+  /** Operational preference: archive settled review seats (`all`/`clean_only`/`never`). */
+  autoArchiveReviewSeats: AutoArchiveSeatsPolicySchema.default("all"),
+  /** Operational preference: wake the origin thread on async gate/review settlement. */
+  notifyParentOnAsyncSettle: z.boolean().default(true),
   gates: BelayGatesPolicySchema.default({ fast: [], milestone: [], holdout: [] }),
   producers: z
     .record(z.string().trim().min(1).max(120), BelayProducerConfigSchema)
@@ -46,6 +67,11 @@ export const BelayProjectPolicySchema = z.strictObject({
   minDistinctVendorFamilies: z.number().int().min(1).max(6).optional(),
   maxDisproveRoundsPerFinding: z.number().int().min(0).max(5).optional(),
   allowAutoCloseDisprovedP1: z.boolean().optional(),
+  commitGateTier: GateRequirementTierSchema.optional(),
+  finishGateTier: GateRequirementTierSchema.optional(),
+  requireAcceptanceScenarios: z.boolean().optional(),
+  autoArchiveReviewSeats: AutoArchiveSeatsPolicySchema.optional(),
+  notifyParentOnAsyncSettle: z.boolean().optional(),
   gates: BelayGatesPolicySchema.partial().optional(),
   producers: z
     .record(z.string().trim().min(1).max(120), BelayProducerConfigSchema)
@@ -68,6 +94,11 @@ export const DEFAULT_BELAY_GLOBAL_POLICY: BelayGlobalPolicy = {
   minDistinctVendorFamilies: 1,
   maxDisproveRoundsPerFinding: 1,
   allowAutoCloseDisprovedP1: false,
+  commitGateTier: "fast",
+  finishGateTier: "milestone",
+  requireAcceptanceScenarios: false,
+  autoArchiveReviewSeats: "all",
+  notifyParentOnAsyncSettle: true,
   gates: { fast: [], milestone: [], holdout: [] },
   producers: {},
 };
@@ -78,7 +109,38 @@ const BLOCKING_RANK: Readonly<Record<BlockingSeverity, number>> = {
   P2: 2,
 };
 
-function mergeUniqueStrings(lists: readonly (readonly string[] | undefined)[]): string[] {
+/**
+ * Monotonic blocking-severity tightening: higher rank is stricter (`P2` blocks P0+P1+P2),
+ * so a project overlay can only raise the floor, never lower it.
+ */
+export function tightenBlockingSeverity(
+  floor: BlockingSeverity,
+  requested: BlockingSeverity | undefined,
+): BlockingSeverity {
+  if (requested === undefined) return floor;
+  return BLOCKING_RANK[requested] > BLOCKING_RANK[floor] ? requested : floor;
+}
+
+function tightenGateTierRank(
+  floor: GateRequirementTier,
+  requested: GateRequirementTier | undefined,
+): GateRequirementTier {
+  if (requested === undefined) return floor;
+  return GATE_TIER_RANK[requested] > GATE_TIER_RANK[floor] ? requested : floor;
+}
+
+/**
+ * Monotonic gate-requirement tightening (`none < fast < milestone`). Shared with
+ * `server/policy-guards.ts` so the project overlay and the trusted-config overlay can never drift.
+ */
+export function tightenGateTier(
+  floor: GateRequirementTier,
+  requested: GateRequirementTier | undefined,
+): GateRequirementTier {
+  return tightenGateTierRank(floor, requested);
+}
+
+export function mergeUniqueStrings(lists: readonly (readonly string[] | undefined)[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const list of lists) {
@@ -112,6 +174,11 @@ export function mergeBelayPoliciesMonotonic(
       minDistinctVendorFamilies: g.minDistinctVendorFamilies,
       maxDisproveRoundsPerFinding: g.maxDisproveRoundsPerFinding,
       allowAutoCloseDisprovedP1: g.allowAutoCloseDisprovedP1,
+      commitGateTier: g.commitGateTier,
+      finishGateTier: g.finishGateTier,
+      requireAcceptanceScenarios: g.requireAcceptanceScenarios,
+      autoArchiveReviewSeats: g.autoArchiveReviewSeats,
+      notifyParentOnAsyncSettle: g.notifyParentOnAsyncSettle,
       gates: {
         fast: mergeUniqueStrings([g.gates.fast]),
         milestone: mergeUniqueStrings([g.gates.milestone]),
@@ -123,10 +190,7 @@ export function mergeBelayPoliciesMonotonic(
   const p = BelayProjectPolicySchema.parse(project);
   // Higher numeric rank means a stricter blocking threshold (P2 blocks P0+P1+P2,
   // whereas P0 blocks only P0), so monotonic tightening takes the maximum rank.
-  const minBlockingSeverity =
-    p.minBlockingSeverity && BLOCKING_RANK[p.minBlockingSeverity] > BLOCKING_RANK[g.minBlockingSeverity]
-      ? p.minBlockingSeverity
-      : g.minBlockingSeverity;
+  const minBlockingSeverity = tightenBlockingSeverity(g.minBlockingSeverity, p.minBlockingSeverity);
   const maxDeferredDebtPerBranch =
     p.maxDeferredDebtPerBranch !== undefined
       ? Math.min(g.maxDeferredDebtPerBranch, p.maxDeferredDebtPerBranch)
@@ -149,6 +213,16 @@ export function mergeBelayPoliciesMonotonic(
       : g.maxDisproveRoundsPerFinding;
   const allowAutoCloseDisprovedP1 =
     g.allowAutoCloseDisprovedP1 && p.allowAutoCloseDisprovedP1 !== false;
+  // Gate requirement ladders only tighten; the acceptance-scenario ratchet is one-way
+  // (`false -> true`) so a project can never disable a global requirement.
+  const commitGateTier = tightenGateTierRank(g.commitGateTier, p.commitGateTier);
+  const finishGateTier = tightenGateTierRank(g.finishGateTier, p.finishGateTier);
+  const requireAcceptanceScenarios = g.requireAcceptanceScenarios || p.requireAcceptanceScenarios === true;
+  // Operational preferences (seat archiving / async wakeups) are project-overridable
+  // and deliberately NOT part of the monotonic safety floor.
+  const autoArchiveReviewSeats: AutoArchiveSeatsPolicy =
+    p.autoArchiveReviewSeats ?? g.autoArchiveReviewSeats;
+  const notifyParentOnAsyncSettle = p.notifyParentOnAsyncSettle ?? g.notifyParentOnAsyncSettle;
   // Producers are argv-only configs: global registrations are preserved as the
   // monotonic floor; project policy may supplement new producer ids but cannot
   // replace/weaken a globally registered producer.
@@ -169,6 +243,11 @@ export function mergeBelayPoliciesMonotonic(
     minDistinctVendorFamilies,
     maxDisproveRoundsPerFinding,
     allowAutoCloseDisprovedP1,
+    commitGateTier,
+    finishGateTier,
+    requireAcceptanceScenarios,
+    autoArchiveReviewSeats,
+    notifyParentOnAsyncSettle,
     gates: {
       fast: mergeUniqueStrings([g.gates.fast, p.gates?.fast]),
       milestone: mergeUniqueStrings([g.gates.milestone, p.gates?.milestone]),

@@ -3,17 +3,22 @@ import {
   createBelayStores,
   createDecisionService,
   createGateService,
+  createLifecycleService,
   createReviewService,
   createSessionService,
   createWorkspaceService,
+  gateResultErrorSignature,
 } from "../belay-core/core/index.ts";
+import type { MinBlockingSeverity } from "../belay-core/domain/index.ts";
 import type {
   AuthorityPort,
   ClockPort,
   HashPort,
   LoggerPort,
+  NotificationPort,
   SpillPort,
   SqlDatabaseLike,
+  TimerPort,
   VerifierPort,
 } from "../belay-core/ports/index.ts";
 import {
@@ -28,7 +33,9 @@ import {
   createBbHashPort,
   createBbHostRouter,
   createBbLoggerPort,
+  createBbNotificationPort,
   createBbSpillPort,
+  createBbTimerPort,
   createBbVerifierPort,
   createSingleBbHostRouter,
   createSpawnNonceRegistry,
@@ -45,19 +52,16 @@ import { applyBelayMigrationsToLocalDb } from "./bb-sqlite-migrations.ts";
 import { registerBelayCli } from "./cli-register.ts";
 import { createBelayMentionProvider } from "./mention-provider.ts";
 import {
-  applyPolicyGatesFallback,
+  applyPolicyConfigOverlay,
   assertAstEngineAvailableForCommit,
   assertNoOpenBlockingFindingsForPolicy,
 } from "./policy-guards.ts";
 import { isRepoPathInProjectEnvironments } from "./run-target.ts";
-import {
-  createCircuitBreakerObserver,
-  wrapMutatingRuntimeServices,
-} from "./runtime-breaker.ts";
+import { createRuntimeBreaker } from "./runtime-breaker.ts";
 import {
   createRuntimeReviewCoordinator,
+  createSeatRegistry,
   failureDetail,
-  type ReviewWatchdogTimers,
   wrapSeatVerifier,
 } from "./runtime-review.ts";
 import {
@@ -65,6 +69,7 @@ import {
   createSessionDetailHelpers,
   seedBelayDefaults,
 } from "./session-detail.ts";
+import { createMainThreadAttention } from "./thread-attention.ts";
 
 /** Wires Belay's pure core services into BB's server runtime with clean disposal. */
 export interface CreateBelayServerRuntimeOptions {
@@ -79,9 +84,14 @@ export interface CreateBelayServerRuntimeOptions {
   readonly clock?: ClockPort;
   readonly hash?: HashPort;
   readonly logger?: LoggerPort;
+  /** Parent-thread wakeup transport; defaults to BB `threads.send`. */
+  readonly notifier?: NotificationPort;
+  /** Fake-timer injection for deterministic watchdog tests. */
+  readonly timers?: TimerPort;
   readonly defaultHostId?: string;
   readonly registerSurfaces?: boolean;
-  readonly timers?: ReviewWatchdogTimers | undefined;
+  /** Set `false` to opt out of the one-shot startup `reconcileRunning()` sweep. */
+  readonly reconcileOnStart?: boolean;
 }
 
 export function createBelayServerRuntime(options: CreateBelayServerRuntimeOptions) {
@@ -122,6 +132,19 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   seedBelayDefaults(metaStore, clock.nowMs());
 
   const policyOps = createPolicyAndProfileOps(metaStore, clock);
+
+  function notify(sessionId?: string | null): void {
+    try {
+      bb.realtime?.publish("belay", {
+        kind: "state_changed",
+        sessionId: sessionId ?? null,
+        at: clock.nowMs(),
+      });
+    } catch {
+      /* ephemeral realtime signal */
+    }
+  }
+
   const policyWrappedPorts = new WeakMap<BelayBbHostPort, BelayBbHostPort>();
   const hosts: BelayBbHostRouter = {
     resolveDefaultHostId: (preferred) => baseHosts.resolveDefaultHostId(preferred),
@@ -136,7 +159,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
         loadTrustedConfig: async (input) => {
           const loaded = await inner.loadTrustedConfig(input);
           const projectId = metaStore.findLatestProjectIdByRepoPath(input.repoPath);
-          return applyPolicyGatesFallback(loaded, policyOps.getEffectivePolicy(projectId).gates);
+          return applyPolicyConfigOverlay(loaded, policyOps.getEffectivePolicy(projectId));
         },
       };
       policyWrappedPorts.set(inner, wrapped);
@@ -144,23 +167,20 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     },
   };
 
-  // P2-7: `spawnNonces` are strictly in-memory; fail any pre-existing running
-  // review rounds on startup so seats never stay wedged after server restart.
-  for (const staleRound of metaStore.listRunningRounds()) {
-    const reason =
-      "Server restarted — review seat token invalidated; please restart review round";
-    for (const seat of stores.review.listSeats(staleRound.roundId)) {
-      spawnNonces.revokeSeat(staleRound.roundId, seat.seatKey);
-    }
-    stores.review.failRoundAndClearNonces(staleRound.roundId, reason, clock.nowMs());
-    logger.warn("belay failed wedged review round after server restart", {
-      roundId: staleRound.roundId,
-      sessionId: staleRound.sessionId,
-    });
-  }
-
+  const seatRegistry = createSeatRegistry({ spawnNonces });
   const baseVerifier = options.verifier ?? createBbVerifierPort(bb);
   const verifier = wrapSeatVerifier({ baseVerifier, stores, metaStore, spawnNonces });
+  const timers = options.timers ?? createBbTimerPort();
+  const notifier =
+    options.notifier ??
+    createBbNotificationPort(bb, {
+      metaStore,
+      notify,
+      // Unified with the coordinator check: in-memory registry ∪ DB-running seat.
+      isAuthorizedSeatThread: (threadId) =>
+        seatRegistry.has(threadId) || metaStore.findRunningSeatByActorId(threadId) !== null,
+      logger,
+    });
 
   const serviceCtx = {
     stores,
@@ -171,29 +191,51 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     authority,
     logger,
     spillPort,
+    notifier,
+    timers,
   };
   const sessions = createSessionService(serviceCtx);
   const decisions = createDecisionService(serviceCtx);
   const gates = createGateService(serviceCtx);
   const reviews = createReviewService(serviceCtx);
   const baseWorkspace = createWorkspaceService(serviceCtx);
+
+  /** Shared BB-side commit/merge guards layered on top of Core's own gate checks. */
+  async function assertWorkspaceMutationAllowed(input: {
+    readonly sessionId: string;
+    readonly repoPath: string;
+    readonly baseRef: string | null | undefined;
+    readonly hostId?: string | undefined;
+    readonly label: string;
+  }): Promise<void> {
+    const meta = metaStore.getSessionMeta(input.sessionId);
+    assertNoOpenBlockingFindingsForPolicy(
+      stores.review.listFindings({ sessionId: input.sessionId }),
+      policyOps.getEffectivePolicy(meta?.projectId).minBlockingSeverity,
+      input.label,
+    );
+    await assertAstEngineAvailableForCommit(
+      { hosts },
+      {
+        repoPath: input.repoPath,
+        hostId: input.hostId ?? meta?.hostId ?? undefined,
+        baseRef: input.baseRef ?? undefined,
+      },
+    );
+  }
+
   const workspace = {
     ...baseWorkspace,
     async commit(input: Parameters<typeof baseWorkspace.commit>[0]) {
       const session = stores.ledger.getSessionById(input.sessionId);
       if (session) {
-        const meta = metaStore.getSessionMeta(session.sessionId);
-        const policy = policyOps.getEffectivePolicy(meta?.projectId);
-        assertNoOpenBlockingFindingsForPolicy(
-          stores.review.listFindings({ sessionId: session.sessionId }),
-          policy.minBlockingSeverity,
-          "commit",
-        );
-        const hostId = input.hostId ?? meta?.hostId ?? undefined;
-        await assertAstEngineAvailableForCommit(
-          { hosts },
-          { repoPath: input.repoPath, hostId, baseRef: session.baseSha ?? undefined },
-        );
+        await assertWorkspaceMutationAllowed({
+          sessionId: session.sessionId,
+          repoPath: input.repoPath,
+          baseRef: session.baseSha,
+          hostId: input.hostId,
+          label: "commit",
+        });
       }
       return baseWorkspace.commit(input);
     },
@@ -201,54 +243,18 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       const session = stores.ledger.getSessionById(input.sessionId);
       const wt = stores.workspace.getWorktree(input.worktreeId);
       if (session && wt) {
-        const meta = metaStore.getSessionMeta(session.sessionId);
-        const policy = policyOps.getEffectivePolicy(meta?.projectId);
-        assertNoOpenBlockingFindingsForPolicy(
-          stores.review.listFindings({ sessionId: session.sessionId }),
-          policy.minBlockingSeverity,
-          "merge worktree",
-        );
-        const hostId = input.hostId ?? meta?.hostId ?? undefined;
-        await assertAstEngineAvailableForCommit(
-          { hosts },
-          { repoPath: wt.worktreePath, hostId, baseRef: wt.baseSha },
-        );
+        await assertWorkspaceMutationAllowed({
+          sessionId: session.sessionId,
+          repoPath: wt.worktreePath,
+          baseRef: wt.baseSha,
+          hostId: input.hostId,
+          label: "merge worktree",
+        });
       }
       return baseWorkspace.worktreeMerge(input);
     },
   };
-  const breakerObserver = createCircuitBreakerObserver({
-    stores,
-    metaStore,
-    hosts,
-    clock,
-    hash,
-    getEffectivePolicy: policyOps.getEffectivePolicy,
-    logger,
-  });
-  const rawServices = wrapMutatingRuntimeServices(
-    { workspace, reviews, gates },
-    { observer: breakerObserver, stores },
-  );
-  const watchdogHolder: {
-    coordinator: ReturnType<typeof createRuntimeReviewCoordinator> | null;
-  } = { coordinator: null };
-  const reviewsWithWatchdog = {
-    ...rawServices.reviews,
-    async start(input: Parameters<typeof rawServices.reviews.start>[0]) {
-      const res = await rawServices.reviews.start(input);
-      watchdogHolder.coordinator?.scheduleRoundTimers(res.round);
-      return res;
-    },
-    async cancel(input: Parameters<typeof rawServices.reviews.cancel>[0]) {
-      try {
-        return await rawServices.reviews.cancel(input);
-      } finally {
-        watchdogHolder.coordinator?.clearRoundTimers(input.roundId);
-      }
-    },
-  };
-  const services = { ...rawServices, reviews: reviewsWithWatchdog };
+
   const detailOps = createSessionDetailHelpers({
     stores,
     metaStore,
@@ -258,32 +264,149 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     getEffectivePolicy: policyOps.getEffectivePolicy,
   });
 
-  function notify(sessionId?: string | null): void {
-    try {
-      bb.realtime?.publish("belay", {
-        kind: "state_changed",
-        sessionId: sessionId ?? null,
-        at: clock.nowMs(),
+  function resolveMinBlockingSeverity(sessionId: string): MinBlockingSeverity {
+    const meta = metaStore.getSessionMeta(sessionId);
+    return policyOps.getEffectivePolicy(meta?.projectId).minBlockingSeverity;
+  }
+
+  function resolveHostId(sessionId: string): string | undefined {
+    return metaStore.getSessionMeta(sessionId)?.hostId ?? undefined;
+  }
+
+  // Acyclic wiring: breaker → lifecycle → review coordinator → runtime core. No mutable
+  // "watchdog holder" indirection is needed because Core owns every timer and claim.
+  const breaker = createRuntimeBreaker({
+    ...serviceCtx,
+    services: { workspace, gates, reviews },
+    resolveMinBlockingSeverity,
+    resolveHostId,
+  });
+
+  const lifecycle = createLifecycleService({
+    ...serviceCtx,
+    resolveMinBlockingSeverity,
+    resolveHostId,
+    resolveLifecyclePolicy: (sessionId) => {
+      const meta = metaStore.getSessionMeta(sessionId);
+      const policy = policyOps.getEffectivePolicy(meta?.projectId);
+      return {
+        autoArchiveReviewSeats: policy.autoArchiveReviewSeats,
+        notifyParentOnAsyncSettle: policy.notifyParentOnAsyncSettle,
+      };
+    },
+    onGateTerminal: async (ledger) => {
+      // Not an error handler: `gateResultErrorSignature` returns `null` only for a real
+      // passed/running ledger, which is a legitimate progress observation.
+      await breaker.breakerService.evaluate({
+        sessionId: ledger.sessionId,
+        errorSignature: gateResultErrorSignature(ledger),
+        ...(ledger.treeContentDigest !== null
+          ? { progressDigest: ledger.treeContentDigest }
+          : {}),
       });
-    } catch {
-      /* ephemeral realtime signal */
+      notify(ledger.sessionId);
+    },
+    onReviewTerminal: (round) => {
+      detailOps.revokeEscalatedWaivers(round.sessionId);
+      notify(round.sessionId);
+    },
+    onSeatTerminal: (seat) => seatRegistry.onSeatTerminal(seat),
+  });
+
+  async function settleRoundBestEffort(roundId: string): Promise<void> {
+    try {
+      await lifecycle.onReviewRoundSettled(roundId);
+    } catch (error) {
+      logger.warn("belay review round settle failed", {
+        roundId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
+
+  const reviewsWithLifecycle = {
+    ...breaker.reviews,
+    async start(input: Parameters<typeof breaker.reviews.start>[0]) {
+      const res = await breaker.reviews.start(input);
+      lifecycle.scheduleRoundWatchdog(res.round);
+      return res;
+    },
+    async cancel(input: Parameters<typeof breaker.reviews.cancel>[0]) {
+      try {
+        return await breaker.reviews.cancel(input);
+      } finally {
+        lifecycle.clearRoundWatchdog(input.roundId);
+        // The caller initiated this terminal transition synchronously: claim the notification
+        // first so `onReviewRoundSettled` still runs the atomic `terminal_handled_at` cleanup
+        // (seat registry, archive, snapshot cleanup, UI notify) but emits ZERO `[belay_review]`
+        // wakeups back into the requesting parent thread.
+        try {
+          stores.review.markReviewRoundNotified(input.roundId, clock.nowMs());
+        } catch (error) {
+          logger.warn("belay review cancel notify claim failed", {
+            roundId: input.roundId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        await settleRoundBestEffort(input.roundId);
+      }
+    },
+  };
+
+  /**
+   * Missed-signal reaper (Seat 1 P1-2): `gates.status` applies the terminal host snapshot, which
+   * leaves `notified_at`/`terminal_handled_at` unclaimed when the `jobProgress` signal never
+   * arrived (single-host router, SDK without `experimental_onSignal`, or a dropped event). Reclaim
+   * it here so the breaker feed and the single parent wakeup still happen. Core's claims are
+   * atomic, so repeated polling stays strictly idempotent (≤ 1 feed, ≤ 1 wakeup).
+   */
+  const gatesWithReclaim = {
+    ...breaker.gates,
+    async status(input: Parameters<typeof breaker.gates.status>[0]) {
+      // `GATE_NOT_FOUND` is thrown by Core's lookup BEFORE this point: read-only lookup errors
+      // never touch the breaker.
+      const ledger = await breaker.gates.status(input);
+      if (
+        ledger.status !== "running" &&
+        ledger.status !== "cancelled" &&
+        (ledger.notifiedAt === null ||
+          ledger.notifiedAt === undefined ||
+          ledger.terminalHandledAt === null ||
+          ledger.terminalHandledAt === undefined)
+      ) {
+        try {
+          await lifecycle.reconcileGate({
+            sessionId: ledger.sessionId,
+            ledgerId: ledger.ledgerId,
+            ...(input.hostId !== undefined ? { hostId: input.hostId } : {}),
+          });
+        } catch (error) {
+          logger.warn("belay gate.status reclaim failed", {
+            ledgerId: ledger.ledgerId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      return ledger;
+    },
+  };
+
+  const services = {
+    workspace: breaker.workspace,
+    gates: gatesWithReclaim,
+    reviews: reviewsWithLifecycle,
+  };
 
   const reviewSeats = createRuntimeReviewCoordinator({
     stores,
     metaStore,
     reviews: services.reviews,
     clock,
-    hash,
     spawnNonces,
-    revokeEscalatedWaivers: detailOps.revokeEscalatedWaivers,
+    seats: seatRegistry,
+    lifecycle,
     notify,
-    verifier,
-    hosts,
-    timers: options.timers,
   });
-  watchdogHolder.coordinator = reviewSeats;
 
   const runtimeCore: BelayActionRuntime = {
     stores,
@@ -305,8 +428,11 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       isRepoPathInProjectEnvironments(bb, projectId, repoPath),
     ...detailOps,
     notify,
-    assertBreakerAllowsMutation: (sessionId: string) => breakerObserver.assertAllows(sessionId),
-    recordCircuitBreakerObservation: (input) => breakerObserver.evaluate(input),
+    assertBreakerAllowsMutation: (sessionId: string) =>
+      breaker.breakerService.assertAllows(sessionId),
+    recordCircuitBreakerObservation: async (input) => {
+      await breaker.breakerService.evaluate(input);
+    },
   };
   const router = createBelayActionRouter(runtimeCore);
   const registrar = createBelaySurfaceRegistrar({
@@ -315,13 +441,18 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     submitSeatFromTool: reviewSeats.submitSeatFromTool,
   });
 
+  // Async gate completions settle exactly once through Core's `terminal_handled_at` claim,
+  // which also owns the single breaker feed and the single parent wakeup.
   const unsubSignal = hosts.onSignal("jobProgress", (event) => {
     if (event.payload.phase !== "finished") return;
     const found = metaStore.findGateLedgerByJobId(event.payload.jobId);
     if (!found) return;
-    void services.gates
-      .status({ sessionId: found.sessionId, ledgerId: found.ledgerId, hostId: event.hostId })
-      .then(() => notify(found.sessionId))
+    void lifecycle
+      .reconcileGate({
+        sessionId: found.sessionId,
+        ledgerId: found.ledgerId,
+        hostId: event.hostId,
+      })
       .catch((err: unknown) =>
         logger.warn("belay jobProgress reconcile failed", { error: String(err) }),
       );
@@ -331,63 +462,25 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     for (const running of metaStore.listRunningGateLedgers()) {
       const meta = metaStore.getSessionMeta(running.sessionId);
       if (meta?.hostId && meta.hostId !== hostId) continue;
-      void services.gates
-        .status({ sessionId: running.sessionId, ledgerId: running.ledgerId, hostId })
-        .then(() => notify(running.sessionId))
+      void lifecycle
+        .reconcileGate({
+          sessionId: running.sessionId,
+          ledgerId: running.ledgerId,
+          hostId,
+        })
         .catch(() => undefined);
     }
   });
 
-  async function publishMainThreadAttention(threadId: string): Promise<void> {
-    const activeSession = stores.ledger
-      .listActiveSessions()
-      .find(
-        (session) =>
-          metaStore.getSessionMeta(session.sessionId)?.originThreadId === threadId,
-      );
-    if (!activeSession) return;
-    const meta = metaStore.getSessionMeta(activeSession.sessionId);
-    const policy = policyOps.getEffectivePolicy(meta?.projectId);
-    try {
-      const live = await sessions.inspectLiveStatus({
-        sessionId: activeSession.sessionId,
-        ...(meta?.hostId ? { hostId: meta.hostId } : {}),
-        minBlockingSeverity: policy.minBlockingSeverity,
-      });
-      const reasons: string[] = [];
-      if (live.auditStatus === "stale_gate" || live.staleGateTiers.length > 0) {
-        reasons.push("stale_gate");
-      }
-      if (
-        live.auditStatus === "protected_violation" ||
-        live.protectedViolations.length > 0
-      ) {
-        reasons.push("protected_violation");
-      }
-      const hasOpenP0 = stores.review
-        .listFindings({ sessionId: activeSession.sessionId })
-        .some(
-          (finding) =>
-            finding.severity === "P0" &&
-            (finding.status === "open" ||
-              finding.status === "disputed" ||
-              finding.status === "disproved_candidate"),
-        );
-      if (hasOpenP0) reasons.push("open_p0");
-      if (reasons.length === 0) return;
-      bb.realtime?.publish("belay", {
-        kind: "attention",
-        sessionId: activeSession.sessionId,
-        auditStatus: live.auditStatus,
-        reasons,
-        at: clock.nowMs(),
-      });
-    } catch (error) {
-      logger.warn("belay main-thread idle attention check failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
+  const publishMainThreadAttention = createMainThreadAttention({
+    bb,
+    stores,
+    metaStore,
+    sessions,
+    clock,
+    logger,
+    getEffectivePolicy: policyOps.getEffectivePolicy,
+  });
 
   async function handleThreadIdle(threadId: string): Promise<void> {
     if (reviewSeats.isReviewSeatThread(threadId)) {
@@ -401,6 +494,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     unsubSignal();
     unsubExit();
     reviewSeats.dispose();
+    lifecycle.dispose();
   }
 
   if (options.registerSurfaces !== false) {
@@ -409,13 +503,18 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     registrar.registerTools(bb);
     registerBelayCli(bb, runtimeCore, router.executeAction);
     bb.events.on("thread.idle", (event) => {
-      void handleThreadIdle(event.thread.id);
+      void handleThreadIdle(event.thread.id).catch((error: unknown) => {
+        logger.warn("belay thread.idle handling failed", {
+          threadId: event.thread.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
     });
     bb.events.on("thread.failed", (event) => {
-      void reviewSeats.settleOrFailSeat(event.thread.id, failureDetail(event));
+      void reviewSeats.settleOrFailSeat(event.thread.id, failureDetail(event)).catch(() => undefined);
     });
     bb.events.on("turn.failed", (event) => {
-      void reviewSeats.settleOrFailSeat(event.threadId, failureDetail(event));
+      void reviewSeats.settleOrFailSeat(event.threadId, failureDetail(event)).catch(() => undefined);
     });
     if (typeof bb.ui?.registerMentionProvider === "function") {
       bb.ui.registerMentionProvider(createBelayMentionProvider({ bb, hosts }));
@@ -423,8 +522,28 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     bb.onDispose(() => dispose());
   }
 
+  if (options.reconcileOnStart !== false) {
+    void lifecycle.reconcileRunning().then(
+      (result) => {
+        if (result.gates > 0 || result.roundsSettled > 0 || result.roundsRearmed > 0) {
+          logger.info("belay startup reconcile", { ...result });
+        }
+      },
+      (error: unknown) => {
+        logger.warn("belay startup reconcile failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    );
+  }
+
   return {
     ...runtimeCore,
+    lifecycle,
+    breakerService: breaker.breakerService,
+    reconcileRunning: (
+      input: Parameters<typeof lifecycle.reconcileRunning>[0] = {},
+    ): ReturnType<typeof lifecycle.reconcileRunning> => lifecycle.reconcileRunning(input),
     executeAction: (name: string, input: unknown, caller: BelayActionCaller) =>
       router.executeAction(name, input, caller),
     submitSeatFromTool: reviewSeats.submitSeatFromTool,

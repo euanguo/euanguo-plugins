@@ -1,0 +1,73 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { BelayStores, SessionService } from "../belay-core/core/index.ts";
+import type { ClockPort, LoggerPort } from "../belay-core/ports/index.ts";
+import type { EffectiveBelayPolicy } from "../lib/bb-policy.ts";
+import type { BbMetaStore } from "./bb-sqlite-adapter.ts";
+
+/**
+ * BB-specific `thread.idle` reaction for the *main* (non-review-seat) thread: a soft, purely
+ * advisory Cockpit attention badge. Never blocks, never mutates session state, and never runs for
+ * an active review seat (that path belongs to `RuntimeReviewCoordinator`).
+ */
+export function createMainThreadAttention(
+  deps: {
+    readonly bb: BbPluginApi;
+    readonly stores: BelayStores;
+    readonly metaStore: BbMetaStore;
+    readonly sessions: SessionService;
+    readonly clock: ClockPort;
+    readonly logger: LoggerPort;
+    readonly getEffectivePolicy: (projectId?: string | null) => EffectiveBelayPolicy;
+  },
+) {
+  const { bb, stores, metaStore, sessions, clock, logger, getEffectivePolicy } = deps;
+
+  return async function publishMainThreadAttention(threadId: string): Promise<void> {
+    const activeSession = stores.ledger
+      .listActiveSessions()
+      .find((session) => metaStore.getSessionMeta(session.sessionId)?.originThreadId === threadId);
+    if (!activeSession) return;
+    const meta = metaStore.getSessionMeta(activeSession.sessionId);
+    const policy = getEffectivePolicy(meta?.projectId);
+    try {
+      const live = await sessions.inspectLiveStatus({
+        sessionId: activeSession.sessionId,
+        ...(meta?.hostId ? { hostId: meta.hostId } : {}),
+        minBlockingSeverity: policy.minBlockingSeverity,
+      });
+      const reasons: string[] = [];
+      if (
+        live.auditStatus === "stale_gate" ||
+        live.staleGateTiers.length > 0 ||
+        live.missingRequiredGateTiers.length > 0
+      ) {
+        reasons.push("stale_gate");
+      }
+      if (live.auditStatus === "protected_violation" || live.protectedViolations.length > 0) {
+        reasons.push("protected_violation");
+      }
+      const hasOpenP0 = stores.review
+        .listFindings({ sessionId: activeSession.sessionId })
+        .some(
+          (finding) =>
+            finding.severity === "P0" &&
+            (finding.status === "open" ||
+              finding.status === "disputed" ||
+              finding.status === "disproved_candidate"),
+        );
+      if (hasOpenP0) reasons.push("open_p0");
+      if (reasons.length === 0) return;
+      bb.realtime?.publish("belay", {
+        kind: "attention",
+        sessionId: activeSession.sessionId,
+        auditStatus: live.auditStatus,
+        reasons,
+        at: clock.nowMs(),
+      });
+    } catch (error) {
+      logger.warn("belay main-thread idle attention check failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+}

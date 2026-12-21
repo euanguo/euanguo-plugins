@@ -67,6 +67,7 @@ export function createSessionService(ctx: CoreServiceContext) {
       status: "active",
       baseSha: input.baseSha ?? null,
       checkpointSha: null,
+      waveBaseSha: input.baseSha ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -88,7 +89,7 @@ export function createSessionService(ctx: CoreServiceContext) {
     const pass = scenarios.filter((s) => s.verdict === "PASS").length;
     const fail = scenarios.filter((s) => s.verdict === "FAIL").length;
     const blocked = scenarios.filter((s) => s.verdict === "BLOCKED").length;
-    const findings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
+    const findings = ctx.stores.review.listUnresolvedFindings(session.sessionId);
     const openBlockingFindings = findings.filter((f) =>
       isBlockingFinding(f, minBlockingSeverity),
     ).length;
@@ -102,21 +103,28 @@ export function createSessionService(ctx: CoreServiceContext) {
     const activeWorktrees = ctx.stores.workspace.listWorktrees(session.sessionId, "active");
     const gateLedgers = ctx.stores.workspace.listGateLedgers(session.sessionId);
     const protectedViolations = getActiveProtectedViolations(ctx.stores, session.sessionId);
+    // Non-live status is synchronous (no HostPort config read): live callers use
+    // `inspectLiveStatus` for policy-accurate required gate tiers and scenario policy.
+    const requireAcceptanceScenarios = false;
     const auditStatus = computeAuditStatus({
       protectedViolationCount: protectedViolations.length,
       openBlockingFindings,
       hasFailedTierGate: hasFailedLatestTierGate(gateLedgers),
       staleGateTierCount: 0,
+      missingRequiredGateCount: 0,
       staleScenarioCount: 0,
       openDebtCount: openDebts.length,
       totalScenarios: scenarios.length,
       nonPassScenarios: fail + blocked,
+      requireAcceptanceScenarios,
     });
     return {
       session,
       scenarioCounts: { total: scenarios.length, pass, stale: 0, fail, blocked },
       staleScenarioIds: [],
       staleGateTiers: [],
+      missingRequiredGateTiers: [],
+      requireAcceptanceScenarios,
       protectedViolations,
       openBlockingFindings,
       openDebts,
@@ -165,7 +173,7 @@ export function createSessionService(ctx: CoreServiceContext) {
       };
       const trustedLoad = await loadTrustedConfigSafe(host, {
         repoPath: session.repoPath,
-        baseRef: session.baseSha,
+        baseRef: session.baseSha ?? finishFp.headSha,
       });
       if (trustedLoad.kind === "error") {
         recordFinishViolation([".belay/config.json"]);
@@ -208,7 +216,7 @@ export function createSessionService(ctx: CoreServiceContext) {
         }
       }
       const scenarios = ctx.stores.ledger.listScenarios(session.sessionId);
-      if (scenarios.length === 0) {
+      if (scenarios.length === 0 && live.requireAcceptanceScenarios) {
         throw new BelayServiceError(
           "SCENARIOS_INCOMPLETE",
           "Cannot complete session: at least one acceptance scenario is required.",
@@ -245,7 +253,7 @@ export function createSessionService(ctx: CoreServiceContext) {
         );
       }
       if (live.openBlockingFindings > 0) {
-        const findings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
+        const findings = ctx.stores.review.listUnresolvedFindings(session.sessionId);
         const blocking = findings.filter((f) =>
           isBlockingFinding(f, live.effectiveMinBlockingSeverity),
         );
@@ -265,6 +273,12 @@ export function createSessionService(ctx: CoreServiceContext) {
         throw new BelayServiceError(
           "STALE_GATE",
           `Cannot complete session: latest passed gate ledger(s) are stale for tier(s): ${live.staleGateTiers.join(", ")}.`,
+        );
+      }
+      if (live.missingRequiredGateTiers.length > 0) {
+        throw new BelayServiceError(
+          "STALE_GATE",
+          `Cannot complete session: required finish gate tier(s) not passed on current tree: ${live.missingRequiredGateTiers.join(", ")}.`,
         );
       }
       if (live.staleScenarioIds.length > 0) {

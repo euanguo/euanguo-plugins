@@ -31,6 +31,10 @@ export interface StoredGateLedger extends GateLedgerRecord {
   readonly treeContentDigest: string | null;
   readonly startedAt: number;
   readonly updatedAt: number;
+  /** Epoch ms at which a settle notification was atomically claimed (null = unclaimed). */
+  readonly notifiedAt?: number | null;
+  /** Epoch ms at which terminal side-effects (breaker feed) were atomically claimed. */
+  readonly terminalHandledAt?: number | null;
 }
 
 export interface StoredCommitRecord extends CommitRecord {
@@ -78,6 +82,8 @@ function mapGateLedger(row: Row): StoredGateLedger {
     treeContentDigest: nstr(row, "tree_content_digest"),
     startedAt,
     updatedAt: num(row, "updated_at"),
+    notifiedAt: nnum(row, "notified_at"),
+    terminalHandledAt: nnum(row, "terminal_handled_at"),
   };
 }
 
@@ -138,14 +144,16 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
     });
     db.prepare(
       `INSERT INTO belay_gate_ledgers
-         (ledger_id, session_id, repo_path, tier, status, head_sha, tree_fingerprint_digest, tree_content_digest, commands_json, commands_digest, results_json, job_id, log_path, started_at, finished_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         (ledger_id, session_id, repo_path, tier, status, head_sha, tree_fingerprint_digest, tree_content_digest, commands_json, commands_digest, results_json, job_id, log_path, notified_at, terminal_handled_at, started_at, finished_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(ledger_id) DO UPDATE SET
          status = excluded.status,
          results_json = excluded.results_json,
          job_id = excluded.job_id,
          log_path = excluded.log_path,
          finished_at = excluded.finished_at,
+         notified_at = COALESCE(excluded.notified_at, belay_gate_ledgers.notified_at),
+         terminal_handled_at = COALESCE(belay_gate_ledgers.terminal_handled_at, excluded.terminal_handled_at),
          updated_at = excluded.updated_at`,
     ).run(
       valid.ledgerId,
@@ -161,6 +169,8 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
       JSON.stringify(valid.commandResults),
       valid.jobId,
       valid.logPath,
+      record.notifiedAt ?? null,
+      record.terminalHandledAt ?? null,
       record.startedAt,
       valid.finishedAt,
       record.updatedAt,
@@ -198,31 +208,87 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
     readonly treeContentDigest?: string;
     readonly commandsDigest: string;
   }): StoredGateLedger | null {
-    const digest = (input.treeContentDigest ?? input.treeFingerprintDigest).toLowerCase();
-    const digestColumn =
-      input.treeContentDigest !== undefined ? "tree_content_digest" : "tree_fingerprint_digest";
     const cmdDigest = input.commandsDigest.toLowerCase();
-    const row =
-      input.headSha === null
-        ? db
-            .prepare(
-              `SELECT * FROM belay_gate_ledgers
-               WHERE repo_path = ? AND tier = ? AND head_sha IS NULL
-                 AND lower(${digestColumn}) = ? AND lower(commands_digest) = ?
-                 AND status = 'passed'
-               ORDER BY finished_at DESC, updated_at DESC LIMIT 1`,
-            )
-            .get(input.repoPath, input.tier, digest, cmdDigest)
-        : db
-            .prepare(
-              `SELECT * FROM belay_gate_ledgers
-               WHERE repo_path = ? AND tier = ? AND lower(head_sha) = ?
-                 AND lower(${digestColumn}) = ? AND lower(commands_digest) = ?
-                 AND status = 'passed'
-               ORDER BY finished_at DESC, updated_at DESC LIMIT 1`,
-            )
-            .get(input.repoPath, input.tier, input.headSha.toLowerCase(), digest, cmdDigest);
+    let row: unknown;
+    if (input.treeContentDigest !== undefined) {
+      // Content-addressed freshness: HEAD is deliberately excluded so a guarded commit of
+      // already-tested bytes, equal-tree amend, or rebase never invalidates a passed gate.
+      row = db
+        .prepare(
+          `SELECT * FROM belay_gate_ledgers
+           WHERE repo_path = ? AND tier = ?
+             AND lower(tree_content_digest) = ? AND lower(commands_digest) = ?
+             AND status = 'passed'
+           ORDER BY finished_at DESC, updated_at DESC LIMIT 1`,
+        )
+        .get(input.repoPath, input.tier, input.treeContentDigest.toLowerCase(), cmdDigest);
+    } else {
+      const digest = input.treeFingerprintDigest.toLowerCase();
+      row =
+        input.headSha === null
+          ? db
+              .prepare(
+                `SELECT * FROM belay_gate_ledgers
+                 WHERE repo_path = ? AND tier = ? AND head_sha IS NULL
+                   AND lower(tree_fingerprint_digest) = ? AND lower(commands_digest) = ?
+                   AND status = 'passed'
+                 ORDER BY finished_at DESC, updated_at DESC LIMIT 1`,
+              )
+              .get(input.repoPath, input.tier, digest, cmdDigest)
+          : db
+              .prepare(
+                `SELECT * FROM belay_gate_ledgers
+                 WHERE repo_path = ? AND tier = ? AND lower(head_sha) = ?
+                   AND lower(tree_fingerprint_digest) = ? AND lower(commands_digest) = ?
+                   AND status = 'passed'
+                 ORDER BY finished_at DESC, updated_at DESC LIMIT 1`,
+              )
+              .get(input.repoPath, input.tier, input.headSha.toLowerCase(), digest, cmdDigest);
+    }
     return row ? mapGateLedger(row as Row) : null;
+  }
+
+  /** All still-running gate ledgers (oldest first) for startup crash/restart reconciliation. */
+  function listRunningGateLedgers(): StoredGateLedger[] {
+    const rows = db
+      .prepare(
+        `SELECT * FROM belay_gate_ledgers WHERE status = 'running' ORDER BY started_at ASC, rowid ASC`,
+      )
+      .all();
+    return (rows as Row[]).map(mapGateLedger);
+  }
+
+  /** Atomically claims the settle-notification lock (`notified_at IS NULL`). */
+  function markGateNotified(ledgerId: string, nowMs: number): boolean {
+    const res = db
+      .prepare(
+        `UPDATE belay_gate_ledgers SET notified_at = ?
+         WHERE ledger_id = ? AND notified_at IS NULL`,
+      )
+      .run(nowMs, ledgerId);
+    return Number(res.changes) > 0;
+  }
+
+  /** Atomically claims terminal side-effects (breaker feed) exactly once per ledger. */
+  function claimGateTerminalHandled(ledgerId: string, nowMs: number): boolean {
+    const res = db
+      .prepare(
+        `UPDATE belay_gate_ledgers SET terminal_handled_at = ?
+         WHERE ledger_id = ? AND terminal_handled_at IS NULL`,
+      )
+      .run(nowMs, ledgerId);
+    return Number(res.changes) > 0;
+  }
+
+  /** Releases a claimed notification lock so a later reconcile pass can retry delivery. */
+  function releaseGateNotified(ledgerId: string, expectedNotifiedAt: number): boolean {
+    const res = db
+      .prepare(
+        `UPDATE belay_gate_ledgers SET notified_at = NULL
+         WHERE ledger_id = ? AND notified_at = ?`,
+      )
+      .run(ledgerId, expectedNotifiedAt);
+    return Number(res.changes) > 0;
   }
 
   function cancelGateLedger(ledgerId: string, finishedAt: number, updatedAt: number): boolean {
@@ -388,6 +454,10 @@ export function createWorkspaceStore(db: SqlDatabaseLike) {
     getLatestGateLedger,
     listGateLedgers,
     findFreshPassedGate,
+    listRunningGateLedgers,
+    claimGateTerminalHandled,
+    markGateNotified,
+    releaseGateNotified,
     cancelGateLedger,
     updateGateLedger,
     putCommit,

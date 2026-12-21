@@ -1,4 +1,4 @@
-import type { ResolvedSkillBundle } from "../domain/index.ts";
+import type { AuditStatus, ResolvedSkillBundle } from "../domain/index.ts";
 
 export const AUTHORITY_ACTION_KINDS = [
   "p0_waiver",
@@ -55,6 +55,12 @@ export interface VerifierSpawnRequest {
 }
 
 export interface VerifierPort {
+  /**
+   * `true` only when seat tokens/nonces survive a process restart (persistent file or DB
+   * backed). Defaults to `false`: in-memory nonce verifiers (e.g. host process maps) cannot
+   * validate pre-restart seats, so Core fails such rounds closed during reconciliation.
+   */
+  readonly tokensSurviveRestart?: boolean;
   spawnSeat(req: VerifierSpawnRequest): Promise<{
     readonly actorId: string;
     readonly providerId: string;
@@ -67,6 +73,41 @@ export interface VerifierPort {
     readonly output: string | null;
   }>;
   stop(actorId: string): Promise<void>;
+  /** Best-effort archival of a settled review seat's actor (never fails settlement). */
+  archiveSeat?(actorId: string): Promise<void>;
+}
+
+/** Host-neutral settle event handed to a `NotificationPort` implementation. */
+export interface BelayLifecycleNotification {
+  readonly kind: "gate_settled" | "review_settled";
+  readonly sessionId: string;
+  readonly entityId: string;
+  readonly status: string;
+  readonly auditStatus: AuditStatus;
+  readonly summary: string;
+  readonly nextHint: string;
+  readonly logPath: string | null;
+  readonly formattedText: string;
+}
+
+/** Outcome of one `NotificationPort.notifyParent` attempt. */
+export interface NotifyParentResult {
+  readonly permanentFailure?: boolean;
+}
+
+/**
+ * Delivers async settle wakeups to a parent agent/thread. Returning
+ * `{ permanentFailure: true }` marks the event delivered-and-dropped (no retry); a thrown
+ * error is treated as transient and releases the atomic claim for a later retry.
+ */
+export interface NotificationPort {
+  notifyParent(event: BelayLifecycleNotification): Promise<NotifyParentResult | undefined>;
+}
+
+/** Pure `setTimeout`/`clearTimeout` abstraction (zero `node:*` imports in Core). */
+export interface TimerPort {
+  setTimeout(callback: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
 }
 
 export interface RecipeRegistryPort {

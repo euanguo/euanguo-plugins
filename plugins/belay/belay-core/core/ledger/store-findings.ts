@@ -208,11 +208,26 @@ export function createFindingsStore(db: SqlDatabaseLike) {
       params.push(filter.findingKey);
     }
     const safeLimit = Math.max(1, Math.min(500, Math.trunc(filter.limit ?? 200)));
-    const rows = db
-      .prepare(
-        `SELECT * FROM belay_findings WHERE ${clauses.join(" AND ")} ORDER BY finding_key ASC`,
-      )
-      .all(...params);
+    const sql = `SELECT * FROM belay_findings WHERE ${clauses.join(" AND ")}
+      ORDER BY
+        CASE status
+          WHEN 'open' THEN 0
+          WHEN 'disputed' THEN 1
+          WHEN 'disproved_candidate' THEN 2
+          ELSE 3
+        END ASC,
+        CASE severity
+          WHEN 'P0' THEN 0
+          WHEN 'P1' THEN 1
+          WHEN 'P2' THEN 2
+          ELSE 3
+        END ASC,
+        finding_key ASC`;
+    // Lens tags are JSON-decoded in JS, so lens-filtered reads must not pre-truncate in SQL.
+    const rows =
+      filter.lens !== undefined
+        ? db.prepare(sql).all(...params)
+        : db.prepare(`${sql} LIMIT ?`).all(...params, safeLimit);
     let mapped = (rows as Row[]).map(mapFinding);
     if (filter.lens !== undefined) {
       const lens = LensTagSchema.parse(filter.lens);
@@ -221,6 +236,31 @@ export function createFindingsStore(db: SqlDatabaseLike) {
       );
     }
     return mapped.slice(0, safeLimit);
+  }
+
+  /** Unresolved findings sorted by status then severity in SQL, with zero closed-finding starvation. */
+  function listUnresolvedFindings(sessionId: string): StoredReviewFinding[] {
+    const rows = db
+      .prepare(
+        `SELECT * FROM belay_findings
+         WHERE session_id = ? AND status IN ('open', 'disputed', 'disproved_candidate')
+         ORDER BY
+           CASE status
+             WHEN 'open' THEN 0
+             WHEN 'disputed' THEN 1
+             WHEN 'disproved_candidate' THEN 2
+             ELSE 3
+           END ASC,
+           CASE severity
+             WHEN 'P0' THEN 0
+             WHEN 'P1' THEN 1
+             WHEN 'P2' THEN 2
+             ELSE 3
+           END ASC,
+           finding_key ASC`,
+      )
+      .all(sessionId);
+    return (rows as Row[]).map(mapFinding);
   }
 
   function getFinding(sessionId: string, findingKey: string): StoredReviewFinding | null {
@@ -272,6 +312,7 @@ export function createFindingsStore(db: SqlDatabaseLike) {
   return {
     upsertFindings,
     listFindings,
+    listUnresolvedFindings,
     getFinding,
     countDisputesInSession,
     disputeFinding,

@@ -383,7 +383,7 @@ describe("Wave E1b review timeout watchdog", () => {
       const actorId = runtime.stores.review.getSeat(softRound.round.roundId, "seat-a")?.actorId ?? "";
       assert.ok(actorId.length > 0);
       assert.equal(sends[0]?.actorId, actorId);
-      assert.match(sends[0]?.prompt ?? "", /Soft timeout/u);
+      assert.match(sends[0]?.prompt ?? "", /\[belay_soft_timeout\]/u);
       assert.equal(fakeTimers.pendingCount(), 1);
       assert.equal(runtime.stores.review.getRound(softRound.round.roundId)?.status, "running");
       const submitted = await runtime.submitSeatFromTool(actorId, {
@@ -579,6 +579,11 @@ describe("Wave E1b main-thread thread.idle attention reminder", () => {
       await waitFor(
         () => runtime.stores.review.getRound(started.round.roundId)?.status === "failed",
         "seat idle settlement",
+      );
+      // Wait for the one-shot Core terminal settlement before tearing down the ledger.
+      await waitFor(
+        () => runtime.stores.review.getRound(started.round.roundId)?.terminalHandledAt != null,
+        "seat idle terminal settlement",
       );
       assert.equal(
         fake.published.filter(

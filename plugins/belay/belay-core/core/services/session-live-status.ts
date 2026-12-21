@@ -1,6 +1,10 @@
 import {
   type AuditStatus,
+  type BelayConfig,
+  canonicalJson,
+  DEFAULT_BELAY_CONFIG,
   type DebtRecord,
+  type GateTier,
   type MinBlockingSeverity,
   MinBlockingSeveritySchema,
   type SessionRecord,
@@ -44,6 +48,8 @@ export interface SessionStatusResult {
   readonly scenarioCounts: SessionScenarioCounts;
   readonly staleScenarioIds: readonly string[];
   readonly staleGateTiers: readonly string[];
+  readonly missingRequiredGateTiers: readonly GateTier[];
+  readonly requireAcceptanceScenarios: boolean;
   readonly protectedViolations: readonly string[];
   readonly openBlockingFindings: number;
   readonly openDebts: readonly DebtRecord[];
@@ -73,20 +79,23 @@ interface AuditStatusInput {
   readonly openBlockingFindings: number;
   readonly hasFailedTierGate: boolean;
   readonly staleGateTierCount: number;
+  readonly missingRequiredGateCount: number;
   readonly staleScenarioCount: number;
   readonly openDebtCount: number;
   readonly totalScenarios: number;
   readonly nonPassScenarios: number;
+  readonly requireAcceptanceScenarios: boolean;
 }
 
 export function computeAuditStatus(input: AuditStatusInput): AuditStatus {
   if (input.protectedViolationCount > 0) return "protected_violation";
   if (input.openBlockingFindings > 0) return "open_blocking_findings";
   if (input.hasFailedTierGate) return "gate_failed";
-  if (input.staleGateTierCount > 0) return "stale_gate";
+  if (input.staleGateTierCount > 0 || input.missingRequiredGateCount > 0) return "stale_gate";
   if (input.staleScenarioCount > 0) return "stale_scenario";
   if (input.openDebtCount > 0) return "verified_with_debt";
-  if (input.totalScenarios === 0 || input.nonPassScenarios > 0) return "unverified_commit";
+  if (input.nonPassScenarios > 0) return "unverified_commit";
+  if (input.totalScenarios === 0 && input.requireAcceptanceScenarios) return "unverified_commit";
   return "verified";
 }
 
@@ -184,27 +193,49 @@ async function readConfigPolicy(
   readonly minBlockingSeverity: MinBlockingSeverity;
   readonly dirty: boolean;
   readonly configError: boolean;
+  readonly config: BelayConfig;
 }> {
   const loaded = await loadTrustedConfigSafe(host, { repoPath, baseRef });
   if (loaded.kind === "unavailable") {
-    return { minBlockingSeverity: "P1", dirty: false, configError: false };
+    return {
+      minBlockingSeverity: "P1",
+      dirty: false,
+      configError: false,
+      config: DEFAULT_BELAY_CONFIG,
+    };
   }
   if (loaded.kind === "error") {
-    return { minBlockingSeverity: "P2", dirty: false, configError: true };
+    return {
+      minBlockingSeverity: "P2",
+      dirty: false,
+      configError: true,
+      config: DEFAULT_BELAY_CONFIG,
+    };
   }
-  const parsed = MinBlockingSeveritySchema.safeParse(
-    (loaded.trusted as { readonly config?: { readonly minBlockingSeverity?: unknown } } | null)
-      ?.config?.minBlockingSeverity,
-  );
+  const config = loaded.trusted.config ?? DEFAULT_BELAY_CONFIG;
+  const parsed = MinBlockingSeveritySchema.safeParse(config.minBlockingSeverity);
   const configured: MinBlockingSeverity = parsed.success ? parsed.data : "P1";
   if (loaded.trusted.dirty) {
     return {
       minBlockingSeverity: tightenMinBlockingSeverity(configured, "P2"),
       dirty: true,
       configError: false,
+      config,
     };
   }
-  return { minBlockingSeverity: configured, dirty: false, configError: false };
+  return { minBlockingSeverity: configured, dirty: false, configError: false, config };
+}
+
+function requiredTierGateCommands(
+  config: BelayConfig,
+): readonly (readonly [GateTier, readonly string[]])[] {
+  const out: (readonly [GateTier, readonly string[]])[] = [];
+  const finishTier = config.finishGateTier;
+  if (finishTier !== "none") {
+    const commands = config.gates[finishTier] ?? [];
+    if (commands.length > 0) out.push([finishTier, commands]);
+  }
+  return out;
 }
 
 export async function inspectLiveSessionStatus(
@@ -281,7 +312,20 @@ export async function inspectLiveSessionStatus(
     configPolicy.dirty || configPolicy.configError
       ? [...new Set([...activeProtectedViolations, ".belay/config.json"])].sort()
       : activeProtectedViolations;
-  const findings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
+  const missingRequiredGateTiers: GateTier[] = [];
+  for (const [tier, commands] of requiredTierGateCommands(configPolicy.config)) {
+    const commandsDigest = ctx.hash.sha256Hex(canonicalJson(commands)).toLowerCase();
+    const fresh = ctx.stores.workspace.findFreshPassedGate({
+      repoPath: session.repoPath,
+      tier,
+      headSha: fp.headSha,
+      treeFingerprintDigest: liveTreeFingerprintDigest,
+      treeContentDigest: liveTreeContentDigest,
+      commandsDigest,
+    });
+    if (fresh === null) missingRequiredGateTiers.push(tier);
+  }
+  const findings = ctx.stores.review.listUnresolvedFindings(session.sessionId);
   const openBlockingFindings = findings.filter((finding) =>
     isBlockingFinding(finding, effectiveMinBlockingSeverity),
   ).length;
@@ -298,16 +342,20 @@ export async function inspectLiveSessionStatus(
     openBlockingFindings,
     hasFailedTierGate,
     staleGateTierCount: staleGateTiers.length,
+    missingRequiredGateCount: missingRequiredGateTiers.length,
     staleScenarioCount: staleScenarioIds.length,
     openDebtCount: openDebts.length,
     totalScenarios: scenarios.length,
     nonPassScenarios: fail + blocked,
+    requireAcceptanceScenarios: configPolicy.config.requireAcceptanceScenarios,
   });
   return {
     session,
     scenarioCounts,
     staleScenarioIds,
     staleGateTiers,
+    missingRequiredGateTiers,
+    requireAcceptanceScenarios: configPolicy.config.requireAcceptanceScenarios,
     protectedViolations,
     openBlockingFindings,
     openDebts,
@@ -336,6 +384,13 @@ export function formatSessionStatus(status: SessionStatusResult): string {
       `PASS=${status.scenarioCounts.pass} STALE=${status.scenarioCounts.stale} FAIL=${status.scenarioCounts.fail} BLOCKED=${status.scenarioCounts.blocked} (total=${status.scenarioCounts.total})`,
     ],
     ["stale_gates", status.staleGateTiers.length > 0 ? status.staleGateTiers.join(",") : "none"],
+    [
+      "missing_gates",
+      status.missingRequiredGateTiers.length > 0
+        ? status.missingRequiredGateTiers.join(",")
+        : "none",
+    ],
+    ["require_scenarios", status.requireAcceptanceScenarios ? "true" : "false"],
     [
       "protected_violations",
       status.protectedViolations.length > 0 ? status.protectedViolations.join(",") : "none",

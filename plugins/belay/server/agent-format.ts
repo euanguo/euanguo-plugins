@@ -44,6 +44,44 @@ export function formatSessionDetailAci(
   ctx: FormatCtx = {},
 ): Promise<string> {
   const { session, audit, scenarios, debts, breaker } = detail;
+  const antiGoodhart = detail.antiGoodhart;
+  const antiGoodhartLine = antiGoodhart
+    ? formatKv([
+        ["antiGoodhart", `${antiGoodhart.findings.length} finding(s)`],
+        ["hasBlocking", antiGoodhart.hasBlocking],
+        ["auditBase", antiGoodhart.baseRef ?? session.baseSha ?? "unborn"],
+        [
+          "auditDegraded",
+          antiGoodhart.degradedLanguages.length > 0
+            ? antiGoodhart.degradedLanguages.join(";")
+            : undefined,
+        ],
+      ])
+    : null;
+  const antiGoodhartFindings = antiGoodhart?.findings ?? [];
+  const blockingAntiGoodhart = antiGoodhartFindings
+    .filter((finding) => finding.severity === "P0" || finding.severity === "P1" || finding.severity === "P2")
+    .slice(0, 5);
+  const evidenceClip = (value: string): string =>
+    value.length <= 80 ? value : `${value.slice(0, 77)}...`;
+  // Anti-Goodhart rows always name the offending `ruleId` + `path` so a P0/P1/P2 block is
+  // actionable straight from the ACI output (concise = top blocking only).
+  const antiGoodhartTable =
+    antiGoodhartFindings.length === 0
+      ? null
+      : formatToonTable(
+          "anti_goodhart",
+          ["sev", "rule", "path", "line", "detail"],
+          (blockingAntiGoodhart.length > 0 ? blockingAntiGoodhart : antiGoodhartFindings.slice(0, 5)).map(
+            (finding) => [
+              finding.severity,
+              finding.ruleId,
+              finding.path,
+              finding.line ?? "-",
+              evidenceClip(finding.evidence),
+            ],
+          ),
+        );
   if ((ctx.format ?? "concise") === "concise") {
     const header = formatKv([
       ["session", `${session.sessionId} [${session.status}] audit=${audit.auditStatus}`],
@@ -53,7 +91,11 @@ export function formatSessionDetailAci(
       ["breaker", `${breaker.status}${breaker.tripReason ? ` (${breaker.tripReason})` : ""}`],
       ["signoff", audit.hasSignoff ? "approved" : "none"],
     ]);
-    const parts = [header];
+    const parts = [
+      header,
+      ...(antiGoodhartLine ? [antiGoodhartLine] : []),
+      ...(antiGoodhartTable ? [antiGoodhartTable] : []),
+    ];
     if (debts.some((d) => d.resolvedAt === null)) {
       const openDebts = debts.filter((d) => d.resolvedAt === null).slice(0, 5);
       parts.push(
@@ -80,6 +122,24 @@ export function formatSessionDetailAci(
       ["signoff", audit.hasSignoff ? `${detail.meta.signoff?.actorId ?? "verified_ui"}` : "none"],
       ["breaker", `${breaker.status} iterations=${breaker.totalIterations}`],
     ]),
+    ...(antiGoodhartLine ? [antiGoodhartLine] : []),
+    ...(antiGoodhartFindings.length > 0
+      ? [
+          formatToonTable(
+            "anti_goodhart",
+            ["sev", "rule", "path", "line", "symbol", "evidence", "suggestion"],
+            antiGoodhartFindings.slice(0, 50).map((finding) => [
+              finding.severity,
+              finding.ruleId,
+              finding.path,
+              finding.line ?? "-",
+              finding.symbol ?? "-",
+              evidenceClip(finding.evidence),
+              evidenceClip(finding.suggestion),
+            ]),
+          ),
+        ]
+      : []),
     formatToonTable(
       "scenarios",
       ["scenarioId", "verdict", "producer", "checks"],
@@ -168,14 +228,17 @@ export function formatDebtsAci(
 export function formatReviewRoundAci(
   round: BelayRoundDetail,
   ctx: FormatCtx = {},
+  warnings: readonly string[] = [],
 ): Promise<string> {
   const header = formatKv([
     ["round", `${round.roundId} [${round.status}] mode=${round.mode ?? "review"} isolation=${round.isolationMode}`],
+    ["diffScope", round.diffScope ?? "wave"],
     ["targets", round.mode === "disprove" ? (round.targetFindingKeys ?? []).join(";") || "none" : undefined],
     ["head", shortSha(round.headSha)],
     ["intent", round.intent ?? undefined],
     ["summary", round.summary ?? undefined],
   ]);
+  const warningLines = warnings.map((warning) => `warning: ${warning.replace(/\s+/gu, " ").trim()}`);
   const table = formatToonTable(
     "seats",
     ["seatKey", "lens", "trust", "status", "provider", "model", "verdict"],
@@ -189,7 +252,8 @@ export function formatReviewRoundAci(
       s.verdict ?? "-",
     ]),
   );
-  return finishText(`${header}\n${table}`, `review-${round.roundId}`, ctx);
+  const body = [header, ...warningLines, table].join("\n");
+  return finishText(body, `review-${round.roundId}`, ctx);
 }
 
 export function formatFindingsAci(
@@ -322,11 +386,20 @@ export function formatGateLedgerAci(
   },
   reused: boolean,
   ctx: FormatCtx = {},
+  asyncWakeup?: boolean,
 ): Promise<string> {
   const header = formatKv([
     ["gate", `${ledger.ledgerId} tier=${ledger.tier} [${ledger.status}] reused=${reused}`],
     ["head", shortSha(ledger.headSha)],
     ["log", ledger.logPath ?? undefined],
+    [
+      "async_wakeup",
+      ledger.status === "running" && asyncWakeup !== undefined
+        ? asyncWakeup
+          ? "enabled"
+          : "disabled"
+        : undefined,
+    ],
   ]);
   const table = formatToonTable(
     "commands",

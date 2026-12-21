@@ -86,6 +86,16 @@ export const REVIEW_ROUND_MODES = ["review", "disprove"] as const;
 export const ReviewRoundModeSchema = z.enum(REVIEW_ROUND_MODES);
 export type ReviewRoundMode = z.infer<typeof ReviewRoundModeSchema>;
 
+/** Caller-selectable diff window for a review round (explicit `diffBaseRef` wins over both). */
+export const REVIEW_DIFF_SCOPES = ["wave", "session"] as const;
+export const ReviewDiffScopeInputSchema = z.enum(REVIEW_DIFF_SCOPES);
+export type ReviewDiffScopeInput = z.infer<typeof ReviewDiffScopeInputSchema>;
+
+/** Persisted `belay_review_rounds.diff_scope` (resolved server-side, never forged by callers). */
+const STORED_REVIEW_DIFF_SCOPES = ["wave", "session", "explicit"] as const;
+export const StoredReviewDiffScopeSchema = z.enum(STORED_REVIEW_DIFF_SCOPES);
+export type StoredReviewDiffScope = z.infer<typeof StoredReviewDiffScopeSchema>;
+
 export const REVIEW_FINDING_STATUSES = [
   "open",
   "fixed",

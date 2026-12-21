@@ -22,8 +22,8 @@ import { type CoreServiceContext, makePrefixedId, requireSession } from "./conte
 import { BelayServiceError } from "./errors.ts";
 import { inspectLiveSessionStatus } from "./session-live-status.ts";
 
-const SOFT_CAP = 50;
-const HARD_CAP = 100;
+const SOFT_CAP = 100;
+const HARD_CAP = 250;
 const MAX_DIGEST_CHARS = 900;
 const DIGEST_CONTENT_BUDGET = 860;
 
@@ -118,6 +118,8 @@ export function createDecisionService(ctx: CoreServiceContext) {
     readonly hostId?: string;
     readonly format?: "concise" | "detailed";
     readonly minBlockingSeverity?: MinBlockingSeverity;
+    /** Human delivery sign-off state; defaults to `"none"` (never inferred from liveness). */
+    readonly signoffStatus?: "approved" | "none";
   }): Promise<string> {
     const live = await inspectLiveSessionStatus(ctx, {
       sessionId: input.sessionId,
@@ -139,6 +141,7 @@ export function createDecisionService(ctx: CoreServiceContext) {
         targetBranch: live.session.targetBranch,
         repoPath: live.session.repoPath,
         baseSha: live.session.baseSha,
+        waveBaseSha: live.session.waveBaseSha ?? null,
         checkpointSha: live.session.checkpointSha,
         headSha: live.liveHeadSha,
       },
@@ -153,7 +156,7 @@ export function createDecisionService(ctx: CoreServiceContext) {
           ? { status: live.breaker.status, tripReason: live.breaker.tripReason }
           : null,
       totalIterations: live.breaker?.totalIterations ?? 0,
-      signoffStatus: live.session.status,
+      signoffStatus: input.signoffStatus ?? "none",
       findings: ctx.stores.review.listFindings({ sessionId: live.session.sessionId }),
       scenarios: ctx.stores.ledger.listScenarios(live.session.sessionId),
       openDebts: live.openDebts,

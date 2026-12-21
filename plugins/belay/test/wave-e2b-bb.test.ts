@@ -23,6 +23,7 @@ import {
   BELAY_BB_V4_E2B_STATEMENTS,
   BELAY_BB_V5_E3_STATEMENTS,
   BELAY_BB_V6_E4_STATEMENTS,
+  BELAY_BB_V7_LONG_HORIZON_STATEMENTS,
 } from "../server/bb-sqlite-migrations.ts";
 import { createBelayServerRuntime } from "../server/runtime.ts";
 import {
@@ -126,24 +127,23 @@ describe("Wave E2b SQLite v4 migrations", () => {
     assert.equal(BELAY_BB_V4_E2B_STATEMENTS.length, 9);
     assert.equal(BELAY_BB_V5_E3_STATEMENTS.length, 7);
     assert.equal(BELAY_BB_V6_E4_STATEMENTS.length, 5);
+    assert.equal(BELAY_BB_V7_LONG_HORIZON_STATEMENTS.length, 8);
+    const v7 = BELAY_BB_V7_LONG_HORIZON_STATEMENTS.length;
+    const v6 = BELAY_BB_V6_E4_STATEMENTS.length;
+    const v5 = BELAY_BB_V5_E3_STATEMENTS.length;
+    const v4 = BELAY_BB_V4_E2B_STATEMENTS.length;
+    const total = BELAY_BB_MIGRATIONS.length;
+    assert.deepEqual(BELAY_BB_MIGRATIONS.slice(total - v7), [
+      ...BELAY_BB_V7_LONG_HORIZON_STATEMENTS,
+    ]);
+    assert.deepEqual(BELAY_BB_MIGRATIONS.slice(total - v7 - v6, total - v7), [
+      ...BELAY_BB_V6_E4_STATEMENTS,
+    ]);
+    assert.deepEqual(BELAY_BB_MIGRATIONS.slice(total - v7 - v6 - v5, total - v7 - v6), [
+      ...BELAY_BB_V5_E3_STATEMENTS,
+    ]);
     assert.deepEqual(
-      BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V6_E4_STATEMENTS.length),
-      [...BELAY_BB_V6_E4_STATEMENTS],
-    );
-    assert.deepEqual(
-      BELAY_BB_MIGRATIONS.slice(
-        -(BELAY_BB_V6_E4_STATEMENTS.length + BELAY_BB_V5_E3_STATEMENTS.length),
-        -BELAY_BB_V6_E4_STATEMENTS.length,
-      ),
-      [...BELAY_BB_V5_E3_STATEMENTS],
-    );
-    assert.deepEqual(
-      BELAY_BB_MIGRATIONS.slice(
-        -(BELAY_BB_V6_E4_STATEMENTS.length +
-          BELAY_BB_V5_E3_STATEMENTS.length +
-          BELAY_BB_V4_E2B_STATEMENTS.length),
-        -(BELAY_BB_V6_E4_STATEMENTS.length + BELAY_BB_V5_E3_STATEMENTS.length),
-      ),
+      BELAY_BB_MIGRATIONS.slice(total - v7 - v6 - v5 - v4, total - v7 - v6 - v5),
       [...BELAY_BB_V4_E2B_STATEMENTS],
     );
 

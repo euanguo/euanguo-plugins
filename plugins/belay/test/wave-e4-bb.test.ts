@@ -33,6 +33,7 @@ import {
   BELAY_BB_V4_E2B_STATEMENTS,
   BELAY_BB_V5_E3_STATEMENTS,
   BELAY_BB_V6_E4_STATEMENTS,
+  BELAY_BB_V7_LONG_HORIZON_STATEMENTS,
 } from "../server/bb-sqlite-migrations.ts";
 import {
   createBelayMentionProvider,
@@ -154,7 +155,14 @@ describe("Wave E4 SQLite v6 migrations", () => {
     assert.equal(statementHash(BELAY_BB_V4_E2B_STATEMENTS), FROZEN_STATEMENT_HASHES.v4);
     assert.equal(statementHash(BELAY_BB_V5_E3_STATEMENTS), FROZEN_STATEMENT_HASHES.v5);
     assert.equal(BELAY_BB_V6_E4_STATEMENTS.length, 5);
-    assert.deepEqual(BELAY_BB_MIGRATIONS.slice(-BELAY_BB_V6_E4_STATEMENTS.length), [
+    assert.equal(BELAY_BB_V7_LONG_HORIZON_STATEMENTS.length, 8);
+    const v7 = BELAY_BB_V7_LONG_HORIZON_STATEMENTS.length;
+    const v6 = BELAY_BB_V6_E4_STATEMENTS.length;
+    const total = BELAY_BB_MIGRATIONS.length;
+    assert.deepEqual(BELAY_BB_MIGRATIONS.slice(total - v7), [
+      ...BELAY_BB_V7_LONG_HORIZON_STATEMENTS,
+    ]);
+    assert.deepEqual(BELAY_BB_MIGRATIONS.slice(total - v7 - v6, total - v7), [
       ...BELAY_BB_V6_E4_STATEMENTS,
     ]);
 
@@ -692,6 +700,14 @@ describe("Wave E4 verifyTreeInvariant, reversibility, tools, and CLI", () => {
       assert.match(dirtyOut, /dirty: true/u);
       assert.match(dirtyOut, /untrackedCount: 2/u);
       assert.match(dirtyOut, /reasons: .*dirty/u);
+
+      // The guarded commit requires a fresh passed gate at the effective commit tier (default `fast`).
+      const gateOut = (await runtime.executeAction(
+        "gate.run",
+        { sessionId, tier: "fast", waitSec: 2 },
+        agentToolCaller({}),
+      )) as { ledger: { status: string } };
+      assert.equal(gateOut.ledger.status, "passed");
 
       const commitOut = await workspaceTool.execute(
         {

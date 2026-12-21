@@ -10,12 +10,16 @@ import { AUDIT_STATUS_META, auditBannerCopy, shortSha } from "../../hooks/cockpi
 export function AuditStatusBanner({
   audit,
   headSha,
+  baseSha = null,
+  waveBaseSha = null,
   protectedViolations = 0,
   signoffRequired = false,
   onRequestSignoff,
 }: {
   readonly audit: BelaySessionAudit;
   readonly headSha: string | null;
+  readonly baseSha?: string | null;
+  readonly waveBaseSha?: string | null;
   readonly protectedViolations?: number;
   readonly signoffRequired?: boolean;
   readonly onRequestSignoff?: () => void;
@@ -30,6 +34,16 @@ export function AuditStatusBanner({
   const { heading, detail } = auditBannerCopy(audit);
   const needsSignoff = signoffRequired && !audit.hasSignoff;
   const { scenarioCounts } = audit;
+  const waveBaseDiffers =
+    typeof baseSha === "string" &&
+    typeof waveBaseSha === "string" &&
+    waveBaseSha.length > 0 &&
+    waveBaseSha !== baseSha;
+  const missingTiers = audit.missingRequiredGateTiers ?? [];
+  const requiredTiers =
+    audit.commitGateTier === undefined && audit.finishGateTier === undefined
+      ? null
+      : `提交=${audit.commitGateTier ?? "fast"} · 收尾=${audit.finishGateTier ?? "milestone"}`;
 
   return (
     <Alert variant={meta.alertVariant} className={`min-w-0 ${toneClass}`}>
@@ -53,6 +67,20 @@ export function AuditStatusBanner({
               <Pill variant="outline" size="sm">
                 HEAD {shortSha(headSha)}
               </Pill>
+              {waveBaseDiffers ? (
+                <Pill variant="outline" size="sm">
+                  WAVE {shortSha(waveBaseSha)}
+                </Pill>
+              ) : null}
+              {requiredTiers ? (
+                <Pill variant="outline" size="sm">
+                  门禁 {requiredTiers}
+                </Pill>
+              ) : null}
+              {missingTiers.length > 0 ? (
+                <Badge variant="destructive">缺门禁 {missingTiers.join(", ")}</Badge>
+              ) : null}
+              {audit.hostOffline ? <Badge variant="outline">主机离线 · 仅账本</Badge> : null}
               <Pill variant="outline" size="sm">
                 场景 PASS {scenarioCounts.pass} / STALE {scenarioCounts.stale ?? 0} / FAIL {scenarioCounts.fail} / BLOCKED {scenarioCounts.blocked}
               </Pill>

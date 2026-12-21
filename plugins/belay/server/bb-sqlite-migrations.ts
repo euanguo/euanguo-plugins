@@ -347,7 +347,24 @@ export const BELAY_BB_V6_E4_STATEMENTS: readonly string[] = [
   `ALTER TABLE belay_commits ADD COLUMN reversibility TEXT CHECK(reversibility IS NULL OR reversibility IN ('two_way', 'one_way'))`,
 ];
 
-/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2 + v3 + v4 + v5 + v6. */
+/**
+ * Wave L4 append-only schema v7: long-horizon multi-wave state. Mirrors the upstream
+ * `BELAY_LOCAL_SCHEMA_VERSION = 8` baseline column-for-column (`wave_base_sha`, review
+ * `diff_scope`, and the atomic `notified_at` / `terminal_handled_at` delivery claims).
+ */
+export const BELAY_BB_V7_LONG_HORIZON_STATEMENTS: readonly string[] = [
+  `ALTER TABLE belay_sessions ADD COLUMN wave_base_sha TEXT`,
+  `UPDATE belay_sessions SET wave_base_sha = base_sha WHERE wave_base_sha IS NULL AND base_sha IS NOT NULL`,
+  `ALTER TABLE belay_gate_ledgers ADD COLUMN notified_at INTEGER`,
+  `ALTER TABLE belay_gate_ledgers ADD COLUMN terminal_handled_at INTEGER`,
+  `CREATE INDEX IF NOT EXISTS idx_belay_gate_ledgers_fresh_tree
+   ON belay_gate_ledgers(repo_path, tier, tree_content_digest, commands_digest, status)`,
+  `ALTER TABLE belay_review_rounds ADD COLUMN diff_scope TEXT NOT NULL DEFAULT 'wave' CHECK(diff_scope IN ('wave', 'session', 'explicit'))`,
+  `ALTER TABLE belay_review_rounds ADD COLUMN notified_at INTEGER`,
+  `ALTER TABLE belay_review_rounds ADD COLUMN terminal_handled_at INTEGER`,
+];
+
+/** Complete ordered migration list: frozen v1 + BB metadata + append-only v2 + v3 + v4 + v5 + v6 + v7. */
 export const BELAY_BB_MIGRATIONS: readonly string[] = [
   ...BELAY_BB_V1_FROZEN_STATEMENTS,
   ...BELAY_BB_META_STATEMENTS,
@@ -356,6 +373,7 @@ export const BELAY_BB_MIGRATIONS: readonly string[] = [
   ...BELAY_BB_V4_E2B_STATEMENTS,
   ...BELAY_BB_V5_E3_STATEMENTS,
   ...BELAY_BB_V6_E4_STATEMENTS,
+  ...BELAY_BB_V7_LONG_HORIZON_STATEMENTS,
 ];
 
 export interface BelayMigrationRecordRow {

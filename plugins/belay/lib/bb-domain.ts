@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   AcceptanceScenarioSchema,
+  AntiGoodhartReportSchema,
   AuditStatusSchema,
   CommitRecordSchema,
   DebtRecordSchema,
@@ -78,6 +79,11 @@ export const BelayRoundDetailSchema = ReviewRoundRecordSchema.extend({
   repoPath: z.string().trim().min(1).max(4096),
   treeContentDigest: Sha256HexSchema.nullable(),
   minBlockingSeverity: MinBlockingSeveritySchema,
+  /** Resolved server-side diff window (`wave` default, `session`, or explicit base ref). */
+  diffScope: z.enum(["wave", "session", "explicit"]).optional(),
+  /** Atomic async-settle claim timestamps (Core `notified_at` / `terminal_handled_at`). */
+  notifiedAt: z.number().int().nonnegative().nullable().optional(),
+  terminalHandledAt: z.number().int().nonnegative().nullable().optional(),
   rubricVersion: z.string().trim().min(1).max(64),
   softTimeoutMin: z.number().int().positive(),
   hardTimeoutMin: z.number().int().positive(),
@@ -89,6 +95,8 @@ export const BelayCircuitBreakerViewSchema = z.strictObject({
   status: z.enum(["CLOSED", "HALF_OPEN", "TRIPPED"]),
   lastProgressDigest: z.string().nullable(),
   seenProgressDigests: z.array(z.string()),
+  /** Interactive-mode failure-state keys `${digest}::${errorSignature}` (cursor-bounded). */
+  seenFailedKeys: z.array(z.string()).optional(),
   passedScenarioIds: z.array(z.string()),
   everPassedScenarioIds: z.array(z.string()),
   lastErrorSignature: z.string().nullable(),
@@ -112,6 +120,13 @@ export const BelaySessionAuditSchema = z.strictObject({
   }),
   staleScenarioIds: z.array(z.string()).max(200).optional(),
   staleGateTiers: z.array(z.string()).max(16).optional(),
+  missingRequiredGateTiers: z.array(z.string()).max(16).optional(),
+  /** Gate tiers the effective policy requires before commit / finish. */
+  commitGateTier: z.enum(["none", "fast", "milestone"]).optional(),
+  finishGateTier: z.enum(["none", "fast", "milestone"]).optional(),
+  requireAcceptanceScenarios: z.boolean().optional(),
+  /** True when the owning host was unreachable and the audit is ledger-only. */
+  hostOffline: z.boolean().optional(),
   protectedViolations: z.array(z.string()).max(200).optional(),
   openBlockingFindings: z.number().int().nonnegative(),
   openDebtCount: z.number().int().nonnegative(),
@@ -126,6 +141,9 @@ export const BelayGateLedgerViewSchema = GateLedgerRecordSchema.extend({
   treeContentDigest: Sha256HexSchema.nullable(),
   commandsDigest: z.string().trim().min(1).max(128),
   commands: z.array(z.union([z.string(), z.array(z.string())])),
+  /** Async-settle delivery claim (null = unclaimed). */
+  notifiedAt: z.number().int().nonnegative().nullable().optional(),
+  terminalHandledAt: z.number().int().nonnegative().nullable().optional(),
 });
 
 export const BelayCommitViewSchema = CommitRecordSchema.extend({
@@ -151,6 +169,8 @@ export const BelaySessionDetailSchema = z.strictObject({
   events: z.array(BelayStoredEventViewSchema).max(200),
   breaker: BelayCircuitBreakerViewSchema,
   decisions: z.array(DecisionRecordSchema).max(500),
+  /** Present only when an `audit` request forwarded `baseRef`/`scopeGlobs`/`strictLangs`. */
+  antiGoodhart: AntiGoodhartReportSchema.optional(),
 });
 export type BelaySessionDetail = z.infer<typeof BelaySessionDetailSchema>;
 

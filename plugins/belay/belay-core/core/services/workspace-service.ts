@@ -1,10 +1,12 @@
 import {
   type AntiGoodhartFinding,
+  canonicalJson,
   GitCommitShaSchema,
   type Reversibility,
 } from "../../domain/index.ts";
 import { type CommitJustification, evaluateCommitReadiness } from "../../kernel/index.ts";
-import type { StoredCommitRecord } from "../ledger/store-workspace.ts";
+import type { StoredCommitRecord, StoredGateLedger } from "../ledger/store-workspace.ts";
+import { clearInteractiveFailureStreakForSession } from "./breaker-state.ts";
 import {
   type CoreServiceContext,
   digestCanonicalTreeContent,
@@ -134,7 +136,7 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
     const hasProtectedPath = antiGoodhart.findings.some(
       (finding) => finding.ruleId === "protected_path",
     );
-    const reviewFindings = ctx.stores.review.listFindings({ sessionId: session.sessionId });
+    const reviewFindings = ctx.stores.review.listUnresolvedFindings(session.sessionId);
     const debts = ctx.stores.ledger.listDebts({
       repoPath: session.repoPath,
       targetBranch: session.targetBranch,
@@ -184,6 +186,31 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
       });
     }
 
+    // Two-tier contract: guarded main-branch commits require a fresh passed gate on the
+    // current working-tree bytes. Slice worktrees (activeWt !== null) commit freely.
+    const commitTier = trusted.config.commitGateTier;
+    let requiredGate: StoredGateLedger | null = null;
+    if (activeWt === null && commitTier !== "none") {
+      const requiredCommands = trusted.config.gates[commitTier] ?? [];
+      if (requiredCommands.length > 0) {
+        const commandsDigest = ctx.hash.sha256Hex(canonicalJson(requiredCommands)).toLowerCase();
+        requiredGate = ctx.stores.workspace.findFreshPassedGate({
+          repoPath: session.repoPath,
+          tier: commitTier,
+          headSha: fp.headSha,
+          treeFingerprintDigest: digestFingerprint(ctx.hash, fp),
+          treeContentDigest,
+          commandsDigest,
+        });
+        if (requiredGate === null) {
+          throw new BelayServiceError(
+            "STALE_GATE",
+            `Cannot commit: fresh passed "${commitTier}" gate required on current working tree.`,
+          );
+        }
+      }
+    }
+
     let committed: Awaited<ReturnType<typeof host.localCommit>>;
     try {
       committed = await host.localCommit({
@@ -196,7 +223,33 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
       throw mapHostError(error);
     }
 
-    const latestGate = ctx.stores.workspace.getLatestGateLedger(session.sessionId);
+    // Never claim gate coverage from an unrelated tree. Without a required commit tier, only a
+    // fresh passed ledger whose treeContentDigest exactly matches this tree may be linked.
+    const matchingGate =
+      requiredGate === null
+        ? (ctx.stores.workspace
+            .listGateLedgers(session.sessionId)
+            .find(
+              (ledger) =>
+                ledger.status === "passed" &&
+                ledger.treeContentDigest !== null &&
+                ledger.treeContentDigest.toLowerCase() === treeContentDigest.toLowerCase(),
+            ) ?? null)
+        : requiredGate;
+    let gateLedgerId = matchingGate?.ledgerId ?? null;
+    // Partial-path honesty: a gate validated the combined working tree, not a subset, so a
+    // commit that leaves the tree dirty must not claim gate coverage.
+    if (input.paths !== undefined && input.paths.length > 0) {
+      let postFp: Awaited<ReturnType<typeof host.captureFingerprint>> | null = null;
+      try {
+        postFp = await host.captureFingerprint({ repoPath: input.repoPath });
+      } catch {
+        postFp = null;
+      }
+      if (postFp === null || postFp.dirty) {
+        gateLedgerId = null;
+      }
+    }
     const record: StoredCommitRecord = {
       commitId: makePrefixedId("cmt", ctx.hash),
       sessionId: session.sessionId,
@@ -206,11 +259,17 @@ export function createWorkspaceService(ctx: CoreServiceContext) {
       parentSha: committed.parentSha,
       message: input.message.trim(),
       paths: [...committed.paths],
-      gateLedgerId: latestGate?.status === "passed" ? latestGate.ledgerId : null,
+      gateLedgerId,
       ...(input.reversibility !== undefined ? { reversibility: input.reversibility } : {}),
       createdAt: ctx.clock.nowMs(),
     };
     ctx.stores.workspace.putCommit(record);
+    if (activeWt === null) {
+      ctx.stores.ledger.updateSessionWaveBase(session.sessionId, committed.sha, record.createdAt);
+      // Forward motion proven on the integration branch: clear a non-TRIPPED interactive
+      // failure streak (a TRIPPED breaker stays locked behind AuthorityPort).
+      clearInteractiveFailureStreakForSession(ctx.stores, session.sessionId, record.createdAt);
+    }
     if (decision.excusedFindings.length > 0) {
       ctx.stores.ledger.appendEvent({
         eventId: makePrefixedId("evt", ctx.hash),

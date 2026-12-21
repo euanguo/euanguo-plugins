@@ -12,12 +12,29 @@ export interface BelayRunTargetInput {
   readonly baseBranch?: string | undefined;
 }
 
-export interface BelayResolvedTarget {
+export interface BelayRpcTarget {
   readonly projectId?: string;
   readonly hostId?: string;
   readonly environmentId?: string;
   readonly repoPath?: string;
+}
+
+export interface BelayResolvedTarget extends BelayRpcTarget {
+  /** Thread environment branch — NEVER valid in a strict RPC payload (`BelayTargetFields`). */
   readonly baseBranch?: string;
+}
+
+/**
+ * Drops resolver-only fields (`baseBranch`) so a `...target` spread can never inject an
+ * unrecognized key into a strict RPC input.
+ */
+export function pickRpcTarget(target: BelayResolvedTarget): BelayRpcTarget {
+  return {
+    ...(target.projectId ? { projectId: target.projectId } : {}),
+    ...(target.hostId ? { hostId: target.hostId } : {}),
+    ...(target.environmentId ? { environmentId: target.environmentId } : {}),
+    ...(target.repoPath ? { repoPath: target.repoPath } : {}),
+  };
 }
 
 type EnvLike = {

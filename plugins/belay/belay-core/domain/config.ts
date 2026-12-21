@@ -3,6 +3,14 @@ import { MinBlockingSeveritySchema } from "./evidence.ts";
 
 export const BASE_PROTECTED_GLOBS = [".belay/**", ".git/**"] as const;
 
+export const GATE_REQUIREMENT_TIERS = ["none", "fast", "milestone"] as const;
+export const GateRequirementTierSchema = z.enum(GATE_REQUIREMENT_TIERS);
+export type GateRequirementTier = z.infer<typeof GateRequirementTierSchema>;
+
+export const AUTO_ARCHIVE_SEATS_POLICIES = ["all", "clean_only", "never"] as const;
+export const AutoArchiveSeatsPolicySchema = z.enum(AUTO_ARCHIVE_SEATS_POLICIES);
+export type AutoArchiveSeatsPolicy = z.infer<typeof AutoArchiveSeatsPolicySchema>;
+
 export const BelayGatesConfigSchema = z.strictObject({
   fast: z.array(z.string().trim().min(1)).optional(),
   milestone: z.array(z.string().trim().min(1)).optional(),
@@ -43,6 +51,11 @@ export const BelayConfigSchema = z.strictObject({
     .optional(),
   maxDisproveRoundsPerFinding: z.number().int().min(0).max(5).default(1),
   allowAutoCloseDisprovedP1: z.boolean().default(false),
+  commitGateTier: GateRequirementTierSchema.default("fast"),
+  finishGateTier: GateRequirementTierSchema.default("milestone"),
+  requireAcceptanceScenarios: z.boolean().default(false),
+  autoArchiveReviewSeats: AutoArchiveSeatsPolicySchema.default("all"),
+  notifyParentOnAsyncSettle: z.boolean().default(true),
 });
 export type BelayConfig = z.infer<typeof BelayConfigSchema>;
 
@@ -55,6 +68,11 @@ export const DEFAULT_BELAY_CONFIG: BelayConfig = {
   producers: {},
   maxDisproveRoundsPerFinding: 1,
   allowAutoCloseDisprovedP1: false,
+  commitGateTier: "fast",
+  finishGateTier: "milestone",
+  requireAcceptanceScenarios: false,
+  autoArchiveReviewSeats: "all",
+  notifyParentOnAsyncSettle: true,
 };
 
 /** Always merges base protected globs (.belay/**, .git/**) with configured globs. */

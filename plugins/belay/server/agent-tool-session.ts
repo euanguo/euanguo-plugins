@@ -4,9 +4,11 @@ import {
   type BelayServiceErrorCode,
   formatAciError,
   formatKv,
+  getBelayToolActionUsage,
   type AciFormat,
 } from "../belay-core/core/index.ts";
 import type { DecisionRecord, SessionRecord } from "../belay-core/domain/index.ts";
+import type { z } from "zod";
 import type { BelaySessionDetail } from "../lib/bb-domain.ts";
 import {
   agentToolCaller,
@@ -20,7 +22,7 @@ import {
   formatSkillsAci,
 } from "./agent-format.ts";
 import { assertCallerProjectAccess, belayPolicyError } from "./policy-guards.ts";
-import { resolveImplicitTarget } from "./run-target.ts";
+import { pickRpcTarget, resolveImplicitTarget, type BelayRpcTarget } from "./run-target.ts";
 import { belaySessionToolSchema } from "./tool-schemas.ts";
 
 export interface BelayToolRunContext {
@@ -28,34 +30,40 @@ export interface BelayToolRunContext {
   readonly projectId?: string | null;
 }
 
-export interface BelayToolRunInput {
-  readonly projectId?: string | undefined;
-  readonly repoPath?: string | undefined;
-  readonly format?: AciFormat | undefined;
-}
-
 export interface BelayToolCallContext {
   readonly caller: BelayActionCaller;
-  readonly target: {
-    readonly projectId?: string;
-    readonly hostId?: string;
-    readonly environmentId?: string;
-    readonly repoPath?: string;
-  };
+  /** Strict-RPC-safe target: `baseBranch` is structurally excluded (see `pickRpcTarget`). */
+  readonly target: BelayRpcTarget;
   readonly format: AciFormat;
+  /** Thread environment base branch, read only by `belay_session(init)` as a default. */
+  readonly threadBaseBranch?: string | undefined;
 }
 
-export type BelayToolRunner = (
+/**
+ * Every 4+1 tool wrapper parses its own raw input so a directly-invoked tool (CLI, tests, or a
+ * host that skips SDK pre-validation) still fails with a self-healing `error: INVALID_INPUT` +
+ * exactly one `usage:` line instead of a raw Zod throw.
+ */
+export type BelayToolRunner = <S extends z.ZodType>(
+  toolName: string,
+  schema: S,
   ctx: BelayToolRunContext,
-  input: BelayToolRunInput,
-  fn: (args: BelayToolCallContext) => Promise<string>,
+  rawInput: unknown,
+  fn: (args: BelayToolCallContext & { readonly input: z.output<S> }) => Promise<string>,
 ) => Promise<string>;
+
+function readRawAction(rawInput: unknown): string | undefined {
+  if (typeof rawInput !== "object" || rawInput === null) return undefined;
+  const action = (rawInput as { readonly action?: unknown }).action;
+  return typeof action === "string" && action.trim().length > 0 ? action.trim() : undefined;
+}
 
 export function createBelayToolRunner(
   bb: BbPluginApi,
   runtime: BelayActionRuntime,
 ): BelayToolRunner {
-  return async function runTool(ctx, input, fn) {
+  return async function runTool(toolName, schema, ctx, rawInput, fn) {
+    const usage = () => getBelayToolActionUsage(toolName, readRawAction(rawInput));
     try {
       if (ctx.threadId && runtime.metaStore.findRunningSeatByActorId(ctx.threadId) !== null) {
         throw new BelayServiceError(
@@ -63,26 +71,40 @@ export function createBelayToolRunner(
           `Review seat thread "${ctx.threadId}" cannot invoke parent Belay tools; use belay_submit_review only.`,
         );
       }
+      const parsed = schema.safeParse(rawInput ?? {});
+      if (!parsed.success) return formatAciError(parsed.error, usage());
+      const record = parsed.data as Record<string, unknown>;
+      const inputProjectId = typeof record["projectId"] === "string" ? record["projectId"] : undefined;
+      const inputRepoPath = typeof record["repoPath"] === "string" ? record["repoPath"] : undefined;
       const caller = agentToolCaller(ctx);
-      if (ctx.projectId && input.projectId && input.projectId !== ctx.projectId) {
+      if (ctx.projectId && inputProjectId && inputProjectId !== ctx.projectId) {
         throw belayPolicyError(
           "CROSS_PROJECT_FORBIDDEN",
-          `Cross-project access denied: caller belongs to "${ctx.projectId}", requested "${input.projectId}".`,
+          `Cross-project access denied: caller belongs to "${ctx.projectId}", requested "${inputProjectId}".`,
         );
       }
-      const target = await resolveImplicitTarget(
+      const resolved = await resolveImplicitTarget(
         bb,
         ctx,
-        { projectId: input.projectId, repoPath: input.repoPath },
+        { projectId: inputProjectId, repoPath: inputRepoPath },
         () => runtime.hosts.resolveDefaultHostId(),
       );
+      // Strict RPC inputs only accept `projectId|hostId|environmentId|repoPath`; `baseBranch`
+      // must never travel with a `...target` spread.
+      const target = pickRpcTarget(resolved);
       await assertCallerProjectAccess(runtime, caller, {
         projectId: target.projectId,
-        repoPath: input.repoPath,
+        repoPath: inputRepoPath,
       });
-      return await fn({ caller, target, format: input.format ?? "concise" });
+      return await fn({
+        caller,
+        target,
+        format: record["format"] === "detailed" ? "detailed" : "concise",
+        ...(resolved.baseBranch !== undefined ? { threadBaseBranch: resolved.baseBranch } : {}),
+        input: parsed.data as z.output<typeof schema>,
+      });
     } catch (err) {
-      return formatAciError(err);
+      return formatAciError(err, usage());
     }
   };
 }
@@ -102,19 +124,21 @@ export function registerBelaySessionTool(
     description:
       "Manage Belay verification sessions (init, status, list, resume, finish, decision_add, decision_list) and discover agentskills.io skills. Call resume or status first after /compact or restart.",
     parameters: belaySessionToolSchema,
-    execute: (input, ctx) =>
-      runTool(ctx, input, async ({ caller, target, format }) => {
+    execute: (rawInput, ctx) =>
+      runTool("belay_session", belaySessionToolSchema, ctx, rawInput, async ({ input, caller, target, format, threadBaseBranch }) => {
         const fmt = { format, spillPort: runtime.spillPort };
         switch (input.action) {
           case "init": {
             if (!input.title) {
-              return formatAciError(new Error("INVALID_INPUT: title is required when action='init'."));
+              throw new BelayServiceError("INVALID_INPUT", "title is required when action='init'.");
             }
             const res = (await executeAction(
               "session.init",
               {
                 title: input.title,
-                ...(input.targetBranch ? { targetBranch: input.targetBranch } : {}),
+                ...(input.targetBranch ?? threadBaseBranch
+                  ? { targetBranch: input.targetBranch ?? threadBaseBranch }
+                  : {}),
                 ...(input.baseSha ? { baseSha: input.baseSha } : {}),
                 ...(input.playbookId ? { playbookId: input.playbookId } : {}),
                 ...target,
@@ -151,9 +175,10 @@ export function registerBelaySessionTool(
             return formatSessionListAci(res.sessions, fmt);
           }
           case "finish": {
-            if (!input.finishStatus) {
-              return formatAciError(
-                new Error("INVALID_INPUT: finishStatus is required when action='finish'."),
+            if (!input.status) {
+              throw new BelayServiceError(
+                "INVALID_INPUT",
+                "status is required when action='finish'.",
               );
             }
             const res = (await executeAction(
@@ -161,7 +186,7 @@ export function registerBelaySessionTool(
               {
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
-                status: input.finishStatus,
+                status: input.status,
                 ...(input.summary ? { summary: input.summary } : {}),
               },
               caller,
@@ -179,6 +204,9 @@ export function registerBelaySessionTool(
                 ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
                 ...(target.hostId ? { hostId: target.hostId } : {}),
                 format: input.format ?? "concise",
+                ...(input.minBlockingSeverity
+                  ? { minBlockingSeverity: input.minBlockingSeverity }
+                  : {}),
               },
               caller,
             )) as { text: string };
@@ -186,8 +214,9 @@ export function registerBelaySessionTool(
           }
           case "decision_add": {
             if (!input.decision) {
-              return formatAciError(
-                new Error("INVALID_INPUT: decision is required when action='decision_add'."),
+              throw new BelayServiceError(
+                "INVALID_INPUT",
+                "decision is required when action='decision_add'.",
               );
             }
             const res = (await executeAction(
@@ -214,12 +243,18 @@ export function registerBelaySessionTool(
               {
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 ...(target.repoPath && !input.sessionId ? { repoPath: target.repoPath } : {}),
-                ...(input.decisionKind ? { kind: input.decisionKind } : {}),
-                ...(input.decisionOutcome ? { outcome: input.decisionOutcome } : {}),
-                ...(input.decisionReversibility
-                  ? { reversibility: input.decisionReversibility }
+                ...(input.kind ?? input.decisionKind
+                  ? { kind: input.kind ?? input.decisionKind }
                   : {}),
-                ...(input.activeOnly !== undefined ? { activeOnly: input.activeOnly } : {}),
+                ...(input.outcome ?? input.decisionOutcome
+                  ? { outcome: input.outcome ?? input.decisionOutcome }
+                  : {}),
+                ...(input.reversibility ?? input.decisionReversibility
+                  ? { reversibility: input.reversibility ?? input.decisionReversibility }
+                  : {}),
+                ...(input.onlyActive ?? input.activeOnly !== undefined
+                  ? { activeOnly: input.onlyActive ?? input.activeOnly }
+                  : {}),
                 ...(input.limit !== undefined ? { limit: input.limit } : {}),
               },
               caller,
@@ -227,6 +262,32 @@ export function registerBelaySessionTool(
             return formatDecisionListAci(res.decisions, fmt);
           }
           case "skills": {
+            if (input.op === "audit") {
+              if (!input.dirPath) {
+                throw new BelayServiceError(
+                  "INVALID_INPUT",
+                  "dirPath is required when action='skills' and op='audit'.",
+                );
+              }
+              const audited = (await executeAction(
+                "skills.audit",
+                { dirPath: input.dirPath, ...target },
+                caller,
+              )) as {
+                findings: Array<{
+                  severity: string;
+                  ruleId: string;
+                  path: string;
+                  detail: string;
+                }>;
+              };
+              const blocking = audited.findings.filter((f) => f.severity !== "info");
+              return formatKv([
+                ["skillsAudit", `${audited.findings.length} finding(s)`],
+                ["blocking", blocking.length],
+                ["worst", blocking[0] ? `${blocking[0].ruleId}:${blocking[0].path}` : undefined],
+              ]);
+            }
             const res = (await executeAction(
               "skills.list",
               {

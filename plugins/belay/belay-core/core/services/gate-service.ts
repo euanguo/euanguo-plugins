@@ -30,6 +30,8 @@ export interface GateRunInput {
 export interface GateRunResult {
   readonly ledger: StoredGateLedger;
   readonly reused: boolean;
+  /** `true` when the gate is still running and a settle wakeup will be delivered async. */
+  readonly asyncWakeup: boolean;
 }
 
 export interface GateStatusInput {
@@ -45,6 +47,25 @@ export interface GateCancelInput {
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 100;
+
+/**
+ * Smart default `waitSec` by tier: a `fast` gate is usually cheap enough to wait inline,
+ * `milestone` gets a shorter sync window, and heavy/holdout tiers never block the caller.
+ * An explicit `waitSec: 0` always returns as soon as the detached job is started.
+ */
+export const DEFAULT_GATE_WAIT_SEC = {
+  fast: 25,
+  milestone: 10,
+  holdout: 0,
+} as const satisfies Readonly<Record<GateTier, number>>;
+
+export function resolveGateWaitSec(tier: GateTier, waitSec: number | undefined): number {
+  if (waitSec === undefined) return DEFAULT_GATE_WAIT_SEC[tier];
+  if (!Number.isFinite(waitSec)) {
+    throw new BelayServiceError("INVALID_INPUT", "waitSec must be a finite non-negative number.");
+  }
+  return Math.max(0, waitSec);
+}
 
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -132,7 +153,10 @@ export function createGateService(deps: GateServiceDeps) {
         commandsDigest,
       });
       if (fresh !== null) {
-        return { ledger: fresh, reused: true };
+        // A reused ledger is already terminal: stamp BOTH the notify lock and the terminal
+        // side-effect lock so a later reconcile pass never emits a duplicate wakeup or feeds
+        // the circuit breaker twice for the same real failure.
+        return { ledger: finalizeTerminal(fresh), reused: true, asyncWakeup: false };
       }
     }
 
@@ -170,12 +194,15 @@ export function createGateService(deps: GateServiceDeps) {
       startedAt: now,
       finishedAt: null,
       updatedAt: now,
+      notifiedAt: null,
+      terminalHandledAt: null,
     };
     deps.stores.workspace.putGateLedger(initial);
 
     let current = initial;
-    if (input.waitSec !== undefined && input.waitSec > 0) {
-      const deadline = deps.clock.nowMs() + input.waitSec * 1000;
+    const effectiveWaitSec = resolveGateWaitSec(input.tier, input.waitSec);
+    if (effectiveWaitSec > 0) {
+      const deadline = deps.clock.nowMs() + effectiveWaitSec * 1000;
       while (true) {
         let snapshot: HostJobSnapshot;
         try {
@@ -195,7 +222,26 @@ export function createGateService(deps: GateServiceDeps) {
       }
     }
 
-    return { ledger: current, reused: false };
+    if (isTerminal(current.status)) {
+      return { ledger: finalizeTerminal(current), reused: false, asyncWakeup: false };
+    }
+    return {
+      ledger: current,
+      reused: false,
+      asyncWakeup: current.status === "running" && deps.notifier !== undefined,
+    };
+  }
+
+  /**
+   * Stamps `notified_at` (dedupe wakeups) AND `terminal_handled_at` (dedupe breaker feeds)
+   * on synchronously-completed gates, then re-reads so callers never see stale claim fields.
+   */
+  function finalizeTerminal(ledger: StoredGateLedger): StoredGateLedger {
+    if (!isTerminal(ledger.status)) return ledger;
+    const nowMs = deps.clock.nowMs();
+    deps.stores.workspace.markGateNotified(ledger.ledgerId, nowMs);
+    deps.stores.workspace.claimGateTerminalHandled(ledger.ledgerId, nowMs);
+    return deps.stores.workspace.getGateLedger(ledger.ledgerId) ?? ledger;
   }
 
   async function status(input: GateStatusInput): Promise<StoredGateLedger> {

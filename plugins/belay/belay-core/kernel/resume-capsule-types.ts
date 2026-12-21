@@ -19,6 +19,8 @@ export interface ResumeCapsuleInput {
     readonly targetBranch: string;
     readonly repoPath: string;
     readonly baseSha: string | null;
+    /** Last guarded wave boundary (optional; rendered as `wave_base` when present). */
+    readonly waveBaseSha?: string | null;
     readonly checkpointSha: string | null;
     readonly headSha: string | null;
   };
@@ -102,6 +104,8 @@ export interface ResumeCapsuleData {
     readonly branch: string;
     readonly repoName: string;
     readonly baseSha: string | null;
+    /** Short wave-boundary sha, or `null` when the session has no guarded wave yet. */
+    readonly waveBaseSha?: string | null;
     readonly checkpointSha: string | null;
     readonly headSha: string | null;
     readonly auditStatus: AuditStatus;

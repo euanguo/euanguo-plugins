@@ -29,7 +29,10 @@ export type {
   ReviewStartInput,
   ReviewStartResult,
 } from "./review-launch.ts";
-export { DEFAULT_RUBRIC_VERSION } from "./review-launch.ts";
+export {
+  DEFAULT_RUBRIC_VERSION,
+  UNTRUSTED_INSTRUCTIONS_WARNING_PREFIX,
+} from "./review-launch.ts";
 export type { ReviewSeatView } from "./review-settle-service.ts";
 
 const DEFAULT_MAX_DISPUTES_PER_SESSION = 3;
