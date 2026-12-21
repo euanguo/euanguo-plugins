@@ -48,6 +48,33 @@
   text-overflow: ellipsis;
 }
 
+.imk-crop-applied-frame {
+  position: fixed;
+  z-index: 68;
+  pointer-events: none;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.imk-crop-applied-window {
+  position: absolute;
+  border: 1.5px dashed color-mix(in srgb, var(--primary-foreground, #ffffff) 90%, transparent);
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.36);
+  box-sizing: border-box;
+}
+
+.imk-status-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
 .imk-transform-preview {
   position: fixed;
   z-index: 65;

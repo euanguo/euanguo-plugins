@@ -125,15 +125,110 @@ function getObjectKind(obj: FabricObject | null | undefined): string {
   return t;
 }
 
+function nearestStrokeSize(value: number): number {
+  let best: number = STROKE_SIZES[1].value;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const s of STROKE_SIZES) {
+    const diff = Math.abs(s.value - value);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = s.value;
+    }
+  }
+  return best;
+}
+
+function nearestTextStrokeSize(fontSize: number): number {
+  let best: number = STROKE_SIZES[1].value;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const [swKey, fs] of Object.entries(TEXT_FONT_SIZES)) {
+    const diff = Math.abs(fs - fontSize);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = Number(swKey);
+    }
+  }
+  return best;
+}
+
+function readObjectStyle(
+  obj: FabricObject | null | undefined,
+): { color?: string; strokeWidth?: number } {
+  if (!obj) return {};
+  const kind = getObjectKind(obj);
+  const rec = obj as unknown as {
+    fill?: unknown;
+    stroke?: unknown;
+    strokeWidth?: unknown;
+    fontSize?: unknown;
+    getObjects?: () => FabricObject[];
+  };
+  if (kind === "text") {
+    return {
+      ...(typeof rec.fill === "string" && rec.fill.startsWith("#")
+        ? { color: rec.fill }
+        : {}),
+      ...(typeof rec.fontSize === "number"
+        ? { strokeWidth: nearestTextStrokeSize(rec.fontSize) }
+        : {}),
+    };
+  }
+  if (kind === "arrow" && typeof rec.getObjects === "function") {
+    for (const child of rec.getObjects()) {
+      const cr = child as unknown as {
+        type?: string;
+        stroke?: unknown;
+        strokeWidth?: unknown;
+      };
+      if ((cr.type ?? "").toLowerCase() === "line") {
+        return {
+          ...(typeof cr.stroke === "string" && cr.stroke.startsWith("#")
+            ? { color: cr.stroke }
+            : {}),
+          ...(typeof cr.strokeWidth === "number"
+            ? { strokeWidth: nearestStrokeSize(cr.strokeWidth) }
+            : {}),
+        };
+      }
+    }
+    return {};
+  }
+  if (kind === "step" && typeof rec.getObjects === "function") {
+    for (const child of rec.getObjects()) {
+      const cr = child as unknown as { type?: string; fill?: unknown };
+      if (
+        (cr.type ?? "").toLowerCase() === "circle" &&
+        typeof cr.fill === "string" &&
+        cr.fill.startsWith("#")
+      ) {
+        return { color: cr.fill };
+      }
+    }
+    return {};
+  }
+  if (kind === "circle" || kind === "rectangle" || kind === "draw") {
+    return {
+      ...(typeof rec.stroke === "string" && rec.stroke.startsWith("#")
+        ? { color: rec.stroke }
+        : {}),
+      ...(typeof rec.strokeWidth === "number"
+        ? { strokeWidth: nearestStrokeSize(rec.strokeWidth) }
+        : {}),
+    };
+  }
+  return {};
+}
+
 /**
- * Applies crisp, high-contrast circle handles (touch-friendly) and disables
- * Fabric's low-res offscreen cache on text/step objects so Retina rendering
- * and scaled text always stay razor-sharp.
+ * Applies crisp, high-contrast circle handles (touch-friendly), keeps vector
+ * strokes uniform when resized, and disables Fabric's low-res offscreen cache
+ * on text/step objects so Retina rendering and scaled text always stay sharp.
  */
 function applyObjectUX(obj: FabricObject): void {
   const kind = getObjectKind(obj);
   const rec = obj as unknown as {
     objectCaching?: boolean;
+    strokeUniform?: boolean;
     getObjects?: () => FabricObject[];
   };
   obj.set({
@@ -148,6 +243,14 @@ function applyObjectUX(obj: FabricObject): void {
     rotatingPointOffset: 24,
     padding: kind === "text" ? 8 : 6,
   });
+  if (
+    kind === "circle" ||
+    kind === "rectangle" ||
+    kind === "draw" ||
+    kind === "redact"
+  ) {
+    rec.strokeUniform = true;
+  }
   if (kind === "text") {
     rec.objectCaching = false;
     obj.setControlsVisibility?.({
@@ -164,9 +267,13 @@ function applyObjectUX(obj: FabricObject): void {
       const childRec = child as unknown as {
         type?: unknown;
         objectCaching?: boolean;
+        strokeUniform?: boolean;
       };
       const ct =
         typeof childRec.type === "string" ? childRec.type.toLowerCase() : "";
+      if (ct === "line" || ct === "rect" || ct === "ellipse" || ct === "circle") {
+        childRec.strokeUniform = true;
+      }
       if (ct === "i-text" || ct === "textbox" || ct === "text" || kind === "step") {
         childRec.objectCaching = false;
       }
@@ -393,12 +500,14 @@ const TOOL_ITEMS: Array<{
   id: MarkupTool;
   label: string;
   tooltip?: string;
+  shortcut?: string;
   icon: ReactNode;
 }> = [
   {
     id: "select",
     label: "选择",
-    tooltip: "选择 / 移动 / 缩放 / 旋转",
+    tooltip: "选择 / 移动 / 缩放 / 旋转 (V)",
+    shortcut: "v",
     icon: (
       <SvgIcon>
         <path d="m4 4 7 16 2.5-6.5L20 11 4 4Z" />
@@ -408,6 +517,8 @@ const TOOL_ITEMS: Array<{
   {
     id: "circle",
     label: "圈选",
+    tooltip: "圈选 (O)",
+    shortcut: "o",
     icon: (
       <SvgIcon>
         <circle cx="12" cy="12" r="8.5" />
@@ -417,6 +528,8 @@ const TOOL_ITEMS: Array<{
   {
     id: "rectangle",
     label: "矩形",
+    tooltip: "矩形 (R)",
+    shortcut: "r",
     icon: (
       <SvgIcon>
         <rect x="4" y="5" width="16" height="14" rx="2" />
@@ -426,6 +539,8 @@ const TOOL_ITEMS: Array<{
   {
     id: "arrow",
     label: "箭头",
+    tooltip: "箭头 (A)",
+    shortcut: "a",
     icon: (
       <SvgIcon>
         <path d="M5 19 19 5" />
@@ -436,6 +551,8 @@ const TOOL_ITEMS: Array<{
   {
     id: "draw",
     label: "画笔",
+    tooltip: "画笔 (P)",
+    shortcut: "p",
     icon: (
       <SvgIcon>
         <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
@@ -445,6 +562,8 @@ const TOOL_ITEMS: Array<{
   {
     id: "text",
     label: "文字",
+    tooltip: "文字 (T)",
+    shortcut: "t",
     icon: (
       <SvgIcon>
         <path d="M4 7V4h16v3" />
@@ -456,6 +575,8 @@ const TOOL_ITEMS: Array<{
   {
     id: "steps",
     label: "步骤",
+    tooltip: "步骤编号 (N)",
+    shortcut: "n",
     icon: (
       <SvgIcon>
         <circle cx="12" cy="12" r="9" />
@@ -467,6 +588,8 @@ const TOOL_ITEMS: Array<{
   {
     id: "redact",
     label: "打码",
+    tooltip: "马赛克打码 (B)",
+    shortcut: "b",
     icon: (
       <SvgIcon>
         <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -475,6 +598,13 @@ const TOOL_ITEMS: Array<{
     ),
   },
 ];
+
+const SHORTCUT_TO_TOOL: Record<string, MarkupTool> = Object.fromEntries(
+  TOOL_ITEMS.filter((item) => item.shortcut).map((item) => [
+    item.shortcut!,
+    item.id,
+  ]),
+);
 
 function isOverlayState(
   state: Record<string, unknown> | null | undefined,
@@ -523,7 +653,9 @@ export function InPlaceMarkupOverlay({
   userNoteRef.current = userNote;
 
   const [moreOpen, setMoreOpen] = useState(false);
+  const [moreSideOffset, setMoreSideOffset] = useState(18);
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
   const bannerDismissedRef = useRef(false);
 
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -890,6 +1022,17 @@ export function InPlaceMarkupOverlay({
         const active = canvas.getActiveObject();
         setHasSelection(Boolean(active));
         setSelectedKind(active ? getObjectKind(active) : null);
+        if (active) {
+          const style = readObjectStyle(active);
+          if (style.color) {
+            setColor(style.color);
+            colorRef.current = style.color;
+          }
+          if (style.strokeWidth !== undefined) {
+            setStrokeWidth(style.strokeWidth);
+            strokeWidthRef.current = style.strokeWidth;
+          }
+        }
       };
       canvas.on("selection:created", syncSel);
       canvas.on("selection:updated", syncSel);
@@ -1568,6 +1711,17 @@ export function InPlaceMarkupOverlay({
     canvas.renderAll();
   }, []);
 
+  const handleFinishEditingText = useCallback(() => {
+    const canvas = fabricCanvasRef.current;
+    const active = canvas?.getActiveObject() as
+      | (FabricObject & { isEditing?: boolean; exitEditing?: () => void })
+      | null
+      | undefined;
+    if (!canvas || !active?.isEditing) return;
+    active.exitEditing?.();
+    canvas.renderAll();
+  }, []);
+
   const handleDeleteSelected = useCallback(() => {
     const canvas = fabricCanvasRef.current;
     if (!canvas) return;
@@ -1718,6 +1872,22 @@ export function InPlaceMarkupOverlay({
         return;
       }
 
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key === "Enter" &&
+        editingText
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        const active = canvas?.getActiveObject() as
+          | (FabricObject & { exitEditing?: () => void })
+          | null
+          | undefined;
+        active?.exitEditing?.();
+        canvas?.renderAll();
+        return;
+      }
+
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
         if (editable || editingText) return;
         if (!fabricCanvasRef.current) return;
@@ -1740,6 +1910,70 @@ export function InPlaceMarkupOverlay({
         return;
       }
 
+      // Single-key tool shortcuts (ignored while typing or with modifier keys).
+      if (
+        !editable &&
+        !editingText &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey
+      ) {
+        const mappedTool = SHORTCUT_TO_TOOL[event.key.toLowerCase()];
+        if (mappedTool) {
+          event.preventDefault();
+          event.stopPropagation();
+          void handleSelectTool(mappedTool);
+          return;
+        }
+      }
+
+      // Arrow-key nudging when an annotation is selected (2px, Shift = 10px).
+      if (
+        !editable &&
+        !editingText &&
+        (event.key === "ArrowLeft" ||
+          event.key === "ArrowRight" ||
+          event.key === "ArrowUp" ||
+          event.key === "ArrowDown")
+      ) {
+        if (activeToolRef.current === "select" && canvas) {
+          const active = canvas.getActiveObject();
+          if (active) {
+            const step = event.shiftKey ? 10 : 2;
+            const dx =
+              event.key === "ArrowLeft"
+                ? -step
+                : event.key === "ArrowRight"
+                  ? step
+                  : 0;
+            const dy =
+              event.key === "ArrowUp"
+                ? -step
+                : event.key === "ArrowDown"
+                  ? step
+                  : 0;
+            event.preventDefault();
+            event.stopPropagation();
+            active.set({
+              left: (active.left ?? 0) + dx,
+              top: (active.top ?? 0) + dy,
+            });
+            active.setCoords();
+            canvas.renderAll();
+            pushHistory(canvas);
+            return;
+          }
+        }
+        if (
+          (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+          activeToolRef.current !== null
+        ) {
+          // Prevent BB lightbox from switching images while drawing.
+          event.stopPropagation();
+        }
+        return;
+      }
+
       if (
         (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
         (activeToolRef.current !== null || editable || editingText)
@@ -1755,29 +1989,54 @@ export function InPlaceMarkupOverlay({
     clearConfirmOpen,
     handleDeleteSelected,
     handleRedo,
+    handleSelectTool,
     handleUndo,
     hasSelection,
     moreOpen,
     noteOpen,
+    pushHistory,
   ]);
 
   const hintText = isEditingText
-    ? "输入文字后按 Esc 或点空白处完成"
+    ? "输入文字后点「完成」、按 Esc 或 ⌘/Ctrl+Enter"
     : activeTool === "text"
       ? "点击图片空白处输入文字 · 点击已有文字可修改"
-      : activeTool === "select"
-        ? selectedKind === "text"
-          ? "拖拽移动 · 圆点缩放 · 顶圈旋转 · 双击改字"
-          : hasSelection
-            ? "拖拽移动 · 圆点缩放 · 顶圈旋转 · Delete 删除"
-            : "点击标注选中，拖拽移动 / 缩放 / 旋转"
-        : null;
+      : activeTool === "redact"
+        ? "框选区域将在导出时真实马赛克打码"
+        : activeTool === "steps"
+          ? "点击依次放置编号 1、2、3…"
+          : activeTool === "select"
+            ? selectedKind === "text"
+              ? "拖拽移动 · 角点缩放 · 顶圈旋转 · 双击改字 · 方向键微调"
+              : hasSelection
+                ? "拖拽移动 · 圆点缩放 · 顶圈旋转 · 方向键微调 · Delete 删除"
+                : "点击标注选中，拖拽移动 / 缩放 / 旋转"
+            : null;
 
-  const moreSideOffset =
-    18 +
-    (activeTool !== null || noteOpen ? 50 : 0) +
-    (pendingBanner ? 44 : 0) +
-    (hintText ? 30 : 0);
+  const transformedSummary = (() => {
+    const parts: string[] = [];
+    if (transform.crop) parts.push("已裁剪");
+    if (normalizeRotation(transform.rotation) !== 0) {
+      parts.push(`旋转 ${normalizeRotation(transform.rotation)}°`);
+    }
+    if (transform.flipX) parts.push("水平翻转");
+    return parts.join(" · ");
+  })();
+
+  useLayoutEffect(() => {
+    const dock = dockRef.current;
+    const bar = barRef.current;
+    if (!dock || !bar) return;
+    const extraAboveBar = Math.max(0, dock.offsetHeight - bar.offsetHeight);
+    setMoreSideOffset(Math.round(extraAboveBar + 12));
+  }, [
+    activeTool,
+    hintText,
+    moreOpen,
+    noteOpen,
+    pendingBanner,
+    transformedSummary,
+  ]);
 
   // Resolve a CORS-safe HTMLImageElement for canvas export.
   const loadExportImage = useCallback(async (): Promise<HTMLImageElement> => {
@@ -2254,6 +2513,29 @@ export function InPlaceMarkupOverlay({
         </div>
       ) : null}
 
+      {/* Read-only applied crop preview mask when not actively dragging crop */}
+      {imgRect && transform.crop && activeTool !== "crop" ? (
+        <div
+          className="imk-crop-applied-frame"
+          style={{
+            left: imgRect.left,
+            top: imgRect.top,
+            width: imgRect.width,
+            height: imgRect.height,
+          }}
+        >
+          <div
+            className="imk-crop-applied-window"
+            style={{
+              left: `${transform.crop.x * 100}%`,
+              top: `${transform.crop.y * 100}%`,
+              width: `${transform.crop.w * 100}%`,
+              height: `${transform.crop.h * 100}%`,
+            }}
+          />
+        </div>
+      ) : null}
+
       {/* Interactive crop selection mask */}
       {activeTool === "crop" && imgRect ? (
         <div
@@ -2331,6 +2613,21 @@ export function InPlaceMarkupOverlay({
             </div>
           ) : null}
 
+          {/* Active crop/transform indicator with one-click reset */}
+          {transformedSummary && activeTool !== "crop" ? (
+            <div className="imk-surface imk-status-pill" role="status">
+              <span>{transformedSummary}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setTransform(DEFAULT_TRANSFORM_STATE)}
+              >
+                重置
+              </Button>
+            </div>
+          ) : null}
+
           {/* Contextual concise usage hint (never obscures the image) */}
           {hintText ? (
             <div className="imk-surface imk-hint-pill" role="status">
@@ -2395,7 +2692,20 @@ export function InPlaceMarkupOverlay({
                   {s.label}
                 </Button>
               ))}
-              {hasSelection && selectedKind === "text" ? (
+              {isEditingText ? (
+                <>
+                  <Separator orientation="vertical" className="mx-0.5 h-5" />
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    aria-label="完成文字编辑"
+                    onClick={handleFinishEditingText}
+                  >
+                    完成
+                  </Button>
+                </>
+              ) : hasSelection && selectedKind === "text" ? (
                 <>
                   <Separator orientation="vertical" className="mx-0.5 h-5" />
                   <Button
@@ -2447,6 +2757,7 @@ export function InPlaceMarkupOverlay({
 
           {/* Single-row primary toolbar */}
           <div
+            ref={barRef}
             className="imk-surface imk-bar"
             role="toolbar"
             aria-label="图片批注工具栏"
@@ -2677,6 +2988,7 @@ export function InPlaceMarkupOverlay({
           confirmLabel="确认清空"
           pending={false}
           onConfirm={handleClearAll}
+          onCancel={() => setClearConfirmOpen(false)}
         />
       </ConfirmDeleteDialog>
     </>
