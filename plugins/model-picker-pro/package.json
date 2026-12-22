@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-model-picker-pro",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Enhance BB's model picker with toggleable Favorites, most-recently-used sorting in provider lists, and a unified Quick tab.",
   "license": "MIT",
   "author": "euanguo",
