@@ -75,8 +75,8 @@ export default experimental_defineHostEntry({
       captureArtifactFingerprint(
         input.repoPath,
         input.excludeIgnoredPaths === undefined
-          ? undefined
-          : { excludeIgnoredPaths: input.excludeIgnoredPaths },
+          ? { includeIgnored: false }
+          : { excludeIgnoredPaths: input.excludeIgnoredPaths, includeIgnored: true },
       ),
     captureScopedFileHashes: (input) => {
       const hashes = captureScopedFileHashes(input.repoPath, input.relPaths);

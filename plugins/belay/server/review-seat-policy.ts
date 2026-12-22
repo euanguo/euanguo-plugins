@@ -84,8 +84,12 @@ function resolveRequestedSeat(
     (profile) => profile.providerId === seat.providerId && profile.model === seat.model,
   );
   if (requireConfiguredPair && matched === undefined) {
+    const configured =
+      enabledProfiles.length > 0
+        ? enabledProfiles.map((p) => `${p.id}=${p.providerId}:${p.model}`).join(", ")
+        : "(none)";
     throw policyViolation(
-      `Agent cannot override blind-review seat with unconfigured model "${seat.providerId}:${seat.model}".`,
+      `Agent cannot override blind-review seat with unconfigured model "${seat.providerId}:${seat.model}". Enabled profiles: ${configured}. Omit "seats" to use configured profiles, or configure this model in Belay Settings -> Seat Profiles.`,
     );
   }
   const requestedLevel = seat.reasoningLevel?.trim() ?? "";

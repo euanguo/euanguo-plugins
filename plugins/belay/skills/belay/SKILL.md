@@ -28,16 +28,17 @@ metadata:
 - `commit` needs a passed `commitGateTier` (default `fast`); `finish(status="completed")` needs `finishGateTier` (default `milestone`) on the current tree.
 
 ## Review Loop
-- `diffScope="wave"` (default, since `wave_base_sha`) or `"session"`; `diffBaseRef` for an explicit window.
-- After a failing round: fix, then re-review **with zero `instructions`** — server-injected `<ledger_open_findings>` lets seats close prior P0/P1. Free-form instructions raise `UNTRUSTED_INSTRUCTIONS_NO_P0_P1_CLOSURE`.
+- `diffScope="wave"` (default, since `wave_base_sha`) or `"session"`; `diffBaseRef` for explicit window.
+- Omit `seats` unless configured in Settings; **never** bypass Belay by spawning raw review threads on a dirty tree.
+- After a failing round: fix, then re-review **with zero `instructions`** so `<ledger_open_findings>` closes P0/P1 (else `UNTRUSTED_INSTRUCTIONS_NO_P0_P1_CLOSURE`).
 - Use `closures[{findingKey, proof}]` only for truly fixed findings.
 
 ## Output
-- `concise` < 1.5 KB; `detailed` for full records; spills go to a path for `read_file`.
-- Omit `projectId`/`repoPath` in project threads (auto-bound). On `INVALID_INPUT`, follow the `usage:` line.
+- `concise` < 1.5 KB; `detailed` for full records; spills return a path for `read_file`.
+- Omit `projectId`/`repoPath` in project threads. On `INVALID_INPUT`, follow `usage:`.
 
 ## Hard Boundaries
 - **UI-only**: `review.waive`, `debt.waive`, `session.approve_signoff`, `loop.reset_breaker`, `policy.update`, `decision.supersede`.
-- **No silent PASS/SKIP**: missing controls, drift, untrusted receipts, or unmet `benchmarkRequirement` → `BLOCKED`/`FAIL`.
+- **No silent PASS/SKIP**: add ≥1 `scenario_add` before coding; missing controls, drift, untrusted receipts, or unmet `benchmarkRequirement` → `BLOCKED`/`FAIL`.
 - **No push / dirty `.belay/config.json`**; record `one_way` via `decision_add`.
 - **P0 & Anti-Goodhart rules are never debt**. A `TRIPPED` breaker blocks mutations but never `belay_submit_review`.

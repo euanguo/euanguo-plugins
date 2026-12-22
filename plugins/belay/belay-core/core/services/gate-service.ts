@@ -136,7 +136,7 @@ export function createGateService(deps: GateServiceDeps) {
     if (commands.length === 0) {
       throw new BelayServiceError(
         "GATE_COMMANDS_EMPTY",
-        `No commands configured in .belay/config.json#gates.${input.tier}.`,
+        `No commands configured for gate tier "${input.tier}" in .belay/config.json#gates.${input.tier} or project policy gates.`,
       );
     }
     const commandsDigest = deps.hash.sha256Hex(canonicalJson(commands)).toLowerCase();

@@ -1,8 +1,10 @@
 import {
   chmodSync,
+  type Dirent,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -35,6 +37,12 @@ export interface CaptureFingerprintOptions {
   readonly excludeIgnoredPaths?: readonly string[];
   /** Extra internal `git -c key=value` overrides (e.g. diff.ignoreSubmodules=none). */
   readonly configOverrides?: readonly (readonly [string, string])[];
+  /**
+   * Whether to scan `.gitignore`d files for `ignoredDigest` (default `true` for
+   * backwards compatibility with producer drift checks; set `false` when callers
+   * only need tracked/untracked canonical tree anchors).
+   */
+  readonly includeIgnored?: boolean;
 }
 
 function getErrnoCode(err: unknown): string | undefined {
@@ -126,6 +134,168 @@ function isExcluded(relPath: string, exclusions: readonly NormalizedExclusion[])
 function hashPathList(realRoot: string, relPaths: readonly string[]): string {
   const sorted = [...new Set(relPaths)].sort();
   const entries = sorted.map((relPath) => [relPath, hashSingleRepoEntry(realRoot, relPath)]);
+  return hashCanonicalJson(entries);
+}
+
+/** Canonical digest of an empty ignored-entry list (`hashCanonicalJson([])`). */
+const EMPTY_IGNORED_DIGEST = EMPTY_SUBMODULE_DIGEST;
+
+/** Standard dependency/toolchain cache directories never hashed byte-for-byte in `ignoredDigest`. */
+const HEAVY_IGNORED_CACHE_SEGMENTS = new Set([
+  "node_modules",
+  ".pnpm-store",
+  ".bun",
+  ".yarn",
+  "target",
+  ".gradle",
+  "Pods",
+  ".venv",
+  "venv",
+  "__pycache__",
+  ".expo",
+  ".next",
+  ".nuxt",
+  ".turbo",
+  ".cache",
+  ".vite",
+  ".parcel-cache",
+  ".svelte-kit",
+]);
+
+const MAX_IGNORED_FILES = 1024;
+const MAX_IGNORED_TOTAL_BYTES = 16 * 1024 * 1024;
+const MAX_SINGLE_IGNORED_FILE_BYTES = 2 * 1024 * 1024;
+
+function hasHeavyCacheSegment(relPath: string): boolean {
+  return relPath.split("/").some((segment) => HEAVY_IGNORED_CACHE_SEGMENTS.has(segment));
+}
+
+function hashIgnoredFileBounded(
+  realRoot: string,
+  relPath: string,
+  budget: { files: number; bytes: number; truncated: boolean },
+): string | null {
+  const absPath = path.resolve(realRoot, relPath);
+  const lexRel = path.relative(realRoot, absPath);
+  if (
+    lexRel.startsWith("..") ||
+    path.isAbsolute(lexRel) ||
+    !isInsideRoot(realRoot, path.dirname(absPath))
+  ) {
+    throw new Error(`Path escapes repository root: ${relPath}`);
+  }
+  try {
+    const stat = lstatSync(absPath);
+    if (stat.isSymbolicLink()) return `symlink:${readlinkSync(absPath)}`;
+    if (stat.isDirectory()) return "directory";
+    if (!stat.isFile()) return `special:${stat.mode}`;
+    if (!isInsideRoot(realRoot, absPath)) {
+      throw new Error(`Path escapes repository root: ${relPath}`);
+    }
+    budget.files += 1;
+    if (
+      stat.size > MAX_SINGLE_IGNORED_FILE_BYTES ||
+      budget.bytes + stat.size > MAX_IGNORED_TOTAL_BYTES
+    ) {
+      return `stat:${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+    }
+    budget.bytes += stat.size;
+    return hashFileSha256(absPath);
+  } catch (err) {
+    if (getErrnoCode(err) === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function collectIgnoredEntries(
+  realRoot: string,
+  relDir: string,
+  exclusions: readonly NormalizedExclusion[],
+  entries: Array<readonly [string, string | null]>,
+  budget: { files: number; bytes: number; truncated: boolean },
+): void {
+  if (budget.truncated) return;
+  if (hasHeavyCacheSegment(relDir)) {
+    entries.push([relDir, "cache-dir"]);
+    return;
+  }
+  const absDir = path.resolve(realRoot, relDir);
+  if (!isInsideRoot(realRoot, absDir)) return;
+  let dirEntries: Dirent[];
+  try {
+    dirEntries = readdirSync(absDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const names = dirEntries
+    .map((entry) => ({ name: String(entry.name), entry }))
+    .sort((a, b) => compareCodePoints(a.name, b.name));
+  for (const { name, entry } of names) {
+    if (name === ".git") continue;
+    const childRel = relDir.length > 0 ? `${relDir}/${name}` : name;
+    if (entry.isDirectory()) {
+      if (
+        isExcluded(childRel, exclusions) &&
+        exclusions.some(
+          (ex) => ex.isDir && (childRel === ex.path || childRel.startsWith(`${ex.path}/`)),
+        )
+      ) {
+        continue;
+      }
+      collectIgnoredEntries(realRoot, childRel, exclusions, entries, budget);
+      if (budget.truncated) return;
+      continue;
+    }
+    if (isExcluded(childRel, exclusions)) continue;
+    if (budget.files >= MAX_IGNORED_FILES) {
+      entries.push([childRel, "budget-exceeded"]);
+      budget.truncated = true;
+      return;
+    }
+    entries.push([childRel, hashIgnoredFileBounded(realRoot, childRel, budget)]);
+  }
+}
+
+async function captureIgnoredDigest(
+  repoRoot: string,
+  excludeIgnoredPaths: readonly string[] | undefined,
+): Promise<string> {
+  const ignoredRes = await runGit({
+    cwd: repoRoot,
+    subcommand: "ls-files",
+    args: ["--others", "--ignored", "--exclude-standard", "--directory", "-z"],
+  });
+  const exclusions = normalizeExclusions(repoRoot, excludeIgnoredPaths);
+  const rawEntries = ignoredRes.stdout.split("\0").filter((entry) => entry.length > 0);
+  rawEntries.sort(compareCodePoints);
+  const entries: Array<readonly [string, string | null]> = [];
+  const budget = { files: 0, bytes: 0, truncated: false };
+  for (const raw of rawEntries) {
+    const isDirEntry = raw.endsWith("/");
+    const relPath = normalizeRepoRelPath(raw);
+    if (relPath.length === 0) continue;
+    if (isDirEntry) {
+      if (
+        isExcluded(relPath, exclusions) &&
+        exclusions.some(
+          (ex) => ex.isDir && (relPath === ex.path || relPath.startsWith(`${ex.path}/`)),
+        )
+      ) {
+        continue;
+      }
+      collectIgnoredEntries(repoRoot, relPath, exclusions, entries, budget);
+      if (budget.truncated) break;
+    } else {
+      if (isExcluded(relPath, exclusions)) continue;
+      if (budget.files >= MAX_IGNORED_FILES) {
+        entries.push([relPath, "budget-exceeded"]);
+        budget.truncated = true;
+        break;
+      }
+      entries.push([relPath, hashIgnoredFileBounded(repoRoot, relPath, budget)]);
+    }
+  }
+  entries.sort((a, b) => compareCodePoints(a[0], b[0]));
   return hashCanonicalJson(entries);
 }
 
@@ -389,14 +559,10 @@ export async function captureArtifactFingerprint(
   });
   const untrackedDigest = hashPathList(repoRoot, splitNullPaths(untrackedRes.stdout));
 
-  const ignoredRes = await runGit({
-    cwd: repoRoot,
-    subcommand: "ls-files",
-    args: ["--others", "--ignored", "--exclude-standard", "-z"],
-  });
-  const exclusions = normalizeExclusions(repoRoot, options?.excludeIgnoredPaths);
-  const ignoredPaths = splitNullPaths(ignoredRes.stdout).filter((p) => !isExcluded(p, exclusions));
-  const ignoredDigest = hashPathList(repoRoot, ignoredPaths);
+  const ignoredDigest =
+    options?.includeIgnored === false
+      ? EMPTY_IGNORED_DIGEST
+      : await captureIgnoredDigest(repoRoot, options?.excludeIgnoredPaths);
 
   const branch = await readCurrentBranch(repoRoot);
   const localConfigRes = await runGit({
@@ -456,7 +622,10 @@ export async function verifyTreeInvariant(
     args: ["--porcelain=v1", "-z", "-uall"],
     configOverrides,
   });
-  const fp = await captureArtifactFingerprint(repoRoot, { configOverrides });
+  const fp = await captureArtifactFingerprint(repoRoot, {
+    configOverrides,
+    includeIgnored: false,
+  });
   const actualTreeContentDigest = hashCanonicalJson(extractCanonicalTreeAnchor(fp));
   const statusEntries = statusRes.stdout.split("\0").filter((entry) => entry.length > 0);
   const untrackedCount = statusEntries.filter((entry) => entry.startsWith("?? ")).length;

@@ -255,7 +255,9 @@ export async function createReviewSnapshot(
   let refName: string | undefined;
   try {
     const anchorBefore = hashCanonicalJson(
-      extractCanonicalTreeAnchor(await captureArtifactFingerprint(main.repoRoot)),
+      extractCanonicalTreeAnchor(
+        await captureArtifactFingerprint(main.repoRoot, { includeIgnored: false }),
+      ),
     );
     await runGit({
       cwd: main.repoRoot,
@@ -272,7 +274,9 @@ export async function createReviewSnapshot(
     );
     assertNoSymlinkEscapes(snapshotPath);
     const anchorAfter = hashCanonicalJson(
-      extractCanonicalTreeAnchor(await captureArtifactFingerprint(main.repoRoot)),
+      extractCanonicalTreeAnchor(
+        await captureArtifactFingerprint(main.repoRoot, { includeIgnored: false }),
+      ),
     );
     if (anchorAfter !== anchorBefore) {
       throw new Error(

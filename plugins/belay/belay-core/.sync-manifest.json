@@ -1,5 +1,5 @@
 {
-  "sourceCommit": "66d7e17f6e4177289be9aff4a565ef8031e73803",
+  "sourceCommit": "b78cce1a3a46800f4d4554fca3729bf0e3dfe86e",
   "files": {
     "belay-core/core/format/aci.ts": "c4613b817a3a4e8945756c2b8c9cb1f3174a8a719d0a434c12efa53cc82c6a32",
     "belay-core/core/format/resume-capsule-format.ts": "5c4684c8aa092040099acbf86378ff1dded7fe75d620d08c64a67bff83cb50ab",
@@ -20,7 +20,7 @@
     "belay-core/core/services/context.ts": "84d634af6332e3f815c2977339aeaa08ecf3eb0e48445079e69b99bac82b6de4",
     "belay-core/core/services/decision-service.ts": "4e3f7a8b871d35acab79a365e55cfbce9886326ef8180a565755f701531347d1",
     "belay-core/core/services/errors.ts": "464f598e8f61bbd11a263fa83cc1277fa364a5ad43dcdb469535145bfea6d333",
-    "belay-core/core/services/gate-service.ts": "10c233b16e562a1b2854e370a4a4f0905cac28380f9fad525aa06862f8d0a52f",
+    "belay-core/core/services/gate-service.ts": "03ba618daf24d37ecadf2f2ceeb1ff1bca338569bbca29a91934fccaf9ead6de",
     "belay-core/core/services/lifecycle-service.ts": "a4d67025a5b73d57856a5776394360b3ce14657e610b5b59a834ecf3bd9afd5d",
     "belay-core/core/services/protected-violation.ts": "ffc5c64caacadc9d978a5442ad2931165aad0d69b1fceae99636b1a496ed95b6",
     "belay-core/core/services/review-disprove-guards.ts": "044826a73f9f33235a03d99989d5e73d20860d55419878137c08341aa8ba6855",
@@ -73,7 +73,7 @@
     "belay-host/gates/detached-runner-source.ts": "fe0adb2bda7cff7273382be908324c76e056824e9aee179619388f5a9fdddc81",
     "belay-host/gates/host-job-manager.ts": "bcb1a3b6326d138072fa9077b70f086f5aa7e84a4dba65a2ff84fcfb056f3440",
     "belay-host/git/commit-checkpoint.ts": "acac5ac1a88718e351d3e6feeee1efd57a92dff2affd4ba40edb3c75a64786b7",
-    "belay-host/git/fingerprint.ts": "258149151ac6d8d97a7abed9bbca16c7262a66247134afe66f0a4411434a1c6b",
+    "belay-host/git/fingerprint.ts": "ea4a9d8843fd36f9b3a9c7f17a2b67b93d4f823bb6bce90fef63b5c9fd7fbe01",
     "belay-host/git/inspect.ts": "bb49ce9cfcd4731c444e0c3d1ca1e739f7aca2f80c7683c9c47c8769555ab74c",
     "belay-host/git/read-diff.ts": "6fb11da8406868169a526931f2e5a030b1ae29717b17454f179df33202292f22",
     "belay-host/git/run-git.ts": "6732cd558400056afe7fc4062e3f1895fa842d4fd050e63a8021b270e684e26b",
@@ -88,7 +88,7 @@
     "belay-host/support/scope.ts": "a8427b82dfd0d18c752036fe7c4a03bad579ec1cb6d8ee666802b365bee7f912",
     "belay-host/worktree/lifecycle.ts": "818163e25ac975a170af8a503e0772cc98d4fc2425262f572bd553962f75612c",
     "belay-host/worktree/paths.ts": "666cd1b58759890bf290c606f00e384cfe048a54bf3fe6a1a660047acdb3e84c",
-    "belay-host/worktree/review-snapshot.ts": "3dba27ae742d4b9bdbd62e0a642bc00c684c099907179a6947a30e939083b976",
+    "belay-host/worktree/review-snapshot.ts": "0b40cd424dd1895c7467dcfd55ab8a9781d73480e46eb1d8414407d87fd9763e",
     "belay-host/worktree/seed-and-merge.ts": "97a6e511806d729bc695da8c93c85622568f11b56e2b6216f9a3116f99454fa8",
     "belay-host/worktree/snapshot-fs.ts": "feb7176044c267b4e07bf6bf1a5f2fd599a36f906b18d31767c699b2a4d84d4a"
   }

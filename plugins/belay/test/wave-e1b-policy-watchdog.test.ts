@@ -538,6 +538,7 @@ describe("Wave E1b main-thread thread.idle attention reminder", () => {
       runtime.stores.review.upsertFindings([finding], 200);
 
       fake.emit("thread.idle", { thread: { id: "thr_main0001" } });
+      fake.emit("thread.idle", { thread: { id: "thr_main0001" } });
       await waitFor(
         () =>
           fake.published.some(
@@ -559,6 +560,22 @@ describe("Wave E1b main-thread thread.idle attention reminder", () => {
       const attentionCount = fake.published.filter(
         (entry) => (entry.payload as { kind?: string }).kind === "attention",
       ).length;
+      assert.equal(attentionCount, 1, "rapid duplicate thread.idle events must be deduplicated");
+
+      // Unconfigured model override must list enabled profiles and hint to omit seats.
+      await assert.rejects(
+        () =>
+          runtime.executeAction(
+            "review.start",
+            {
+              sessionId,
+              seats: [{ seatKey: "custom", providerId: "pi", model: "unconfigured/model" }],
+              isolationMode: "snapshot",
+            },
+            agentToolCaller({}),
+          ),
+        /Enabled profiles:.*Omit "seats"/u,
+      );
 
       // Running/authorized seat thread.idle must go through seat settlement and never
       // emit the main-thread attention reminder, even if originThreadId matches it.

@@ -106,7 +106,11 @@ export function formatSessionDetailAci(
         ),
       );
     }
-    parts.push("next: use belay_verify(audit|scenario_list) or belay_review(findings) with format='detailed' for full state");
+    parts.push(
+      session.status === "active" && audit.scenarioCounts.total === 0
+        ? "next: 0 acceptance scenarios registered — add one via belay_verify(action='scenario_add') (or use format='detailed' for full state)"
+        : "next: use belay_verify(audit|scenario_list) or belay_review(findings) with format='detailed' for full state",
+    );
     return finishText(parts.join("\n"), `session-${session.sessionId}`, ctx);
   }
   const sections = [

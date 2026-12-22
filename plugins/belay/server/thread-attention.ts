@@ -4,6 +4,8 @@ import type { ClockPort, LoggerPort } from "../belay-core/ports/index.ts";
 import type { EffectiveBelayPolicy } from "../lib/bb-policy.ts";
 import type { BbMetaStore } from "./bb-sqlite-adapter.ts";
 
+const DEFAULT_MIN_ATTENTION_INTERVAL_MS = 5_000;
+
 /**
  * BB-specific `thread.idle` reaction for the *main* (non-review-seat) thread: a soft, purely
  * advisory Cockpit attention badge. Never blocks, never mutates session state, and never runs for
@@ -18,15 +20,26 @@ export function createMainThreadAttention(
     readonly clock: ClockPort;
     readonly logger: LoggerPort;
     readonly getEffectivePolicy: (projectId?: string | null) => EffectiveBelayPolicy;
+    readonly minIntervalMs?: number;
   },
 ) {
   const { bb, stores, metaStore, sessions, clock, logger, getEffectivePolicy } = deps;
+  const minIntervalMs = deps.minIntervalMs ?? DEFAULT_MIN_ATTENTION_INTERVAL_MS;
+  const inFlight = new Set<string>();
+  const lastCheckedAt = new Map<string, number>();
 
   return async function publishMainThreadAttention(threadId: string): Promise<void> {
+    if (inFlight.has(threadId)) return;
+    const now = clock.nowMs();
+    const prev = lastCheckedAt.get(threadId);
+    if (prev !== undefined && now - prev < minIntervalMs) return;
+
     const activeSession = stores.ledger
       .listActiveSessions()
       .find((session) => metaStore.getSessionMeta(session.sessionId)?.originThreadId === threadId);
     if (!activeSession) return;
+    inFlight.add(threadId);
+    lastCheckedAt.set(threadId, now);
     const meta = metaStore.getSessionMeta(activeSession.sessionId);
     const policy = getEffectivePolicy(meta?.projectId);
     try {
@@ -68,6 +81,8 @@ export function createMainThreadAttention(
       logger.warn("belay main-thread idle attention check failed", {
         error: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      inFlight.delete(threadId);
     }
   };
 }
