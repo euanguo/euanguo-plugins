@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-image-markup",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Annotate any image opened in BB (Markdown, attachments, previews, diffs) with circles, arrows, text, callouts, numbered steps, blur, and crop — content-addressed across renames and moves, with non-sending Add to chat.",
   "license": "MIT",
   "author": "euanguo",
