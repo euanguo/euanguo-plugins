@@ -1,17 +1,53 @@
-import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { StewardAskInteraction } from "./components/StewardAskInteraction.tsx";
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import {
-  StewardCardDirectiveShell,
-  StewardCardFenceShell,
-} from "./components/StewardCard.tsx";
-import {
-  StewardChatsTabShell,
-  StewardHomeTabShell,
-  StewardMainShell,
-  StewardSettingsShell,
-  StewardSidebarShell,
+  StewardHeaderContent,
+  StewardHeaderTitle,
   useStewardBadge,
-} from "./components/StewardShell.tsx";
+} from "./components/chat/StewardHeader.tsx";
+import { StewardSidebar } from "./components/sidebar/StewardSidebar.tsx";
+import { HOME_TAB_REF } from "./lib/ui/panel-tabs.ts";
+
+const LazyStewardWorkspacePage = experimental_lazy(() =>
+  import("./components/chat/StewardWorkspacePage.tsx").then((mod) => ({
+    default: mod.StewardWorkspacePage,
+  })),
+);
+
+const LazyStewardActivityPanel = experimental_lazy(() =>
+  import("./components/panel/StewardActivityPanel.tsx").then((mod) => ({
+    default: mod.StewardActivityPanel,
+  })),
+);
+
+const LazyStewardChatsPanel = experimental_lazy(() =>
+  import("./components/panel/StewardChatsPanel.tsx").then((mod) => ({
+    default: mod.StewardChatsPanel,
+  })),
+);
+
+const LazyStewardPluginSettings = experimental_lazy(() =>
+  import("./components/settings/StewardPluginSettings.tsx").then((mod) => ({
+    default: mod.StewardPluginSettings,
+  })),
+);
+
+const LazyStewardCardFence = experimental_lazy(() =>
+  import("./components/chat/StewardCard.tsx").then((mod) => ({
+    default: mod.StewardCardFenceShell,
+  })),
+);
+
+const LazyStewardCardDirective = experimental_lazy(() =>
+  import("./components/chat/StewardCard.tsx").then((mod) => ({
+    default: mod.StewardCardDirectiveShell,
+  })),
+);
+
+const LazyStewardAskInteraction = experimental_lazy(() =>
+  import("./components/chat/StewardAskInteraction.tsx").then((mod) => ({
+    default: mod.StewardAskInteraction,
+  })),
+);
 
 export default definePluginApp((app) => {
   app.slots.navPanel({
@@ -19,19 +55,22 @@ export default definePluginApp((app) => {
     title: "Steward",
     icon: "Bot",
     path: "steward",
-    component: StewardMainShell,
-    experimental_sidebar: StewardSidebarShell,
+    component: LazyStewardWorkspacePage,
+    experimental_sidebar: StewardSidebar,
+    experimental_headerTitle: StewardHeaderTitle,
+    headerContent: StewardHeaderContent,
     experimental_useBadge: useStewardBadge,
   });
 
   app.slots.experimental_tab({
     context: { kind: "nav-panel", panelId: "steward" },
     availability: "fixed",
-    id: "home",
+    id: HOME_TAB_REF.id,
     title: "Home",
     icon: "ListChecks",
     layout: "flush",
-    component: StewardHomeTabShell,
+    experimental_target: HOME_TAB_REF.experimental_target,
+    component: LazyStewardActivityPanel,
   });
 
   app.slots.experimental_tab({
@@ -41,28 +80,28 @@ export default definePluginApp((app) => {
     title: "Chats",
     icon: "MessagesSquare",
     layout: "flush",
-    component: StewardChatsTabShell,
+    component: LazyStewardChatsPanel,
   });
 
   app.slots.experimental_codeFenceRenderer({
     id: "steward-card",
     languages: ["steward-card"],
-    component: StewardCardFenceShell,
+    component: LazyStewardCardFence,
   });
 
   app.slots.messageDirective({
     id: "steward-card",
-    component: StewardCardDirectiveShell,
+    component: LazyStewardCardDirective,
   });
 
   app.slots.pendingInteraction({
     id: "steward-ask",
-    component: StewardAskInteraction,
+    component: LazyStewardAskInteraction,
   });
 
   app.slots.settingsSection({
     id: "settings",
     title: "Steward",
-    component: StewardSettingsShell,
+    component: LazyStewardPluginSettings,
   });
 });

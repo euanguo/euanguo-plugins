@@ -1,0 +1,278 @@
+import { useState } from "react";
+import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
+import { Badge } from "@bb-ui/badge";
+import { Button } from "@bb-ui/button";
+import {
+  COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS,
+} from "@bb-ui/coarse-pointer-sizing";
+import { Icon } from "@bb-ui/icon";
+import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-ui/select";
+import { Separator } from "@bb-ui/separator";
+import { Switch } from "@bb-ui/switch";
+import {
+  invalidateStewardScopes,
+  optimisticRemoveSchedule,
+  optimisticUpsertSchedule,
+  useBbProjects,
+  useStewardRpcClient,
+  useStewardSchedules,
+} from "../../hooks/use-steward-data.ts";
+import {
+  STEWARD_SCHEDULE_KINDS,
+  type StewardRecord,
+  type StewardScheduleKind,
+  type StewardScheduleRecord,
+} from "../../lib/domain/types.ts";
+import {
+  STEWARD_SCHEDULE_KIND_LABELS,
+  describeScheduleTiming,
+} from "../../lib/ui/format.ts";
+
+export function StewardUpcomingSection({
+  steward,
+  enabled,
+  onOpenSettings,
+}: {
+  readonly steward: StewardRecord;
+  readonly enabled: boolean;
+  readonly onOpenSettings: () => void;
+}) {
+  const rpc = useStewardRpcClient();
+  const { projects } = useBbProjects(enabled);
+  const { schedules } = useStewardSchedules(steward.id, enabled);
+
+  const [adding, setAdding] = useState(false);
+  const [kind, setKind] = useState<StewardScheduleKind>("cron");
+  const [name, setName] = useState("");
+  const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
+  const [prompt, setPrompt] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const project = steward.projectId
+    ? projects.find((entry) => entry.id === steward.projectId) ?? null
+    : null;
+
+  const handleToggle = async (schedule: StewardScheduleRecord) => {
+    const nextEnabled = !schedule.enabled;
+    optimisticUpsertSchedule({ ...schedule, enabled: nextEnabled });
+    try {
+      const { schedule: updated } = await rpc.call("updateSchedule", {
+        scheduleId: schedule.id,
+        enabled: nextEnabled,
+      });
+      optimisticUpsertSchedule(updated);
+      invalidateStewardScopes(steward.id, ["schedules"]);
+    } catch (error) {
+      optimisticUpsertSchedule(schedule);
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Could not update schedule",
+      });
+    }
+  };
+
+  const handleDelete = async (schedule: StewardScheduleRecord) => {
+    optimisticRemoveSchedule(steward.id, schedule.id);
+    try {
+      await rpc.call("deleteSchedule", { scheduleId: schedule.id });
+      invalidateStewardScopes(steward.id, ["schedules"]);
+    } catch (error) {
+      optimisticUpsertSchedule(schedule);
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Could not delete schedule",
+      });
+    }
+  };
+
+  const handleCreate = async () => {
+    const trimmedName = name.trim();
+    if (!trimmedName || saving) return;
+    setSaving(true);
+    try {
+      const { schedule } = await rpc.call("createSchedule", {
+        stewardId: steward.id,
+        kind,
+        name: trimmedName,
+        prompt: prompt.trim() || trimmedName,
+        cronExpr: kind === "cron" ? cronExpr.trim() || null : null,
+        enabled: true,
+      });
+      optimisticUpsertSchedule(schedule);
+      invalidateStewardScopes(steward.id, ["schedules"]);
+      setName("");
+      setPrompt("");
+      setAdding(false);
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Could not add schedule",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 pt-1">
+      <Separator />
+
+      <div className="flex items-center justify-between gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="max-w-full gap-1.5"
+          onClick={onOpenSettings}
+        >
+          <Icon name="FolderGit2" className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            {project
+              ? project.kind === "personal"
+                ? `${project.name} (Personal Home)`
+                : project.name
+              : steward.projectId
+                ? "Bound project"
+                : "Bind project"}
+          </span>
+        </Button>
+      </div>
+
+      <section className="space-y-2">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-medium text-muted-foreground">Upcoming</h3>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setAdding((prev) => !prev)}
+          >
+            <Icon name={adding ? "X" : "Plus"} className="size-3.5" aria-hidden="true" />
+            <span>{adding ? "Cancel" : "Add schedule"}</span>
+          </Button>
+        </div>
+
+        {adding ? (
+          <div className="space-y-2 rounded-md border border-border bg-muted/25 p-2.5">
+            <div className="space-y-1">
+              <Label htmlFor="new-schedule-name" className="text-xs">
+                Name
+              </Label>
+              <Input
+                id="new-schedule-name"
+                value={name}
+                placeholder="Morning triage"
+                onChange={(event) => setName(event.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="new-schedule-kind" className="text-xs">
+                Type
+              </Label>
+              <Select
+                value={kind}
+                onValueChange={(value) => setKind(value as StewardScheduleKind)}
+              >
+                <SelectTrigger id="new-schedule-kind">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STEWARD_SCHEDULE_KINDS.map((k) => (
+                    <SelectItem key={k} value={k}>
+                      {STEWARD_SCHEDULE_KIND_LABELS[k]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {kind === "cron" ? (
+              <div className="space-y-1">
+                <Label htmlFor="new-schedule-cron" className="text-xs">
+                  Cron expression
+                </Label>
+                <Input
+                  id="new-schedule-cron"
+                  value={cronExpr}
+                  placeholder="0 9 * * 1-5"
+                  onChange={(event) => setCronExpr(event.target.value)}
+                />
+              </div>
+            ) : null}
+            <div className="space-y-1">
+              <Label htmlFor="new-schedule-prompt" className="text-xs">
+                Prompt
+              </Label>
+              <Input
+                id="new-schedule-prompt"
+                value={prompt}
+                placeholder="Summarize open PRs and blockers…"
+                onChange={(event) => setPrompt(event.target.value)}
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={saving || !name.trim()}
+                onClick={() => void handleCreate()}
+              >
+                {saving ? "Adding..." : "Save schedule"}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {schedules.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No schedules configured.</p>
+        ) : (
+          <div className="space-y-1.5">
+            {schedules.map((schedule) => (
+              <div
+                key={schedule.id}
+                className="flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-2"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-xs font-medium text-foreground">
+                      {schedule.name}
+                    </span>
+                    <Badge variant="outline">
+                      {STEWARD_SCHEDULE_KIND_LABELS[schedule.kind]}
+                    </Badge>
+                  </div>
+                  <p className="truncate text-[11px] text-muted-foreground">
+                    {describeScheduleTiming(schedule)}
+                  </p>
+                </div>
+                <Switch
+                  checked={schedule.enabled}
+                  aria-label={`Toggle ${schedule.name}`}
+                  onCheckedChange={() => void handleToggle(schedule)}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Delete ${schedule.name}`}
+                  className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+                  onClick={() => void handleDelete(schedule)}
+                >
+                  <Icon name="Trash2" aria-hidden="true" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

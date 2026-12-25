@@ -1,0 +1,95 @@
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-ui/select";
+import {
+  experimental_PermissionModePicker as PermissionModePicker,
+  experimental_ProviderModelPicker as ProviderModelPicker,
+  type ExperimentalProviderModelPickerValue,
+} from "@get-bb/plugin-sdk/app";
+import { buildPickerRouting, type StewardHostOption } from "../../hooks/use-steward-data.ts";
+import type { StewardPermissionMode } from "../../lib/domain/types.ts";
+
+const LOCAL_HOST_SENTINEL = "__default_host__";
+
+export function StewardHostSelect({
+  hosts,
+  value,
+  onChange,
+  disabled = false,
+  className,
+}: {
+  readonly hosts: readonly StewardHostOption[];
+  readonly value: string | null;
+  readonly onChange: (nextHostId: string | null) => void;
+  readonly disabled?: boolean;
+  readonly className?: string;
+}) {
+  const current = value ?? LOCAL_HOST_SENTINEL;
+  return (
+    <Select
+      value={current}
+      disabled={disabled}
+      onValueChange={(next) => onChange(next === LOCAL_HOST_SENTINEL ? null : next)}
+    >
+      <SelectTrigger className={className} aria-label="Machine">
+        <SelectValue placeholder="Primary machine" />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={LOCAL_HOST_SENTINEL}>Primary machine</SelectItem>
+        {hosts.map((host) => (
+          <SelectItem key={host.id} value={host.id}>
+            {host.name}
+            {host.connected ? "" : " (offline)"}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+export function StewardRuntimePickers({
+  hostId,
+  value,
+  permissionMode,
+  onModelChange,
+  onPermissionChange,
+  disabled = false,
+  align = "end",
+}: {
+  readonly hostId: string | null;
+  readonly value: ExperimentalProviderModelPickerValue;
+  readonly permissionMode: StewardPermissionMode;
+  readonly onModelChange: (next: ExperimentalProviderModelPickerValue) => void;
+  readonly onPermissionChange: (next: StewardPermissionMode) => void;
+  readonly disabled?: boolean;
+  readonly align?: "start" | "center" | "end";
+}) {
+  const routing = buildPickerRouting(hostId);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <ProviderModelPicker
+        value={value}
+        onChange={onModelChange}
+        routing={routing}
+        align={align}
+        disabled={disabled}
+      />
+      <PermissionModePicker
+        providerId={value.providerId}
+        value={permissionMode}
+        onChange={(next) => {
+          if (next === "accept-edits" || next === "auto" || next === "full") {
+            onPermissionChange(next);
+          }
+        }}
+        routing={routing}
+        align={align}
+        disabled={disabled}
+      />
+    </div>
+  );
+}
