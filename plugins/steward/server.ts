@@ -1,3 +1,4 @@
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -83,15 +84,21 @@ export default function plugin(bb: BbPluginApi) {
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
   });
 
+  let fallbackSpillsDir: string | null = null;
   const spillStore = createSpillStore({
     resolveDir: () => {
       try {
         return path.join(bb.storage.experimental_directory(), "spills");
       } catch {
-        return path.join(os.tmpdir(), "bb-steward-spills");
+        if (!fallbackSpillsDir) {
+          fallbackSpillsDir = mkdtempSync(path.join(os.tmpdir(), "bb-steward-spills-"));
+        }
+        return fallbackSpillsDir;
       }
     },
   });
+
+  sessionService.setAskGuard(itemService);
 
   let createQueue: Promise<void> = Promise.resolve();
   const withCreateLock = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -318,6 +325,41 @@ export default function plugin(bb: BbPluginApi) {
         },
       ),
 
+    readHomeFile: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "readHomeFile",
+        async () => {
+          const steward = requireSteward(input.stewardId);
+          return homeService.readHomeFile({
+            steward,
+            relativePath: input.relativePath,
+            signal: ctx.experimental_signal,
+          });
+        },
+      ),
+
+    renameChat: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "renameChat",
+        async () => ({
+          chat: await sessionService.renameChat(input),
+        }),
+      ),
+
+    archiveChat: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "archiveChat",
+        async () => ({
+          chat: await sessionService.archiveChat(input),
+        }),
+      ),
+
     saveHomeFile: async (input, ctx) =>
       withStewardRpcBoundary(
         ctx.experimental_signal,
@@ -528,9 +570,18 @@ export default function plugin(bb: BbPluginApi) {
     itemService,
     workPort,
     spillStore,
+    invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
+    publish: (channel, payload) => bb.realtime.publish(channel, payload),
   });
 
   bb.agents.configure((context) => sessionService.configureAgent(context));
+
+  bb.experimental_hooks.on("message.dispatch", (context) => {
+    if (context.initiator === "user" && context.senderThreadId === null) {
+      sessionService.recordOwnerInputText(context.thread.id, context.input.text);
+    }
+    return { action: "proceed" };
+  });
 
   bb.events.on("thread.active", ({ thread }) => {
     sessionService.handleThreadActive(thread.id);
@@ -547,6 +598,9 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.failed", ({ thread }) => {
     sessionService.handleThreadFailed(thread.id);
   });
+  bb.events.on("thread.archived", ({ thread }) => {
+    sessionService.handleThreadArchived(thread.id);
+  });
   bb.events.on("thread.deleted", ({ thread }) => {
     sessionService.handleThreadDeleted(thread.id);
   });
@@ -561,6 +615,8 @@ export default function plugin(bb: BbPluginApi) {
       itemService,
       homeService,
       ensureHomeChat: (steward) => sessionService.ensureHomeChat(steward),
+      invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
+      publish: (channel, payload) => bb.realtime.publish(channel, payload),
       onStewardCreated: (steward) => {
         bb.rpc.experimental_invalidate([
           "stewards:list",

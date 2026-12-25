@@ -48,6 +48,7 @@ const nowSummarySchema = z.object({
   waitingCount: z.number().int().nonnegative(),
   plannedCount: z.number().int().nonnegative(),
   activeChatCount: z.number().int().nonnegative(),
+  unseenCount: z.number().int().nonnegative(),
   headline: z.string(),
 });
 
@@ -171,6 +172,8 @@ const itemRecordSchema = z.object({
   askedBy: z.string().nullable(),
   version: z.number().int().positive(),
   seenEventId: z.string().nullable(),
+  latestEventId: z.string().nullable(),
+  hasUnseen: z.boolean(),
   closedAt: z.number().nullable(),
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -337,6 +340,25 @@ export const stewardRpcContract = defineRpcContract({
     input: z.object({ stewardId: z.string().min(1) }),
     output: homeFilesSnapshotSchema,
     tags: (input) => [stewardHomeTag(input.stewardId)],
+  },
+  readHomeFile: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      relativePath: z.string().min(1).max(200),
+    }),
+    output: homeFileEntrySchema,
+    tags: (input) => [stewardHomeTag(input.stewardId)],
+  },
+  renameChat: {
+    input: z.object({
+      chatId: z.string().min(1),
+      title: z.string().trim().min(1).max(120),
+    }),
+    output: z.object({ chat: chatRecordSchema }),
+  },
+  archiveChat: {
+    input: z.object({ chatId: z.string().min(1) }),
+    output: z.object({ chat: chatRecordSchema }),
   },
   saveHomeFile: {
     input: z.object({

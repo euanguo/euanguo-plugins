@@ -17,7 +17,7 @@ import {
   type StewardTemplateSeed,
 } from "../../lib/domain/types.ts";
 import { retryIdempotentSdkRead } from "../loopback-retry.ts";
-import { stewardConflict, stewardInvalid } from "../rpc-errors.ts";
+import { stewardConflict, stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 import type { StewardFilePort } from "./file-port.ts";
 import type { MemoryReaddGuard } from "./readd-guard.ts";
 
@@ -405,6 +405,31 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     };
   };
 
+  const readHomeFile = async (args: {
+    readonly steward: StewardRecord;
+    readonly relativePath: string;
+    readonly signal?: AbortSignal;
+  }): Promise<StewardHomeFileEntry> => {
+    if (!args.steward.homePath) {
+      throw stewardInvalid(`Steward "${args.steward.name}" does not have a provisioned home directory.`);
+    }
+    const safePath = assertSafeHomeRelativePath(args.relativePath);
+    const read = await deps.filePort.read({
+      hostId: args.steward.hostId,
+      rootPath: args.steward.homePath,
+      relPath: safePath,
+      signal: args.signal,
+    });
+    if (!read) {
+      throw stewardNotFound(`Home file "${safePath}" not found.`);
+    }
+    return {
+      path: safePath,
+      content: read.content,
+      sha256: read.sha256,
+    };
+  };
+
   const saveHomeFile = async (args: {
     readonly steward: StewardRecord;
     readonly relPath: string;
@@ -719,6 +744,7 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     provisionStewardHome,
     copyStewardHomeFiles,
     getHomeFiles,
+    readHomeFile,
     saveHomeFile,
     warmMemoryCache,
     ensureWorkspaceInstructions,

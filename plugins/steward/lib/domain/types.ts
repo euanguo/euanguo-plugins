@@ -85,6 +85,7 @@ export interface StewardNowSummary {
   readonly waitingCount: number;
   readonly plannedCount: number;
   readonly activeChatCount: number;
+  readonly unseenCount: number;
   readonly headline: string;
 }
 
@@ -231,6 +232,8 @@ export interface StewardItemRecord {
   readonly askedBy: string | null;
   readonly version: number;
   readonly seenEventId: string | null;
+  readonly latestEventId: string | null;
+  readonly hasUnseen: boolean;
   readonly closedAt: number | null;
   readonly createdAt: number;
   readonly updatedAt: number;

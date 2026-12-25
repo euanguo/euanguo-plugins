@@ -53,6 +53,15 @@ export interface StewardItemServiceDeps {
   readonly now?: () => number;
 }
 
+const MAX_REQUEST_INPUT_TITLE_CHARS = 160;
+const MAX_PRESENTATION_LABEL_CHARS = 80;
+
+function truncateLabel(value: string, maxChars: number): string {
+  const cleaned = value.replace(/[\r\n]+/g, " ").trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
 interface PendingAskHandle {
   readonly stewardId: string;
   readonly threadId: string;
@@ -64,12 +73,16 @@ interface PendingAskHandle {
   settledByReassign?: {
     readonly targetStewardSlug: string;
   };
+  settledByOwnerUpdate?: {
+    readonly nextState: StewardItemState;
+  };
+  settledByLifecycle?: "deleted" | "runtime-switch";
 }
 
 export interface AskOwnerResult {
   readonly item: StewardItemRecord;
-  readonly outcome: "answered" | "reassigned" | "cancelled" | "disposed";
-  readonly source: "composer" | "rpc" | "reassign" | "cancel" | "dispose";
+  readonly outcome: "answered" | "reassigned" | "cancelled" | "interrupted" | "disposed";
+  readonly source: "composer" | "rpc" | "reassign" | "owner-update" | "cancel" | "system" | "dispose";
   readonly summary: string;
 }
 
@@ -296,6 +309,10 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       mergedLinks = combined;
     }
 
+    const wasNeedsYou = current.state === "needs_you";
+    const exitingNeedsYou = wasNeedsYou && (nextState !== "needs_you" || willBeClosed);
+    const liveAsk = exitingNeedsYou ? pendingAsks.get(args.uid) : undefined;
+
     const updatedResult = deps.store.updateItemCas(args.uid, args.expectedVersion, {
       ...(args.title !== undefined ? { title: args.title.trim() } : {}),
       ...(args.description !== undefined ? { description: args.description } : {}),
@@ -303,6 +320,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       ...(args.statusNote !== undefined ? { statusNote: args.statusNote } : {}),
       ...(args.waitReason !== undefined ? { waitReason: args.waitReason } : {}),
       ...(args.waitTarget !== undefined ? { waitTarget: args.waitTarget } : {}),
+      ...(exitingNeedsYou ? { pendingInteractionId: null } : {}),
       links: mergedLinks,
       snoozedUntil: nextSnoozedUntil,
       closedAt: nextClosedAt,
@@ -314,6 +332,12 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         updatedResult.status,
         updatedResult.status === "conflict" ? updatedResult.current.version : undefined,
       );
+    }
+    if (liveAsk) {
+      liveAsk.settledByOwnerUpdate = { nextState };
+      if (!liveAsk.abortController.signal.aborted) {
+        liveAsk.abortController.abort(new Error("owner_updated_item"));
+      }
     }
     const updated = updatedResult.item;
     const actor = args.actor ?? "owner";
@@ -560,13 +584,20 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
 
     const targetSteward = requireSteward(args.target.targetStewardId);
     const crossSteward = targetSteward.id !== sourceSteward.id;
+    const wasNeedsYou = current.state === "needs_you";
+    const wasOwnerAssigned = current.assigneeKind === "owner";
+    const priorPrompts = wasNeedsYou ? current.decisions.map((d) => d.prompt) : [];
+    const shouldClearNeedsYou = wasNeedsYou;
+    const nextState: StewardItemState = shouldClearNeedsYou ? "working" : current.state;
+
     const result = deps.store.updateItemCas(args.uid, args.expectedVersion, {
       stewardId: targetSteward.id,
       assigneeKind: "steward",
       assigneeStewardId: targetSteward.id,
-      ...(crossSteward
-        ? { originChatId: null, pendingInteractionId: null }
-        : {}),
+      state: nextState,
+      pendingInteractionId: null,
+      ...(shouldClearNeedsYou ? { decisions: [], snoozedUntil: null } : {}),
+      ...(crossSteward ? { originChatId: null } : {}),
     });
     if (result.status !== "updated") {
       throwCasFailure(
@@ -578,15 +609,17 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     }
 
     const updated = result.item;
-    if (crossSteward) {
-      const handle = pendingAsks.get(updated.uid);
-      if (handle) {
-        handle.settledByReassign = { targetStewardSlug: targetSteward.slug };
-        if (!handle.abortController.signal.aborted) {
-          handle.abortController.abort(new Error("reassigned_to_other_steward"));
-        }
+    // Abort any live composer ask on both cross-steward and same-steward owner->steward reassignments.
+    const handle = pendingAsks.get(updated.uid);
+    if (handle) {
+      handle.settledByReassign = { targetStewardSlug: targetSteward.slug };
+      if (!handle.abortController.signal.aborted) {
+        handle.abortController.abort(new Error("reassigned_to_steward"));
       }
+    }
+    if (crossSteward) {
       deps.store.reassignItemEventsSteward(updated.uid, targetSteward.id);
+      deps.store.clearScheduleItemUid(updated.uid, sourceSteward.id);
     }
 
     deps.store.appendItemEvent({
@@ -595,13 +628,14 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       kind: "reassigned",
       actor,
       body: crossSteward
-        ? `reassigned from ${sourceSteward.slug} to ${targetSteward.slug}`
-        : `assigned to ${targetSteward.slug}`,
+        ? `reassigned from ${sourceSteward.slug} to ${targetSteward.slug}${wasNeedsYou ? " (needs_you -> working)" : ""}`
+        : `assigned to ${targetSteward.slug}${wasNeedsYou ? " (needs_you -> working)" : ""}`,
       meta: {
         fromStewardId: sourceSteward.id,
         fromStewardSlug: sourceSteward.slug,
         toStewardId: targetSteward.id,
         toStewardSlug: targetSteward.slug,
+        ...(priorPrompts.length > 0 ? { clearedDecisionPrompts: priorPrompts } : {}),
       },
     });
 
@@ -611,18 +645,24 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     }
 
     let wokeTarget = false;
-    if (crossSteward && args.wakeTarget !== false) {
+    const shouldWake = (crossSteward || wasOwnerAssigned) && args.wakeTarget !== false;
+    if (shouldWake) {
       const handoff = [
-        `[Work item reassigned to you from ${sourceSteward.name}: ${updated.title}]`,
+        crossSteward
+          ? `[Work item reassigned to you from ${sourceSteward.name}: ${updated.title}]`
+          : `[Work item assigned to you from owner: ${updated.title}]`,
         `item_uid: ${updated.uid} | state: ${updated.state}`,
         ...(updated.description ? [`description: ${updated.description}`] : []),
+        ...(priorPrompts.length > 0
+          ? [`prior_open_prompts: ${priorPrompts.join(" | ")}`]
+          : []),
         "Review this item with `steward_items` and continue or ask the owner if blocked.",
       ].join("\n");
       wokeTarget = await wakeStewardChatBestEffort(
         targetSteward,
-        null,
+        crossSteward ? null : updated.originChatId,
         handoff,
-        sourceSteward.slug,
+        crossSteward ? sourceSteward.slug : actor,
         `reassignItem(${updated.uid})`,
       );
     }
@@ -659,6 +699,14 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       const existing = requireItem(args.uid);
       if (existing.stewardId !== args.steward.id) {
         throw stewardInvalid(`Item "${args.uid}" belongs to a different Steward.`);
+      }
+      if (
+        pendingAsks.has(existing.uid) ||
+        (existing.state === "needs_you" && hasUnresolvedDecisions(existing.decisions))
+      ) {
+        throw stewardConflict(
+          `Item "${existing.uid}" already has a pending owner question; wait for the owner's answer.`,
+        );
       }
       const res = deps.store.updateItemCas(existing.uid, undefined, {
         title: args.title.trim() || existing.title,
@@ -733,24 +781,80 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       decisions: item.decisions,
     };
 
+    const clearPendingInteractionBestEffort = (uid: string) => {
+      if (deps.disposeSignal?.aborted) return;
+      const latest = deps.store.getItem(uid);
+      if (!latest || latest.pendingInteractionId === null) return;
+      deps.store.updateItemCas(uid, undefined, { pendingInteractionId: null });
+      notifyItemsChanged(latest.stewardId);
+    };
+
+    const resolveSettledHandle = (currentHandle: PendingAskHandle): AskOwnerResult | null => {
+      if (currentHandle.settledByRpc) {
+        return {
+          item: currentHandle.settledByRpc.item,
+          outcome: "answered",
+          source: "rpc",
+          summary: currentHandle.settledByRpc.summary,
+        };
+      }
+      if (currentHandle.settledByReassign) {
+        return {
+          item: deps.store.getItem(item.uid) ?? item,
+          outcome: "reassigned",
+          source: "reassign",
+          summary: `Item "${item.uid}" was reassigned to Steward "${currentHandle.settledByReassign.targetStewardSlug}".`,
+        };
+      }
+      if (currentHandle.settledByOwnerUpdate) {
+        return {
+          item: deps.store.getItem(item.uid) ?? item,
+          outcome: "interrupted",
+          source: "owner-update",
+          summary: `Owner moved item "${item.uid}" to "${currentHandle.settledByOwnerUpdate.nextState}".`,
+        };
+      }
+      if (currentHandle.settledByLifecycle === "deleted") {
+        return {
+          item,
+          outcome: "interrupted",
+          source: "system",
+          summary: `Steward was deleted while waiting on item "${item.uid}".`,
+        };
+      }
+      if (currentHandle.settledByLifecycle === "runtime-switch") {
+        return {
+          item: deps.store.getItem(item.uid) ?? item,
+          outcome: "interrupted",
+          source: "system",
+          summary: `Steward runtime switched; item "${item.uid}" remains in needs_you.`,
+        };
+      }
+      return null;
+    };
+
+    const requestTitle = truncateLabel(item.title, MAX_REQUEST_INPUT_TITLE_CHARS);
+    const pendingLabel = truncateLabel(`Waiting for ${item.title}`, MAX_PRESENTATION_LABEL_CHARS);
+    const completedLabel = truncateLabel(`Answered ${item.title}`, MAX_PRESENTATION_LABEL_CHARS);
+
     try {
       const result = await deps.ui.requestInput(
         {
           threadId: args.threadId,
           rendererId: "steward-ask",
-          title: item.title,
+          title: requestTitle,
           payload: payload as unknown as JsonValue,
           timeoutMs: STEWARD_ASK_TIMEOUT_MS,
           presentation: {
             label: {
-              pending: `Waiting for ${item.title}`,
-              completed: `Answered ${item.title}`,
+              pending: pendingLabel,
+              completed: completedLabel,
             },
             icon: { glyph: "MessageSquareQuestion" },
           },
           describeSubmission: (value) => {
             const parsed = parseAskSubmission(value);
-            if (!parsed) return { title: `Answered ${item.title}` };
+            if (!parsed) return { title: completedLabel };
             const preview = validateAndApplyDecisionAnswers({
               decisions: item.decisions,
               answers: parsed.answers,
@@ -759,7 +863,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
               comment: parsed.comment,
             });
             return {
-              title: `Answered ${item.title}`,
+              title: completedLabel,
               detail: preview.ok ? preview.formattedSummary : undefined,
             };
           },
@@ -767,26 +871,13 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         { signal: mergedSignal },
       );
 
-      if (handle.settledByRpc) {
-        return {
-          item: handle.settledByRpc.item,
-          outcome: "answered",
-          source: "rpc",
-          summary: handle.settledByRpc.summary,
-        };
-      }
-      if (handle.settledByReassign) {
-        return {
-          item: deps.store.getItem(item.uid) ?? item,
-          outcome: "reassigned",
-          source: "reassign",
-          summary: `Item "${item.uid}" was reassigned to Steward "${handle.settledByReassign.targetStewardSlug}".`,
-        };
-      }
+      const settled = resolveSettledHandle(handle);
+      if (settled) return settled;
 
       if (result.outcome === "submitted") {
         const parsed = parseAskSubmission(result.value);
         if (!parsed) {
+          clearPendingInteractionBestEffort(item.uid);
           throw stewardInvalid("Submitted composer answer payload was malformed.");
         }
         const committed = commitAnswersInternal({
@@ -803,45 +894,40 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         };
       }
 
-      if (deps.disposeSignal?.aborted || result.reason === "plugin-disposed" || result.reason === "server-restarted") {
+      const reason = String(result.reason);
+      if (deps.disposeSignal?.aborted || reason === "plugin-disposed" || reason === "server-restarted") {
         // Leave SQLite untouched so state = "needs_you" survives plugin reload/restart.
         return {
           item,
           outcome: "disposed",
           source: "dispose",
-          summary: `Waiting interrupted by ${result.reason}; item ${item.uid} remains in needs_you.`,
+          summary: `Waiting interrupted by ${reason}; item ${item.uid} remains in needs_you.`,
         };
       }
 
-      // Clear active composer marker while leaving the item in needs_you for right-panel/CLI response.
-      const cleared = deps.store.updateItemCas(item.uid, undefined, {
-        pendingInteractionId: null,
-      });
-      const currentItem = cleared.status === "updated" ? cleared.item : item;
-      notifyItemsChanged(args.steward.id);
-      return {
-        item: currentItem,
-        outcome: "cancelled",
-        source: "cancel",
-        summary: `Owner dismissed the composer prompt (${result.reason}); item ${item.uid} remains in needs_you.`,
-      };
-    } catch (error) {
-      if (handle.settledByRpc) {
-        return {
-          item: handle.settledByRpc.item,
-          outcome: "answered",
-          source: "rpc",
-          summary: handle.settledByRpc.summary,
-        };
-      }
-      if (handle.settledByReassign) {
+      if (reason === "user") {
+        clearPendingInteractionBestEffort(item.uid);
         return {
           item: deps.store.getItem(item.uid) ?? item,
-          outcome: "reassigned",
-          source: "reassign",
-          summary: `Item "${item.uid}" was reassigned to Steward "${handle.settledByReassign.targetStewardSlug}".`,
+          outcome: "cancelled",
+          source: "cancel",
+          summary: `Owner dismissed the composer prompt; item ${item.uid} remains in needs_you.`,
         };
       }
+
+      // System/thread-stop/timeout cancellation: do NOT report as "Owner dismissed".
+      if (reason !== "thread-deleted") {
+        clearPendingInteractionBestEffort(item.uid);
+      }
+      return {
+        item: deps.store.getItem(item.uid) ?? item,
+        outcome: "interrupted",
+        source: "system",
+        summary: `Wait interrupted by system event (${reason}); item ${item.uid} remains in needs_you.`,
+      };
+    } catch (error) {
+      const settled = resolveSettledHandle(handle);
+      if (settled) return settled;
       if (deps.disposeSignal?.aborted) {
         // Preserve state = "needs_you" cleanly across disposal.
         return {
@@ -851,6 +937,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
           summary: `Waiting interrupted by plugin disposal; item ${item.uid} remains in needs_you.`,
         };
       }
+      clearPendingInteractionBestEffort(item.uid);
       throw error;
     } finally {
       if (pendingAsks.get(item.uid) === handle) {
@@ -888,6 +975,18 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     }
     if (args.kind === "event_wait" && !args.eventSpec) {
       throw stewardInvalid("An event_wait schedule requires eventSpec.");
+    }
+    if (args.kind === "watch_pr") {
+      const prUrl = typeof args.eventSpec?.prUrl === "string" ? args.eventSpec.prUrl.trim() : "";
+      if (!prUrl || !/^https?:\/\//i.test(prUrl)) {
+        throw stewardInvalid("A watch_pr schedule requires eventSpec.prUrl as an http(s) URL.");
+      }
+    }
+    if (args.itemUid) {
+      const linked = deps.store.getItem(args.itemUid);
+      if (!linked || linked.stewardId !== args.stewardId) {
+        throw stewardNotFound(`Work item "${args.itemUid}" not found for steward.`);
+      }
     }
     const schedule = deps.store.insertSchedule({
       stewardId: args.stewardId,
@@ -952,6 +1051,42 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     markItemsSeen,
     askOwner,
     hasPendingAsk: (uid: string) => pendingAsks.has(uid),
+    hasPendingAskForThread: (threadId: string) => {
+      for (const handle of pendingAsks.values()) {
+        if (handle.threadId === threadId) return true;
+      }
+      return false;
+    },
+    hasPendingAskForSteward: (stewardId: string) => {
+      for (const handle of pendingAsks.values()) {
+        if (handle.stewardId === stewardId) return true;
+      }
+      return false;
+    },
+    cancelPendingAsksForSteward: (
+      stewardId: string,
+      reason: "deleted" | "runtime-switch",
+    ): number => {
+      let cancelled = 0;
+      for (const [uid, handle] of pendingAsks.entries()) {
+        if (handle.stewardId !== stewardId) continue;
+        handle.settledByLifecycle = reason;
+        if (reason === "runtime-switch") {
+          const latest = deps.store.getItem(uid);
+          if (latest && latest.pendingInteractionId !== null) {
+            deps.store.updateItemCas(uid, undefined, { pendingInteractionId: null });
+          }
+        }
+        if (!handle.abortController.signal.aborted) {
+          handle.abortController.abort(new Error(`steward_${reason}`));
+        }
+        cancelled += 1;
+      }
+      if (cancelled > 0 && reason === "runtime-switch") {
+        notifyItemsChanged(stewardId);
+      }
+      return cancelled;
+    },
     listSchedules,
     createSchedule,
     updateSchedule,

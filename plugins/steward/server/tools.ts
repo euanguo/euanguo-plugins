@@ -6,7 +6,6 @@ import type {
 import { z } from "zod";
 import {
   classifyItemGroup,
-  hasUnresolvedDecisions,
 } from "../lib/domain/items.ts";
 import {
   normalizeMemoryLine,
@@ -14,11 +13,13 @@ import {
 } from "../lib/domain/memory.ts";
 import {
   STEWARD_ITEM_STATES,
+  STEWARD_REALTIME_CHANNEL,
   STEWARD_SCHEDULE_KINDS,
   type StewardItemRecord,
   type StewardRecord,
   type StewardScheduleRecord,
 } from "../lib/domain/types.ts";
+import { stewardHomeTag } from "./contract.ts";
 import type { StewardStore } from "./db.ts";
 import type { StewardItemService } from "./items/item-service.ts";
 import { stewardNotFound } from "./rpc-errors.ts";
@@ -71,6 +72,7 @@ const decisionSchema = z.strictObject({
 export const stewardItemsToolSchema = z.strictObject({
   action: z.enum(["list", "get", "create", "update", "ask", "comment", "reassign"]),
   itemUid: z.string().min(1).max(80).optional(),
+  expectedVersion: z.number().int().positive().optional(),
   state: z.enum(STEWARD_ITEM_STATES).optional(),
   title: z.string().min(1).max(200).optional(),
   description: z.string().max(20_000).optional(),
@@ -129,6 +131,8 @@ export interface StewardToolsDeps {
   readonly itemService: StewardItemService;
   readonly workPort: StewardWorkPort;
   readonly spillStore: SpillStore;
+  readonly invalidate?: (tags: readonly string[]) => void;
+  readonly publish?: (channel: string, payload: unknown) => void;
   readonly now?: () => number;
 }
 
@@ -304,6 +308,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
             const ts = now();
             const rows = sliced.map((item) => [
               item.uid,
+              item.state,
               classifyItemGroup(item, ts),
               `v${item.version}`,
               item.assigneeKind === "owner" ? "owner" : steward.slug,
@@ -315,7 +320,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
                   ["steward", steward.slug],
                   ["total", allItems.length],
                 ]),
-                formatToonTable("items", ["uid", "group", "ver", "assignee", "title"], rows, {
+                formatToonTable("items", ["uid", "state", "group", "ver", "assignee", "title"], rows, {
                   maxCellLen: 160,
                 }),
                 ...sliced.map((item) => `\n---\n${renderDetailedItem(item, [], ts)}`),
@@ -336,7 +341,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               fitConciseToonList(
                 header,
                 "items",
-                ["uid", "state", "ver", "assignee", "title"],
+                ["uid", "state", "group", "ver", "assignee", "title"],
                 rows,
                 allItems.length,
                 'steward_items(action="get", itemUid="...") or pass format="detailed"',
@@ -374,9 +379,9 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               ["group", classifyItemGroup(item, now())],
               ["ver", `v${item.version}`],
               ["assignee", item.assigneeKind === "owner" ? "owner" : steward.slug],
-              ["title", item.title],
+              ["title", item.title.slice(0, 160)],
               ["status_note", item.statusNote ? item.statusNote.slice(0, 120) : null],
-              ["wait_reason", item.waitReason],
+              ["wait_reason", item.waitReason ? item.waitReason.slice(0, 120) : null],
               ["decisions", item.decisions.length > 0 ? item.decisions.length : null],
               ["links", item.links.length > 0 ? item.links.length : null],
               ["events", events.length > 0 ? events.length : null],
@@ -434,19 +439,18 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
             }
             if (
               existing.state === "needs_you" &&
-              hasUnresolvedDecisions(existing.decisions) &&
               params.state &&
-              params.state !== "needs_you" &&
-              params.state !== "canceled"
+              params.state !== "needs_you"
             ) {
               return formatPlainError(
                 "OWNER_DECISION_REQUIRED",
-                `Item "${existing.uid}" is awaiting an owner decision and cannot be moved to "${params.state}" by the agent.`,
-                "Wait for the owner to answer in the composer, right panel, or via `bb steward item answer`.",
+                `Item "${existing.uid}" is in needs_you and cannot be moved to "${params.state}" by the agent.`,
+                "Wait for the owner to answer, reassign, or cancel via the composer, right panel, or `bb steward item`.",
               );
             }
             const updated = await deps.itemService.updateItem({
               uid: existing.uid,
+              expectedVersion: params.expectedVersion,
               title: params.title,
               description: params.description,
               state: params.state,
@@ -491,18 +495,27 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               decisions: params.decisions,
               signal: ctx.signal,
             });
-            return okTextResult(
-              [
-                ...formatKvHeader([
-                  ["item_uid", outcome.item.uid],
-                  ["outcome", outcome.outcome],
-                  ["source", outcome.source],
-                  ["state", outcome.item.state],
-                  ["ver", `v${outcome.item.version}`],
-                ]),
+            if (outcome.outcome === "interrupted" || outcome.outcome === "disposed") {
+              return formatPlainError(
+                "WAIT_INTERRUPTED",
                 outcome.summary,
-              ].join("\n"),
-            );
+                `Item "${outcome.item.uid}" remains in "${outcome.item.state}"; do not treat this as an owner rejection.`,
+              );
+            }
+            const rendered = [
+              ...formatKvHeader([
+                ["item_uid", outcome.item.uid],
+                ["outcome", outcome.outcome],
+                ["source", outcome.source],
+                ["state", outcome.item.state],
+                ["ver", `v${outcome.item.version}`],
+              ]),
+              outcome.summary,
+            ].join("\n");
+            const spilled = deps.spillStore.maybeSpill("steward_items", rendered, [
+              `item_uid: ${outcome.item.uid} | outcome: ${outcome.outcome} | state: ${outcome.item.state}`,
+            ]);
+            return okTextResult(spilled.text);
           }
 
           case "comment": {
@@ -785,6 +798,11 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               content: `${base}${sep}${bullet}\n`,
               expectedSha256: existing?.sha256 ?? null,
             });
+            deps.invalidate?.([stewardHomeTag(steward.id)]);
+            deps.publish?.(STEWARD_REALTIME_CHANNEL, {
+              stewardId: steward.id,
+              scopes: ["home"],
+            });
             return okTextResult(
               formatKvHeader([
                 ["file", relPath],
@@ -806,6 +824,13 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               steward,
               queryOrLine: needle,
             });
+            if (outcome.removedCount > 0) {
+              deps.invalidate?.([stewardHomeTag(steward.id)]);
+              deps.publish?.(STEWARD_REALTIME_CHANNEL, {
+                stewardId: steward.id,
+                scopes: ["home"],
+              });
+            }
             return okTextResult(
               formatKvHeader([
                 ["removed", outcome.removedCount],

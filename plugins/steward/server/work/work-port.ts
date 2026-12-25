@@ -117,21 +117,27 @@ export function createStewardWorkPort(deps: {
       });
 
       if (deps.runner?.spawnWorker) {
-        const spawned = await deps.runner.spawnWorker({
-          steward: args.steward,
-          workerChat: chat,
-          prompt: args.prompt.trim(),
-          projectId,
-          baseBranch: args.baseBranch,
-        });
-        chat =
-          deps.store.updateChat(chat.id, {
-            ...(spawned.threadId !== undefined ? { threadId: spawned.threadId } : {}),
-            ...(spawned.worktreeEnvId !== undefined ? { worktreeEnvId: spawned.worktreeEnvId } : {}),
-            ...(spawned.branchName !== undefined ? { branchName: spawned.branchName } : {}),
-            status: "active",
-            lastActiveAt: now(),
-          }) ?? chat;
+        try {
+          const spawned = await deps.runner.spawnWorker({
+            steward: args.steward,
+            workerChat: chat,
+            prompt: args.prompt.trim(),
+            projectId,
+            baseBranch: args.baseBranch,
+          });
+          chat =
+            deps.store.updateChat(chat.id, {
+              ...(spawned.threadId !== undefined ? { threadId: spawned.threadId } : {}),
+              ...(spawned.worktreeEnvId !== undefined ? { worktreeEnvId: spawned.worktreeEnvId } : {}),
+              ...(spawned.branchName !== undefined ? { branchName: spawned.branchName } : {}),
+              status: "active",
+              lastActiveAt: now(),
+            }) ?? chat;
+        } catch (error) {
+          deps.store.updateChat(chat.id, { status: "error", lastActiveAt: now() });
+          notifyChats(args.steward.id);
+          throw error;
+        }
       }
 
       notifyChats(args.steward.id);
@@ -161,16 +167,19 @@ export function createStewardWorkPort(deps: {
       if (!/^https?:\/\//i.test(prUrl)) {
         throw stewardInvalid("prUrl must be an http(s) URL.");
       }
-      if (args.workerChatId) {
-        const worker = getWorker(args.steward.id, args.workerChatId);
-        deps.store.updateChat(worker.id, { prUrl, lastActiveAt: now() });
-        notifyChats(args.steward.id);
-      }
+      // Validate ownership of both itemUid and workerChatId BEFORE mutating anything.
+      const worker = args.workerChatId
+        ? getWorker(args.steward.id, args.workerChatId)
+        : null;
       if (args.itemUid) {
         const item = deps.store.getItem(args.itemUid);
         if (!item || item.stewardId !== args.steward.id) {
           throw stewardNotFound(`Item "${args.itemUid}" not found for steward.`);
         }
+      }
+      if (worker) {
+        deps.store.updateChat(worker.id, { prUrl, lastActiveAt: now() });
+        notifyChats(args.steward.id);
       }
 
       const schedule = deps.store.insertSchedule({

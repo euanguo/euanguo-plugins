@@ -9,50 +9,36 @@ import { Label } from "@bb-ui/label";
 import { RadioGroup, RadioGroupItem } from "@bb-ui/radio-group";
 import { Textarea } from "@bb-ui/textarea";
 import { isStewardAskPayload } from "../lib/domain/items.ts";
-import type { StewardItemAnswerInput } from "../lib/domain/types.ts";
+import type {
+  StewardItemAnswerInput,
+  StewardItemAskPayload,
+} from "../lib/domain/types.ts";
 
-export function StewardAskInteraction({
-  interaction,
+function StewardAskForm({
+  payload,
   submit,
   cancel,
-}: PluginPendingInteractionProps) {
-  const payload = useMemo(
-    () => (isStewardAskPayload(interaction.payload) ? interaction.payload : null),
-    [interaction.payload],
-  );
-
+}: {
+  readonly payload: StewardItemAskPayload;
+  readonly submit: PluginPendingInteractionProps["submit"];
+  readonly cancel: PluginPendingInteractionProps["cancel"];
+}) {
   const [selectedValues, setSelectedValues] = useState<Record<string, string>>(() => {
     const initial: Record<string, string> = {};
-    if (payload) {
-      for (const decision of payload.decisions) {
-        const rec = decision.options.find((opt) => opt.recommended);
-        if (rec) initial[decision.id] = rec.value;
-      }
+    for (const decision of payload.decisions) {
+      const rec = decision.options.find((opt) => opt.recommended);
+      if (rec) initial[decision.id] = rec.value;
     }
     return initial;
   });
   const [freeTextValues, setFreeTextValues] = useState<Record<string, string>>({});
   const [comment, setComment] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [pendingAction, setPendingAction] = useState<null | "submit" | "cancel">(null);
   const [error, setError] = useState<string | null>(null);
-
-  if (!payload) {
-    return (
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle className="text-sm">{interaction.title}</CardTitle>
-          <CardDescription>Unsupported Steward ask payload.</CardDescription>
-        </CardHeader>
-        <CardContent className="flex justify-end pt-0">
-          <Button variant="outline" size="sm" onClick={() => void cancel()}>
-            Cancel
-          </Button>
-        </CardContent>
-      </Card>
-    );
-  }
+  const busy = pendingAction !== null;
 
   const handleSubmit = async () => {
+    if (busy) return;
     const answers: StewardItemAnswerInput[] = [];
     for (const decision of payload.decisions) {
       const typed = freeTextValues[decision.id]?.trim();
@@ -64,7 +50,7 @@ export function StewardAskInteraction({
       }
       answers.push({ decisionId: decision.id, value });
     }
-    setSubmitting(true);
+    setPendingAction("submit");
     setError(null);
     try {
       const submission: JsonValue = {
@@ -77,7 +63,19 @@ export function StewardAskInteraction({
       await submit(submission);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-      setSubmitting(false);
+      setPendingAction(null);
+    }
+  };
+
+  const handleCancel = async () => {
+    if (busy) return;
+    setPendingAction("cancel");
+    setError(null);
+    try {
+      await cancel();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      setPendingAction(null);
     }
   };
 
@@ -105,6 +103,7 @@ export function StewardAskInteraction({
               {decision.options.length > 0 ? (
                 <RadioGroup
                   value={selectedValues[decision.id] ?? ""}
+                  disabled={busy}
                   onValueChange={(value) => {
                     setSelectedValues((prev) => ({ ...prev, [decision.id]: value }));
                     setFreeTextValues((prev) => ({ ...prev, [decision.id]: "" }));
@@ -115,7 +114,12 @@ export function StewardAskInteraction({
                     const optionId = `steward-ask-${decision.id}-${opt.id}`;
                     return (
                       <div key={opt.id} className="flex items-start gap-2">
-                        <RadioGroupItem id={optionId} value={opt.value} className="mt-0.5" />
+                        <RadioGroupItem
+                          id={optionId}
+                          value={opt.value}
+                          disabled={busy}
+                          className="mt-0.5"
+                        />
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Label htmlFor={optionId}>{opt.label}</Label>
@@ -146,7 +150,7 @@ export function StewardAskInteraction({
                     setFreeTextValues((prev) => ({ ...prev, [decision.id]: val }));
                     setError(null);
                   }}
-                  disabled={submitting}
+                  disabled={busy}
                 />
               ) : null}
             </div>
@@ -161,7 +165,7 @@ export function StewardAskInteraction({
             placeholder="Add context or follow-up guidance..."
             rows={2}
             onChange={(event) => setComment(event.target.value)}
-            disabled={submitting}
+            disabled={busy}
           />
         </div>
 
@@ -175,21 +179,57 @@ export function StewardAskInteraction({
           <Button
             variant="outline"
             size="sm"
-            disabled={submitting}
-            onClick={() => void cancel()}
+            disabled={busy}
+            onClick={() => void handleCancel()}
           >
-            Cancel
+            {pendingAction === "cancel" ? "Cancelling..." : "Cancel"}
           </Button>
           <Button
             variant="default"
             size="sm"
-            disabled={submitting}
+            disabled={busy}
             onClick={() => void handleSubmit()}
           >
-            {submitting ? "Submitting..." : "Submit"}
+            {pendingAction === "submit" ? "Submitting..." : "Submit"}
           </Button>
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+export function StewardAskInteraction({
+  interaction,
+  submit,
+  cancel,
+}: PluginPendingInteractionProps) {
+  const payload = useMemo(
+    () => (isStewardAskPayload(interaction.payload) ? interaction.payload : null),
+    [interaction.payload],
+  );
+
+  if (!payload) {
+    return (
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm">{interaction.title}</CardTitle>
+          <CardDescription>Unsupported Steward ask payload.</CardDescription>
+        </CardHeader>
+        <CardContent className="flex justify-end pt-0">
+          <Button variant="outline" size="sm" onClick={() => void cancel()}>
+            Cancel
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <StewardAskForm
+      key={interaction.id}
+      payload={payload}
+      submit={submit}
+      cancel={cancel}
+    />
   );
 }

@@ -167,6 +167,8 @@ function createHarness() {
     projectId: "proj_sample0001",
   });
 
+  const invalidations: string[][] = [];
+  const publishes: Array<{ channel: string; payload: unknown }> = [];
   const tools = createStewardToolDefinitions({
     store,
     homeService,
@@ -174,6 +176,8 @@ function createHarness() {
     itemService,
     workPort,
     spillStore,
+    invalidate: (tags) => invalidations.push([...tags]),
+    publish: (channel, payload) => publishes.push({ channel, payload }),
     now: () => clock,
   });
   const toolByName = {
@@ -188,6 +192,8 @@ function createHarness() {
     itemService,
     homeService,
     ensureHomeChat: (s) => sessionService.ensureHomeChat(s),
+    invalidate: (tags) => invalidations.push([...tags]),
+    publish: (channel, payload) => publishes.push({ channel, payload }),
     now: () => clock,
   });
 
@@ -205,6 +211,8 @@ function createHarness() {
     toolByName,
     cli,
     runnerEvents,
+    invalidations,
+    publishes,
     cleanup: () => {
       raw.close();
       rmSync(spillsDir, { recursive: true, force: true });
@@ -497,5 +505,93 @@ describe("Steward ACI tools, spill-to-file, Poka-Yoke, CLI & SKILL.md", () => {
     assert.match(content, /^---\nname: steward\ndescription: .+\n---/);
     assert.equal(content.includes("bb-ui"), false);
     assert.equal(content.includes("STEWARD_MIGRATIONS"), false);
+  });
+
+  it("W2-R2: enforces strict needs_you Poka-Yoke, state+group TOON header, home invalidations, readHomeFile, rename/archive chat, and direct owner input tracking", async () => {
+    const h = createHarness();
+    try {
+      const ctx = makeToolCtx("thr_sample0001");
+      // Empty-decisions needs_you item cannot be moved to working OR canceled by agent.
+      const emptyAsk = await h.itemService.createItem({
+        stewardId: h.steward.id,
+        title: "Empty decisions blocker",
+        state: "needs_you",
+      });
+      for (const blockedState of ["working", "done", "canceled"] as const) {
+        const res = await h.toolByName.steward_items.execute(
+          { action: "update", itemUid: emptyAsk.uid, state: blockedState },
+          ctx,
+        );
+        assert.equal(isErrorResult(res), true);
+        assert.ok(getText(res).includes("OWNER_DECISION_REQUIRED"));
+      }
+
+      // Concise items table exposes both state and group columns.
+      const listRes = await h.toolByName.steward_items.execute({ action: "list" }, ctx);
+      assert.ok(getText(listRes).includes("items[1]{uid,state,group,ver,assignee,title}:"));
+
+      // Memory remember/forget invalidate stewardHomeTag and publish home scope.
+      h.invalidations.length = 0;
+      h.publishes.length = 0;
+      await h.toolByName.steward_memory.execute(
+        { action: "remember", topic: "repos", fact: "Keep acme-app checks green" },
+        ctx,
+      );
+      assert.ok(h.invalidations.flat().includes(`steward:${h.steward.id}:home`));
+      assert.ok(
+        h.publishes.some((p) =>
+          (p.payload as { scopes?: string[] }).scopes?.includes("home"),
+        ),
+      );
+      const readTopic = await h.homeService.readHomeFile({
+        steward: h.steward,
+        relativePath: "memory/repos.md",
+      });
+      assert.ok(readTopic.content.includes("Keep acme-app checks green"));
+
+      h.invalidations.length = 0;
+      await h.toolByName.steward_memory.execute(
+        { action: "forget", query: "acme-app checks" },
+        ctx,
+      );
+      assert.ok(h.invalidations.flat().includes(`steward:${h.steward.id}:home`));
+
+      // Direct owner input tracking via recordOwnerInputText supports MemoryReaddGuard restatement.
+      h.sessionService.recordOwnerInputText("thr_sample0001", "Please remember keep acme-app checks green");
+      const guardResult = await h.homeService.saveHomeFile({
+        steward: h.steward,
+        relPath: "MEMORY.md",
+        content: "# MEMORY\n- Keep acme-app checks green\n",
+        expectedSha256: null,
+      });
+      assert.ok(guardResult.content.includes("acme-app checks green"));
+      await h.sessionService.handleThreadIdle("thr_sample0001");
+      const afterIdle = await h.homeService.readHomeFile({
+        steward: h.steward,
+        relativePath: "MEMORY.md",
+      });
+      assert.ok(afterIdle.content.includes("acme-app checks green"));
+
+      // renameChat & archiveChat (home protected) & handleThreadArchived.
+      const topic = await h.sessionService.createTopicChat({
+        stewardId: h.steward.id,
+        title: "Old title",
+      });
+      const renamed = await h.sessionService.renameChat({ chatId: topic.id, title: "New title" });
+      assert.equal(renamed.title, "New title");
+      await assert.rejects(
+        () => h.sessionService.archiveChat({ chatId: h.homeChat.id }),
+        /Cannot archive/,
+      );
+      const archived = await h.sessionService.archiveChat({ chatId: topic.id });
+      assert.equal(archived.status, "archived");
+
+      // thread.archived on home chat resets to idle + threadId=null (never archives canonical home).
+      h.sessionService.handleThreadArchived("thr_sample0001");
+      assert.equal(h.store.getChat(h.homeChat.id)?.status, "idle");
+      assert.equal(h.store.getChat(h.homeChat.id)?.threadId, null);
+    } finally {
+      h.cleanup();
+    }
   });
 });

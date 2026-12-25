@@ -11,10 +11,12 @@ import { slugifyStewardName } from "../lib/domain/memory.ts";
 import {
   STEWARD_ITEM_GROUPS,
   STEWARD_ITEM_STATES,
+  STEWARD_REALTIME_CHANNEL,
   STEWARD_SCHEDULE_KINDS,
   type StewardItemAnswerInput,
   type StewardRecord,
 } from "../lib/domain/types.ts";
+import { stewardHomeTag } from "./contract.ts";
 import type { StewardStore } from "./db.ts";
 import type { StewardItemService } from "./items/item-service.ts";
 import type { StewardHomeService } from "./steward-home/steward-home.ts";
@@ -29,6 +31,8 @@ export interface StewardCliDeps {
   >;
   readonly ensureHomeChat: (steward: StewardRecord) => { readonly id: string };
   readonly onStewardCreated?: (steward: StewardRecord) => void;
+  readonly invalidate?: (tags: readonly string[]) => void;
+  readonly publish?: (channel: string, payload: unknown) => void;
   readonly now?: () => number;
 }
 
@@ -480,6 +484,11 @@ export function createStewardCli(deps: StewardCliDeps): PluginCliRegistration {
               content: `${base}${sep}${bullet}\n`,
               expectedSha256: existing?.sha256 ?? null,
             });
+            deps.invalidate?.([stewardHomeTag(steward.id)]);
+            deps.publish?.(STEWARD_REALTIME_CHANNEL, {
+              stewardId: steward.id,
+              scopes: ["home"],
+            });
             if (options.json) return jsonOut({ file: saved.path, sha256: saved.sha256, status: "saved" });
             return { exitCode: 0, stdout: `saved fact to ${saved.path}`, stderr: "" };
           } catch (error) {
@@ -502,6 +511,13 @@ export function createStewardCli(deps: StewardCliDeps): PluginCliRegistration {
               steward,
               queryOrLine: options.query,
             });
+            if (outcome.removedCount > 0) {
+              deps.invalidate?.([stewardHomeTag(steward.id)]);
+              deps.publish?.(STEWARD_REALTIME_CHANNEL, {
+                stewardId: steward.id,
+                scopes: ["home"],
+              });
+            }
             if (options.json) return jsonOut(outcome);
             return {
               exitCode: 0,

@@ -221,6 +221,8 @@ function mapChatRow(row: Record<string, unknown>): StewardChatRecord {
 }
 
 function mapItemRow(row: Record<string, unknown>): StewardItemRecord {
+  const seenEventId = asNullableString(row.seen_event_id);
+  const latestEventId = asNullableString(row.latest_event_id);
   return {
     uid: String(row.uid),
     stewardId: String(row.steward_id),
@@ -241,7 +243,9 @@ function mapItemRow(row: Record<string, unknown>): StewardItemRecord {
     links: safeJsonParse<StewardItemLink[]>(row.links_json, []),
     askedBy: asNullableString(row.asked_by),
     version: Number(row.version ?? 1),
-    seenEventId: asNullableString(row.seen_event_id),
+    seenEventId,
+    latestEventId,
+    hasUnseen: latestEventId !== null && seenEventId !== latestEventId,
     closedAt: asNullableNumber(row.closed_at),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -729,9 +733,15 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     return updateChat(current.id, { threadId: null, status: "idle" });
   };
 
+  const ITEM_SELECT_WITH_LATEST_EVENT = `SELECT i.*,
+    (SELECT e.id FROM steward_item_events e
+     WHERE e.item_uid = i.uid
+     ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1) AS latest_event_id
+    FROM steward_items i`;
+
   const getItem = (uid: string): StewardItemRecord | null => {
     const row = db
-      .prepare("SELECT * FROM steward_items WHERE uid = ? LIMIT 1")
+      .prepare(`${ITEM_SELECT_WITH_LATEST_EVENT} WHERE i.uid = ? LIMIT 1`)
       .get(uid) as Record<string, unknown> | undefined;
     return row ? mapItemRow(row) : null;
   };
@@ -744,18 +754,18 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       readonly limit?: number;
     },
   ): StewardItemRecord[] => {
-    const clauses = ["steward_id = ?"];
+    const clauses = ["i.steward_id = ?"];
     const params: unknown[] = [stewardId];
     if (options?.state) {
-      clauses.push("state = ?");
+      clauses.push("i.state = ?");
       params.push(options.state);
     }
     if (options?.query?.trim()) {
       const pattern = `%${options.query.trim().toLowerCase()}%`;
-      clauses.push("(LOWER(title) LIKE ? OR LOWER(description) LIKE ? OR LOWER(status_note) LIKE ?)");
+      clauses.push("(LOWER(i.title) LIKE ? OR LOWER(i.description) LIKE ? OR LOWER(i.status_note) LIKE ?)");
       params.push(pattern, pattern, pattern);
     }
-    let sql = `SELECT * FROM steward_items WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC`;
+    let sql = `${ITEM_SELECT_WITH_LATEST_EVENT} WHERE ${clauses.join(" AND ")} ORDER BY i.updated_at DESC`;
     if (options?.limit !== undefined && options.limit > 0) {
       sql += " LIMIT ?";
       params.push(Math.floor(options.limit));
@@ -920,21 +930,23 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
           .map((uid) => getItem(uid))
           .filter((item): item is StewardItemRecord => item !== null && item.stewardId === stewardId)
       : listItems(stewardId);
-    const ts = now();
     let updated = 0;
     for (const item of items) {
-      const latest = db
-        .prepare(
-          "SELECT id FROM steward_item_events WHERE item_uid = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        )
-        .get(item.uid) as { id?: string } | undefined;
-      if (!latest?.id || latest.id === item.seenEventId) continue;
+      if (!item.latestEventId || item.latestEventId === item.seenEventId) continue;
+      // Preserve updated_at so viewing items never resets the 7-day stale timer or ordering.
       const result = db
-        .prepare("UPDATE steward_items SET seen_event_id = ?, updated_at = ? WHERE uid = ?")
-        .run(latest.id, ts, item.uid);
+        .prepare("UPDATE steward_items SET seen_event_id = ? WHERE uid = ?")
+        .run(item.latestEventId, item.uid);
       updated += Number(result.changes);
     }
     return updated;
+  };
+
+  const clearScheduleItemUid = (itemUid: string, stewardId: string): number => {
+    const result = db
+      .prepare("UPDATE steward_schedules SET item_uid = NULL, updated_at = ? WHERE item_uid = ? AND steward_id = ?")
+      .run(now(), itemUid, stewardId);
+    return Number(result.changes);
   };
 
   const getSchedule = (id: string): StewardScheduleRecord | null => {
@@ -1069,12 +1081,27 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
         "SELECT COUNT(*) AS cnt FROM steward_chats WHERE steward_id = ? AND status = 'active'",
       )
       .get(stewardId) as { cnt: number } | undefined;
+    const unseenRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM steward_items i
+         WHERE i.steward_id = ?
+           AND (SELECT e.id FROM steward_item_events e
+                WHERE e.item_uid = i.uid
+                ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1) IS NOT NULL
+           AND (i.seen_event_id IS NULL OR i.seen_event_id != (
+                SELECT e.id FROM steward_item_events e
+                WHERE e.item_uid = i.uid
+                ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1))`,
+      )
+      .get(stewardId) as { cnt: number } | undefined;
 
     const needsYouCount = counts.get("needs_you") ?? 0;
     const workingCount = counts.get("working") ?? 0;
     const waitingCount = counts.get("waiting") ?? 0;
     const plannedCount = counts.get("planned") ?? 0;
     const activeChatCount = Number(activeChatRow?.cnt ?? 0);
+    const unseenCount = Number(unseenRow?.cnt ?? 0);
 
     let headline = "All clear";
     if (needsYouCount > 0) {
@@ -1093,6 +1120,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       waitingCount,
       plannedCount,
       activeChatCount,
+      unseenCount,
       headline,
     };
   };
@@ -1123,6 +1151,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     listItemEvents,
     reassignItemEventsSteward,
     markItemsSeen,
+    clearScheduleItemUid,
     getSchedule,
     listSchedules,
     insertSchedule,

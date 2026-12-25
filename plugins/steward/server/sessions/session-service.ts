@@ -20,11 +20,20 @@ import type { StewardStore } from "../db.ts";
 import type { MemoryReaddGuard } from "../steward-home/readd-guard.ts";
 import type { StewardHomeService } from "../steward-home/steward-home.ts";
 import { retryIdempotentSdkRead } from "../loopback-retry.ts";
-import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
+import { stewardConflict, stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 import {
   STEWARD_AGENT_SKILL_NAMES,
   STEWARD_AGENT_TOOL_NAMES,
 } from "../tools.ts";
+
+export interface StewardAskLifecycleGuard {
+  readonly hasPendingAskForThread: (threadId: string) => boolean;
+  readonly hasPendingAskForSteward: (stewardId: string) => boolean;
+  readonly cancelPendingAsksForSteward: (
+    stewardId: string,
+    reason: "deleted" | "runtime-switch",
+  ) => number;
+}
 
 export interface StewardSessionServiceDeps {
   readonly pluginId?: string;
@@ -33,6 +42,7 @@ export interface StewardSessionServiceDeps {
   readonly store: StewardStore;
   readonly homeService: StewardHomeService;
   readonly readdGuard?: MemoryReaddGuard;
+  readonly askGuard?: StewardAskLifecycleGuard;
   readonly threads: Pick<
     BbPluginApi["sdk"]["threads"],
     "spawn" | "send" | "update" | "stop" | "archive" | "output"
@@ -122,6 +132,11 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   const stewardLocks = new Map<string, Promise<void>>();
   const activeStewardOpCounts = new Map<string, number>();
   const activeChatOps = new Set<string>();
+  let askGuard: StewardAskLifecycleGuard | undefined = deps.askGuard;
+
+  const setAskGuard = (guard: StewardAskLifecycleGuard) => {
+    askGuard = guard;
+  };
 
   const withStewardLock = async <T>(
     stewardId: string,
@@ -450,7 +465,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
         });
         if (!updated) throw stewardNotFound(`Steward "${current.id}" not found.`);
 
-        notifyChange(updated.id, ["steward", "chats", "home"]);
+        notifyChange(updated.id, ["stewards", "chats", "home"]);
         return {
           steward: updated,
           homeChat,
@@ -458,6 +473,13 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           previousThreadId,
           newThreadId: previousThreadId,
         };
+      }
+
+      // Cross-provider or cross-host switch: refuse while live Needs You prompts exist so nothing is destroyed mid-ask.
+      if (askGuard?.hasPendingAskForSteward(current.id)) {
+        throw stewardConflict(
+          "Answer or cancel pending Needs You prompts before switching provider or machine.",
+        );
       }
 
       // Cross-provider or cross-host switch: stop live runtimes first so file copy & output snapshot stay consistent.
@@ -538,7 +560,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           ) {
             await deps.homeService.bestEffortDeleteEnvironment(current.homeEnvironmentId);
           }
-          notifyChange(updated.id, ["steward", "chats", "home"]);
+          notifyChange(updated.id, ["stewards", "chats", "home"]);
           return {
             steward: updated,
             homeChat: updatedHomeChat ?? homeChat,
@@ -641,7 +663,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           await deps.homeService.bestEffortDeleteEnvironment(current.homeEnvironmentId);
         }
 
-        notifyChange(committedSteward.id, ["steward", "chats", "home"]);
+        notifyChange(committedSteward.id, ["stewards", "chats", "home"]);
         return {
           steward: committedSteward,
           homeChat: deps.store.getChat(homeChat.id) ?? updatedHomeChat,
@@ -712,7 +734,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     if (!chat) return;
     reapedThreadIds.delete(threadId);
     deps.store.updateChat(chat.id, { status: "active", lastActiveAt: now() });
-    notifyChange(chat.stewardId, ["chats"]);
+    notifyChange(chat.stewardId, ["stewards", "chats"]);
   };
 
   const handleThreadIdle = async (threadId: string): Promise<void> => {
@@ -728,7 +750,79 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       const latestUserText = lastUserTextByChat.get(chat.id) ?? null;
       await deps.homeService.guardTurnEndMemory({ steward, latestUserText });
     }
-    notifyChange(chat.stewardId, ["steward", "chats", "home"]);
+    notifyChange(chat.stewardId, ["stewards", "chats", "home"]);
+  };
+
+  const recordOwnerInputText = (threadId: string, text: string): void => {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    const chat = deps.store.getChatByThreadId(threadId);
+    if (!chat) return;
+    lastUserTextByChat.set(chat.id, cleaned);
+  };
+
+  const handleThreadArchived = (threadId: string): void => {
+    const chat = deps.store.getChatByThreadId(threadId);
+    if (!chat) return;
+    reapedThreadIds.delete(threadId);
+    lastUserTextByChat.delete(chat.id);
+    lastRuntimeSigByChat.delete(chat.id);
+    deps.store.updateChat(chat.id, {
+      threadId: null,
+      status: chat.kind === "home" ? "idle" : "archived",
+      lastActiveAt: now(),
+    });
+    notifyChange(chat.stewardId, ["stewards", "chats"]);
+  };
+
+  const renameChat = async (args: {
+    readonly chatId: string;
+    readonly title: string;
+  }): Promise<StewardChatRecord> => {
+    const chat = deps.store.getChat(args.chatId);
+    if (!chat) throw stewardNotFound(`Chat "${args.chatId}" not found.`);
+    const title = args.title.trim();
+    if (!title) throw stewardInvalid("Chat title cannot be empty.");
+    const updated = deps.store.updateChat(chat.id, { title });
+    if (!updated) throw stewardNotFound(`Chat "${args.chatId}" not found.`);
+    if (updated.threadId) {
+      try {
+        await deps.threads.update({ threadId: updated.threadId, title });
+      } catch (error) {
+        deps.warn?.(
+          `[steward] renameChat failed to update thread ${updated.threadId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    }
+    notifyChange(updated.stewardId, ["stewards", "chats"]);
+    return updated;
+  };
+
+  const archiveChat = async (args: {
+    readonly chatId: string;
+  }): Promise<StewardChatRecord> => {
+    const chat = deps.store.getChat(args.chatId);
+    if (!chat) throw stewardNotFound(`Chat "${args.chatId}" not found.`);
+    if (chat.kind === "home") {
+      throw stewardInvalid("Cannot archive a Steward's canonical Home chat.");
+    }
+    if (chat.threadId) {
+      await stopBestEffort(chat.threadId, "archive chat");
+      await archiveBestEffort(chat.threadId, "archive chat");
+      reapedThreadIds.delete(chat.threadId);
+    }
+    lastUserTextByChat.delete(chat.id);
+    lastRuntimeSigByChat.delete(chat.id);
+    const archived = deps.store.updateChat(chat.id, {
+      threadId: null,
+      status: "archived",
+      lastActiveAt: now(),
+    });
+    if (!archived) throw stewardNotFound(`Chat "${args.chatId}" not found.`);
+    notifyChange(archived.stewardId, ["stewards", "chats"]);
+    return archived;
   };
 
   const handleThreadFailed = (threadId: string): void => {
@@ -759,6 +853,8 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       if ((activeStewardOpCounts.get(chat.stewardId) ?? 0) > 0) continue;
       const threadId = chat.threadId;
       if (!threadId || reapedThreadIds.has(threadId)) continue;
+      // Never stop a hidden thread while a 7-day requestInput ask is live on it.
+      if (askGuard?.hasPendingAskForThread(threadId)) continue;
       try {
         await deps.threads.stop({ threadId });
         if (deps.store.getChat(chat.id)?.status !== "idle") continue;
@@ -804,6 +900,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   const deleteSteward = async (stewardId: string): Promise<boolean> =>
     withStewardLock(stewardId, async () => {
       const steward = requireSteward(stewardId);
+      askGuard?.cancelPendingAsksForSteward(stewardId, "deleted");
       const chats = deps.store.listChats(stewardId);
       for (const chat of chats) {
         if (!chat.threadId) continue;
@@ -819,19 +916,24 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       deps.readdGuard?.clear(stewardId);
       deps.homeService.evictCachedMemory(stewardId);
       const deleted = deps.store.deleteSteward(stewardId);
-      notifyChange(stewardId, ["steward", "chats", "home"]);
+      notifyChange(stewardId, ["stewards", "chats", "home"]);
       return deleted;
     });
 
   return {
+    setAskGuard,
     ensureHomeChat,
     createTopicChat,
     sendChatMessage,
+    renameChat,
+    archiveChat,
     switchStewardRuntime,
     configureAgent,
+    recordOwnerInputText,
     handleThreadActive,
     handleThreadIdle,
     handleThreadFailed,
+    handleThreadArchived,
     handleThreadDeleted,
     reapIdleHiddenThreads,
     reconcileInstructions,
