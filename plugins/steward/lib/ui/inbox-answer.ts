@@ -5,11 +5,12 @@ import type {
 
 /**
  * Whether an owner may type a free-text answer for this decision instead of
- * picking one of its quick options. Mirrors the Wave C Inbox contract: only
- * decisions explicitly marked `allowFreeText: false` are option-only.
+ * picking one of its quick options. Matches server normalization/validation:
+ * explicit `allowFreeText: true` or optionless decisions allow free text;
+ * option-bearing decisions with `undefined`/`false` stay option-only.
  */
 export function decisionAllowsFreeText(decision: StewardItemDecision): boolean {
-  return decision.allowFreeText !== false;
+  return decision.allowFreeText === true || decision.options.length === 0;
 }
 
 export interface InboxAnswerDraft {
@@ -32,8 +33,8 @@ export type InboxAnswerBuildResult =
 /**
  * Pure answer payload builder for Inbox quick-answering.
  *
- * - Option-only decisions (`allowFreeText: false`) NEVER accept typed text;
- *   a valid selected/recommended/first option value is required instead.
+ * - Option-only decisions (`allowFreeText !== true` with options) NEVER accept
+ *   typed text; a valid selected/recommended/first option value is required.
  * - Free-text decisions use their per-decision typed draft when present, and
  *   fall back to a valid option choice when the draft is empty.
  * - Multi-question items resolve every unresolved decision independently so

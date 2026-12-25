@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
@@ -10,7 +10,10 @@ import {
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
 import type { StewardItemRecord } from "../../lib/domain/types.ts";
-import { isEditableElement } from "../../lib/ui/escape-guard.ts";
+import {
+  hasPortaledOverlayAbove,
+  isEditableElement,
+} from "../../lib/ui/escape-guard.ts";
 import {
   advanceHoverAnswer,
   createInitialHoverAnswerState,
@@ -37,6 +40,7 @@ export function StewardItemHoverCard({
   );
   const [sending, setSending] = useState(false);
   const [pickedValue, setPickedValue] = useState<string | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
 
   const isNeedsYou = item.state === "needs_you";
   const check = isNeedsYou
@@ -54,56 +58,75 @@ export function StewardItemHoverCard({
     ? decisionAllowsFreeText(activeDecision)
     : false;
 
-  const handlePick = async (value: string) => {
-    if (sending || !interactive || !activeDecision) return;
-    const outcome = advanceHoverAnswer(
-      item.decisions,
+  const handlePick = useCallback(
+    async (value: string) => {
+      if (sending || !interactive || !activeDecision) return;
+      const outcome = advanceHoverAnswer(
+        item.decisions,
+        answerState,
+        activeDecision.id,
+        value,
+      );
+      if (outcome.kind === "open_pane") {
+        onCloseHover();
+        onOpenPane();
+        return;
+      }
+      if (outcome.kind === "next") {
+        setAnswerState(outcome.state);
+        return;
+      }
+      setSending(true);
+      setPickedValue(value);
+      const previous = item;
+      optimisticUpsertItem({
+        ...item,
+        state: "working",
+        decisions: item.decisions.map((decision) => {
+          const matched = outcome.answers.find(
+            (a) => a.decisionId === decision.id,
+          );
+          return matched
+            ? {
+                ...decision,
+                resolvedValue: matched.value,
+                resolvedBy: "owner",
+                resolvedAt: Date.now(),
+              }
+            : decision;
+        }),
+      });
+      try {
+        const result = await rpc.call("answerItem", {
+          uid: item.uid,
+          expectedVersion: item.version,
+          answers: [...outcome.answers],
+        });
+        optimisticUpsertItem(result.item);
+        invalidateStewardScopes(item.stewardId, ["items", "stewards"]);
+        onCloseHover();
+      } catch (error) {
+        optimisticUpsertItem(previous);
+        experimental_showErrorToast({
+          error,
+          fallbackMessage: "Could not submit answer",
+        });
+      } finally {
+        setSending(false);
+        setPickedValue(null);
+      }
+    },
+    [
+      sending,
+      interactive,
+      activeDecision,
+      item,
       answerState,
-      activeDecision.id,
-      value,
-    );
-    if (outcome.kind === "open_pane") {
-      onCloseHover();
-      onOpenPane();
-      return;
-    }
-    if (outcome.kind === "next") {
-      setAnswerState(outcome.state);
-      return;
-    }
-    setSending(true);
-    setPickedValue(value);
-    const previous = item;
-    optimisticUpsertItem({
-      ...item,
-      state: "working",
-      decisions: item.decisions.map((decision) => {
-        const matched = outcome.answers.find((a) => a.decisionId === decision.id);
-        return matched
-          ? { ...decision, resolvedValue: matched.value, resolvedBy: "owner", resolvedAt: Date.now() }
-          : decision;
-      }),
-    });
-    try {
-      const result = await rpc.call("answerItem", {
-        uid: item.uid,
-        expectedVersion: item.version,
-        answers: [...outcome.answers],
-      });
-      optimisticUpsertItem(result.item);
-      invalidateStewardScopes(item.stewardId, ["items", "stewards"]);
-      onCloseHover();
-    } catch (error) {
-      optimisticUpsertItem(previous);
-      experimental_showErrorToast({
-        error,
-        fallbackMessage: "Could not submit answer",
-      });
-    } finally {
-      setSending(false);
-      setPickedValue(null);
-    }
-  };
+      rpc,
+      onCloseHover,
+      onOpenPane,
+    ],
+  );
 
   // Instant 1..N quick-reply shortcuts matching the visible option order.
   useEffect(() => {
@@ -120,6 +143,7 @@ export function StewardItemHoverCard({
         return;
       }
       if (isEditableElement(event.target)) return;
+      if (cardRef.current && hasPortaledOverlayAbove(cardRef.current)) return;
       if (!/^[1-9]$/.test(event.key)) return;
       const optionIndex = Number.parseInt(event.key, 10) - 1;
       const option = sortedOptions[optionIndex];
@@ -130,7 +154,7 @@ export function StewardItemHoverCard({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  });
+  }, [interactive, sending, activeDecision, sortedOptions, handlePick]);
 
   if (isNeedsYou) {
     const hoverCheck = check ?? inspectHoverAnswerability(item.decisions);
@@ -142,7 +166,7 @@ export function StewardItemHoverCard({
         item.statusNote ||
         "Open item to respond.";
       return (
-        <div className="space-y-2">
+        <div ref={cardRef} className="space-y-2">
           <p className="text-xs font-semibold leading-4 text-foreground">{item.title}</p>
           <p className="line-clamp-3 text-xs leading-snug text-muted-foreground">{prompt}</p>
           <Button
@@ -168,7 +192,7 @@ export function StewardItemHoverCard({
     if (!activeDecision) return null;
 
     return (
-      <div className="space-y-2">
+      <div ref={cardRef} className="space-y-2">
         <p className="text-xs font-semibold leading-4 text-foreground">{item.title}</p>
         <div className="flex items-start justify-between gap-2">
           <p className="min-w-0 flex-1 text-xs leading-snug text-muted-foreground">
@@ -214,7 +238,7 @@ export function StewardItemHoverCard({
                       aria-label="Recommended"
                     />
                   ) : null}
-                  {sortedOptions.length > 1 ? (
+                  {sortedOptions.length > 1 && index < 9 ? (
                     <span
                       className="inline-flex size-5 items-center justify-center rounded border border-border/60 bg-background/60 text-[10px] text-muted-foreground tabular-nums"
                       aria-hidden="true"
@@ -248,7 +272,7 @@ export function StewardItemHoverCard({
   }
 
   return (
-    <div className="space-y-1.5">
+    <div ref={cardRef} className="space-y-1.5">
       <p className="text-xs font-semibold leading-4 text-foreground">{item.title}</p>
       {item.waitReason ? (
         <p className="text-xs text-foreground">

@@ -15,6 +15,7 @@ import type {
   StewardItemRecord,
 } from "../../lib/domain/types.ts";
 import { sortRecommendedOptions } from "../../lib/ui/hover-answer.ts";
+import { decisionAllowsFreeText } from "../../lib/ui/inbox-answer.ts";
 
 export function StewardItemDecisionCard({
   stewardId,
@@ -95,7 +96,7 @@ export function StewardItemDecisionCard({
       <CardContent className="space-y-3 pt-0">
         {item.decisions.map((decision) => {
           const ordered = sortRecommendedOptions(decision.options);
-          const allowFreeText = decision.allowFreeText === true || ordered.length === 0;
+          const allowFreeText = decisionAllowsFreeText(decision);
           return (
             <div key={decision.id} className="space-y-2">
               <p className="text-xs font-medium text-foreground">{decision.prompt}</p>

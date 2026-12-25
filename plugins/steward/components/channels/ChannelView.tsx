@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_lazy,
   experimental_showErrorToast,
@@ -63,7 +63,12 @@ import {
   validateChannelHandoffDraft,
   type ChannelHandoffValidationResult,
 } from "../../lib/ui/channel.ts";
-import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
+import {
+  attachWindowEscapeGuard,
+  cancelDeferredOverlayOpen,
+  resolveTopmostActiveDialog,
+  scheduleDeferredOverlayOpen,
+} from "../../lib/ui/escape-guard.ts";
 import { formatRelativeTime } from "../../lib/ui/format.ts";
 import {
   resolveInspectorPresentation,
@@ -152,10 +157,19 @@ export function ChannelView({ channelId }: { readonly channelId: string }) {
   const { stewards } = useStewardsList();
   const { channel, loading, error, refresh } = useChannelDetail(channelId);
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const containerWidth = useContainerWidth(containerRef);
+  const [containerRef, containerWidth] = useContainerWidth();
+  const rootElementRef = useRef<HTMLDivElement | null>(null);
+  const setContainerNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      rootElementRef.current = node;
+      containerRef(node);
+    },
+    [containerRef],
+  );
   const presentation: StewardInspectorPresentation =
     resolveInspectorPresentation(containerWidth, isCompact);
+  const prevPresentationRef = useRef<StewardInspectorPresentation | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const handoffDialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -171,6 +185,37 @@ export function ChannelView({ channelId }: { readonly channelId: string }) {
   const [handoffDraft, setHandoffDraft] = useState<HandoffDraftState | null>(
     null,
   );
+
+  useEffect(() => {
+    return () => cancelDeferredOverlayOpen(overlayTimerRef);
+  }, []);
+
+  // Keep docked/drawer open state coherent across the 900px breakpoint.
+  useEffect(() => {
+    if (containerWidth <= 0) return;
+    const prev = prevPresentationRef.current;
+    if (prev === null) {
+      prevPresentationRef.current = presentation;
+      if (presentation === "docked" && settingsDrawerOpen) {
+        setSettingsDockedOpen(true);
+        setSettingsDrawerOpen(false);
+      }
+      return;
+    }
+    if (prev === presentation) return;
+    prevPresentationRef.current = presentation;
+    if (presentation === "drawer") {
+      setSettingsDrawerOpen(settingsDockedOpen);
+    } else {
+      setSettingsDockedOpen(settingsDrawerOpen);
+      setSettingsDrawerOpen(false);
+    }
+  }, [
+    containerWidth,
+    presentation,
+    settingsDockedOpen,
+    settingsDrawerOpen,
+  ]);
 
   const memberById = useMemo(() => {
     const map = new Map<string, NonNullable<typeof channel>["members"][number]>();
@@ -194,20 +239,23 @@ export function ChannelView({ channelId }: { readonly channelId: string }) {
     endRef.current?.scrollIntoView?.({ block: "end" });
   }, [messageCount]);
 
+  const handoffOpen = handoffDraft?.open ?? false;
+  const handoffCreating = handoffDraft?.creating ?? false;
+
   useEffect(() => {
-    if (!handoffDraft?.open) return;
+    if (!handoffOpen) return;
     return attachWindowEscapeGuard(
       () => handoffDialogRef.current,
       () => {
-        if (!handoffDraft.creating) setHandoffDraft(null);
+        if (!handoffCreating) setHandoffDraft(null);
       },
     );
-  }, [handoffDraft]);
+  }, [handoffOpen, handoffCreating]);
 
   useEffect(() => {
     if (!deleteOpen) return;
     return attachWindowEscapeGuard(
-      () => containerRef.current,
+      () => resolveTopmostActiveDialog() ?? rootElementRef.current,
       () => {
         if (!deleting) setDeleteOpen(false);
       },
@@ -433,13 +481,16 @@ export function ChannelView({ channelId }: { readonly channelId: string }) {
   };
 
   const openHandoffDialog = (source?: ChannelMessage) => {
-    const defaultAssignee = channel.leadStewardId ?? channel.members[0]?.stewardId ?? "";
+    const defaultAssignee =
+      channel.leadStewardId ?? channel.members[0]?.stewardId ?? "";
     const sourceAssignee =
       source?.senderStewardId &&
-      channel.members.some((member) => member.stewardId === source.senderStewardId)
+      channel.members.some(
+        (member) => member.stewardId === source.senderStewardId,
+      )
         ? source.senderStewardId
         : defaultAssignee;
-    setHandoffDraft({
+    const nextDraft: HandoffDraftState = {
       open: true,
       messageId: source?.id ?? null,
       title: source ? firstLineTitle(source.body) : "",
@@ -447,7 +498,15 @@ export function ChannelView({ channelId }: { readonly channelId: string }) {
       stewardId: sourceAssignee,
       error: null,
       creating: false,
-    });
+    };
+    if (presentation === "drawer" && settingsDrawerOpen) {
+      setSettingsDrawerOpen(false);
+      scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+        setHandoffDraft(nextDraft),
+      );
+      return;
+    }
+    setHandoffDraft(nextDraft);
   };
 
   const handoffErrorMessage = (
@@ -705,7 +764,7 @@ export function ChannelView({ channelId }: { readonly channelId: string }) {
 
   return (
     <div
-      ref={containerRef}
+      ref={setContainerNode}
       data-bb-plugin="steward"
       className="flex h-full min-h-0 flex-col bg-background"
     >
@@ -856,14 +915,24 @@ export function ChannelView({ channelId }: { readonly channelId: string }) {
                     : t("channel.actionPause")}
                 </span>
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setQuickSwitchOpen(true)}>
+              <DropdownMenuItem
+                onSelect={() =>
+                  scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+                    setQuickSwitchOpen(true),
+                  )
+                }
+              >
                 <Icon name="Layers" className="size-4" aria-hidden="true" />
                 <span>{t("channel.quickSwitch")}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 className="text-destructive focus:text-destructive"
-                onSelect={() => setDeleteOpen(true)}
+                onSelect={() =>
+                  scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+                    setDeleteOpen(true),
+                  )
+                }
               >
                 <Icon name="Trash2" className="size-4" aria-hidden="true" />
                 <span>{t("channel.delete")}</span>

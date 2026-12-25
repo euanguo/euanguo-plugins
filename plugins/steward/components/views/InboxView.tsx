@@ -41,6 +41,7 @@ import {
 import {
   clearPendingPanelDeepLink,
   peekPendingPanelDeepLink,
+  setPendingInspectorIntent,
   subscribePendingPanelDeepLink,
 } from "../../lib/ui/panel-tabs.ts";
 import type { StewardInboxTab } from "../../lib/ui/route.ts";
@@ -188,6 +189,13 @@ export function InboxView({
   };
 
   const handleGoToChat = (item: GlobalInboxItem) => {
+    setPendingInspectorIntent({
+      stewardId: item.stewardId,
+      stewardSlug: item.stewardSlug,
+      intent: "open-item",
+      itemUid: item.uid,
+      openSettings: null,
+    });
     navigate.toSteward(item.stewardSlug, item.originChatId ?? undefined);
   };
 
@@ -379,9 +387,15 @@ export function InboxView({
           </div>
 
           <div className="space-y-0.5">
-            <h3 className="text-sm font-semibold text-foreground">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-auto max-w-full justify-start whitespace-normal px-0 py-0 text-left text-sm font-semibold text-foreground hover:bg-transparent hover:underline"
+              onClick={() => handleGoToChat(item)}
+            >
               {item.title}
-            </h3>
+            </Button>
             {item.description ? (
               <p className="line-clamp-2 text-xs text-muted-foreground">
                 {item.description}
@@ -589,17 +603,30 @@ export function InboxView({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="h-9 gap-1.5 text-xs text-muted-foreground sm:h-8"
-              disabled={locked}
-              onClick={() => handleGoToChat(item)}
-            >
-              <Icon name="MessageSquare" className="size-3.5" aria-hidden="true" />
-              <span>{t("inbox.goToChat")}</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-9 gap-1.5 text-xs sm:h-8"
+                disabled={locked}
+                onClick={() => handleGoToChat(item)}
+              >
+                <Icon name="FileText" className="size-3.5" aria-hidden="true" />
+                <span>{t("inbox.viewItem")}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-9 gap-1.5 text-xs text-muted-foreground sm:h-8"
+                disabled={locked}
+                onClick={() => handleGoToChat(item)}
+              >
+                <Icon name="MessageSquare" className="size-3.5" aria-hidden="true" />
+                <span>{t("inbox.goToChat")}</span>
+              </Button>
+            </div>
             <div className="flex items-center gap-2">
               <Button
                 type="button"
@@ -661,7 +688,15 @@ export function InboxView({
                 {formatRelativeTime(item.updatedAt)}
               </span>
             </div>
-            <h3 className="text-sm font-medium text-foreground">{item.title}</h3>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-auto max-w-full justify-start whitespace-normal px-0 py-0 text-left text-sm font-medium text-foreground hover:bg-transparent hover:underline"
+              onClick={() => handleGoToChat(item)}
+            >
+              {item.title}
+            </Button>
             {item.description ? (
               <p className="line-clamp-2 text-xs text-muted-foreground">
                 {item.description}
@@ -673,10 +708,20 @@ export function InboxView({
               </p>
             ) : null}
           </div>
-          <div className="flex shrink-0 items-center gap-2 border-t border-border/50 pt-2 sm:border-t-0 sm:pt-0">
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border/50 pt-2 sm:border-t-0 sm:pt-0">
             <Button
               type="button"
               variant="outline"
+              size="sm"
+              className="h-9 gap-1.5 text-xs sm:h-8"
+              onClick={() => handleGoToChat(item)}
+            >
+              <Icon name="FileText" className="size-3.5" aria-hidden="true" />
+              <span>{t("inbox.viewItem")}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
               size="sm"
               className="h-9 gap-1.5 text-xs sm:h-8"
               onClick={() => handleGoToChat(item)}

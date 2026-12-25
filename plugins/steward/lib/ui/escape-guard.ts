@@ -72,10 +72,10 @@ export function isImeEvent(event: Pick<EscapeEventLike, "isComposing" | "keyCode
 }
 
 /**
- * Guard right-panel drill-down views (`StewardItemPane`, `StewardSettingsView`,
- * inline panel search) so pressing `Escape` returns to the panel root instead of
- * bubbling into BB's global `"Back to app"` handler, while never hijacking
- * Escape from portaled overlays or active/post-composition IME sessions.
+ * Guard drill-in views (`StewardItemPane`, inline panel search) so pressing
+ * `Escape` returns to the panel/list root instead of bubbling into BB's global
+ * `"Back to app"` handler, while never hijacking Escape from portaled overlays
+ * or active/post-composition IME sessions.
  */
 export function interceptPanelEscape(
   event: EscapeEventLike,
@@ -92,31 +92,196 @@ export function interceptPanelEscape(
   return true;
 }
 
+const INACTIVE_OVERLAY_SELECTOR =
+  '[inert], [aria-hidden="true"], [data-state="closed"], [hidden]';
+const DOCUMENT_POSITION_FOLLOWING = 4;
+
+function isInactiveOverlayElement(el: Element): boolean {
+  const anyEl = el as unknown as {
+    hasAttribute?: (name: string) => boolean;
+    getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => unknown;
+  };
+  if (typeof anyEl.hasAttribute === "function") {
+    if (anyEl.hasAttribute("inert") || anyEl.hasAttribute("hidden")) return true;
+  }
+  if (typeof anyEl.getAttribute === "function") {
+    if (anyEl.getAttribute("aria-hidden") === "true") return true;
+    if (anyEl.getAttribute("data-state") === "closed") return true;
+  }
+  if (typeof anyEl.closest === "function") {
+    try {
+      if (anyEl.closest(INACTIVE_OVERLAY_SELECTOR)) return true;
+    } catch {
+      // Ignore malformed mock DOMs.
+    }
+  }
+  return false;
+}
+
+function isVisibleOverlayElement(el: Element): boolean {
+  if (isInactiveOverlayElement(el)) return false;
+  const anyEl = el as unknown as {
+    getBoundingClientRect?: () => { readonly width: number; readonly height: number };
+    ownerDocument?: Document | null;
+  };
+  if (typeof anyEl.getBoundingClientRect !== "function") return true;
+  const rect = anyEl.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+  const doc =
+    anyEl.ownerDocument ??
+    (typeof document !== "undefined" ? document : null);
+  const win =
+    doc?.defaultView ??
+    (typeof window !== "undefined"
+      ? (window as unknown as Window)
+      : null);
+  if (win && typeof win.getComputedStyle === "function") {
+    try {
+      const style = win.getComputedStyle(el);
+      if (style && (style.display === "none" || style.visibility === "hidden")) {
+        return false;
+      }
+    } catch {
+      // Ignore mock elements without a full style engine.
+    }
+  }
+  return true;
+}
+
+function containsSafe(parent: Element, child: Element): boolean {
+  const fn = (parent as unknown as { contains?: (node: unknown) => boolean })
+    .contains;
+  if (typeof fn !== "function") return false;
+  try {
+    return fn.call(parent, child);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Checks whether a portaled dropdown/listbox/dialog sits *above* `container`
- * (ignoring any ancestor mobile drawer `[role="dialog"]` that wraps `container`).
+ * DOM-order stacking check: only overlays mounted AFTER the guard container
+ * are considered "above" it. Minimal test doubles without
+ * `compareDocumentPosition` fall back to treating active visible overlays as
+ * above for compatibility.
+ */
+function isMountedAfterContainer(
+  container: Element,
+  candidate: Element,
+): boolean {
+  const anyContainer = container as unknown as {
+    compareDocumentPosition?: (other: Node) => number;
+  };
+  if (typeof anyContainer.compareDocumentPosition !== "function") {
+    return true;
+  }
+  try {
+    const position = anyContainer.compareDocumentPosition(
+      candidate as unknown as Node,
+    );
+    return (position & DOCUMENT_POSITION_FOLLOWING) !== 0;
+  } catch {
+    return true;
+  }
+}
+
+function isOverlayAboveContainer(
+  container: Element,
+  candidate: Element,
+): boolean {
+  if (candidate === container) return false;
+  if (containsSafe(candidate, container)) return false;
+  if (containsSafe(container, candidate)) return false;
+  if (!isVisibleOverlayElement(candidate)) return false;
+  return isMountedAfterContainer(container, candidate);
+}
+
+/**
+ * Checks whether an ACTIVE portaled dropdown/listbox/dialog sits *above*
+ * `container`:
+ * - ignores closed/hidden/inert persistent drawers (`inert`,
+ *   `aria-hidden="true"`, `data-state="closed"`, `hidden`, `visibility:hidden`,
+ *   `display:none`, zero-rect);
+ * - ignores ancestor/descendant relationships;
+ * - respects DOM stacking order via `compareDocumentPosition` so an underlying
+ *   Vaul drawer/sibling mounted before the active dialog never disables its
+ *   Escape guard.
  */
 export function hasPortaledOverlayAbove(
   container: Element | null,
   doc: Document = document,
 ): boolean {
   if (!container) return false;
-  const popups = doc.querySelectorAll(FLOATING_POPUP_SELECTOR);
+  const popups = Array.from(doc.querySelectorAll(FLOATING_POPUP_SELECTOR));
   for (const el of popups) {
-    if (el === container || el.contains(container)) continue;
-    const rect = el.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) return true;
+    if (isOverlayAboveContainer(container, el)) return true;
   }
-  const dialogs = doc.querySelectorAll('[role="dialog"]');
+  const dialogs = Array.from(doc.querySelectorAll('[role="dialog"]'));
   for (const dlg of dialogs) {
-    if (dlg === container || dlg.contains(container)) continue;
-    if (container.contains(dlg)) continue;
-    const rect = dlg.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0 && (dlg.textContent ?? "").trim().length > 0) {
-      return true;
-    }
+    if (!isOverlayAboveContainer(container, dlg)) continue;
+    if ((dlg.textContent ?? "").trim().length > 0) return true;
   }
   return false;
+}
+
+/**
+ * Resolves the top-most ACTIVE portaled dialog/alertdialog in document order.
+ * Used by `ConfirmDeleteDialog` Escape guards whose bb-ui wrapper does not
+ * forward a content ref.
+ */
+export function resolveTopmostActiveDialog(
+  doc: Document | null =
+    typeof document !== "undefined" ? document : null,
+): Element | null {
+  if (!doc) return null;
+  let top: Element | null = null;
+  const dialogs = Array.from(
+    doc.querySelectorAll('[role="dialog"], [role="alertdialog"]'),
+  );
+  for (const dlg of dialogs) {
+    if (!isVisibleOverlayElement(dlg)) continue;
+    if ((dlg.textContent ?? "").trim().length === 0) continue;
+    top = dlg;
+  }
+  return top;
+}
+
+export const DEFERRED_OVERLAY_OPEN_DELAY_MS = 60;
+
+export interface OverlayTimerRef {
+  current: number | null;
+}
+
+/**
+ * Defers opening a modal dialog until the underlying Vaul drawer / menu close
+ * animation settles (60ms) so stacked `z-50` portals never swallow the click
+ * or bury the dialog. Call `cancelDeferredOverlayOpen` on unmount.
+ */
+export function scheduleDeferredOverlayOpen(
+  timerRef: OverlayTimerRef,
+  callback: () => void,
+  delayMs: number = DEFERRED_OVERLAY_OPEN_DELAY_MS,
+): void {
+  if (typeof window === "undefined") {
+    callback();
+    return;
+  }
+  if (timerRef.current !== null) {
+    window.clearTimeout(timerRef.current);
+  }
+  timerRef.current = window.setTimeout(() => {
+    timerRef.current = null;
+    callback();
+  }, delayMs);
+}
+
+export function cancelDeferredOverlayOpen(timerRef: OverlayTimerRef): void {
+  if (timerRef.current === null) return;
+  if (typeof window !== "undefined") {
+    window.clearTimeout(timerRef.current);
+  }
+  timerRef.current = null;
 }
 
 /**

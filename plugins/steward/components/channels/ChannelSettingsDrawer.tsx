@@ -46,7 +46,12 @@ import {
   clampChannelMaxTurnsDraft,
   channelItemStatePillClass,
 } from "../../lib/ui/channel.ts";
-import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
+import {
+  attachWindowEscapeGuard,
+  cancelDeferredOverlayOpen,
+  resolveTopmostActiveDialog,
+  scheduleDeferredOverlayOpen,
+} from "../../lib/ui/escape-guard.ts";
 import { useStewardI18n, type StewardMessageKey } from "../../lib/i18n/index.ts";
 import { StewardAvatar } from "../ui/StewardAvatar.tsx";
 
@@ -95,6 +100,22 @@ interface MemberDraft {
   readonly position: number;
 }
 
+function memberDraftsFromChannel(
+  members: ChannelDetail["members"],
+): readonly MemberDraft[] {
+  return members.map((member) => ({
+    stewardId: member.stewardId,
+    roleLabel: member.roleLabel,
+    position: member.position,
+  }));
+}
+
+function memberDraftsSignature(members: readonly MemberDraft[]): string {
+  return members
+    .map((member) => `${member.stewardId}:${member.roleLabel}:${member.position}`)
+    .join("|");
+}
+
 interface ChannelUpdatePatch {
   name?: string;
   description?: string;
@@ -126,6 +147,7 @@ export function ChannelSettingsDrawer({
   const { stewards } = useStewardsList();
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const dangerAnchorRef = useRef<HTMLElement | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
 
   const [activeTab, setActiveTab] = useState<"handoffs" | "config">("handoffs");
   const [nameDraft, setNameDraft] = useState(channel.name);
@@ -135,11 +157,7 @@ export function ChannelSettingsDrawer({
   );
   const [maxTurnsDraft, setMaxTurnsDraft] = useState(String(channel.maxTurns));
   const [memberDraft, setMemberDraft] = useState<readonly MemberDraft[]>(() =>
-    channel.members.map((member) => ({
-      stewardId: member.stewardId,
-      roleLabel: member.roleLabel,
-      position: member.position,
-    })),
+    memberDraftsFromChannel(channel.members),
   );
   const [leadDraft, setLeadDraft] = useState(
     channel.leadStewardId ?? channel.members[0]?.stewardId ?? "",
@@ -149,25 +167,103 @@ export function ChannelSettingsDrawer({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const draftsRef = useRef({
+    nameDraft,
+    descriptionDraft,
+    topologyDraft,
+    maxTurnsDraft,
+    memberDraft,
+    leadDraft,
+  });
+  draftsRef.current = {
+    nameDraft,
+    descriptionDraft,
+    topologyDraft,
+    maxTurnsDraft,
+    memberDraft,
+    leadDraft,
+  };
+  const lastSyncedRef = useRef({
+    name: channel.name,
+    description: channel.description,
+    topology: channel.topology,
+    maxTurns: String(channel.maxTurns),
+    memberSig: memberDraftsSignature(memberDraftsFromChannel(channel.members)),
+    lead: channel.leadStewardId ?? channel.members[0]?.stewardId ?? "",
+  });
+
   useEffect(() => {
-    setTopologyDraft(channel.topology);
-  }, [channel.topology]);
+    return () => cancelDeferredOverlayOpen(overlayTimerRef);
+  }, []);
+
+  // Sync external server updates into clean drafts while preserving any dirty
+  // user edits the owner has already typed/picked.
+  useEffect(() => {
+    const prev = lastSyncedRef.current;
+    const drafts = draftsRef.current;
+    const next = {
+      name: channel.name,
+      description: channel.description,
+      topology: channel.topology,
+      maxTurns: String(channel.maxTurns),
+      memberSig: memberDraftsSignature(memberDraftsFromChannel(channel.members)),
+      lead: channel.leadStewardId ?? channel.members[0]?.stewardId ?? "",
+    };
+    if (next.name !== prev.name && drafts.nameDraft === prev.name) {
+      setNameDraft(next.name);
+    }
+    if (
+      next.description !== prev.description &&
+      drafts.descriptionDraft === prev.description
+    ) {
+      setDescriptionDraft(next.description);
+    }
+    if (
+      next.topology !== prev.topology &&
+      drafts.topologyDraft === prev.topology
+    ) {
+      setTopologyDraft(next.topology);
+    }
+    if (next.maxTurns !== prev.maxTurns && drafts.maxTurnsDraft === prev.maxTurns) {
+      setMaxTurnsDraft(next.maxTurns);
+    }
+    if (
+      next.memberSig !== prev.memberSig &&
+      memberDraftsSignature(drafts.memberDraft) === prev.memberSig
+    ) {
+      setMemberDraft(memberDraftsFromChannel(channel.members));
+    }
+    if (next.lead !== prev.lead && drafts.leadDraft === prev.lead) {
+      setLeadDraft(next.lead);
+    }
+    lastSyncedRef.current = next;
+  }, [
+    channel.name,
+    channel.description,
+    channel.topology,
+    channel.maxTurns,
+    channel.members,
+    channel.leadStewardId,
+  ]);
 
   useEffect(() => {
     if (presentation !== "drawer" || !drawerOpen) return;
     return attachWindowEscapeGuard(
       () => drawerRef.current,
-      () => onDrawerOpenChange(false),
+      () => {
+        if (savingKey === null) onDrawerOpenChange(false);
+      },
     );
-  }, [presentation, drawerOpen, onDrawerOpenChange]);
+  }, [presentation, drawerOpen, onDrawerOpenChange, savingKey]);
 
   useEffect(() => {
     if (!deleteOpen) return;
     return attachWindowEscapeGuard(
       () =>
-        presentation === "drawer"
+        resolveTopmostActiveDialog() ??
+        (presentation === "drawer"
           ? drawerRef.current
-          : dangerAnchorRef.current,
+          : dangerAnchorRef.current),
       () => {
         if (!deleting) setDeleteOpen(false);
       },
@@ -265,9 +361,10 @@ export function ChannelSettingsDrawer({
     const clamped = clampChannelMaxTurnsDraft(maxTurnsDraft, channel.maxTurns);
     setMaxTurnsDraft(String(clamped));
     if (clamped === channel.maxTurns) return;
-    await runUpdate("maxTurns", { maxTurns: clamped }, (next) => {
+    const ok = await runUpdate("maxTurns", { maxTurns: clamped }, (next) => {
       setMaxTurnsDraft(String(next.maxTurns));
     });
+    if (!ok) setMaxTurnsDraft(String(channel.maxTurns));
   };
 
   const moveMember = (stewardId: string, direction: -1 | 1) => {
@@ -911,7 +1008,16 @@ export function ChannelSettingsDrawer({
                     type="button"
                     variant="destructive"
                     size="sm"
-                    onClick={() => setDeleteOpen(true)}
+                    onClick={() => {
+                      if (presentation === "drawer") {
+                        onDrawerOpenChange(false);
+                        scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+                          setDeleteOpen(true),
+                        );
+                      } else {
+                        setDeleteOpen(true);
+                      }
+                    }}
                   >
                     <Icon name="Trash2" className="size-3.5" aria-hidden="true" />
                     <span>{t("channel.delete")}</span>

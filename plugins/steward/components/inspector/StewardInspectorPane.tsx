@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
@@ -11,12 +11,11 @@ import {
 import { Icon } from "@bb-ui/icon";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
-import { useContainerWidth } from "../../hooks/use-container-width.ts";
 import type { StewardSummaryView } from "../../lib/domain/types.ts";
 import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 import {
   resolveInspectorIntent,
-  resolveInspectorPresentation,
+  type StewardInspectorPresentation,
   type StewardInspectorTab,
 } from "../../lib/ui/inspector.ts";
 import {
@@ -32,7 +31,7 @@ import { StewardThreadsTab } from "./StewardThreadsTab.tsx";
 
 export interface StewardInspectorPaneProps {
   readonly summary: StewardSummaryView;
-  readonly containerRef: RefObject<HTMLElement | null>;
+  readonly presentation: StewardInspectorPresentation;
   readonly isCompact: boolean;
   readonly dockedOpen: boolean;
   readonly onCollapseDocked: () => void;
@@ -42,6 +41,7 @@ export interface StewardInspectorPaneProps {
   readonly onActiveTabChange: (tab: StewardInspectorTab) => void;
   readonly onRequestOpen: () => void;
   readonly avatarStudioNonce?: number;
+  readonly onAvatarStudioNonceHandled?: () => void;
 }
 
 const INSPECTOR_TABS: readonly {
@@ -60,7 +60,7 @@ const INSPECTOR_TABS: readonly {
 
 export function StewardInspectorPane({
   summary,
-  containerRef,
+  presentation,
   isCompact,
   dockedOpen,
   onCollapseDocked,
@@ -70,11 +70,10 @@ export function StewardInspectorPane({
   onActiveTabChange,
   onRequestOpen,
   avatarStudioNonce = 0,
+  onAvatarStudioNonceHandled,
 }: StewardInspectorPaneProps) {
   const { t } = useStewardI18n();
   const { steward, now } = summary;
-  const containerWidth = useContainerWidth(containerRef);
-  const presentation = resolveInspectorPresentation(containerWidth, isCompact);
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const [activeItemUid, setActiveItemUid] = useState<string | null>(null);
 
@@ -124,6 +123,13 @@ export function StewardInspectorPane({
   }, [presentation, drawerOpen, activeItemUid, onDrawerOpenChange]);
 
   const isVisible = presentation === "docked" ? dockedOpen : drawerOpen;
+  const closeDrawerForModal = useCallback(() => {
+    if (presentation === "drawer" && isCompact) {
+      onDrawerOpenChange(false);
+    }
+  }, [presentation, isCompact, onDrawerOpenChange]);
+  const modalCloseCallback =
+    presentation === "drawer" && isCompact ? closeDrawerForModal : undefined;
 
   const handleTabChange = (next: string) => {
     const tab = next as StewardInspectorTab;
@@ -158,11 +164,16 @@ export function StewardInspectorPane({
           onCloseItem={() => setActiveItemUid(null)}
           onStepItem={(uid) => setActiveItemUid(uid)}
           onOpenSettings={() => onActiveTabChange("config")}
+          onCloseDrawerForModal={modalCloseCallback}
         />
       </TabsContent>
 
       <TabsContent value="threads" className="mt-0 min-h-0 flex-1 overflow-hidden">
-        <StewardThreadsTab steward={steward} enabled={isVisible} />
+        <StewardThreadsTab
+          steward={steward}
+          enabled={isVisible}
+          onCloseDrawerForModal={modalCloseCallback}
+        />
       </TabsContent>
 
       <TabsContent value="memory" className="mt-0 min-h-0 flex-1 overflow-hidden">
@@ -187,6 +198,8 @@ export function StewardInspectorPane({
           summary={summary}
           enabled={isVisible}
           avatarStudioNonce={avatarStudioNonce}
+          onAvatarStudioNonceHandled={onAvatarStudioNonceHandled}
+          onCloseDrawerForModal={modalCloseCallback}
         />
       </TabsContent>
     </Tabs>

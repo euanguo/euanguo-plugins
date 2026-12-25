@@ -606,10 +606,15 @@ describe("Inbox decision answer builder", () => {
     });
 
     const optionless = makeDecision({ id: "d2", allowFreeText: false });
+    assert.equal(decisionAllowsFreeText(optionless), true);
     assert.deepEqual(
       buildInboxAnswerPayload([optionless], { freeText: { d2: "typed" } }),
-      { ok: false, missingDecisionId: "d2" },
+      { ok: true, answers: [{ decisionId: "d2", value: "typed" }] },
     );
+    assert.deepEqual(buildInboxAnswerPayload([optionless], {}), {
+      ok: false,
+      missingDecisionId: "d2",
+    });
   });
 
   it("accepts typed free text when allowFreeText is true or unset", () => {

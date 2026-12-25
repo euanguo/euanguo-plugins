@@ -11,6 +11,10 @@ import {
 } from "../../hooks/use-steward-data.ts";
 import type { StewardRecord } from "../../lib/domain/types.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
+import {
+  cancelDeferredOverlayOpen,
+  scheduleDeferredOverlayOpen,
+} from "../../lib/ui/escape-guard.ts";
 import { buildVisibleItemBuckets } from "../../lib/ui/item-filters.ts";
 import { NewItemDialog } from "../items/NewItemDialog.tsx";
 import { StewardItemPane } from "../items/StewardItemPane.tsx";
@@ -26,6 +30,7 @@ export interface StewardItemsTabProps {
   readonly onCloseItem: () => void;
   readonly onStepItem: (uid: string) => void;
   readonly onOpenSettings: () => void;
+  readonly onCloseDrawerForModal?: () => void;
 }
 
 export function StewardItemsTab({
@@ -36,6 +41,7 @@ export function StewardItemsTab({
   onCloseItem,
   onStepItem,
   onOpenSettings,
+  onCloseDrawerForModal,
 }: StewardItemsTabProps) {
   const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
@@ -51,6 +57,22 @@ export function StewardItemsTab({
   const rowRefs = useRef(new Map<string, HTMLElement>());
   const lastReturnUidRef = useRef<string | null>(null);
   const markedSignatureRef = useRef<string | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => cancelDeferredOverlayOpen(overlayTimerRef);
+  }, []);
+
+  const openNewItemDialog = () => {
+    if (onCloseDrawerForModal) {
+      onCloseDrawerForModal();
+      scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+        setNewItemOpen(true),
+      );
+    } else {
+      setNewItemOpen(true);
+    }
+  };
 
   useEffect(() => {
     if (!enabled) return;
@@ -146,7 +168,7 @@ export function StewardItemsTab({
           variant="outline"
           size="sm"
           className="h-8 gap-1 px-2 text-xs"
-          onClick={() => setNewItemOpen(true)}
+          onClick={openNewItemDialog}
         >
           <Icon name="Plus" className="size-3.5" aria-hidden="true" />
           <span>{t("inspector.items.new")}</span>
@@ -180,7 +202,7 @@ export function StewardItemsTab({
               needsYouRef={needsYouRef}
               registerRowRef={registerRowRef}
               onOpenItem={handleOpenItem}
-              onNewItem={() => setNewItemOpen(true)}
+              onNewItem={openNewItemDialog}
               onClearSearch={() => undefined}
             />
           )}

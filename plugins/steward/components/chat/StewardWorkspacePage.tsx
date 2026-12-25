@@ -170,6 +170,13 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
 
   const isRootRoute =
     route.view === "root" || (route.view === "steward" && route.slug === null);
+  const activeStewardKey = useMemo(() => {
+    if (route.view !== "steward" || !route.slug) return "__default__";
+    return (
+      stewards.find((entry) => entry.steward.slug === route.slug)?.steward.id ??
+      route.slug
+    );
+  }, [route, stewards]);
 
   let content: React.ReactNode;
   if (isRootRoute) {
@@ -183,9 +190,9 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
   } else if (route.view === "console") {
     content = <LazyConsoleView />;
   } else if (route.view === "channel") {
-    content = <LazyChannelView channelId={route.channelId} />;
+    content = <LazyChannelView key={route.channelId} channelId={route.channelId} />;
   } else if (route.view === "steward") {
-    content = <LazyStewardChatView route={route} />;
+    content = <LazyStewardChatView key={activeStewardKey} route={route} />;
   } else {
     content = null;
   }

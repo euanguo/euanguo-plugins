@@ -44,11 +44,17 @@ import {
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import type {
   StewardAvatarSpec,
+  StewardFollowUpMode,
   StewardPermissionMode,
   StewardRecord,
   StewardSummaryView,
 } from "../../lib/domain/types.ts";
-import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
+import {
+  attachWindowEscapeGuard,
+  cancelDeferredOverlayOpen,
+  resolveTopmostActiveDialog,
+  scheduleDeferredOverlayOpen,
+} from "../../lib/ui/escape-guard.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
 import { resolveAvatarStatus, StewardAvatar } from "../ui/StewardAvatar.tsx";
 import { StewardAvatarStudio } from "../ui/StewardAvatarStudio.tsx";
@@ -58,7 +64,9 @@ export interface StewardConfigTabProps {
   readonly summary: StewardSummaryView;
   readonly enabled: boolean;
   readonly avatarStudioNonce?: number;
+  readonly onAvatarStudioNonceHandled?: () => void;
   readonly onDeleted?: () => void;
+  readonly onCloseDrawerForModal?: () => void;
 }
 
 function snapshotRuntime(steward: StewardRecord): Partial<StewardRecord> {
@@ -79,7 +87,9 @@ export function StewardConfigTab({
   summary,
   enabled,
   avatarStudioNonce = 0,
+  onAvatarStudioNonceHandled,
   onDeleted,
+  onCloseDrawerForModal,
 }: StewardConfigTabProps) {
   const { steward, now } = summary;
   const { t } = useStewardI18n();
@@ -93,6 +103,12 @@ export function StewardConfigTab({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const avatarDialogRef = useRef<HTMLDivElement | null>(null);
   const deleteAnchorRef = useRef<HTMLDivElement | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
+  const latestAvatarRef = useRef(steward.avatar);
+  latestAvatarRef.current = steward.avatar;
+  const closeDrawerForModalRef = useRef(onCloseDrawerForModal);
+  closeDrawerForModalRef.current = onCloseDrawerForModal;
+  const lastHandledAvatarNonceRef = useRef(0);
 
   const [nameDraft, setNameDraft] = useState(steward.name);
   const [taglineDraft, setTaglineDraft] = useState(steward.tagline);
@@ -106,11 +122,64 @@ export function StewardConfigTab({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
+  const profileDraftsRef = useRef({ nameDraft, taglineDraft, folderDraft });
+  profileDraftsRef.current = { nameDraft, taglineDraft, folderDraft };
+  const lastSyncedProfileRef = useRef({
+    name: steward.name,
+    tagline: steward.tagline,
+    folderName: steward.folderName ?? "",
+  });
+
   useEffect(() => {
-    if (avatarStudioNonce <= 0) return;
-    setAvatarDraft(steward.avatar);
-    setAvatarDialogOpen(true);
-  }, [avatarStudioNonce, steward.avatar]);
+    return () => cancelDeferredOverlayOpen(overlayTimerRef);
+  }, []);
+
+  useEffect(() => {
+    const prev = lastSyncedProfileRef.current;
+    const drafts = profileDraftsRef.current;
+    const next = {
+      name: steward.name,
+      tagline: steward.tagline,
+      folderName: steward.folderName ?? "",
+    };
+    if (next.name !== prev.name && drafts.nameDraft === prev.name) {
+      setNameDraft(next.name);
+    }
+    if (next.tagline !== prev.tagline && drafts.taglineDraft === prev.tagline) {
+      setTaglineDraft(next.tagline);
+    }
+    if (
+      next.folderName !== prev.folderName &&
+      drafts.folderDraft === prev.folderName
+    ) {
+      setFolderDraft(next.folderName);
+    }
+    lastSyncedProfileRef.current = next;
+  }, [steward.name, steward.tagline, steward.folderName]);
+
+  // Consume pending avatar-studio triggers exactly once per nonce, reading
+  // the current avatar via ref so server refreshes never re-open the modal.
+  // The parent resets the nonce to 0 after consumption so remounting this tab
+  // (or switching stewards) never replays an old trigger.
+  useEffect(() => {
+    if (avatarStudioNonce <= 0) {
+      lastHandledAvatarNonceRef.current = 0;
+      return;
+    }
+    if (avatarStudioNonce <= lastHandledAvatarNonceRef.current) return;
+    lastHandledAvatarNonceRef.current = avatarStudioNonce;
+    setAvatarDraft(latestAvatarRef.current);
+    const closeDrawer = closeDrawerForModalRef.current;
+    if (closeDrawer) {
+      closeDrawer();
+      scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+        setAvatarDialogOpen(true),
+      );
+    } else {
+      setAvatarDialogOpen(true);
+    }
+    onAvatarStudioNonceHandled?.();
+  }, [avatarStudioNonce, onAvatarStudioNonceHandled]);
 
   useEffect(() => {
     if (!avatarDialogOpen) return;
@@ -125,12 +194,33 @@ export function StewardConfigTab({
   useEffect(() => {
     if (!deleteOpen) return;
     return attachWindowEscapeGuard(
-      () => deleteAnchorRef.current,
+      () => resolveTopmostActiveDialog() ?? deleteAnchorRef.current,
       () => {
         if (!deleting) setDeleteOpen(false);
       },
     );
   }, [deleteOpen, deleting]);
+
+  const openAvatarDialog = () => {
+    setAvatarDraft(latestAvatarRef.current);
+    if (onCloseDrawerForModal) {
+      onCloseDrawerForModal();
+      scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+        setAvatarDialogOpen(true),
+      );
+    } else {
+      setAvatarDialogOpen(true);
+    }
+  };
+
+  const openDeleteDialog = () => {
+    if (onCloseDrawerForModal) {
+      onCloseDrawerForModal();
+      scheduleDeferredOverlayOpen(overlayTimerRef, () => setDeleteOpen(true));
+    } else {
+      setDeleteOpen(true);
+    }
+  };
 
   const standardProjects = useMemo(
     () => projects.filter((project) => project.kind === "standard"),
@@ -250,6 +340,26 @@ export function StewardConfigTab({
     });
   };
 
+  const handleFollowUpChange = async (next: StewardFollowUpMode) => {
+    if (next === steward.followUpMode) return;
+    const prev = steward.followUpMode;
+    optimisticPatchSteward(steward.id, { followUpMode: next });
+    try {
+      const result = await rpc.call("updateSteward", {
+        stewardId: steward.id,
+        followUpMode: next,
+      });
+      optimisticPatchSteward(steward.id, result.steward);
+      invalidateStewardScopes(steward.id, ["stewards"]);
+    } catch (error) {
+      optimisticPatchSteward(steward.id, { followUpMode: prev });
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: t("inspector.saveFailed"),
+      });
+    }
+  };
+
   const handleBoundProjectChange = async (value: string) => {
     const nextBoundProjectId = value === "__none__" ? null : value;
     if (nextBoundProjectId === steward.boundProjectId || savingRepo) return;
@@ -357,10 +467,7 @@ export function StewardConfigTab({
                   variant="outline"
                   size="sm"
                   className="h-8 gap-1.5 px-2.5 text-xs"
-                  onClick={() => {
-                    setAvatarDraft(steward.avatar);
-                    setAvatarDialogOpen(true);
-                  }}
+                  onClick={openAvatarDialog}
                 >
                   <Icon name="Palette" className="size-3.5" aria-hidden="true" />
                   <span>{t("inspector.avatar.change")}</span>
@@ -543,6 +650,33 @@ export function StewardConfigTab({
 
           <section className="space-y-2 rounded-lg border border-border bg-card p-3">
             <Label
+              htmlFor={`${idPrefix}-followup`}
+              className="text-xs font-semibold"
+            >
+              {t("inspector.followUpLabel")}
+            </Label>
+            <Select
+              value={steward.followUpMode}
+              onValueChange={(value) =>
+                void handleFollowUpChange(value as StewardFollowUpMode)
+              }
+            >
+              <SelectTrigger id={`${idPrefix}-followup`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="steer">
+                  {t("inspector.followUpSteer")}
+                </SelectItem>
+                <SelectItem value="queue">
+                  {t("inspector.followUpQueue")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </section>
+
+          <section className="space-y-2 rounded-lg border border-border bg-card p-3">
+            <Label
               htmlFor={`${idPrefix}-bound-repo`}
               className="text-xs font-semibold"
             >
@@ -603,7 +737,7 @@ export function StewardConfigTab({
               type="button"
               variant="destructive"
               size="sm"
-              onClick={() => setDeleteOpen(true)}
+              onClick={openDeleteDialog}
             >
               <Icon name="Trash2" className="size-3.5" aria-hidden="true" />
               <span>{t("inspector.deleteSteward")}</span>

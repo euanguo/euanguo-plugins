@@ -30,7 +30,11 @@ import {
 } from "../../hooks/use-steward-data.ts";
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import type { StewardChatRecord, StewardRecord } from "../../lib/domain/types.ts";
-import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
+import {
+  attachWindowEscapeGuard,
+  cancelDeferredOverlayOpen,
+  scheduleDeferredOverlayOpen,
+} from "../../lib/ui/escape-guard.ts";
 import { formatRelativeTime } from "../../lib/ui/format.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
 import { StewardErrorBanner } from "../shared/StewardErrorBanner.tsx";
@@ -38,6 +42,7 @@ import { StewardErrorBanner } from "../shared/StewardErrorBanner.tsx";
 export interface StewardThreadsTabProps {
   readonly steward: StewardRecord;
   readonly enabled: boolean;
+  readonly onCloseDrawerForModal?: () => void;
 }
 
 function chatKindLabel(
@@ -62,6 +67,7 @@ function chatStatusDotClass(chat: StewardChatRecord): string {
 export function StewardThreadsTab({
   steward,
   enabled,
+  onCloseDrawerForModal,
 }: StewardThreadsTabProps) {
   const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
@@ -81,6 +87,31 @@ export function StewardThreadsTab({
   const [closing, setClosing] = useState(false);
   const spawnDialogRef = useRef<HTMLDivElement | null>(null);
   const closeDialogRef = useRef<HTMLDivElement | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => cancelDeferredOverlayOpen(overlayTimerRef);
+  }, []);
+
+  const openSpawnDialog = () => {
+    if (onCloseDrawerForModal) {
+      onCloseDrawerForModal();
+      scheduleDeferredOverlayOpen(overlayTimerRef, () => setSpawnOpen(true));
+    } else {
+      setSpawnOpen(true);
+    }
+  };
+
+  const requestCloseWorker = (worker: StewardChatRecord) => {
+    if (onCloseDrawerForModal) {
+      onCloseDrawerForModal();
+      scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+        setCloseTarget(worker),
+      );
+    } else {
+      setCloseTarget(worker);
+    }
+  };
 
   useEffect(() => {
     if (!spawnOpen) return;
@@ -200,7 +231,7 @@ export function StewardThreadsTab({
           variant="outline"
           size="sm"
           className="h-8 gap-1 px-2 text-xs"
-          onClick={() => setSpawnOpen(true)}
+          onClick={openSpawnDialog}
         >
           <Icon name="GitBranch" className="size-3.5" aria-hidden="true" />
           <span>{t("inspector.threads.spawn")}</span>
@@ -386,7 +417,7 @@ export function StewardThreadsTab({
                             variant="ghost"
                             size="sm"
                             className="h-7 px-2 text-[11px] text-destructive"
-                            onClick={() => setCloseTarget(worker)}
+                            onClick={() => requestCloseWorker(worker)}
                           >
                             {t("inspector.threads.close")}
                           </Button>

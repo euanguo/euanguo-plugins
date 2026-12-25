@@ -42,11 +42,17 @@ import { useIsCompactViewport } from "../../hooks/use-steward-viewport.ts";
 import { STEWARD_TEMPLATES } from "../../lib/domain/templates.ts";
 import type { StewardChatRecord, StewardRecord } from "../../lib/domain/types.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
-import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
+import {
+  attachWindowEscapeGuard,
+  cancelDeferredOverlayOpen,
+  resolveTopmostActiveDialog,
+  scheduleDeferredOverlayOpen,
+} from "../../lib/ui/escape-guard.ts";
 import {
   readInspectorDockedOpen,
   resolveInspectorPresentation,
   writeInspectorDockedOpen,
+  type StewardInspectorPresentation,
   type StewardInspectorTab,
 } from "../../lib/ui/inspector.ts";
 import type { StewardAppRoute } from "../../lib/ui/route.ts";
@@ -316,9 +322,18 @@ export function StewardChatView({
     refresh: refreshChats,
   } = useStewardChats(activeStewardId, Boolean(activeSummary));
 
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const containerWidth = useContainerWidth(containerRef);
+  const [containerRef, containerWidth] = useContainerWidth();
+  const rootElementRef = useRef<HTMLDivElement | null>(null);
+  const setContainerNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      rootElementRef.current = node;
+      containerRef(node);
+    },
+    [containerRef],
+  );
   const presentation = resolveInspectorPresentation(containerWidth, isCompact);
+  const prevPresentationRef = useRef<StewardInspectorPresentation | null>(null);
+  const overlayTimerRef = useRef<number | null>(null);
 
   const [dockedOpen, setDockedOpen] = useState<boolean>(() =>
     readInspectorDockedOpen(),
@@ -337,6 +352,33 @@ export function StewardChatView({
   }, [dockedOpen]);
 
   useEffect(() => {
+    return () => cancelDeferredOverlayOpen(overlayTimerRef);
+  }, []);
+
+  // Transfer open state cleanly across the 900px container breakpoint and
+  // clear stale flags for the now-inactive presentation.
+  useEffect(() => {
+    if (containerWidth <= 0) return;
+    const prev = prevPresentationRef.current;
+    if (prev === null) {
+      prevPresentationRef.current = presentation;
+      if (presentation === "docked" && drawerOpen) {
+        setDockedOpen(true);
+        setDrawerOpen(false);
+      }
+      return;
+    }
+    if (prev === presentation) return;
+    prevPresentationRef.current = presentation;
+    if (presentation === "drawer") {
+      setDrawerOpen(dockedOpen);
+    } else {
+      setDockedOpen(drawerOpen);
+      setDrawerOpen(false);
+    }
+  }, [containerWidth, presentation, dockedOpen, drawerOpen]);
+
+  useEffect(() => {
     if (!activeSummary) return;
     if (!route.slug || !stewards.some((entry) => entry.steward.slug === route.slug)) {
       navigate.toSteward(activeSummary.steward.slug, null, {
@@ -349,7 +391,7 @@ export function StewardChatView({
   useEffect(() => {
     if (!deleteOpen) return;
     return attachWindowEscapeGuard(
-      () => containerRef.current,
+      () => resolveTopmostActiveDialog() ?? rootElementRef.current,
       () => {
         if (!deleting) setDeleteOpen(false);
       },
@@ -424,22 +466,34 @@ export function StewardChatView({
     ];
   }, [activeSummary, activeChat, rpc, navigate, t]);
 
-  const handleRequestOpenInspector = useCallback(() => {
-    setDrawerOpen(true);
-    setDockedOpen(true);
+  const handleAvatarStudioNonceHandled = useCallback(() => {
+    setAvatarStudioNonce(0);
   }, []);
+
+  const handleRequestOpenInspector = useCallback(() => {
+    if (containerWidth > 0) {
+      if (presentation === "docked") {
+        setDockedOpen(true);
+        setDrawerOpen(false);
+      } else {
+        setDrawerOpen(true);
+      }
+      return;
+    }
+    setDockedOpen(true);
+    setDrawerOpen(true);
+  }, [containerWidth, presentation]);
 
   const handleCollapseDocked = useCallback(() => {
     setDockedOpen(false);
   }, []);
 
-  const openInspector = (tab: StewardInspectorTab, openBoth = false) => {
+  const openInspector = (tab: StewardInspectorTab) => {
     setActiveTab(tab);
-    if (openBoth || presentation === "drawer") {
-      setDrawerOpen(true);
-    }
-    if (openBoth || presentation === "docked") {
+    if (presentation === "docked") {
       setDockedOpen(true);
+    } else {
+      setDrawerOpen(true);
     }
   };
 
@@ -570,7 +624,13 @@ export function StewardChatView({
         <Icon name="MessageSquarePlus" className="size-4" aria-hidden="true" />
         <span>{t("chat.newTopic")}</span>
       </DropdownMenuItem>
-      <DropdownMenuItem onSelect={() => setQuickSwitchOpen(true)}>
+      <DropdownMenuItem
+        onSelect={() =>
+          scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+            setQuickSwitchOpen(true),
+          )
+        }
+      >
         <Icon name="Layers" className="size-4" aria-hidden="true" />
         <span>{t("chat.quickSwitch")}</span>
       </DropdownMenuItem>
@@ -583,10 +643,12 @@ export function StewardChatView({
         <span>{steward.paused ? t("steward.resume") : t("steward.pause")}</span>
       </DropdownMenuItem>
       <DropdownMenuItem
-        onSelect={() => {
-          openInspector("config");
-          setAvatarStudioNonce((prev) => prev + 1);
-        }}
+        onSelect={() =>
+          scheduleDeferredOverlayOpen(overlayTimerRef, () => {
+            openInspector("config");
+            setAvatarStudioNonce((prev) => prev + 1);
+          })
+        }
       >
         <Icon name="Palette" className="size-4" aria-hidden="true" />
         <span>{t("chat.openAvatarStudio")}</span>
@@ -594,7 +656,11 @@ export function StewardChatView({
       <DropdownMenuSeparator />
       <DropdownMenuItem
         className="text-destructive focus:text-destructive"
-        onSelect={() => setDeleteOpen(true)}
+        onSelect={() =>
+          scheduleDeferredOverlayOpen(overlayTimerRef, () =>
+            setDeleteOpen(true),
+          )
+        }
       >
         <Icon name="Trash2" className="size-4" aria-hidden="true" />
         <span>{t("chat.deleteSteward")}</span>
@@ -606,7 +672,7 @@ export function StewardChatView({
     <StewardInspectorPane
       key={steward.id}
       summary={activeSummary}
-      containerRef={containerRef}
+      presentation={presentation}
       isCompact={isCompact}
       dockedOpen={dockedOpen}
       onCollapseDocked={handleCollapseDocked}
@@ -616,12 +682,13 @@ export function StewardChatView({
       onActiveTabChange={setActiveTab}
       onRequestOpen={handleRequestOpenInspector}
       avatarStudioNonce={avatarStudioNonce}
+      onAvatarStudioNonceHandled={handleAvatarStudioNonceHandled}
     />
   );
 
   return (
     <div
-      ref={containerRef}
+      ref={setContainerNode}
       data-bb-plugin="steward"
       className="flex h-full min-h-0 w-full flex-col bg-background"
     >
@@ -680,7 +747,7 @@ export function StewardChatView({
             size="icon"
             className="relative size-9 shrink-0"
             aria-label={t("inspector.toggle")}
-            onClick={() => openInspector(activeTab)}
+            onClick={toggleInspector}
           >
             <Icon name="Columns2" className="size-4" aria-hidden="true" />
             {now.needsYouCount > 0 ? (
@@ -791,6 +858,7 @@ export function StewardChatView({
       )}
 
       <StewardChatTabStrip
+        key={steward.id}
         steward={steward}
         chats={chats}
         activeChatId={activeChat?.id ?? null}
@@ -828,6 +896,7 @@ export function StewardChatView({
             />
           ) : (
             <ZeroThreadWelcomeHero
+              key={[steward.id, activeChat.id].join(":")}
               steward={steward}
               chat={activeChat}
               needsYouCount={now.needsYouCount}
