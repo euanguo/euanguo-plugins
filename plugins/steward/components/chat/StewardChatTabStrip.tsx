@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import {
@@ -41,6 +41,7 @@ import {
 } from "../../hooks/use-steward-data.ts";
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import type { StewardChatRecord, StewardRecord } from "../../lib/domain/types.ts";
+import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 
 export interface StewardChatTabStripProps {
   readonly steward: StewardRecord;
@@ -63,6 +64,17 @@ export function StewardChatTabStrip({
   const [renameTarget, setRenameTarget] = useState<StewardChatRecord | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [renaming, setRenaming] = useState(false);
+  const renameDialogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (renameTarget === null) return;
+    return attachWindowEscapeGuard(
+      () => renameDialogRef.current,
+      () => {
+        if (!renaming) setRenameTarget(null);
+      },
+    );
+  }, [renameTarget, renaming]);
 
   const homeChat = useMemo(
     () => chats.find((chat) => chat.kind === "home") ?? null,
@@ -315,7 +327,7 @@ export function StewardChatTabStrip({
           if (!open && !renaming) setRenameTarget(null);
         }}
       >
-        <DialogContent className="max-w-sm">
+        <DialogContent ref={renameDialogRef} className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Rename chat</DialogTitle>
           </DialogHeader>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
@@ -10,6 +10,7 @@ import {
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
 import type { StewardItemRecord } from "../../lib/domain/types.ts";
+import { isEditableElement } from "../../lib/ui/escape-guard.ts";
 import {
   advanceHoverAnswer,
   createInitialHoverAnswerState,
@@ -17,6 +18,7 @@ import {
   sortRecommendedOptions,
   type HoverAnswerState,
 } from "../../lib/ui/hover-answer.ts";
+import { decisionAllowsFreeText } from "../../lib/ui/inbox-answer.ts";
 
 export interface StewardItemHoverCardProps {
   readonly item: StewardItemRecord;
@@ -36,10 +38,104 @@ export function StewardItemHoverCard({
   const [sending, setSending] = useState(false);
   const [pickedValue, setPickedValue] = useState<string | null>(null);
 
-  if (item.state === "needs_you") {
-    const check = inspectHoverAnswerability(item.decisions);
+  const isNeedsYou = item.state === "needs_you";
+  const check = isNeedsYou
+    ? inspectHoverAnswerability(item.decisions)
+    : null;
+  const interactive = Boolean(check?.interactive);
+  const total = item.decisions.length;
+  const stepIndex = Math.min(answerState.stepIndex, Math.max(0, total - 1));
+  const activeDecision = total > 0 ? item.decisions[stepIndex] : undefined;
+  const sortedOptions = useMemo(
+    () => (activeDecision ? sortRecommendedOptions(activeDecision.options) : []),
+    [activeDecision],
+  );
+  const activeAllowsFreeText = activeDecision
+    ? decisionAllowsFreeText(activeDecision)
+    : false;
 
-    if (!check.interactive) {
+  const handlePick = async (value: string) => {
+    if (sending || !interactive || !activeDecision) return;
+    const outcome = advanceHoverAnswer(
+      item.decisions,
+      answerState,
+      activeDecision.id,
+      value,
+    );
+    if (outcome.kind === "open_pane") {
+      onCloseHover();
+      onOpenPane();
+      return;
+    }
+    if (outcome.kind === "next") {
+      setAnswerState(outcome.state);
+      return;
+    }
+    setSending(true);
+    setPickedValue(value);
+    const previous = item;
+    optimisticUpsertItem({
+      ...item,
+      state: "working",
+      decisions: item.decisions.map((decision) => {
+        const matched = outcome.answers.find((a) => a.decisionId === decision.id);
+        return matched
+          ? { ...decision, resolvedValue: matched.value, resolvedBy: "owner", resolvedAt: Date.now() }
+          : decision;
+      }),
+    });
+    try {
+      const result = await rpc.call("answerItem", {
+        uid: item.uid,
+        expectedVersion: item.version,
+        answers: [...outcome.answers],
+      });
+      optimisticUpsertItem(result.item);
+      invalidateStewardScopes(item.stewardId, ["items", "stewards"]);
+      onCloseHover();
+    } catch (error) {
+      optimisticUpsertItem(previous);
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Could not submit answer",
+      });
+    } finally {
+      setSending(false);
+      setPickedValue(null);
+    }
+  };
+
+  // Instant 1..N quick-reply shortcuts matching the visible option order.
+  useEffect(() => {
+    if (!interactive || sending || !activeDecision) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
+      if (isEditableElement(event.target)) return;
+      if (!/^[1-9]$/.test(event.key)) return;
+      const optionIndex = Number.parseInt(event.key, 10) - 1;
+      const option = sortedOptions[optionIndex];
+      if (!option) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void handlePick(option.value);
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  });
+
+  if (isNeedsYou) {
+    const hoverCheck = check ?? inspectHoverAnswerability(item.decisions);
+
+    if (!hoverCheck.interactive) {
       const prompt =
         item.decisions.find((d) => !d.resolvedValue?.trim())?.prompt ||
         item.description ||
@@ -61,7 +157,7 @@ export function StewardItemHoverCard({
             }}
           >
             <span>
-              {check.reason === "requires_free_text" ? "Write answer" : "Open to answer"}
+              {hoverCheck.reason === "requires_free_text" ? "Write answer" : "Open to answer"}
             </span>
             <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
           </Button>
@@ -69,61 +165,7 @@ export function StewardItemHoverCard({
       );
     }
 
-    const total = item.decisions.length;
-    const stepIndex = Math.min(answerState.stepIndex, total - 1);
-    const activeDecision = item.decisions[stepIndex];
-    const sortedOptions = sortRecommendedOptions(activeDecision.options);
-
-    const handlePick = async (value: string) => {
-      if (sending) return;
-      const outcome = advanceHoverAnswer(
-        item.decisions,
-        answerState,
-        activeDecision.id,
-        value,
-      );
-      if (outcome.kind === "open_pane") {
-        onCloseHover();
-        onOpenPane();
-        return;
-      }
-      if (outcome.kind === "next") {
-        setAnswerState(outcome.state);
-        return;
-      }
-      setSending(true);
-      setPickedValue(value);
-      const previous = item;
-      optimisticUpsertItem({
-        ...item,
-        state: "working",
-        decisions: item.decisions.map((decision) => {
-          const matched = outcome.answers.find((a) => a.decisionId === decision.id);
-          return matched
-            ? { ...decision, resolvedValue: matched.value, resolvedBy: "owner", resolvedAt: Date.now() }
-            : decision;
-        }),
-      });
-      try {
-        const result = await rpc.call("answerItem", {
-          uid: item.uid,
-          expectedVersion: item.version,
-          answers: [...outcome.answers],
-        });
-        optimisticUpsertItem(result.item);
-        invalidateStewardScopes(item.stewardId, ["items", "stewards"]);
-        onCloseHover();
-      } catch (error) {
-        optimisticUpsertItem(previous);
-        experimental_showErrorToast({
-          error,
-          fallbackMessage: "Could not submit answer",
-        });
-      } finally {
-        setSending(false);
-        setPickedValue(null);
-      }
-    };
+    if (!activeDecision) return null;
 
     return (
       <div className="space-y-2">
@@ -139,7 +181,7 @@ export function StewardItemHoverCard({
           ) : null}
         </div>
         <div className="space-y-1">
-          {sortedOptions.map((option) => {
+          {sortedOptions.map((option, index) => {
             const isSendingThis = sending && pickedValue === option.value;
             return (
               <Button
@@ -158,23 +200,49 @@ export function StewardItemHoverCard({
                 }}
               >
                 <span className="min-w-0 flex-1 break-words">{option.label}</span>
-                {isSendingThis ? (
-                  <Icon
-                    name="Loading"
-                    className="size-3.5 shrink-0 animate-spin text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                ) : option.recommended ? (
-                  <Icon
-                    name="Star"
-                    className="size-3.5 shrink-0 text-amber-500"
-                    aria-label="Recommended"
-                  />
-                ) : null}
+                <span className="flex shrink-0 items-center gap-1">
+                  {isSendingThis ? (
+                    <Icon
+                      name="Loading"
+                      className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  ) : option.recommended ? (
+                    <Icon
+                      name="Star"
+                      className="size-3.5 shrink-0 text-amber-500"
+                      aria-label="Recommended"
+                    />
+                  ) : null}
+                  {sortedOptions.length > 1 ? (
+                    <span
+                      className="inline-flex size-5 items-center justify-center rounded border border-border/60 bg-background/60 text-[10px] text-muted-foreground tabular-nums"
+                      aria-hidden="true"
+                    >
+                      {index + 1}
+                    </span>
+                  ) : null}
+                </span>
               </Button>
             );
           })}
         </div>
+        {activeAllowsFreeText ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-auto w-full justify-between whitespace-normal px-2 py-1.5 text-left text-muted-foreground"
+            onClick={(event) => {
+              event.stopPropagation();
+              onCloseHover();
+              onOpenPane();
+            }}
+          >
+            <span>Write custom answer…</span>
+            <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
+          </Button>
+        ) : null}
       </div>
     );
   }

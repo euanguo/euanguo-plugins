@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import {
@@ -25,6 +25,7 @@ import {
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
 import type { StewardItemState } from "../../lib/domain/types.ts";
+import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 
 export function NewItemDialog({
   stewardId,
@@ -38,10 +39,21 @@ export function NewItemDialog({
   readonly onCreated?: (uid: string) => void;
 }) {
   const rpc = useStewardRpcClient();
+  const dialogContentRef = useRef<HTMLDivElement | null>(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [state, setState] = useState<StewardItemState>("planned");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    return attachWindowEscapeGuard(
+      () => dialogContentRef.current,
+      () => {
+        if (!submitting) onOpenChange(false);
+      },
+    );
+  }, [open, submitting, onOpenChange]);
 
   const reset = () => {
     setTitle("");
@@ -82,7 +94,7 @@ export function NewItemDialog({
         if (!submitting) onOpenChange(next);
       }}
     >
-      <DialogContent className="max-w-md">
+      <DialogContent ref={dialogContentRef} className="max-w-md">
         <DialogHeader>
           <DialogTitle>New work item</DialogTitle>
           <DialogDescription>

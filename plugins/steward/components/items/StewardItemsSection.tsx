@@ -11,7 +11,7 @@ import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { cn } from "../../bb-ui/lib/utils.ts";
 import type { StewardItemRecord } from "../../lib/domain/types.ts";
-import { formatRelativeTime } from "../../lib/ui/format.ts";
+import { STEWARD_STATE_LABELS, formatRelativeTime } from "../../lib/ui/format.ts";
 import {
   STEWARD_GROUP_LABELS,
   buildVisibleItemBuckets,
@@ -149,10 +149,46 @@ export function StewardItemsSection({
   });
 
   const nonNeedsYouBuckets = buckets.filter((bucket) => bucket.group !== "needs_you");
+  const displaySections: Array<{
+    readonly key: string;
+    readonly label: string;
+    readonly items: readonly StewardItemRecord[];
+  }> = [];
+  for (const bucket of nonNeedsYouBuckets) {
+    if (bucket.group === "closed") {
+      const done = bucket.items.filter((item) => item.state === "done");
+      const canceled = bucket.items.filter((item) => item.state === "canceled");
+      if (done.length > 0) {
+        displaySections.push({
+          key: "done",
+          label: STEWARD_STATE_LABELS.done,
+          items: done,
+        });
+      }
+      if (canceled.length > 0) {
+        displaySections.push({
+          key: "canceled",
+          label: STEWARD_STATE_LABELS.canceled,
+          items: canceled,
+        });
+      }
+      continue;
+    }
+    displaySections.push({
+      key: bucket.group,
+      label:
+        bucket.group === "working" ||
+        bucket.group === "waiting" ||
+        bucket.group === "planned"
+          ? STEWARD_STATE_LABELS[bucket.group]
+          : STEWARD_GROUP_LABELS[bucket.group],
+      items: bucket.items,
+    });
+  }
   const hasWorking = nonNeedsYouBuckets.some(
     (bucket) => bucket.group === "working" && bucket.items.length > 0,
   );
-  const allEmpty = needsYouItems.length === 0 && nonNeedsYouBuckets.length === 0;
+  const allEmpty = needsYouItems.length === 0 && displaySections.length === 0;
 
   if (allEmpty) {
     if (query.trim()) {
@@ -206,18 +242,18 @@ export function StewardItemsSection({
         </div>
       ) : null}
 
-      {nonNeedsYouBuckets.map((bucket) => (
-        <section key={bucket.group} className="space-y-1">
+      {displaySections.map((section) => (
+        <section key={section.key} className="space-y-1">
           <div className="flex items-center justify-between px-1">
             <h3 className="text-xs font-medium text-muted-foreground">
-              {STEWARD_GROUP_LABELS[bucket.group]}
+              {section.label}
             </h3>
             <span className="text-[11px] text-muted-foreground tabular-nums">
-              {bucket.items.length}
+              {section.items.length}
             </span>
           </div>
           <div className="space-y-0.5">
-            {bucket.items.map((item) => (
+            {section.items.map((item) => (
               <ItemRow
                 key={item.uid}
                 item={item}

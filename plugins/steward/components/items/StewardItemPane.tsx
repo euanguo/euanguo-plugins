@@ -28,10 +28,12 @@ import {
   invalidateStewardScopes,
   optimisticRemoveItem,
   optimisticUpsertItem,
+  useChannelsList,
   useStewardItemDetail,
   useStewardRpcClient,
   useStewardsList,
 } from "../../hooks/use-steward-data.ts";
+import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import {
   STEWARD_ITEM_STATES,
   type StewardItemRecord,
@@ -61,6 +63,7 @@ export interface StewardItemPaneProps {
   readonly orderedUids: readonly string[];
   readonly onStep: (uid: string) => void;
   readonly onBack: () => void;
+  readonly backLabel?: string;
 }
 
 export function StewardItemPane({
@@ -70,9 +73,12 @@ export function StewardItemPane({
   orderedUids,
   onStep,
   onBack,
+  backLabel = "Home",
 }: StewardItemPaneProps) {
   const rpc = useStewardRpcClient();
+  const navigate = useStewardNavigate();
   const { stewards } = useStewardsList();
+  const { channels } = useChannelsList();
   const { item: detailItem, events, loading, error, refresh } = useStewardItemDetail(uid, true);
   const item = detailItem ?? listedItem ?? null;
 
@@ -135,7 +141,7 @@ export function StewardItemPane({
 
   // Intercept Escape at window capture phase before BB's global "Back to app" handler.
   useEffect(() => {
-    return attachWindowEscapeGuard(rootRef.current, onBack);
+    return attachWindowEscapeGuard(() => rootRef.current, onBack);
   }, [onBack]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -263,6 +269,10 @@ export function StewardItemPane({
     }
   };
 
+  const originChannel = item?.channelId
+    ? channels.find((channel) => channel.id === item.channelId) ?? null
+    : null;
+
   return (
     <section
       ref={rootRef}
@@ -275,7 +285,7 @@ export function StewardItemPane({
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
         <Button type="button" variant="ghost" size="sm" onClick={onBack} className="gap-1.5 px-2">
           <Icon name="ArrowLeft" className="size-3.5" aria-hidden="true" />
-          <span>Home</span>
+          <span>{backLabel}</span>
         </Button>
         {index >= 0 ? (
           <div className="flex items-center gap-1">
@@ -310,7 +320,7 @@ export function StewardItemPane({
 
       <ScrollArea
         className="min-h-0 flex-1"
-        viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+        viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:!w-full" }}
       >
         <div className="space-y-4 p-3.5">
           {loading && !item ? (
@@ -333,6 +343,18 @@ export function StewardItemPane({
                     <Badge variant="outline">
                       Snoozed {formatFutureTime(item.snoozedUntil)}
                     </Badge>
+                  ) : null}
+                  {item.channelId ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-6 gap-1 px-1.5 text-[10px]"
+                      onClick={() => navigate.toChannel(item.channelId ?? "")}
+                    >
+                      <Icon name="steward-channel" className="size-3" aria-hidden="true" />
+                      <span>#{originChannel?.name ?? item.channelId}</span>
+                    </Button>
                   ) : null}
                 </div>
                 <h2 className="text-sm font-semibold leading-snug text-foreground">{item.title}</h2>

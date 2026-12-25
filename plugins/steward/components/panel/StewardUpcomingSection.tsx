@@ -36,6 +36,7 @@ import {
   describeScheduleTiming,
   formatFutureTime,
 } from "../../lib/ui/format.ts";
+import { useStewardI18n } from "../../lib/i18n/index.ts";
 
 function defaultRunAtLocalInput(): string {
   const target = new Date(Date.now() + 60 * 60 * 1_000);
@@ -52,6 +53,7 @@ export function StewardUpcomingSection({
   readonly enabled: boolean;
   readonly onOpenSettings: () => void;
 }) {
+  const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
   const navigate = useBbNavigate();
   const { projects } = useBbProjects(enabled);
@@ -65,6 +67,7 @@ export function StewardUpcomingSection({
   const [prUrl, setPrUrl] = useState("");
   const [eventKey, setEventKey] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [quietWhenOk, setQuietWhenOk] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
@@ -164,6 +167,7 @@ export function StewardUpcomingSection({
         runAt: validated.runAt,
         eventSpec: validated.eventSpec,
         enabled: true,
+        quietWhenOk: kind === "watch_pr" ? false : quietWhenOk,
       });
       optimisticUpsertSchedule(schedule);
       invalidateStewardScopes(steward.id, ["schedules"]);
@@ -171,6 +175,7 @@ export function StewardUpcomingSection({
       setPrompt("");
       setPrUrl("");
       setEventKey("");
+      setQuietWhenOk(false);
       setRunAtInput(defaultRunAtLocalInput());
       setFormError(null);
       setAdding(false);
@@ -253,7 +258,9 @@ export function StewardUpcomingSection({
               <Select
                 value={kind}
                 onValueChange={(value) => {
-                  setKind(value as StewardScheduleKind);
+                  const nextKind = value as StewardScheduleKind;
+                  setKind(nextKind);
+                  if (nextKind === "watch_pr") setQuietWhenOk(false);
                   setFormError(null);
                 }}
               >
@@ -345,6 +352,24 @@ export function StewardUpcomingSection({
               />
             </div>
 
+            {kind !== "watch_pr" ? (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-background/70 px-2.5 py-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground">
+                    {t("routines.quietWhenOk")}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {t("routines.quietWhenOkDesc")}
+                  </div>
+                </div>
+                <Switch
+                  checked={quietWhenOk}
+                  aria-label={t("routines.quietWhenOk")}
+                  onCheckedChange={setQuietWhenOk}
+                />
+              </div>
+            ) : null}
+
             {formError ? (
               <Alert variant="destructive">
                 <AlertDescription>{formError}</AlertDescription>
@@ -393,6 +418,9 @@ export function StewardUpcomingSection({
                       >
                         {schedule.lastStatus}
                       </Badge>
+                    ) : null}
+                    {schedule.quietWhenOk && schedule.kind !== "watch_pr" ? (
+                      <Badge variant="outline">{t("routines.quietBadge")}</Badge>
                     ) : null}
                     {schedule.nextRunAt && schedule.enabled ? (
                       <Badge variant="outline">

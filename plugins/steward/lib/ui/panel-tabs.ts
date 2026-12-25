@@ -1,16 +1,16 @@
-import type {
-  ExperimentalPluginFixedTabReference,
-  ExperimentalTabReference,
-  JsonValue,
-} from "@get-bb/plugin-sdk/app";
-
 export type StewardSettingsSubpage = "soul-memory" | "runtime" | "danger";
 
-export type StewardHomeTabTarget = {
-  focusSection: "needs-you" | null;
-  itemUid: string | null;
-  openSettings: StewardSettingsSubpage | null;
-} & { [key: string]: JsonValue };
+export type StewardInspectorIntentKind =
+  | "open-item"
+  | "open-memory"
+  | "open-settings"
+  | "open-threads";
+
+export interface StewardHomeTabTarget {
+  readonly focusSection: "needs-you" | null;
+  readonly itemUid: string | null;
+  readonly openSettings: StewardSettingsSubpage | null;
+}
 
 export interface PendingStewardPanelDeepLink {
   readonly stewardId?: string;
@@ -71,14 +71,14 @@ export function consumePendingPanelDeepLinkForSteward(steward: {
 }
 
 /**
- * Dedicated steward-workspace inspector/item intent queue (used by message
- * cards and consumed by the steward workspace overlay today, and by Wave D's
- * embedded StewardInspectorPane). Kept separate from InboxView's inbox filter
- * deep link so card targets can never leak into the Inbox steward filter.
+ * Dedicated steward-workspace inspector/item intent queue consumed by the
+ * embedded 4-tab `StewardInspectorPane`. Kept separate from InboxView's inbox
+ * filter deep link so card targets can never leak into the Inbox filter.
  */
 export interface PendingStewardInspectorIntent {
   readonly stewardId?: string;
   readonly stewardSlug?: string;
+  readonly intent?: StewardInspectorIntentKind;
   readonly itemUid?: string | null;
   readonly openSettings?: StewardSettingsSubpage | null;
 }
@@ -149,7 +149,7 @@ export function isStewardSettingsSubpage(value: unknown): value is StewardSettin
   return value === "soul-memory" || value === "runtime" || value === "danger";
 }
 
-export function isStewardHomeTabTarget(value: JsonValue): value is StewardHomeTabTarget {
+export function isStewardHomeTabTarget(value: unknown): value is StewardHomeTabTarget {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
@@ -168,25 +168,6 @@ export function isStewardHomeTabTarget(value: JsonValue): value is StewardHomeTa
     isStewardSettingsSubpage(obj.openSettings);
   return focusOk && itemOk && settingsOk;
 }
-
-export const HOME_TAB_REF: ExperimentalPluginFixedTabReference<StewardHomeTabTarget> = {
-  panelId: "steward",
-  id: "home",
-  experimental_target: {
-    validate: isStewardHomeTabTarget,
-  },
-};
-
-export const HOME_OPEN_TAB_REF: ExperimentalTabReference & { availability: "fixed" } = {
-  id: "home",
-  context: { kind: "nav-panel", panelId: "steward" },
-  availability: "fixed",
-};
-
-export const CHATS_TAB_REF: ExperimentalPluginFixedTabReference = {
-  panelId: "steward",
-  id: "chats",
-};
 
 export function createNeedsYouTarget(): StewardHomeTabTarget {
   return {
