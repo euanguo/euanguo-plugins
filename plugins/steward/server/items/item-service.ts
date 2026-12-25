@@ -28,6 +28,7 @@ import {
   stewardTag,
 } from "../contract.ts";
 import type { StewardStore } from "../db.ts";
+import { computeNextCronRunAt } from "../schedules/cron.ts";
 import { stewardConflict, stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 import type { StewardHomeService } from "../steward-home/steward-home.ts";
 
@@ -282,6 +283,8 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly statusNote?: string;
     readonly waitReason?: string | null;
     readonly waitTarget?: Record<string, unknown> | null;
+    readonly assigneeKind?: "owner" | "steward";
+    readonly assigneeStewardId?: string | null;
     readonly appendLinks?: readonly StewardItemLink[];
     readonly links?: readonly StewardItemLink[];
     readonly actor?: string;
@@ -320,6 +323,10 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       ...(args.statusNote !== undefined ? { statusNote: args.statusNote } : {}),
       ...(args.waitReason !== undefined ? { waitReason: args.waitReason } : {}),
       ...(args.waitTarget !== undefined ? { waitTarget: args.waitTarget } : {}),
+      ...(args.assigneeKind !== undefined ? { assigneeKind: args.assigneeKind } : {}),
+      ...(args.assigneeStewardId !== undefined
+        ? { assigneeStewardId: args.assigneeStewardId }
+        : {}),
       ...(exitingNeedsYou ? { pendingInteractionId: null } : {}),
       links: mergedLinks,
       snoozedUntil: nextSnoozedUntil,
@@ -967,20 +974,30 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly enabled?: boolean;
   }): StewardScheduleRecord => {
     requireSteward(args.stewardId);
-    if (args.kind === "cron" && !args.cronExpr?.trim()) {
-      throw stewardInvalid("A cron schedule requires cronExpr.");
-    }
-    if (args.kind === "once" && (args.runAt === null || args.runAt === undefined || !Number.isFinite(args.runAt))) {
-      throw stewardInvalid("A one-shot schedule requires a valid runAt timestamp.");
-    }
-    if (args.kind === "event_wait" && !args.eventSpec) {
-      throw stewardInvalid("An event_wait schedule requires eventSpec.");
-    }
-    if (args.kind === "watch_pr") {
+    const cronExpr = args.cronExpr?.trim() ?? null;
+    const timezone = args.timezone?.trim() ?? null;
+    let nextRunAt: number | null = null;
+    if (args.kind === "cron") {
+      if (!cronExpr) {
+        throw stewardInvalid("A cron schedule requires cronExpr.");
+      }
+      nextRunAt = computeNextCronRunAt(cronExpr, timezone, now());
+    } else if (args.kind === "once") {
+      if (args.runAt === null || args.runAt === undefined || !Number.isFinite(args.runAt)) {
+        throw stewardInvalid("A one-shot schedule requires a valid runAt timestamp.");
+      }
+      nextRunAt = args.runAt;
+    } else if (args.kind === "event_wait") {
+      if (!args.eventSpec) {
+        throw stewardInvalid("An event_wait schedule requires eventSpec.");
+      }
+      nextRunAt = now();
+    } else if (args.kind === "watch_pr") {
       const prUrl = typeof args.eventSpec?.prUrl === "string" ? args.eventSpec.prUrl.trim() : "";
       if (!prUrl || !/^https?:\/\//i.test(prUrl)) {
         throw stewardInvalid("A watch_pr schedule requires eventSpec.prUrl as an http(s) URL.");
       }
+      nextRunAt = now();
     }
     if (args.itemUid) {
       const linked = deps.store.getItem(args.itemUid);
@@ -993,13 +1010,13 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       kind: args.kind,
       name: args.name.trim(),
       prompt: args.prompt ?? "",
-      cronExpr: args.cronExpr?.trim() ?? null,
-      timezone: args.timezone?.trim() ?? null,
+      cronExpr,
+      timezone,
       runAt: args.runAt ?? null,
       itemUid: args.itemUid ?? null,
       eventSpec: args.eventSpec ?? null,
       enabled: args.enabled ?? true,
-      nextRunAt: args.runAt ?? null,
+      nextRunAt: args.enabled === false ? null : nextRunAt,
     });
     notifySchedulesChanged(args.stewardId);
     return schedule;
@@ -1017,14 +1034,41 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
   }): StewardScheduleRecord => {
     const existing = deps.store.getSchedule(args.scheduleId);
     if (!existing) throw stewardNotFound(`Schedule "${args.scheduleId}" not found.`);
+    const nextEnabled = args.enabled !== undefined ? args.enabled : existing.enabled;
+    const nextCronExpr = args.cronExpr !== undefined ? (args.cronExpr?.trim() ?? null) : existing.cronExpr;
+    const nextTimezone = args.timezone !== undefined ? (args.timezone?.trim() ?? null) : existing.timezone;
+    const nextRunAtPatch: { nextRunAt?: number | null } = {};
+
+    if (existing.kind === "cron") {
+      if (args.cronExpr !== undefined || args.timezone !== undefined) {
+        if (!nextCronExpr) {
+          throw stewardInvalid("A cron schedule requires cronExpr.");
+        }
+        nextRunAtPatch.nextRunAt = nextEnabled
+          ? computeNextCronRunAt(nextCronExpr, nextTimezone, now())
+          : null;
+      } else if (args.enabled === true && !existing.enabled && nextCronExpr) {
+        nextRunAtPatch.nextRunAt = computeNextCronRunAt(nextCronExpr, nextTimezone, now());
+      } else if (args.enabled === false) {
+        nextRunAtPatch.nextRunAt = null;
+      }
+    } else if (args.runAt !== undefined) {
+      nextRunAtPatch.nextRunAt = nextEnabled ? args.runAt : null;
+    } else if (args.enabled === true && !existing.enabled) {
+      nextRunAtPatch.nextRunAt = existing.kind === "once" ? existing.runAt : now();
+    } else if (args.enabled === false) {
+      nextRunAtPatch.nextRunAt = null;
+    }
+
     const updated = deps.store.updateSchedule(args.scheduleId, {
       ...(args.name !== undefined ? { name: args.name.trim() } : {}),
       ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
-      ...(args.cronExpr !== undefined ? { cronExpr: args.cronExpr } : {}),
-      ...(args.timezone !== undefined ? { timezone: args.timezone } : {}),
-      ...(args.runAt !== undefined ? { runAt: args.runAt, nextRunAt: args.runAt } : {}),
+      ...(args.cronExpr !== undefined ? { cronExpr: nextCronExpr } : {}),
+      ...(args.timezone !== undefined ? { timezone: nextTimezone } : {}),
+      ...(args.runAt !== undefined ? { runAt: args.runAt } : {}),
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
       ...(args.eventSpec !== undefined ? { eventSpec: args.eventSpec } : {}),
+      ...nextRunAtPatch,
     });
     if (!updated) throw stewardNotFound(`Schedule "${args.scheduleId}" not found.`);
     notifySchedulesChanged(updated.stewardId);

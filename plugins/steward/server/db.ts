@@ -153,7 +153,12 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
     ON steward_schedules (enabled, next_run_at)`,
   `CREATE INDEX IF NOT EXISTS idx_steward_schedules_steward
     ON steward_schedules (steward_id)`,
+  // v2_bound_project_and_schedule_lease (append-only; indices 0..12 are immutable v1)
+  `ALTER TABLE stewards ADD COLUMN bound_project_id TEXT`,
+  `ALTER TABLE steward_schedules ADD COLUMN lease_until INTEGER`,
 ];
+
+export const STEWARD_V1_MIGRATION_COUNT = 13;
 
 function safeJsonParse<T>(raw: unknown, fallback: T): T {
   if (typeof raw !== "string" || raw.length === 0) return fallback;
@@ -185,6 +190,7 @@ function mapStewardRow(row: Record<string, unknown>): StewardRecord {
     homeEnvironmentId: asNullableString(row.home_environment_id),
     homePath: asNullableString(row.home_path),
     projectId: asNullableString(row.project_id),
+    boundProjectId: asNullableString(row.bound_project_id),
     providerId: String(row.provider_id),
     model: String(row.model),
     reasoningLevel: String(row.reasoning_level ?? "high"),
@@ -303,6 +309,7 @@ export interface CreateStewardInput {
   readonly homeEnvironmentId?: string | null;
   readonly homePath?: string | null;
   readonly projectId?: string | null;
+  readonly boundProjectId?: string | null;
   readonly providerId: string;
   readonly model: string;
   readonly reasoningLevel?: string;
@@ -323,6 +330,7 @@ export interface UpdateStewardPatch {
   readonly homeEnvironmentId?: string | null;
   readonly homePath?: string | null;
   readonly projectId?: string | null;
+  readonly boundProjectId?: string | null;
   readonly providerId?: string;
   readonly model?: string;
   readonly reasoningLevel?: string;
@@ -497,11 +505,11 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     db.prepare(
       `INSERT INTO stewards (
         id, slug, name, tagline, folder_name, sort_order, avatar_json,
-        host_id, home_environment_id, home_path, project_id,
+        host_id, home_environment_id, home_path, project_id, bound_project_id,
         provider_id, model, reasoning_level, service_tier,
         permission_mode, follow_up_mode, first_run_state, forgotten_memories_json,
         paused, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       slug,
@@ -514,6 +522,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       input.homeEnvironmentId ?? null,
       input.homePath ?? null,
       input.projectId ?? null,
+      input.boundProjectId ?? null,
       input.providerId,
       input.model,
       input.reasoningLevel ?? "high",
@@ -538,7 +547,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     db.prepare(
       `UPDATE stewards SET
         name = ?, tagline = ?, folder_name = ?, sort_order = ?, avatar_json = ?,
-        host_id = ?, home_environment_id = ?, home_path = ?, project_id = ?,
+        host_id = ?, home_environment_id = ?, home_path = ?, project_id = ?, bound_project_id = ?,
         provider_id = ?, model = ?, reasoning_level = ?, service_tier = ?,
         permission_mode = ?, follow_up_mode = ?, first_run_state = ?, paused = ?,
         updated_at = ?
@@ -553,6 +562,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       patch.homeEnvironmentId !== undefined ? patch.homeEnvironmentId : current.homeEnvironmentId,
       patch.homePath !== undefined ? patch.homePath : current.homePath,
       patch.projectId !== undefined ? patch.projectId : current.projectId,
+      patch.boundProjectId !== undefined ? patch.boundProjectId : current.boundProjectId,
       patch.providerId ?? current.providerId,
       patch.model ?? current.model,
       patch.reasoningLevel ?? current.reasoningLevel,
@@ -1061,6 +1071,41 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     return Number(result.changes) > 0;
   };
 
+  const listDueSchedules = (nowMs: number): StewardScheduleRecord[] => {
+    const rows = db
+      .prepare(
+        `SELECT s.* FROM steward_schedules s
+         JOIN stewards st ON st.id = s.steward_id
+         WHERE s.enabled = 1
+           AND st.paused = 0
+           AND (s.lease_until IS NULL OR s.lease_until <= ?)
+           AND (
+             (s.kind IN ('cron', 'once') AND s.next_run_at IS NOT NULL AND s.next_run_at <= ?)
+             OR (s.kind IN ('watch_pr', 'event_wait') AND (s.next_run_at IS NULL OR s.next_run_at <= ?))
+           )
+         ORDER BY COALESCE(s.next_run_at, 0) ASC, s.created_at ASC`,
+      )
+      .all(nowMs, nowMs, nowMs) as Record<string, unknown>[];
+    return rows.map(mapScheduleRow);
+  };
+
+  const acquireScheduleLease = (id: string, nowMs: number, leaseMs: number): boolean => {
+    const leaseUntil = nowMs + Math.max(1_000, leaseMs);
+    const result = db
+      .prepare(
+        `UPDATE steward_schedules
+         SET lease_until = ?, updated_at = ?
+         WHERE id = ?
+           AND (lease_until IS NULL OR lease_until <= ?)`,
+      )
+      .run(leaseUntil, nowMs, id, nowMs);
+    return Number(result.changes) > 0;
+  };
+
+  const releaseScheduleLease = (id: string): void => {
+    db.prepare("UPDATE steward_schedules SET lease_until = NULL WHERE id = ?").run(id);
+  };
+
   const summarizeNow = (stewardId: string): StewardNowSummary => {
     const ts = now();
     const stateCounts = db
@@ -1157,6 +1202,9 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     insertSchedule,
     updateSchedule,
     deleteSchedule,
+    listDueSchedules,
+    acquireScheduleLease,
+    releaseScheduleLease,
     summarizeNow,
   };
 }

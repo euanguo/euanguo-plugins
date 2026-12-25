@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
 import {
   UrlLink,
+  experimental_showErrorToast,
   experimental_useTabVisible,
   useBbNavigate,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
@@ -13,14 +15,27 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@bb-ui/collapsible";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@bb-ui/dialog";
 import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import { Skeleton } from "@bb-ui/skeleton";
+import { Textarea } from "@bb-ui/textarea";
 import { cn } from "../../bb-ui/lib/utils.ts";
 import {
+  invalidateStewardScopes,
+  optimisticUpsertChat,
   useStewardChats,
+  useStewardRpcClient,
   useStewardsList,
 } from "../../hooks/use-steward-data.ts";
 import type { StewardChatRecord } from "../../lib/domain/types.ts";
@@ -31,15 +46,19 @@ import { StewardErrorBanner } from "../shared/StewardErrorBanner.tsx";
 
 function WorkerRow({
   worker,
+  closing,
   onOpen,
+  onClose,
 }: {
   readonly worker: StewardChatRecord;
+  readonly closing: boolean;
   readonly onOpen: () => void;
+  readonly onClose: () => void;
 }) {
   return (
     <div
       className={cn(
-        "flex items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-left",
+        "flex items-start gap-1.5 rounded-md border border-transparent px-2 py-1.5 text-left",
         worker.threadId ? "hover:bg-accent/60" : "opacity-70",
       )}
     >
@@ -80,6 +99,17 @@ function WorkerRow({
           <span>PR</span>
         </UrlLink>
       ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        disabled={closing}
+        aria-label={`Close worker ${worker.title}`}
+        className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+        onClick={onClose}
+      >
+        <Icon name="X" aria-hidden="true" />
+      </Button>
     </div>
   );
 }
@@ -87,6 +117,7 @@ function WorkerRow({
 export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
   const visible = experimental_useTabVisible();
   const navigate = useBbNavigate();
+  const rpc = useStewardRpcClient();
   const { stewards, loading: stewardsLoading } = useStewardsList();
 
   const route = useMemo(() => parseStewardSubPath(subPath), [subPath]);
@@ -105,6 +136,12 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
 
   const [query, setQuery] = useState("");
   const [expandedChats, setExpandedChats] = useState<ReadonlySet<string>>(() => new Set());
+  const [spawnOpen, setSpawnOpen] = useState(false);
+  const [workerTitle, setWorkerTitle] = useState("");
+  const [workerPrompt, setWorkerPrompt] = useState("");
+  const [workerBaseBranch, setWorkerBaseBranch] = useState("");
+  const [spawning, setSpawning] = useState(false);
+  const [closingWorkerId, setClosingWorkerId] = useState<string | null>(null);
 
   const { parents, workersByParent, unboundWorkers } = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -198,14 +235,72 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
     });
   };
 
+  const handleSpawnWorker = async () => {
+    const title = workerTitle.trim();
+    const prompt = workerPrompt.trim();
+    if (!title || !prompt || spawning || !steward.boundProjectId) return;
+    setSpawning(true);
+    try {
+      const { worker } = await rpc.call("spawnWorker", {
+        stewardId: steward.id,
+        title,
+        prompt,
+        baseBranch: workerBaseBranch.trim() || undefined,
+      });
+      optimisticUpsertChat(worker);
+      invalidateStewardScopes(steward.id, ["chats"]);
+      setWorkerTitle("");
+      setWorkerPrompt("");
+      setWorkerBaseBranch("");
+      setSpawnOpen(false);
+      const parentChatId = worker.parentChatId;
+      if (parentChatId) {
+        setExpandedChats((prev) => new Set([...prev, parentChatId]));
+      }
+      if (worker.threadId) {
+        navigate.toThread(worker.threadId);
+      }
+    } catch (err) {
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Could not spawn Git worktree worker",
+      });
+    } finally {
+      setSpawning(false);
+    }
+  };
+
+  const handleCloseWorker = async (worker: StewardChatRecord) => {
+    if (closingWorkerId) return;
+    setClosingWorkerId(worker.id);
+    optimisticUpsertChat({ ...worker, status: "archived" });
+    try {
+      const { worker: closed } = await rpc.call("closeWorker", {
+        stewardId: steward.id,
+        workerChatId: worker.id,
+      });
+      optimisticUpsertChat(closed);
+      invalidateStewardScopes(steward.id, ["chats", "schedules"]);
+    } catch (err) {
+      optimisticUpsertChat(worker);
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "Could not close worker",
+      });
+    } finally {
+      setClosingWorkerId(null);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="shrink-0 border-b border-border p-2.5">
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-border p-2.5">
         <Input
           type="search"
           value={query}
           placeholder="Search chats and workers…"
           aria-label="Search chats and workers"
+          className="min-w-0 flex-1"
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => {
             if (query) {
@@ -213,6 +308,16 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
             }
           }}
         />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0 gap-1"
+          onClick={() => setSpawnOpen(true)}
+        >
+          <Icon name="Plus" className="size-3.5" aria-hidden="true" />
+          <span>Spawn worker</span>
+        </Button>
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
@@ -326,9 +431,11 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
                             <WorkerRow
                               key={worker.id}
                               worker={worker}
+                              closing={closingWorkerId === worker.id}
                               onOpen={() => {
                                 if (worker.threadId) navigate.toThread(worker.threadId);
                               }}
+                              onClose={() => void handleCloseWorker(worker)}
                             />
                           ))}
                         </CollapsibleContent>
@@ -346,9 +453,11 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
                       <WorkerRow
                         key={worker.id}
                         worker={worker}
+                        closing={closingWorkerId === worker.id}
                         onOpen={() => {
                           if (worker.threadId) navigate.toThread(worker.threadId);
                         }}
+                        onClose={() => void handleCloseWorker(worker)}
                       />
                     ))}
                   </div>
@@ -358,6 +467,87 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
           )}
         </div>
       </ScrollArea>
+
+      <Dialog open={spawnOpen} onOpenChange={(next) => { if (!spawning) setSpawnOpen(next); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Spawn Git worktree worker</DialogTitle>
+            <DialogDescription>
+              Creates a visible developer thread in an isolated managed worktree.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3">
+            {!steward.boundProjectId ? (
+              <Alert variant="destructive">
+                <AlertDescription>
+                  Bind a standard code repository in Steward Settings → Runtime &amp; Project before spawning a worker.
+                </AlertDescription>
+              </Alert>
+            ) : null}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="spawn-worker-title">Title</Label>
+              <Input
+                id="spawn-worker-title"
+                value={workerTitle}
+                maxLength={160}
+                placeholder="Fix flaky retry test"
+                disabled={spawning}
+                onChange={(event) => setWorkerTitle(event.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="spawn-worker-branch">Base branch (optional)</Label>
+              <Input
+                id="spawn-worker-branch"
+                value={workerBaseBranch}
+                maxLength={160}
+                placeholder="main"
+                disabled={spawning}
+                onChange={(event) => setWorkerBaseBranch(event.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="spawn-worker-prompt">Task prompt</Label>
+              <Textarea
+                id="spawn-worker-prompt"
+                value={workerPrompt}
+                rows={4}
+                placeholder="Describe the change, constraints, and verification expected…"
+                disabled={spawning}
+                onChange={(event) => setWorkerPrompt(event.target.value)}
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={spawning}
+              onClick={() => setSpawnOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              disabled={
+                spawning ||
+                !steward.boundProjectId ||
+                !workerTitle.trim() ||
+                !workerPrompt.trim()
+              }
+              onClick={() => void handleSpawnWorker()}
+            >
+              {spawning ? "Spawning..." : "Spawn worker"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

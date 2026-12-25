@@ -120,6 +120,7 @@ export function StewardPanelHeader({
       await rpc.call("markItemsSeen", { stewardId: steward.id });
       invalidateStewardScopes(steward.id, ["items", "stewards"]);
     } catch (error) {
+      invalidateStewardScopes(steward.id, ["items", "stewards"]);
       experimental_showErrorToast({
         error,
         fallbackMessage: "Could not mark items seen",

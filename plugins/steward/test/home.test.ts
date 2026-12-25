@@ -35,6 +35,7 @@ function makeSteward(overrides: Partial<StewardRecord> = {}): StewardRecord {
     homeEnvironmentId: "env_primary",
     homePath: "/Users/example/stewards/pr-shepherd",
     projectId: "proj_personal_01",
+    boundProjectId: null,
     providerId: "pi",
     model: "model-alpha",
     reasoningLevel: "high",

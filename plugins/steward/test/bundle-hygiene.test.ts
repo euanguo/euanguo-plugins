@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const REPO_ROOT = path.resolve(PLUGIN_ROOT, "../..");
 const DIST_DIR = path.join(PLUGIN_ROOT, "dist");
 const CHUNKS_DIR = path.join(DIST_DIR, "chunks");
 
@@ -117,29 +115,6 @@ describe("Steward frontend bundle & repository hygiene", () => {
         `File ${rel} must not contain raw HTML control tags (found: ${matches.join(", ")})`,
       );
     }
-  });
-
-  it("keeps plugins/steward/server/ completely untouched relative to Wave 2 baseline 3d45e48", () => {
-    let baselineAvailable = true;
-    try {
-      execFileSync("git", ["cat-file", "-e", "3d45e48^{commit}"], {
-        cwd: REPO_ROOT,
-        stdio: "ignore",
-      });
-    } catch {
-      baselineAvailable = false;
-    }
-    if (!baselineAvailable) return;
-
-    const diff = execFileSync("git", ["diff", "--name-only", "3d45e48"], {
-      cwd: REPO_ROOT,
-      encoding: "utf8",
-    });
-    const touchedServer = diff
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith("plugins/steward/server/") || line === "plugins/steward/server.ts");
-    assert.deepEqual(touchedServer, [], "Wave 3 must not modify plugins/steward/server/**");
   });
 
   it("never registers exclusive Harbor-conflicting slots or retains legacy naming", () => {

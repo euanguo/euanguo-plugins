@@ -24,6 +24,7 @@ import { stewardConflict, stewardInvalid, stewardNotFound } from "../rpc-errors.
 import {
   STEWARD_AGENT_SKILL_NAMES,
   STEWARD_AGENT_TOOL_NAMES,
+  STEWARD_WORKER_TOOL_NAMES,
 } from "../tools.ts";
 
 export interface StewardAskLifecycleGuard {
@@ -133,6 +134,14 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   const activeStewardOpCounts = new Map<string, number>();
   const activeChatOps = new Set<string>();
   let askGuard: StewardAskLifecycleGuard | undefined = deps.askGuard;
+
+  const registerSpawnNonce = (chatId: string, stewardId: string, nonce: string): void => {
+    pendingSpawnNonces.set(chatId, { stewardId, nonce });
+  };
+
+  const clearSpawnNonce = (chatId: string): void => {
+    pendingSpawnNonces.delete(chatId);
+  };
 
   const setAskGuard = (guard: StewardAskLifecycleGuard) => {
     askGuard = guard;
@@ -714,6 +723,37 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       }
     }
 
+    const isWorker =
+      boundChat?.kind === "worker" ||
+      (!boundChat && context.pluginMetadata?.chatKind === "worker");
+
+    if (isWorker) {
+      const linkedItemUid =
+        boundChat?.itemUid ??
+        (typeof context.pluginMetadata?.itemUid === "string" &&
+        context.pluginMetadata.itemUid.trim().length > 0
+          ? context.pluginMetadata.itemUid.trim()
+          : null);
+      const workerInstructions = [
+        "<steward-worker-context>",
+        `You are a Git worktree worker spawned by Steward "${steward.name}" (\`${steward.slug}\`).`,
+        ...(linkedItemUid
+          ? [
+              `Linked work item: \`${linkedItemUid}\`. Attach any opened PR link via \`steward_items(action="update", itemUid="${linkedItemUid}", links=[{ kind: "pr", label: "PR", target: "<url>" }])\`.`,
+            ]
+          : [
+              'If you open a PR, attach its link to the relevant item via `steward_items(action="update", ...)` when applicable.',
+            ]),
+        "Focus on completing the repository task in this worktree. You do not have worker-spawning or schedule tools.",
+        "</steward-worker-context>",
+      ].join("\n");
+      return {
+        tools: [...STEWARD_WORKER_TOOL_NAMES],
+        skills: [],
+        instructions: workerInstructions,
+      };
+    }
+
     const sections: string[] = [];
     if (steward.firstRunState === "pending") {
       sections.push(buildFirstRunInstructions(steward));
@@ -744,7 +784,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     deps.store.updateChat(chat.id, { status: "idle", lastActiveAt: now() });
 
     if (steward) {
-      if (steward.firstRunState === "pending" || steward.firstRunState === "active") {
+      if (
+        (chat.kind === "home" || chat.kind === "topic") &&
+        (steward.firstRunState === "pending" || steward.firstRunState === "active")
+      ) {
         deps.store.updateSteward(steward.id, { firstRunState: "done" });
       }
       const latestUserText = lastUserTextByChat.get(chat.id) ?? null;
@@ -921,6 +964,8 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     });
 
   return {
+    registerSpawnNonce,
+    clearSpawnNonce,
     setAskGuard,
     ensureHomeChat,
     createTopicChat,

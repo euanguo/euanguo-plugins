@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_showErrorToast,
   experimental_useProviders,
@@ -24,10 +24,18 @@ import {
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-ui/select";
 import { cn } from "../../bb-ui/lib/utils.ts";
 import {
   invalidateStewardScopes,
   useBbHosts,
+  useBbProjects,
   useStewardRpcClient,
   useStewardTemplates,
 } from "../../hooks/use-steward-data.ts";
@@ -66,8 +74,15 @@ export function NewStewardDialog({
   const navigate = useBbNavigate();
   const providerState = experimental_useProviders();
   const { hosts } = useBbHosts(open);
+  const { projects } = useBbProjects(open);
   const { templates: remoteTemplates } = useStewardTemplates(open);
   const templates = remoteTemplates.length > 0 ? remoteTemplates : STEWARD_TEMPLATES;
+  const templatesRef = useRef(templates);
+  templatesRef.current = templates;
+  const standardProjects = useMemo(
+    () => projects.filter((project) => project.kind === "standard"),
+    [projects],
+  );
 
   const [templateId, setTemplateId] = useState<string | null>(initialTemplateId);
   const [templatesOpen, setTemplatesOpen] = useState(
@@ -82,6 +97,7 @@ export function NewStewardDialog({
     tone: "blue",
   });
   const [hostId, setHostId] = useState<string | null>(null);
+  const [boundProjectId, setBoundProjectId] = useState<string | null>(null);
   const [modelValue, setModelValue] = useState<ExperimentalProviderModelPickerValue | null>(null);
   const [resolvingModel, setResolvingModel] = useState(false);
   const [permissionMode, setPermissionMode] = useState<StewardPermissionMode>("auto");
@@ -101,15 +117,16 @@ export function NewStewardDialog({
     [templateId, templates],
   );
 
-  // Reset form fields cleanly on every open.
+  // Reset form fields strictly on open transition so late template loads never wipe user input.
   useEffect(() => {
     if (!open) return;
     setTemplatesOpen(initialExpandTemplates || Boolean(initialTemplateId));
     setHostId(null);
+    setBoundProjectId(null);
     setPermissionMode("auto");
     setModelValue(null);
     if (initialTemplateId) {
-      const tpl = templates.find((entry) => entry.id === initialTemplateId);
+      const tpl = templatesRef.current.find((entry) => entry.id === initialTemplateId);
       if (tpl) {
         setTemplateId(tpl.id);
         setName(tpl.name);
@@ -124,7 +141,7 @@ export function NewStewardDialog({
     setTagline("");
     setFolderName("");
     setAvatar({ kind: "symbol", glyph: "ST", tone: "blue" });
-  }, [open, initialTemplateId, initialExpandTemplates, templates]);
+  }, [open, initialTemplateId, initialExpandTemplates]);
 
   // Seed provider/model/reasoningLevel strictly from the live catalog.
   useEffect(() => {
@@ -194,6 +211,7 @@ export function NewStewardDialog({
         folderName: folderName.trim() ? folderName.trim() : null,
         avatar,
         hostId,
+        boundProjectId,
         providerId: modelValue.providerId,
         model: modelValue.model,
         reasoningLevel: modelValue.reasoningLevel,
@@ -345,6 +363,30 @@ export function NewStewardDialog({
                       : "No available provider model found"}
                   </span>
                 )}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="new-steward-repo" className="text-xs font-medium">
+                  Code repository (for Git worktree workers)
+                </Label>
+                <Select
+                  value={boundProjectId ?? "__none__"}
+                  disabled={submitting}
+                  onValueChange={(value) =>
+                    setBoundProjectId(value === "__none__" ? null : value)
+                  }
+                >
+                  <SelectTrigger id="new-steward-repo">
+                    <SelectValue placeholder="None (personal tasks only)" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">None (personal tasks only)</SelectItem>
+                    {standardProjects.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        {project.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 

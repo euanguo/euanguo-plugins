@@ -13,8 +13,8 @@ bb steward status  # inspect configured stewards
 
 ## Architecture & Overview
 
-- [`PLUGIN_OVERVIEW.md`](PLUGIN_OVERVIEW.md) — High-level capabilities and Wave 1 summary
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Schema, RPC contract, Steward Home, session lifecycle, and bundle hygiene invariants
+- [`PLUGIN_OVERVIEW.md`](PLUGIN_OVERVIEW.md) — High-level capabilities and Wave 1–4 summary
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Schema (`v1` + `v2`), RPC contract, Steward Home, session lifecycle, visible Git worktree workers, scheduler/`watch-pr` auto-fix loop, and bundle hygiene invariants
 
 ## Attribution
 

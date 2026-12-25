@@ -25,7 +25,12 @@ import {
   STEWARD_AGENT_SKILL_NAMES,
   STEWARD_AGENT_TOOL_NAMES,
 } from "./server/tools.ts";
+import { createStewardSchedulerService } from "./server/schedules/scheduler-service.ts";
 import { createStewardWorkPort } from "./server/work/work-port.ts";
+import {
+  createStewardWorkerRunner,
+  validateStandardProjectId,
+} from "./server/work/worker-runner.ts";
 
 export { STEWARD_MIGRATIONS };
 
@@ -78,10 +83,33 @@ export default function plugin(bb: BbPluginApi) {
     disposeSignal: disposeController.signal,
   });
 
+  const workerRunner = createStewardWorkerRunner({
+    pluginId: bb.pluginId,
+    store,
+    projects: bb.sdk.projects,
+    environments: bb.sdk.environments,
+    threads: bb.sdk.threads,
+    spawnGate: sessionService,
+    warn: (message) => bb.log.warn(message),
+    disposeSignal: disposeController.signal,
+  });
+
   const workPort = createStewardWorkPort({
     store,
+    runner: workerRunner,
     invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
+  });
+
+  const schedulerService = createStewardSchedulerService({
+    store,
+    itemService,
+    homeService,
+    sessionService,
+    workPort,
+    invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
+    publish: (channel, payload) => bb.realtime.publish(channel, payload),
+    warn: (message) => bb.log.warn(message),
   });
 
   let fallbackSpillsDir: string | null = null;
@@ -167,6 +195,13 @@ export default function plugin(bb: BbPluginApi) {
                 : (template?.folderName ?? null);
             const avatar = input.avatar ?? template?.avatar ?? {};
 
+            const validatedBoundProjectId = input.boundProjectId
+              ? await validateStandardProjectId(bb.sdk.projects, input.boundProjectId, {
+                  signal: ctx.experimental_signal,
+                  disposeSignal: disposeController.signal,
+                })
+              : null;
+
             const provisioned = await homeService.provisionStewardHome({
               slug,
               name: input.name,
@@ -188,6 +223,7 @@ export default function plugin(bb: BbPluginApi) {
                 homeEnvironmentId: provisioned.homeEnvironmentId,
                 homePath: provisioned.homePath,
                 projectId: provisioned.projectId,
+                boundProjectId: validatedBoundProjectId,
                 providerId: input.providerId,
                 model: input.model,
                 reasoningLevel: input.reasoningLevel ?? "high",
@@ -226,12 +262,24 @@ export default function plugin(bb: BbPluginApi) {
         "updateSteward",
         async () => {
           requireSteward(input.stewardId);
+          const boundProjectPatch =
+            input.boundProjectId !== undefined
+              ? {
+                  boundProjectId: input.boundProjectId
+                    ? await validateStandardProjectId(bb.sdk.projects, input.boundProjectId, {
+                        signal: ctx.experimental_signal,
+                        disposeSignal: disposeController.signal,
+                      })
+                    : null,
+                }
+              : {};
           const updated = store.updateSteward(input.stewardId, {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.tagline !== undefined ? { tagline: input.tagline } : {}),
             ...(input.folderName !== undefined ? { folderName: input.folderName } : {}),
             ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
             ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+            ...boundProjectPatch,
             ...(input.followUpMode !== undefined ? { followUpMode: input.followUpMode } : {}),
             ...(input.paused !== undefined ? { paused: input.paused } : {}),
           });
@@ -561,6 +609,50 @@ export default function plugin(bb: BbPluginApi) {
           deleted: itemService.deleteSchedule(input.scheduleId),
         }),
       ),
+
+    spawnWorker: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "spawnWorker",
+        async () => {
+          const steward = requireSteward(input.stewardId);
+          const worker = await workPort.spawnWorker({
+            steward,
+            title: input.title,
+            prompt: input.prompt,
+            projectId: input.projectId,
+            baseBranch: input.baseBranch,
+            itemUid: input.itemUid,
+            parentChatId: input.parentChatId,
+          });
+          return { worker };
+        },
+      ),
+
+    closeWorker: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "closeWorker",
+        async () => {
+          requireSteward(input.stewardId);
+          const worker = await workPort.closeWorker({
+            stewardId: input.stewardId,
+            workerChatId: input.workerChatId,
+          });
+          return { worker };
+        },
+      ),
+
+    triggerScheduleNow: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "triggerScheduleNow",
+        async () =>
+          schedulerService.triggerScheduleNow(input.scheduleId, ctx.experimental_signal),
+      ),
   });
 
   registerStewardTools(bb, {
@@ -607,6 +699,10 @@ export default function plugin(bb: BbPluginApi) {
 
   bb.background.service("steward-runtime", {
     start: (signal) => sessionService.startRuntimeService(signal),
+  });
+
+  bb.background.service("steward-scheduler", {
+    start: (signal) => schedulerService.start(signal),
   });
 
   bb.cli.register(

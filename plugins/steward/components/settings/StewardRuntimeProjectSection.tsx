@@ -42,15 +42,41 @@ export function StewardRuntimeProjectSection({
 
   const [folderDraft, setFolderDraft] = useState(steward.folderName ?? "");
   const [savingMeta, setSavingMeta] = useState(false);
+  const [savingRepo, setSavingRepo] = useState(false);
   const [switching, setSwitching] = useState(false);
 
   useEffect(() => {
     setFolderDraft(steward.folderName ?? "");
   }, [steward.folderName]);
 
-  const project = steward.projectId
+  const homeProject = steward.projectId
     ? projects.find((entry) => entry.id === steward.projectId) ?? null
     : null;
+  const standardProjects = projects.filter((entry) => entry.kind === "standard");
+
+  const handleBoundProjectChange = async (value: string) => {
+    const nextBoundProjectId = value === "__none__" ? null : value;
+    if (nextBoundProjectId === steward.boundProjectId || savingRepo) return;
+    const prevBoundProjectId = steward.boundProjectId;
+    setSavingRepo(true);
+    optimisticPatchSteward(steward.id, { boundProjectId: nextBoundProjectId });
+    try {
+      const result = await rpc.call("updateSteward", {
+        stewardId: steward.id,
+        boundProjectId: nextBoundProjectId,
+      });
+      optimisticPatchSteward(steward.id, result.steward);
+      invalidateStewardScopes(steward.id, ["stewards"]);
+    } catch (error) {
+      optimisticPatchSteward(steward.id, { boundProjectId: prevBoundProjectId });
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Could not update bound repository",
+      });
+    } finally {
+      setSavingRepo(false);
+    }
+  };
 
   const switchRuntime = async (patch: {
     hostId?: string | null;
@@ -156,16 +182,39 @@ export function StewardRuntimeProjectSection({
 
       <Separator />
 
-      <div className="space-y-1.5">
-        <Label className="text-xs font-medium">Bound project</Label>
+      <div className="space-y-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="steward-bound-repo-select" className="text-xs font-medium">
+            Bound repository
+          </Label>
+          <Select
+            value={steward.boundProjectId ?? "__none__"}
+            disabled={savingRepo}
+            onValueChange={(value) => void handleBoundProjectChange(value)}
+          >
+            <SelectTrigger id="steward-bound-repo-select">
+              <SelectValue placeholder="None (personal tasks only)" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none__">None (personal tasks only)</SelectItem>
+              {standardProjects.map((project) => (
+                <SelectItem key={project.id} value={project.id}>
+                  {project.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-[11px] text-muted-foreground">
+            Used as the default Git repository when spawning visible worktree workers.
+          </p>
+        </div>
+
         <div className="rounded-md border border-border bg-muted/30 px-3 py-2 text-xs">
           <div className="font-medium text-foreground">
-            {project ? project.name : steward.projectId ?? "None"}
+            Home: {homeProject ? homeProject.name : steward.projectId ?? "Personal project"}
           </div>
           <div className="text-muted-foreground">
-            {project?.kind === "personal"
-              ? "Personal Home project (hold: user). Switching to a repo project requires backend RPC support."
-              : "Workspace project binding."}
+            Personal Home project (hold: user) stores SOUL.md, MEMORY.md, and journals.
           </div>
         </div>
       </div>

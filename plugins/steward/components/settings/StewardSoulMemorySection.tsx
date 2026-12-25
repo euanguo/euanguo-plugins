@@ -41,7 +41,10 @@ export function StewardSoulMemorySection({
   const [soulStaleOnDisk, setSoulStaleOnDisk] = useState(false);
   const [memoryStaleOnDisk, setMemoryStaleOnDisk] = useState(false);
   const [savingFile, setSavingFile] = useState<"SOUL.md" | "MEMORY.md" | null>(null);
-  const [conflictBanner, setConflictBanner] = useState<string | null>(null);
+  const [conflictBanner, setConflictBanner] = useState<{
+    readonly file: "SOUL.md" | "MEMORY.md";
+    readonly message: string;
+  } | null>(null);
 
   const [forgetQuery, setForgetQuery] = useState("");
   const [forgetting, setForgetting] = useState(false);
@@ -148,9 +151,10 @@ export function StewardSoulMemorySection({
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (/conflict|sha|stale|changed/i.test(message)) {
-        setConflictBanner(
-          `${fileName} changed on disk since you opened it. Reload latest to review before saving.`,
-        );
+        setConflictBanner({
+          file: fileName,
+          message: `${fileName} changed on disk since you opened it. Reload latest to review before saving.`,
+        });
         refresh();
       } else {
         experimental_showErrorToast({
@@ -259,16 +263,16 @@ export function StewardSoulMemorySection({
     <div className="space-y-3">
       {conflictBanner ? (
         <Alert variant="destructive">
-          <AlertTitle>File changed on disk</AlertTitle>
+          <AlertTitle>{conflictBanner.file} changed on disk</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>{conflictBanner}</span>
+            <span>{conflictBanner.message}</span>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => reloadFileFromDisk(tab === "memory" ? "MEMORY.md" : "SOUL.md")}
+              onClick={() => reloadFileFromDisk(conflictBanner.file)}
             >
-              Reload latest
+              Reload {conflictBanner.file}
             </Button>
           </AlertDescription>
         </Alert>

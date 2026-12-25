@@ -30,6 +30,7 @@ const stewardRecordSchema = z.object({
   homeEnvironmentId: z.string().nullable(),
   homePath: z.string().nullable(),
   projectId: z.string().nullable(),
+  boundProjectId: z.string().nullable(),
   providerId: z.string(),
   model: z.string(),
   reasoningLevel: z.string(),
@@ -259,6 +260,7 @@ export const stewardRpcContract = defineRpcContract({
       folderName: z.string().trim().max(64).nullable().optional(),
       avatar: avatarSchema.optional(),
       hostId: z.string().min(1).nullable().optional(),
+      boundProjectId: z.string().min(1).nullable().optional(),
       providerId: z.string().min(1),
       model: z.string().min(1),
       reasoningLevel: z.string().min(1).optional(),
@@ -280,6 +282,7 @@ export const stewardRpcContract = defineRpcContract({
       folderName: z.string().trim().max(64).nullable().optional(),
       sortOrder: z.number().optional(),
       avatar: avatarSchema.optional(),
+      boundProjectId: z.string().min(1).nullable().optional(),
       followUpMode: z.enum(STEWARD_FOLLOW_UP_MODES).optional(),
       paused: z.boolean().optional(),
     }),
@@ -524,6 +527,33 @@ export const stewardRpcContract = defineRpcContract({
   deleteSchedule: {
     input: z.object({ scheduleId: z.string().min(1) }),
     output: z.object({ deleted: z.boolean() }),
+  },
+  spawnWorker: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      title: z.string().trim().min(1).max(160),
+      prompt: z.string().trim().min(1).max(20_000),
+      projectId: z.string().min(1).nullable().optional(),
+      baseBranch: z.string().trim().max(160).optional(),
+      itemUid: z.string().min(1).nullable().optional(),
+      parentChatId: z.string().min(1).nullable().optional(),
+    }),
+    output: z.object({ worker: chatRecordSchema }),
+  },
+  closeWorker: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      workerChatId: z.string().min(1),
+    }),
+    output: z.object({ worker: chatRecordSchema }),
+  },
+  triggerScheduleNow: {
+    input: z.object({ scheduleId: z.string().min(1) }),
+    output: z.object({
+      schedule: scheduleRecordSchema,
+      triggered: z.boolean(),
+      skippedReason: z.string().nullable(),
+    }),
   },
 });
 

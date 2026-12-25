@@ -43,6 +43,11 @@ export const STEWARD_AGENT_TOOL_NAMES = [
   "steward_schedules",
 ] as const;
 
+export const STEWARD_WORKER_TOOL_NAMES = [
+  "steward_items",
+  "steward_memory",
+] as const;
+
 export const STEWARD_AGENT_SKILL_NAMES = ["steward"] as const;
 
 const SAFE_TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,64}$/i;

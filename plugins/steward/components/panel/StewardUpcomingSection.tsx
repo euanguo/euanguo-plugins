@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
+import { experimental_showErrorToast, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
@@ -34,6 +34,7 @@ import { validateScheduleDraft } from "../../lib/ui/file-and-schedule.ts";
 import {
   STEWARD_SCHEDULE_KIND_LABELS,
   describeScheduleTiming,
+  formatFutureTime,
 } from "../../lib/ui/format.ts";
 
 function defaultRunAtLocalInput(): string {
@@ -52,6 +53,7 @@ export function StewardUpcomingSection({
   readonly onOpenSettings: () => void;
 }) {
   const rpc = useStewardRpcClient();
+  const navigate = useBbNavigate();
   const { projects } = useBbProjects(enabled);
   const { schedules } = useStewardSchedules(steward.id, enabled);
 
@@ -65,10 +67,42 @@ export function StewardUpcomingSection({
   const [prompt, setPrompt] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
 
-  const project = steward.projectId
-    ? projects.find((entry) => entry.id === steward.projectId) ?? null
+  const boundProject = steward.boundProjectId
+    ? projects.find((entry) => entry.id === steward.boundProjectId) ?? null
     : null;
+
+  const handleRunNow = async (schedule: StewardScheduleRecord) => {
+    if (runningScheduleId) return;
+    setRunningScheduleId(schedule.id);
+    try {
+      const result = await rpc.call("triggerScheduleNow", {
+        scheduleId: schedule.id,
+      });
+      optimisticUpsertSchedule(result.schedule);
+      invalidateStewardScopes(steward.id, ["schedules", "chats", "items"]);
+      if (!result.triggered && result.skippedReason) {
+        experimental_showErrorToast({
+          error: new Error(
+            result.skippedReason === "steward_paused"
+              ? "Resume this steward before running schedules."
+              : result.skippedReason === "already_running"
+                ? "This schedule is already running."
+                : result.schedule.lastError || `Skipped (${result.skippedReason})`,
+          ),
+          fallbackMessage: "Schedule was not triggered",
+        });
+      }
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: "Could not run schedule",
+      });
+    } finally {
+      setRunningScheduleId(null);
+    }
+  };
 
   const handleToggle = async (schedule: StewardScheduleRecord) => {
     const nextEnabled = !schedule.enabled;
@@ -160,17 +194,21 @@ export function StewardUpcomingSection({
           variant="outline"
           size="sm"
           className="max-w-full gap-1.5"
-          onClick={onOpenSettings}
+          onClick={() => {
+            if (steward.boundProjectId) {
+              navigate.toProject(steward.boundProjectId);
+            } else {
+              onOpenSettings();
+            }
+          }}
         >
           <Icon name="FolderGit2" className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">
-            {project
-              ? project.kind === "personal"
-                ? `${project.name} (Personal Home)`
-                : project.name
-              : steward.projectId
-                ? "Bound project"
-                : "Bind project"}
+            {boundProject
+              ? boundProject.name
+              : steward.boundProjectId
+                ? "Bound repository"
+                : "Bind repository"}
           </span>
         </Button>
       </div>
@@ -334,36 +372,71 @@ export function StewardUpcomingSection({
             {schedules.map((schedule) => (
               <div
                 key={schedule.id}
-                className="flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-2"
+                className="flex items-start gap-2 rounded-md border border-border bg-card px-2.5 py-2"
               >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-xs font-medium text-foreground">
                       {schedule.name}
                     </span>
                     <Badge variant="outline">
                       {STEWARD_SCHEDULE_KIND_LABELS[schedule.kind]}
                     </Badge>
+                    {schedule.lastStatus ? (
+                      <Badge
+                        variant={
+                          schedule.lastStatus === "error" ||
+                          schedule.lastStatus === "escalated_needs_you"
+                            ? "destructive"
+                            : "secondary"
+                        }
+                      >
+                        {schedule.lastStatus}
+                      </Badge>
+                    ) : null}
+                    {schedule.nextRunAt && schedule.enabled ? (
+                      <Badge variant="outline">
+                        next {formatFutureTime(schedule.nextRunAt)}
+                      </Badge>
+                    ) : null}
                   </div>
                   <p className="truncate text-[11px] text-muted-foreground">
                     {describeScheduleTiming(schedule)}
                   </p>
+                  {schedule.lastError ? (
+                    <p className="line-clamp-2 text-[11px] text-destructive">
+                      {schedule.lastError}
+                    </p>
+                  ) : null}
                 </div>
-                <Switch
-                  checked={schedule.enabled}
-                  aria-label={`Toggle ${schedule.name}`}
-                  onCheckedChange={() => void handleToggle(schedule)}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={`Delete ${schedule.name}`}
-                  className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
-                  onClick={() => void handleDelete(schedule)}
-                >
-                  <Icon name="Trash2" aria-hidden="true" />
-                </Button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Run ${schedule.name} now`}
+                    disabled={runningScheduleId !== null}
+                    className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+                    onClick={() => void handleRunNow(schedule)}
+                  >
+                    <Icon name="Play" aria-hidden="true" />
+                  </Button>
+                  <Switch
+                    checked={schedule.enabled}
+                    aria-label={`Toggle ${schedule.name}`}
+                    onCheckedChange={() => void handleToggle(schedule)}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Delete ${schedule.name}`}
+                    className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
+                    onClick={() => void handleDelete(schedule)}
+                  >
+                    <Icon name="Trash2" aria-hidden="true" />
+                  </Button>
+                </div>
               </div>
             ))}
           </div>

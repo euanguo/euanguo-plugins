@@ -25,6 +25,14 @@ Autonomous file-backed stewards for BB with persistent `hold: "user"` Steward Ho
 - Center chat stage with narrow header title, runtime switcher, body-top `Home`/topic/schedule tab strip, cold-start 5-template gallery, zero-thread welcome hero, live `<ThreadChat />` with `"Create Steward Item"` message action, and interactive `steward-card` (`schedule-offer`, `item-chip`, `memory-updated`)
 - Right panel `Home` tab with sticky header, hover-to-answer quick replies (`1/N` stepping, `recommended` promotion), `Escape`-guarded in-place `StewardItemPane` and `StewardSettingsView` (CAS `SOUL.md`/`MEMORY.md`, topics/journals, forget fact, runtime/project, danger zone), `Upcoming` schedules CRUD, and `Chats` tab collapsible worker tree
 
+## Wave 4 Scope (Worktree Workers, Scheduler & Ship)
+
+- Append-only SQLite `v2` migration (`stewards.bound_project_id`, `steward_schedules.lease_until`) with `v1` indices `0..12` preserved byte-for-byte
+- Live code-repository binding (`NewStewardDialog`, `StewardRuntimeProjectSection`, `StewardUpcomingSection` repo chip navigating via `navigate.toProject`)
+- Default-`visible` managed Git worktree workers (`server/work/worker-runner.ts`) with synchronous `onSpawned` `threadId` binding, `spawnNonce` cleanup, 2-tool worker scoping (`steward_items`, `steward_memory`), `spawnWorker`/`closeWorker` RPCs, and UI spawn/close controls in `StewardChatsPanel`
+- `cron-parser`-backed `bb.background.service("steward-scheduler")` (`server/schedules/cron.ts`, `server/schedules/scheduler-service.ts`) with atomic `lease_until`, paused-steward skipping, reusable `schedule` chats, `event_wait` conditions (`pr_merged`, `item_done`, `home_file_exists`), manual `triggerScheduleNow` RPC + UI `"Run now"` button/pills, and `watch_pr` 2-round auto-fix loop with escalation to `needs_you` and `MERGED` -> `done` + monthly journal append
+- Wave 3 minor P2 UI polishes (`NewStewardDialog` template-load reset guard, `StewardPanelHeader` `markItemsSeen` rollback invalidation, `StewardSoulMemorySection` file-specific CAS conflict alert)
+
 ## Attribution
 
 Inspired by concepts from `stablyai/orca` (re-architected natively for BB Plugin SDK contracts and storage semantics).

@@ -14,9 +14,18 @@ export interface SpawnWorkerArgs {
   readonly prompt: string;
   readonly projectId: string | null;
   readonly baseBranch?: string;
+  readonly onSpawned?: (info: {
+    readonly threadId: string;
+    readonly worktreeEnvId?: string | null;
+  }) => void;
 }
 
 export interface StewardWorkerRunner {
+  validateSpawn?(args: {
+    readonly steward: StewardRecord;
+    readonly projectId: string | null;
+    readonly signal?: AbortSignal;
+  }): Promise<void>;
   spawnWorker?(args: SpawnWorkerArgs): Promise<{
     readonly threadId?: string | null;
     readonly worktreeEnvId?: string | null;
@@ -24,6 +33,7 @@ export interface StewardWorkerRunner {
   }>;
   steerWorker?(args: {
     readonly workerChat: StewardChatRecord;
+    readonly steward?: StewardRecord;
     readonly prompt: string;
   }): Promise<void>;
   closeWorker?(args: { readonly workerChat: StewardChatRecord }): Promise<void>;
@@ -102,7 +112,14 @@ export function createStewardWorkPort(deps: {
         }
       }
 
-      const projectId = args.projectId?.trim() || args.steward.projectId;
+      const projectId = args.projectId?.trim() || args.steward.boundProjectId || null;
+      if (deps.runner?.validateSpawn) {
+        await deps.runner.validateSpawn({
+          steward: args.steward,
+          projectId,
+        });
+      }
+
       let chat = deps.store.insertChat({
         stewardId: args.steward.id,
         kind: "worker",
@@ -124,6 +141,16 @@ export function createStewardWorkPort(deps: {
             prompt: args.prompt.trim(),
             projectId,
             baseBranch: args.baseBranch,
+            onSpawned: ({ threadId, worktreeEnvId }) => {
+              // Synchronously commit threadId before any post-spawn await.
+              chat =
+                deps.store.updateChat(chat.id, {
+                  threadId,
+                  ...(worktreeEnvId !== undefined ? { worktreeEnvId } : {}),
+                  status: "active",
+                  lastActiveAt: now(),
+                }) ?? chat;
+            },
           });
           chat =
             deps.store.updateChat(chat.id, {
@@ -151,7 +178,8 @@ export function createStewardWorkPort(deps: {
         throw stewardInvalid(`Worker "${worker.id}" is already closed.`);
       }
       if (deps.runner?.steerWorker) {
-        await deps.runner.steerWorker({ workerChat: worker, prompt: args.prompt.trim() });
+        const steward = deps.store.getSteward(args.stewardId) ?? undefined;
+        await deps.runner.steerWorker({ workerChat: worker, steward, prompt: args.prompt.trim() });
       }
       const updated =
         deps.store.updateChat(worker.id, {
@@ -199,6 +227,32 @@ export function createStewardWorkPort(deps: {
 
     closeWorker: async (args) => {
       const worker = getWorker(args.stewardId, args.workerChatId);
+      const watchSchedules = deps.store.listSchedules(args.stewardId, "watch_pr");
+      let disabledAnySchedule = false;
+      for (const schedule of watchSchedules) {
+        if (!schedule.enabled) continue;
+        const schedulePrUrl =
+          typeof schedule.state.prUrl === "string"
+            ? schedule.state.prUrl
+            : typeof schedule.eventSpec?.prUrl === "string"
+              ? schedule.eventSpec.prUrl
+              : null;
+        const matchesWorkerChat =
+          schedule.runningChatId === worker.id ||
+          schedule.state.workerChatId === worker.id;
+        const matchesPr = Boolean(worker.prUrl && schedulePrUrl === worker.prUrl);
+        if (!matchesWorkerChat && !matchesPr) continue;
+        deps.store.updateSchedule(schedule.id, {
+          enabled: false,
+          nextRunAt: null,
+          lastStatus: "worker_closed",
+        });
+        disabledAnySchedule = true;
+      }
+      if (disabledAnySchedule) {
+        notifySchedules(args.stewardId);
+      }
+
       if (deps.runner?.closeWorker) {
         await deps.runner.closeWorker({ workerChat: worker });
       }

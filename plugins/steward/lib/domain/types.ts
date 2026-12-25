@@ -101,6 +101,7 @@ export interface StewardRecord {
   readonly homeEnvironmentId: string | null;
   readonly homePath: string | null;
   readonly projectId: string | null;
+  readonly boundProjectId: string | null;
   readonly providerId: string;
   readonly model: string;
   readonly reasoningLevel: string;
