@@ -104,6 +104,29 @@ export async function rollbackReviewStart(
       /* best-effort rollback */
     }
   }
+  if (ctx.verifier !== undefined) {
+    const uniqueActorIds = [...new Set(input.spawnedActorIds)];
+    for (const actorId of uniqueActorIds) {
+      try {
+        await ctx.verifier.archiveSeat?.(actorId);
+      } catch {
+        /* best-effort rollback */
+      }
+    }
+    if (input.snapshotPath !== null && uniqueActorIds.length > 0) {
+      try {
+        await ctx.verifier.releaseReviewWorkspace?.({
+          sessionId: input.sessionId,
+          roundId: input.roundId,
+          repoPath: input.repoPath,
+          snapshotPath: input.snapshotPath,
+          actorIds: uniqueActorIds,
+        });
+      } catch {
+        /* best-effort rollback */
+      }
+    }
+  }
 }
 
 function buildDisproveTargetOrigins(

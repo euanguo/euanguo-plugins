@@ -1,5 +1,5 @@
 import { experimental_useProviders as useProviders } from "@get-bb/plugin-sdk/app";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   WorkspaceCompactTabBar,
   WorkspaceTabSwitcher,
@@ -13,16 +13,42 @@ import {
 } from "@/components/header/workspace-tab-item";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import { WorkspaceTabShape } from "@/components/header/WorkspaceTabShape";
+import {
+  FamilyStatusIcon,
+  familyStatusColor,
+  familyStatusNeedsIcon,
+} from "@/components/inbox/family-status";
+import { HarborTooltip } from "@/components/ui/tooltip";
 import type { TabShapeController } from "@/hooks/tab-strip-motion";
+import { useTabStripScroll } from "@/hooks/use-tab-strip-scroll";
 import { useNarrowPane } from "@/hooks/use-narrow-pane";
+import { Button } from "@bb-ui/button";
 import { useMediaQuery } from "@bb-ui/hooks/use-media-query";
 import { Icon } from "@bb-ui/icon";
 import { ScrollStrip } from "@/components/ui/scroll-strip";
+import { familyStatusPresentation } from "@/lib/domain/family-status";
+import { rollupSummary } from "@/lib/domain/rollup";
 import type {
   ActiveFamilyContext,
   WorkspaceTab,
 } from "@/lib/domain/workspace-tabs";
 import { cn } from "@/lib/ui/utils";
+
+/**
+ * Renderless sibling mounted strictly BEFORE `<WorkspaceTabShape>` so React's
+ * child-first `useLayoutEffect` ordering restores `scrollLeft` before the
+ * tab cutout measures its initial frame.
+ */
+function TabStripScrollAnchorSync({
+  onSync,
+}: {
+  readonly onSync: () => void;
+}) {
+  useLayoutEffect(() => {
+    onSync();
+  }, [onSync]);
+  return null;
+}
 
 /**
  * The conversations of one workspace, above the timeline.
@@ -33,6 +59,7 @@ export function WorkspaceTabStrip({
   activeTabId = null,
   activeFamily = { kind: "none" },
   scopeKey = null,
+  now = 0,
   untitled,
   newChatLabel = "New conversation in this workspace",
   onNewChat,
@@ -52,6 +79,7 @@ export function WorkspaceTabStrip({
   activeTabId?: string | null;
   activeFamily?: ActiveFamilyContext;
   scopeKey?: string | null;
+  now?: number;
   untitled: boolean;
   newChatLabel?: string;
   onNewChat(): void;
@@ -70,7 +98,14 @@ export function WorkspaceTabStrip({
   const compactViewport = useMediaQuery("(width <= 767px)");
   const { ref: stripRef, narrow: narrowPane } = useNarrowPane();
   const compact = compactViewport || narrowPane;
-  const activeRef = useRef<HTMLDivElement | null>(null);
+  const rowElRef = useRef<HTMLDivElement | null>(null);
+  const setRowRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      rowElRef.current = node;
+      stripRef(node);
+    },
+    [stripRef],
+  );
   const shapeControllerRef = useRef<TabShapeController | null>(null);
   const pendingNavRef = useRef<{
     cancelled: boolean;
@@ -109,9 +144,12 @@ export function WorkspaceTabStrip({
     return () => clearTimeout(timer);
   }, [optimisticThreadId]);
 
+  const committedActiveId = untitled
+    ? "__untitled__"
+    : (activeTabId ?? activeThreadId);
   const effectiveActiveId = untitled
     ? "__untitled__"
-    : (optimisticThreadId ?? activeTabId ?? activeThreadId);
+    : (optimisticThreadId ?? committedActiveId);
 
   const activeRootId = activeTabId ?? activeThreadId;
   const hasDesktopSubbar =
@@ -121,14 +159,39 @@ export function WorkspaceTabStrip({
       : activeFamily.kind === "orphan-child" &&
         activeFamily.externalParent !== null);
 
-  useEffect(() => {
-    activeRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeThreadId, compact, tabs.length]);
-
-  const pinnedTabs = tabs.filter((tab) => tab.thread.isPinned);
-  const scrollingTabs = tabs.filter((tab) => !tab.thread.isPinned);
+  const pinnedTabs = useMemo(
+    () => tabs.filter((tab) => tab.thread.isPinned),
+    [tabs],
+  );
+  const scrollingTabs = useMemo(
+    () => tabs.filter((tab) => !tab.thread.isPinned),
+    [tabs],
+  );
   const singleScrollingTab =
     !untitled && pinnedTabs.length === 0 && scrollingTabs.length === 1;
+
+  const notifyProgrammaticScroll = useCallback((targetScrollLeft: number) => {
+    shapeControllerRef.current?.notifyProgrammaticScroll(targetScrollLeft);
+  }, []);
+  const syncShapeAfterScroll = useCallback(() => {
+    shapeControllerRef.current?.syncNow();
+  }, []);
+
+  const {
+    prepareClickScroll,
+    revealTab,
+    syncScrollOnLayout,
+    hiddenAttention,
+  } = useTabStripScroll({
+    rowRef: rowElRef,
+    scopeKey,
+    activeTabId: committedActiveId,
+    enabled: !compact,
+    tabs: scrollingTabs,
+    now,
+    onProgrammaticScroll: notifyProgrammaticScroll,
+    onScrollRestored: syncShapeAfterScroll,
+  });
 
   const handleOpenTab =
     onOpenTab === undefined
@@ -136,6 +199,7 @@ export function WorkspaceTabStrip({
       : (tab: WorkspaceTab) => {
           cancelPendingNav();
           if (!compact && tab.thread.id !== effectiveActiveId) {
+            prepareClickScroll(tab.thread.id);
             const ready = shapeControllerRef.current?.slideToTab(tab.thread.id) ?? null;
             setOptimisticThreadId(tab.thread.id);
             if (ready !== null) {
@@ -158,6 +222,57 @@ export function WorkspaceTabStrip({
           }
           onOpenTab(tab);
         };
+
+  const overflowAttentionStatus =
+    hiddenAttention === null
+      ? null
+      : familyStatusPresentation(hiddenAttention.rollup.kind);
+  const overflowAttentionTooltip =
+    hiddenAttention === null
+      ? ""
+      : `${rollupSummary(hiddenAttention.rollup)} off-screen — click to jump`;
+  const overflowAttentionPill =
+    hiddenAttention === null || overflowAttentionStatus === null ? null : (
+      <HarborTooltip content={overflowAttentionTooltip} side="bottom">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-harbor-overflow-attention={hiddenAttention.rollup.kind}
+          aria-label={overflowAttentionTooltip}
+          className="shrink-0 rounded-full bg-current/[0.08] tabular-nums hover:bg-current/[0.14]"
+          style={{ color: familyStatusColor(overflowAttentionStatus) }}
+          onClick={() => {
+            if (!compact) {
+              prepareClickScroll(hiddenAttention.leadTabId);
+              if (hiddenAttention.leadTabId !== effectiveActiveId) {
+                shapeControllerRef.current?.slideToTab(hiddenAttention.leadTabId);
+                setOptimisticThreadId(hiddenAttention.leadTabId);
+              }
+            } else {
+              revealTab(hiddenAttention.leadTabId);
+            }
+            if (hiddenAttention.leadThreadId !== activeThreadId) {
+              if (onOpenThread !== undefined) {
+                onOpenThread(hiddenAttention.leadThreadId);
+              } else {
+                const targetTab = tabs.find(
+                  (entry) => entry.thread.id === hiddenAttention.leadTabId,
+                );
+                if (targetTab !== undefined) onOpenTab?.(targetTab);
+              }
+            }
+          }}
+        >
+          <FamilyStatusIcon
+            status={overflowAttentionStatus}
+            variant={familyStatusNeedsIcon(overflowAttentionStatus) ? "icon" : "dot"}
+            className="size-3.5"
+          />
+          <span>{hiddenAttention.label}</span>
+        </Button>
+      </HarborTooltip>
+    );
 
   const switcher =
     handleOpenTab === undefined ? null : (
@@ -188,7 +303,6 @@ export function WorkspaceTabStrip({
       tabs={tabs}
       active={tab.thread.id === effectiveActiveId}
       activeThreadId={activeThreadId}
-      activeRef={activeRef}
       closable={closable}
       singleScrollingTab={singleScrollingTab}
       providerInfoById={providerInfoById}
@@ -205,7 +319,7 @@ export function WorkspaceTabStrip({
   return (
     <div data-harbor-workspace-header="" className="flex w-full min-w-0 max-w-full shrink-0 flex-col">
       <div
-        ref={stripRef}
+        ref={setRowRef}
         data-harbor-workspace-tabs=""
         data-compact={compact ? "true" : undefined}
         data-has-subbar={hasDesktopSubbar ? "true" : undefined}
@@ -228,6 +342,7 @@ export function WorkspaceTabStrip({
         />
       ) : (
         <>
+          <TabStripScrollAnchorSync onSync={syncScrollOnLayout} />
           <WorkspaceTabShape
             scopeKey={scopeKey}
             activeTabId={effectiveActiveId}
@@ -288,8 +403,9 @@ export function WorkspaceTabStrip({
               {scrollingTabs.map(renderTab)}
             </ScrollStrip>
           </div>
-          {trailing === undefined && switcher === null ? null : (
+          {trailing === undefined && switcher === null && overflowAttentionPill === null ? null : (
             <div className="relative flex shrink-0 items-center gap-1">
+              {overflowAttentionPill}
               {switcher}
               {trailing}
             </div>

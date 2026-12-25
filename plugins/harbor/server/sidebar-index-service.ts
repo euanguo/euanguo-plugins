@@ -39,12 +39,23 @@ const WORKSPACE_PATH_LIMIT = 500;
 
 function isDestroyedEnvironment(environment: {
   readonly status?: string | null;
-  readonly lifecycle?: { readonly phase?: string | null } | null;
+  readonly lifecycle?: {
+    readonly phase?: string | null;
+    readonly teardown?: {
+      readonly needsRecovery?: boolean | null;
+      readonly status?: string | null;
+    } | null;
+  } | null;
   readonly hostLifecycle?: string | null;
 }): boolean {
+  const isNormalTeardown =
+    environment.lifecycle?.phase === "teardown" &&
+    environment.lifecycle?.teardown?.needsRecovery !== true &&
+    environment.lifecycle?.teardown?.status !== "failed";
   return (
     environment.status === "destroyed" ||
     environment.lifecycle?.phase === "destroyed" ||
+    isNormalTeardown ||
     environment.hostLifecycle === "removed"
   );
 }
@@ -195,6 +206,13 @@ function detectLocalHostId(
         descriptors: { environments, projects, truncated },
         rawProjects: list,
       } = await loadWorkspaceDescriptors();
+      const additionalProjectSources = list.flatMap((project) =>
+        project.sources.flatMap((source) =>
+          source.path && source.hostId
+            ? [{ hostId: source.hostId, path: source.path }]
+            : [],
+        ),
+      );
       const workspaceTargets = deduplicateTargets([
         ...Object.values(environments).flatMap((environment) =>
           environment.path === null
@@ -206,6 +224,7 @@ function detectLocalHostId(
             ? []
             : [{ hostId: project.sourceHostId, path: project.sourcePath }],
         ),
+        ...additionalProjectSources,
       ]);
       const featureProbeTargets: WorkspaceProbeTarget[] = [];
       for (const feature of featureStore?.list() ?? []) {
@@ -333,6 +352,7 @@ function detectLocalHostId(
         projects: new Map(Object.entries(projects)),
         facts,
         featureOwnedPaths,
+        additionalProjectSources,
       });
       const ownership = inferWorkspaceOwnership({
         environments: Object.values(enrichedEnvironments),

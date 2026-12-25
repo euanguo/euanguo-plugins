@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ThreadTitle,
   experimental_useSidebarThreads as useSidebarThreads,
@@ -10,9 +10,16 @@ import { Icon } from "@bb-ui/icon";
 import { Menu, MenuItem, MenuLabel, MenuRow, MenuSeparator } from "@/components/ui/menu";
 import { RenameDialog } from "@/components/inbox/rename-dialog";
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
+import {
+  useEffectiveWorkspaceOwnership,
+  useSettledThreads,
+  useThreadShelves,
+} from "@/hooks/use-harbor-state";
+import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { useSidebarMode } from "@/hooks/use-sidebar-mode";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
+import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import { lastActiveFor } from "@/lib/ui/last-active";
 import type { Workspace } from "@/lib/domain/workspace-index";
 import {
@@ -42,7 +49,15 @@ export function WorkspaceBreadcrumb({
 }: ExperimentalThreadHeaderTitleProps) {
   const index = useWorkspaceIndex();
   const mode = useSidebarMode();
-  const { threads, projects } = useSidebarThreads();
+  const shelves = useThreadShelves();
+  const ownership = useEffectiveWorkspaceOwnership();
+  const now = useMinuteClock();
+  const { threads: hostThreads, projects } = useSidebarThreads();
+  const { threads: settledThreads } = useSettledThreads(now);
+  const threads = useMemo(
+    () => mergeSettledThreads(hostThreads, settledThreads),
+    [hostThreads, settledThreads],
+  );
   const navigate = useBbNavigate();
   const threadActions = useThreadActions();
   const [renaming, setRenaming] = useState(false);
@@ -111,6 +126,12 @@ export function WorkspaceBreadcrumb({
       threads,
       index,
       lastActiveFor(sibling.key),
+      {
+        ownership,
+        parkedThreadIds: shelves.parkedThreadIds,
+        shelfFor: shelves.shelfFor,
+        now,
+      },
     );
     if (target.kind === "thread") {
       navigate.toThread(target.threadId);

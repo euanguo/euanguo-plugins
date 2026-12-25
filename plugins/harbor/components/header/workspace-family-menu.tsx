@@ -12,6 +12,7 @@ import {
   type ProviderGlyphInfo,
 } from "@/components/inbox/provider-glyph";
 import { Menu, MenuLabel, MenuRow } from "@/components/ui/menu";
+import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import {
@@ -259,6 +260,28 @@ export function FamilyDrilldownBody({
       >
         {showRootRow ? (
           <div data-harbor-family-parent-card="" className="mb-2">
+            {tab.externalParent == null ? null : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-harbor-family-external-parent=""
+                aria-label={`Back to parent: ${tab.externalParent.displayTitle}`}
+                className="mb-1 w-full justify-start text-primary"
+                onClick={() => {
+                  const externalParentId = tab.externalParent?.id;
+                  if (externalParentId !== undefined) {
+                    onOpenThread(externalParentId);
+                    onClose();
+                  }
+                }}
+              >
+                <Icon name="CornerUpLeft" className="size-3.5 shrink-0" aria-hidden />
+                <span className="truncate">
+                  Back to parent: {tab.externalParent.displayTitle}
+                </span>
+              </Button>
+            )}
             <MenuRow
               onSelect={() => onOpenThread(tab.thread.id)}
               className={cn(

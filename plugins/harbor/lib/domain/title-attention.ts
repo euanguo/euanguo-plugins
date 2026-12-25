@@ -72,6 +72,7 @@ export function titleAttentionEntries(input: {
   projects: readonly PluginSidebarProject[];
   projectColors: ReadonlyMap<string, string>;
   workspaceOwnership?: WorkspaceOwnershipMap;
+  workspaceKeyOf?: (thread: PluginSidebarThread) => string | null;
   now: number;
   isActive: (thread: PluginSidebarThread) => boolean;
 }): TitleAttentionEntry[] {
@@ -83,6 +84,7 @@ export function titleAttentionEntries(input: {
     visible,
     input.projects,
     input.workspaceOwnership,
+    input.workspaceKeyOf,
   )) {
     for (const family of group.families) {
       const members = [family.root, ...family.children];

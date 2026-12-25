@@ -181,23 +181,21 @@ export function createWorktreeRemovalService(input: {
     environmentIds: readonly string[],
   ): Promise<{ items: BatchWorktreeSurveyItem[] }> => {
     const uniqueIds = [...new Set(environmentIds)];
-    const items = await Promise.all(
-      uniqueIds.map(async (environmentId) => {
-        try {
-          const survey = await withTimeout(
-            surveyWorktree(environmentId),
-            surveyTimeoutMs,
-            `Timed out inspecting worktree (${surveyTimeoutMs}ms).`,
-          );
-          return classifyBatchSurvey(environmentId, survey, worktreePlanDigest(survey));
-        } catch (error) {
-          return failedBatchSurvey(
-            environmentId,
-            error instanceof Error ? error.message : String(error),
-          );
-        }
-      }),
-    );
+    const items = await mapConcurrent(uniqueIds, 8, async (environmentId) => {
+      try {
+        const survey = await withTimeout(
+          surveyWorktree(environmentId),
+          surveyTimeoutMs,
+          `Timed out inspecting worktree (${surveyTimeoutMs}ms).`,
+        );
+        return classifyBatchSurvey(environmentId, survey, worktreePlanDigest(survey));
+      } catch (error) {
+        return failedBatchSurvey(
+          environmentId,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    });
     return { items };
   };
 

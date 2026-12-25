@@ -20,6 +20,11 @@ import {
   type RunRegisteredProducerOutput,
   type VerifySignedReceiptOutput,
 } from "../lib/host-contract.ts";
+import {
+  createActorEnvironmentCache,
+  normalizeWorkspacePath,
+  releaseRoundSnapshotEnvironments,
+} from "./review-env-cleanup.ts";
 
 export {
   createBbAuthorityPort,
@@ -328,14 +333,17 @@ async function environmentMatchesRepoPath(
   try {
     const env = await sdk?.environments?.get?.({ environmentId });
     if (!env || typeof env.path !== "string") return false;
-    const norm = (value: string) => value.trim().replaceAll("\\", "/").replace(/\/+$/u, "") || "/";
-    return norm(env.path) === norm(repoPath);
+    return normalizeWorkspacePath(env.path) === normalizeWorkspacePath(repoPath);
   } catch {
     return false;
   }
 }
 
-export function createBbVerifierPort(bb: BbPluginApi): VerifierPort {
+export function createBbVerifierPort(
+  bb: BbPluginApi,
+  options: { readonly logger?: LoggerPort | undefined } = {},
+): VerifierPort {
+  const actorEnvironmentCache = createActorEnvironmentCache();
   return {
     // P0-1: spawn nonces live only in this process's memory, so a pre-restart running round
     // can never validate an old seat token — Core must fail such rounds closed on reconcile.
@@ -381,6 +389,7 @@ export function createBbVerifierPort(bb: BbPluginApi): VerifierPort {
           spawnNonce: req.nonce,
         },
       });
+      actorEnvironmentCache.remember(spawned.id, spawned.environmentId);
       return { actorId: spawned.id, providerId: req.providerId, model: req.model };
     },
     async send(actorId: string, prompt: string): Promise<void> {
@@ -422,6 +431,13 @@ export function createBbVerifierPort(bb: BbPluginApi): VerifierPort {
         if (isThreadMissing(error) || isThreadAlreadyArchived(error)) return;
         throw error;
       }
+    },
+    /** Best-effort: releases the unmanaged BB environment created for a review snapshot. */
+    async releaseReviewWorkspace(req): Promise<void> {
+      await releaseRoundSnapshotEnvironments(bb, req, {
+        actorEnvironmentCache,
+        logger: options.logger,
+      });
     },
   };
 }

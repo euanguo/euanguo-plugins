@@ -4,12 +4,9 @@ import {
   type Clip,
   type SlideMemory,
   type TabShapeFrame,
-  type TabShapeMemory,
   buildTabShapeKeyframes,
-  computeRevealScrollLeft,
   pieceTransforms,
   sameTabShapeFrame,
-  SCROLL_REVEAL_PADDING_PX,
   slidingPillFrame,
   slideEdgesAt,
   TAB_SHAPE_BODY_BASE_WIDTH,
@@ -20,6 +17,11 @@ import {
   tabShapeFrame,
   tabShapeReplay,
 } from "../lib/ui/tab-strip-motion-math.ts";
+
+import {
+  createTabShapeMemoryStore,
+  shouldSuppressProgrammaticScroll,
+} from "../lib/ui/tab-strip-scroll-math.ts";
 
 export {
   buildTabShapeKeyframes,
@@ -50,23 +52,11 @@ export {
 export const SLIDING_PILL_CLASS =
   "pointer-events-none absolute top-0 left-0 z-0 rounded-md opacity-0 transition-[transform] duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none data-[initializing=true]:transition-none";
 
-const SAVED_SCROLL_MAX_ENTRIES = 64;
 const ACTIVE = '[data-active="true"]';
 const TAB_PILL = "[data-tab-pill]";
 const SCROLLER = "[data-harbor-scroll-strip]";
 
-let previousShape: TabShapeMemory | null = null;
-const savedScrollByScope = new Map<string, number>();
-
-function rememberScroll(scopeKey: string | null | undefined, scrollLeft: number): void {
-  if (!scopeKey) return;
-  if (savedScrollByScope.has(scopeKey)) savedScrollByScope.delete(scopeKey);
-  savedScrollByScope.set(scopeKey, scrollLeft);
-  if (savedScrollByScope.size > SAVED_SCROLL_MAX_ENTRIES) {
-    const oldest = savedScrollByScope.keys().next().value;
-    if (oldest !== undefined) savedScrollByScope.delete(oldest);
-  }
-}
+const shapeMemoryStore = createTabShapeMemoryStore(16);
 
 type SyncReason = "mount" | "scroll" | "resize" | "mutation" | "verify";
 
@@ -247,6 +237,13 @@ export interface TabShapeController {
    * returns `null` when no animation was started.
    */
   slideToTab(tabId: string): Promise<void> | null;
+  /**
+   * Registers the programmatic scroll target written by the single-writer scroll
+   * controller so the resulting `scroll` event never cancels an active slide.
+   */
+  notifyProgrammaticScroll(targetScrollLeft: number): void;
+  /** Synchronously re-measure the active cutout after a deferred scroll restore. */
+  syncNow(): void;
 }
 
 function trackTabShape(
@@ -262,49 +259,15 @@ function trackTabShape(
   let placed: { frame: TabShapeFrame; tab: Element; stripWidth: number } | null = null;
   let running: { slide: SlideMemory; anims: Animation[] } | null = null;
   let dirtyDuringSlide = false;
-  let expectedScrollLeft: number | null = null;
   let optimisticTab: HTMLElement | null = null;
-  let scrollSavedOnMount = false;
-
+  let lastStripOrigin: { left: number; top: number } | null = null;
+  let expectedProgrammaticScrollLeft: number | null = null;
   const scroller = row.querySelector<HTMLElement>(SCROLLER);
-  if (scroller !== null && scopeKey !== null) {
-    const saved = savedScrollByScope.get(scopeKey);
-    if (saved !== undefined) {
-      const prevScroll = scroller.scrollLeft;
-      scroller.scrollLeft = saved;
-      if (Math.abs(scroller.scrollLeft - prevScroll) >= 0.5) {
-        expectedScrollLeft = scroller.scrollLeft;
-      }
-      scrollSavedOnMount = true;
-    }
-  }
 
   const cancelRunning = () => {
     if (running === null) return;
     for (const anim of running.anims) anim.cancel();
     running = null;
-  };
-
-  const revealInScroller = (tab: HTMLElement): boolean => {
-    if (scroller === null || !scroller.contains(tab)) return false;
-    const scrollerBox = scroller.getBoundingClientRect();
-    const tabBox = tab.getBoundingClientRect();
-    if (scrollerBox.width <= 0 || tabBox.width <= 0) return false;
-    const offsetLeft = scroller.scrollLeft + (tabBox.left - scrollerBox.left);
-    const nextScroll = computeRevealScrollLeft(
-      {
-        scrollLeft: scroller.scrollLeft,
-        scrollWidth: scroller.scrollWidth,
-        clientWidth: scroller.clientWidth,
-      },
-      { offsetLeft, offsetWidth: tabBox.width },
-      SCROLL_REVEAL_PADDING_PX,
-    );
-    if (nextScroll === null) return false;
-    scroller.scrollLeft = nextScroll;
-    expectedScrollLeft = scroller.scrollLeft;
-    rememberScroll(scopeKey, scroller.scrollLeft);
-    return true;
   };
 
   const launchWaapi = (
@@ -380,17 +343,24 @@ function trackTabShape(
   };
 
   const sync = (reason: SyncReason, resizedRow: boolean) => {
-    if (reason === "scroll" && scroller !== null) {
+    if (reason === "scroll") {
+      const actualScrollLeft = scroller?.scrollLeft ?? null;
       if (
-        !resizedRow &&
-        expectedScrollLeft !== null &&
-        Math.abs(scroller.scrollLeft - expectedScrollLeft) < 1
+        actualScrollLeft !== null &&
+        shouldSuppressProgrammaticScroll(
+          expectedProgrammaticScrollLeft,
+          actualScrollLeft,
+          resizedRow,
+        )
       ) {
-        expectedScrollLeft = null;
-        return;
+        expectedProgrammaticScrollLeft = null;
+        if (running !== null) {
+          dirtyDuringSlide = true;
+          return;
+        }
+      } else {
+        expectedProgrammaticScrollLeft = null;
       }
-      expectedScrollLeft = null;
-      rememberScroll(scopeKey, scroller.scrollLeft);
     }
 
     const activeDomTab = row.querySelector<HTMLElement>(ACTIVE);
@@ -418,15 +388,7 @@ function trackTabShape(
       return;
     }
 
-    const hadPlaced = placed !== null;
     const sameTab = placed !== null && placed.tab === tab;
-    if ((!hadPlaced || (!sameTab && optimisticTab === null)) && reason !== "scroll") {
-      revealInScroller(tab);
-      if (scroller !== null && !scrollSavedOnMount) {
-        rememberScroll(scopeKey, scroller.scrollLeft);
-        scrollSavedOnMount = true;
-      }
-    }
 
     const box = tab.getBoundingClientRect();
     if (box.width <= 0) {
@@ -450,7 +412,7 @@ function trackTabShape(
       return;
     }
 
-    const strip = { left: area.left, width: row.clientWidth };
+    const strip = { left: area.left, top: area.top, width: row.clientWidth };
     if (
       sameTab &&
       placed !== null &&
@@ -486,7 +448,12 @@ function trackTabShape(
       placePieces(shape, body, capStart, capEnd, frame, curve, capWidth, bodyBaseWidth);
       launchWaapi(slide, curve, capWidth, bodyBaseWidth);
     } else {
-      const replay = tabShapeReplay(previousShape, frame, strip, performance.now(), {
+      const previous = shapeMemoryStore.get({
+        scopeKey,
+        stripLeft: strip.left,
+        stripTop: strip.top,
+      });
+      const replay = tabShapeReplay(previous, frame, strip, performance.now(), {
         scopeKey,
         activeTabId: tab.dataset.tabId ?? activeTabIdRef.current ?? null,
       });
@@ -512,28 +479,40 @@ function trackTabShape(
     }
 
     placed = { frame, tab, stripWidth: strip.width };
-    previousShape = {
+    lastStripOrigin = { left: strip.left, top: strip.top };
+    shapeMemoryStore.set({
       frame,
       stripLeft: strip.left,
+      stripTop: strip.top,
       stripWidth: strip.width,
       scopeKey,
       targetTabId: tab.dataset.tabId ?? activeTabIdRef.current ?? null,
       slide,
       unmountedAt: null,
-    };
+    });
   };
 
   if (controllerRef !== undefined) {
     controllerRef.current = {
+      notifyProgrammaticScroll(targetScrollLeft: number): void {
+        expectedProgrammaticScrollLeft = targetScrollLeft;
+      },
+      syncNow(): void {
+        sync("mount", false);
+      },
       slideToTab(tabId: string): Promise<void> | null {
         const tab = findTabById(row, tabId);
         if (tab === null || row.clientWidth <= 0) return null;
 
-        const fromFrame = currentLiveFrame(placed?.frame ?? previousShape?.frame ?? null);
-        revealInScroller(tab);
+        const area = row.getBoundingClientRect();
+        const previousForPane = shapeMemoryStore.get({
+          scopeKey,
+          stripLeft: area.left,
+          stripTop: area.top,
+        });
+        const fromFrame = currentLiveFrame(placed?.frame ?? previousForPane?.frame ?? null);
 
         const box = tab.getBoundingClientRect();
-        const area = row.getBoundingClientRect();
         if (box.width <= 0) return null;
         const frame = tabShapeFrame(
           { left: area.left, top: area.top, bottom: area.bottom },
@@ -568,15 +547,17 @@ function trackTabShape(
 
         optimisticTab = tab;
         placed = { frame, tab, stripWidth: row.clientWidth };
-        previousShape = {
+        lastStripOrigin = { left: area.left, top: area.top };
+        shapeMemoryStore.set({
           frame,
           stripLeft: area.left,
+          stripTop: area.top,
           stripWidth: row.clientWidth,
           scopeKey,
           targetTabId: tabId,
           slide,
           unmountedAt: null,
-        };
+        });
         return ready;
       },
     };
@@ -586,15 +567,21 @@ function trackTabShape(
 
   return () => {
     stopObserving();
-    if (scroller !== null) rememberScroll(scopeKey, scroller.scrollLeft);
     if (running !== null) {
       const leadAnim = running.anims[0];
       const st = toMs(leadAnim?.startTime);
       if (st !== null) running.slide.timelineStartTime = st;
       cancelRunning();
     }
-    if (previousShape !== null && previousShape.scopeKey === scopeKey) {
-      previousShape = { ...previousShape, unmountedAt: performance.now() };
+    if (lastStripOrigin !== null) {
+      shapeMemoryStore.markUnmounted(
+        {
+          scopeKey,
+          stripLeft: lastStripOrigin.left,
+          stripTop: lastStripOrigin.top,
+        },
+        performance.now(),
+      );
     }
     if (controllerRef !== undefined) controllerRef.current = null;
   };

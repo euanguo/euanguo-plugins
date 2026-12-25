@@ -112,6 +112,15 @@ export function createHarborAgentActions(input: {
         }
         if (targetIds.length === 0) {
           targetIds = [...cached.environmentIds];
+        } else {
+          const unpreviewed = targetIds.filter(
+            (id) => !Object.hasOwn(cached.digestsByEnvId, id),
+          );
+          if (unpreviewed.length > 0) {
+            throw new Error(
+              `Environment(s) not included in preview_token (${unpreviewed.join(", ")}). Run action "worktree_remove" with acknowledged: false for the full selection first.`,
+            );
+          }
         }
         expectedDigests = {};
         for (const id of targetIds) {

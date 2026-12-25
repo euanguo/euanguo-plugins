@@ -6,11 +6,25 @@ import type {
 import type { HeaderWorkspaceTabsMode } from "./constants.ts";
 import { familyStatus, type FamilyStatusPresentation } from "./family-status.ts";
 import { sortByCreatedAtDescending } from "./inbox.ts";
+import type { ThreadShelf } from "./lifecycle.ts";
+import {
+  compareWorkspaceTabThreads,
+  computeHiddenAttention,
+  resolveLandingThreadId,
+  resolveWorkspaceFamilies,
+  shouldSurfaceThread,
+  type HiddenAttentionSummary,
+  type OrphanRootReason,
+} from "./workspace-family-view.ts";
 import type {
   PartialWorkspaceIndex,
   Workspace,
   WorkspaceIndex,
 } from "./workspace-index.ts";
+import {
+  ownerProjectIdForThread,
+  type WorkspaceOwnershipMap,
+} from "./workspace-ownership.ts";
 import { workspaceSortOrder } from "./workspace.ts";
 
 const GIT_PLUGIN_ID = "bb--git";
@@ -73,13 +87,31 @@ export function nextWorkspaceTabStripCompact(
  */
 export type WorkspaceOfThread = Pick<WorkspaceIndex, "workspaceOfThread">;
 
+export type { OrphanRootReason };
+
+export interface WorkspaceTabsOptions {
+  readonly ownership?: WorkspaceOwnershipMap;
+  readonly parkedThreadIds?: ReadonlySet<string>;
+  readonly shelfFor?: (thread: PluginSidebarThread) => ThreadShelf;
+}
+
+/** Guards against `lastReadAt === 0` sorting ahead of real creation timestamps. */
+export function safeLastReadAt(
+  thread: Pick<PluginSidebarThread, "lastReadAt" | "createdAt">,
+): number {
+  return thread.lastReadAt !== null && thread.lastReadAt > 0
+    ? thread.lastReadAt
+    : thread.createdAt;
+}
+
 function threadBelongsToWorkspace(
   thread: PluginSidebarThread,
   workspaceKey: string,
   index: WorkspaceOfThread,
+  parkedThreadIds?: ReadonlySet<string>,
 ): boolean {
   return (
-    !thread.isArchived &&
+    (!thread.isArchived || parkedThreadIds?.has(thread.id) === true) &&
     index.workspaceOfThread(thread)?.key === workspaceKey
   );
 }
@@ -94,10 +126,16 @@ export function resolveRootInWorkspace(
   workspaceKey: string,
   threadId: string,
   index: WorkspaceOfThread,
+  options?: WorkspaceTabsOptions,
 ): PluginSidebarThread | null {
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
   const start = byId.get(threadId);
-  if (start === undefined || !threadBelongsToWorkspace(start, workspaceKey, index)) {
+  const parked = options?.parkedThreadIds;
+  const shelfFor = options?.shelfFor;
+  if (
+    start === undefined ||
+    !threadBelongsToWorkspace(start, workspaceKey, index, parked)
+  ) {
     return null;
   }
   let root = start;
@@ -107,7 +145,11 @@ export function resolveRootInWorkspace(
     const parent = byId.get(parentId);
     if (
       parent === undefined ||
-      !threadBelongsToWorkspace(parent, workspaceKey, index)
+      !threadBelongsToWorkspace(parent, workspaceKey, index, parked) ||
+      ownerProjectIdForThread(parent, options?.ownership) !==
+        ownerProjectIdForThread(start, options?.ownership) ||
+      !shouldSurfaceThread(parent, threadId) ||
+      (shelfFor !== undefined && shelfFor(parent) !== "active")
     ) {
       break;
     }
@@ -116,6 +158,20 @@ export function resolveRootInWorkspace(
     parentId = parent.parentThreadId;
   }
   return root;
+}
+
+/**
+ * True only when the root AND every live descendant may be parked, preventing
+ * settle/snooze/close actions from burying an active or waiting subthread.
+ */
+export function canParkWorkspaceTab(
+  tab: WorkspaceTab,
+  canPark: (thread: PluginSidebarThread) => boolean,
+): boolean {
+  return (
+    canPark(tab.thread) &&
+    tab.children.every((child) => canPark(child.thread))
+  );
 }
 
 /** Returns non-pinned, non-active idle or stale conversation IDs eligible for batch settle. */
@@ -138,31 +194,20 @@ export function workspaceChats(
   workspaceKey: string,
   currentThreadId: string,
   index: WorkspaceOfThread,
+  options?: WorkspaceTabsOptions,
 ): PluginSidebarThread[] {
-  const ordered = [...threads].sort(
-    (left, right) =>
-      left.createdAt - right.createdAt || left.id.localeCompare(right.id),
-  );
-  const result = ordered.filter(
-    (thread) =>
-      !thread.isArchived &&
-      thread.parentThreadId === null &&
-      !thread.isHidden &&
-      index.workspaceOfThread(thread)?.key === workspaceKey,
-  );
-  const root = resolveRootInWorkspace(
+  return resolveWorkspaceFamilies({
     threads,
     workspaceKey,
-    currentThreadId,
     index,
-  );
-  if (root !== null && !result.some((thread) => thread.id === root.id)) {
-    result.push(root);
-  }
-  return result.sort(
-    (left, right) =>
-      left.createdAt - right.createdAt || left.id.localeCompare(right.id),
-  );
+    currentThreadId: currentThreadId.length > 0 ? currentThreadId : null,
+    ...options,
+  })
+    .map((family) => family.root)
+    .sort(
+      (left, right) =>
+        left.createdAt - right.createdAt || left.id.localeCompare(right.id),
+    );
 }
 
 function buildChildrenByParent(
@@ -231,8 +276,12 @@ export interface WorkspaceTab {
   readonly childrenStatus: FamilyStatusPresentation | null;
   readonly children: readonly WorkspaceTabChild[];
   readonly childCount: number;
-  /** A child shown as a temporary tab because its root is unreachable here. */
+  /** True when promoted because its parent is outside this workspace's live set. */
   readonly isOrphanFallback?: boolean;
+  /** Why this tab was promoted as a root when `parentThreadId !== null`. */
+  readonly orphanReason?: OrphanRootReason | null;
+  /** External/archived/parked parent thread reference for Back-to-parent navigation. */
+  readonly externalParent?: PluginSidebarThread | null;
 }
 
 /**
@@ -249,12 +298,14 @@ export type ActiveFamilyContext =
       readonly isChild: boolean;
       readonly parentThread: PluginSidebarThread | null;
       readonly members: readonly PluginSidebarThread[];
+      readonly orphanReason?: OrphanRootReason | null;
+      readonly externalParent?: PluginSidebarThread | null;
     }
   | {
       readonly kind: "orphan-child";
       readonly fallbackTab: WorkspaceTab;
       readonly externalParent: PluginSidebarThread | null;
-      readonly reason: "cross-workspace" | "archived" | "missing";
+      readonly reason: OrphanRootReason;
     };
 
 export interface WorkspaceTabFamilyMatch {
@@ -275,61 +326,51 @@ function tabContainsThread(
   );
 }
 
-/**
- * Where a tab sits on the strip.
- *
- * Pinned ones first, in bb's pin order: a pin says "keep this where I can see
- * it", and a row that scrolls away is not that. The rest are most recently
- * used first — the conversation read last, then the one before it — so the
- * stack behind the pane behaves like a stack. Reading a child keeps its root
- * tab fresh without giving the child a second pill.
- */
-function tabOrderKey(tab: WorkspaceTab): {
-  readonly pinned: number;
-  readonly pin: string;
-  readonly recent: number;
-  readonly created: number;
-  readonly id: string;
-} {
-  const { thread, children } = tab;
-  const recent = children.reduce(
-    (latest, child) =>
-      Math.max(latest, child.thread.lastReadAt ?? child.thread.createdAt),
-    thread.lastReadAt ?? thread.createdAt,
-  );
-  return {
-    pinned: thread.isPinned ? 0 : 1,
-    pin: thread.pinSortKey ?? `${thread.pinnedAt ?? 0}`.padStart(20, "0"),
-    recent,
-    created: thread.createdAt,
-    id: thread.id,
-  };
-}
-
 export function workspaceTabs(
   threads: readonly PluginSidebarThread[],
   workspaceKey: string,
   currentThreadId: string,
   index: WorkspaceOfThread,
   now: number,
+  options?: WorkspaceTabsOptions,
 ): WorkspaceTab[] {
-  const byParent = buildChildrenByParent(threads);
-  return workspaceChats(threads, workspaceKey, currentThreadId, index)
-    .map((thread) => {
-      const familyThreads: PluginSidebarThread[] = [];
-      const children: WorkspaceTabChild[] = [];
-      visitDescendants(byParent, thread.id, (descendant, depth) => {
-        familyThreads.push(descendant);
-        children.push({
-          thread: descendant,
-          status: familyStatus([descendant], now),
-          depth,
-        });
-      });
+  const families = resolveWorkspaceFamilies({
+    threads,
+    workspaceKey,
+    index,
+    currentThreadId: currentThreadId.length > 0 ? currentThreadId : null,
+    ...options,
+  });
+
+  const depthById = new Map<string, number>();
+  const buildChildren = (
+    rootId: string,
+    descendants: readonly PluginSidebarThread[],
+  ): WorkspaceTabChild[] => {
+    depthById.clear();
+    depthById.set(rootId, 0);
+    return descendants.map((descendant) => {
+      const parentDepth =
+        descendant.parentThreadId === null
+          ? 0
+          : (depthById.get(descendant.parentThreadId) ?? 0);
+      const depth = parentDepth + 1;
+      depthById.set(descendant.id, depth);
       return {
-        thread,
-        status: familyStatus([thread, ...familyThreads], now),
-        selfStatus: familyStatus([thread], now),
+        thread: descendant,
+        status: familyStatus([descendant], now),
+        depth,
+      };
+    });
+  };
+
+  return families
+    .map(({ root, descendants, orphanReason, externalParent }): WorkspaceTab => {
+      const children = buildChildren(root.id, descendants);
+      return {
+        thread: root,
+        status: familyStatus([root, ...descendants], now),
+        selfStatus: familyStatus([root], now),
         childrenStatus:
           children.length === 0
             ? null
@@ -339,20 +380,12 @@ export function workspaceTabs(
               ),
         children,
         childCount: children.length,
-        isOrphanFallback: thread.parentThreadId !== null,
+        isOrphanFallback: orphanReason !== null,
+        orphanReason,
+        externalParent,
       };
     })
-    .sort((left, right) => {
-      const a = tabOrderKey(left);
-      const b = tabOrderKey(right);
-      return (
-        a.pinned - b.pinned ||
-        (a.pinned === 0 ? a.pin.localeCompare(b.pin) : 0) ||
-        b.recent - a.recent ||
-        b.created - a.created ||
-        a.id.localeCompare(b.id)
-      );
-    });
+    .sort((left, right) => compareWorkspaceTabThreads(left.thread, right.thread));
 }
 
 export function resolveActiveFamily(
@@ -367,20 +400,30 @@ export function resolveActiveFamily(
   if (tab === undefined) return { kind: "none" };
   const byId = new Map(threads.map((thread) => [thread.id, thread]));
 
-  if (tab.isOrphanFallback === true) {
-    const parentId = tab.thread.parentThreadId;
-    const externalParent = parentId === null ? null : (byId.get(parentId) ?? null);
-    const reason =
-      externalParent === null
-        ? "missing"
-        : externalParent.isArchived
-          ? "archived"
-          : "cross-workspace";
+  const orphanParentId = tab.thread.parentThreadId;
+  const resolvedExternalParent =
+    tab.externalParent !== undefined
+      ? tab.externalParent
+      : orphanParentId === null
+        ? null
+        : (byId.get(orphanParentId) ?? null);
+  const resolvedReason: OrphanRootReason | null =
+    tab.orphanReason !== undefined
+      ? tab.orphanReason
+      : tab.isOrphanFallback === true
+        ? resolvedExternalParent === null
+          ? "missing"
+          : resolvedExternalParent.isArchived
+            ? "archived"
+            : "cross-workspace"
+        : null;
+
+  if (tab.isOrphanFallback === true && tab.childCount === 0) {
     return {
       kind: "orphan-child",
       fallbackTab: tab,
-      externalParent,
-      reason,
+      externalParent: resolvedExternalParent,
+      reason: resolvedReason ?? "missing",
     };
   }
 
@@ -399,8 +442,29 @@ export function resolveActiveFamily(
         ? (members.find((thread) => thread.id === parentId) ?? null)
         : null,
     members,
+    orphanReason: resolvedReason,
+    externalParent: resolvedReason === null ? null : resolvedExternalParent,
   };
 }
+
+/**
+ * Shared landing thread priority across header, breadcrumb, and NewChat close:
+ * failed lead -> needs-you lead -> valid lastActiveId -> working lead -> tabs[0].
+ */
+export function resolveWorkspaceLandingThread(
+  tabs: readonly WorkspaceTab[],
+  lastActiveId: string | null,
+): string | null {
+  return resolveLandingThreadId({
+    families: tabs.map((tab) => ({
+      root: tab.thread,
+      children: tab.children.map((child) => child.thread),
+    })),
+    lastActiveThreadId: lastActiveId,
+  });
+}
+
+export { computeHiddenAttention, type HiddenAttentionSummary };
 
 export function shouldShowWorkspaceSearch(count: number): boolean {
   return count > WORKSPACE_TAB_SEARCH_THRESHOLD;
@@ -647,15 +711,19 @@ export function workspaceSwitchTarget(
   threads: readonly PluginSidebarThread[],
   index: WorkspaceOfThread,
   lastActive: string | null,
+  options?: WorkspaceTabsOptions & { readonly now?: number },
 ): WorkspaceSwitchTarget {
-  const chats = workspaceChats(threads, workspace.key, "", index);
-  const remembered =
-    lastActive === null
-      ? undefined
-      : chats.find((chat) => chat.id === lastActive);
-  const target = remembered ?? chats[0];
-  if (target !== undefined) {
-    return { kind: "thread", threadId: target.id };
+  const tabs = workspaceTabs(
+    threads,
+    workspace.key,
+    "",
+    index,
+    options?.now ?? Date.now(),
+    options,
+  );
+  const targetId = resolveWorkspaceLandingThread(tabs, lastActive);
+  if (targetId !== null) {
+    return { kind: "thread", threadId: targetId };
   }
   const environmentId =
     workspace.canonicalEnvironmentId ?? workspace.environmentId;
@@ -665,21 +733,26 @@ export function workspaceSwitchTarget(
 }
 
 /**
- * Where closing the Untitled tab goes: the last conversation read here, else
- * the newest one. Null when the workspace has no conversation to return to.
+ * Where closing the Untitled tab goes: unified with the workspace landing
+ * priority (`failed -> needs-you -> valid lastActive -> working -> tabs[0]`).
+ * Null when the workspace has no conversation to return to.
  */
 export function untitledCloseTarget(
   workspace: Workspace,
   threads: readonly PluginSidebarThread[],
   index: WorkspaceOfThread,
   lastActive: string | null,
+  options?: WorkspaceTabsOptions & { readonly now?: number },
 ): string | null {
-  const chats = workspaceChats(threads, workspace.key, "", index);
-  const remembered =
-    lastActive === null
-      ? undefined
-      : chats.find((chat) => chat.id === lastActive);
-  return remembered?.id ?? chats.at(-1)?.id ?? null;
+  const tabs = workspaceTabs(
+    threads,
+    workspace.key,
+    "",
+    index,
+    options?.now ?? Date.now(),
+    options,
+  );
+  return resolveWorkspaceLandingThread(tabs, lastActive);
 }
 
 /**

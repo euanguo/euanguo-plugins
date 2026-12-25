@@ -101,13 +101,15 @@ describe("where a click on a workspace row goes", () => {
     assert.deepEqual(target, { kind: "thread", threadId: "middle" });
   });
 
-  it("opens the oldest conversation when nothing was remembered", () => {
+  it("opens the newest conversation when nothing was remembered", () => {
+    // Unified landing contract matches the strip's `created-desc` front slot
+    // instead of jumping to the oldest tail conversation.
     const target = workspaceOpenTarget({
       rollup: rollupThreads(families.map((item) => item.root), 1_000),
       families,
       lastActiveThreadId: null,
     });
-    assert.deepEqual(target, { kind: "thread", threadId: "old" });
+    assert.deepEqual(target, { kind: "thread", threadId: "new" });
   });
 
   it("ignores a remembered conversation that has left the workspace", () => {
@@ -116,7 +118,7 @@ describe("where a click on a workspace row goes", () => {
       families,
       lastActiveThreadId: "gone",
     });
-    assert.deepEqual(target, { kind: "thread", threadId: "old" });
+    assert.deepEqual(target, { kind: "thread", threadId: "new" });
   });
 
   it("asks for a new conversation in a workspace with nothing in it", () => {

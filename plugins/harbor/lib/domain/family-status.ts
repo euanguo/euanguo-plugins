@@ -1,4 +1,4 @@
-import { DAY_MS } from "./thread-management.ts";
+const DAY_MS = 24 * 60 * 60 * 1_000;
 
 export const STALE_AFTER_MS = 7 * DAY_MS;
 

@@ -56,6 +56,7 @@ import {
   assertAstEngineAvailableForCommit,
   assertNoOpenBlockingFindingsForPolicy,
 } from "./policy-guards.ts";
+import { cleanupOrphanedBelayReviewEnvironments } from "./review-env-cleanup.ts";
 import { isRepoPathInProjectEnvironments } from "./run-target.ts";
 import { createRuntimeBreaker } from "./runtime-breaker.ts";
 import {
@@ -168,8 +169,15 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   };
 
   const seatRegistry = createSeatRegistry({ spawnNonces });
-  const baseVerifier = options.verifier ?? createBbVerifierPort(bb);
-  const verifier = wrapSeatVerifier({ baseVerifier, stores, metaStore, spawnNonces });
+  const startupAbort = new AbortController();
+  const baseVerifier = options.verifier ?? createBbVerifierPort(bb, { logger });
+  const verifier = wrapSeatVerifier({
+    baseVerifier,
+    stores,
+    metaStore,
+    spawnNonces,
+    seats: seatRegistry,
+  });
   const timers = options.timers ?? createBbTimerPort();
   const notifier =
     options.notifier ??
@@ -194,7 +202,23 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     notifier,
     timers,
   };
-  const sessions = createSessionService(serviceCtx);
+  const baseSessions = createSessionService(serviceCtx);
+  let onSessionCancelledRound:
+    | ((roundId: string, hostId?: string) => Promise<void>)
+    | undefined;
+  const sessionsWithLifecycle = {
+    ...baseSessions,
+    async finish(input: Parameters<typeof baseSessions.finish>[0]) {
+      const res = await baseSessions.finish(input);
+      if (onSessionCancelledRound !== undefined) {
+        for (const roundId of res.cancelledRoundIds) {
+          await onSessionCancelledRound(roundId, input.hostId);
+        }
+      }
+      return res;
+    },
+  };
+  const sessions = sessionsWithLifecycle;
   const decisions = createDecisionService(serviceCtx);
   const gates = createGateService(serviceCtx);
   const reviews = createReviewService(serviceCtx);
@@ -313,9 +337,9 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     onSeatTerminal: (seat) => seatRegistry.onSeatTerminal(seat),
   });
 
-  async function settleRoundBestEffort(roundId: string): Promise<void> {
+  async function settleRoundBestEffort(roundId: string, hostId?: string): Promise<void> {
     try {
-      await lifecycle.onReviewRoundSettled(roundId);
+      await lifecycle.onReviewRoundSettled(roundId, hostId);
     } catch (error) {
       logger.warn("belay review round settle failed", {
         roundId,
@@ -323,6 +347,21 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       });
     }
   }
+
+  onSessionCancelledRound = async (roundId: string, hostId?: string) => {
+    lifecycle.clearRoundWatchdog(roundId);
+    // Caller-initiated session finish suppresses self-wakeup while still running
+    // terminal seat cleanup, archival, and ephemeral BB snapshot environment release.
+    try {
+      stores.review.markReviewRoundNotified(roundId, clock.nowMs());
+    } catch (error) {
+      logger.warn("belay session finish notify claim failed", {
+        roundId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    await settleRoundBestEffort(roundId, hostId);
+  };
 
   const reviewsWithLifecycle = {
     ...breaker.reviews,
@@ -332,9 +371,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       return res;
     },
     async cancel(input: Parameters<typeof breaker.reviews.cancel>[0]) {
-      try {
-        return await breaker.reviews.cancel(input);
-      } finally {
+      const settleCancelled = async () => {
         lifecycle.clearRoundWatchdog(input.roundId);
         // The caller initiated this terminal transition synchronously: claim the notification
         // first so `onReviewRoundSettled` still runs the atomic `terminal_handled_at` cleanup
@@ -349,6 +386,16 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
           });
         }
         await settleRoundBestEffort(input.roundId);
+      };
+      try {
+        const res = await breaker.reviews.cancel(input);
+        await settleCancelled();
+        return res;
+      } catch (error) {
+        if (stores.review.getRound(input.roundId)?.status === "cancelled") {
+          await settleCancelled();
+        }
+        throw error;
       }
     },
   };
@@ -491,17 +538,36 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
   }
 
   function dispose(): void {
+    startupAbort.abort();
     unsubSignal();
     unsubExit();
     reviewSeats.dispose();
     lifecycle.dispose();
   }
 
+  const cleanupOrphanedReviewEnvironments = (
+    opts: {
+      readonly dryRun?: boolean;
+      readonly maxSnapshotAgeMs?: number;
+      readonly minEnvironmentAgeMs?: number;
+      readonly nowMs?: number;
+      readonly signal?: AbortSignal;
+    } = {},
+  ) =>
+    cleanupOrphanedBelayReviewEnvironments(bb, {
+      stores,
+      hosts,
+      logger,
+      ...opts,
+    });
+
   if (options.registerSurfaces !== false) {
     bb.agents.configure(reviewSeats.configureAgent);
     registrar.registerRpc(bb);
     registrar.registerTools(bb);
-    registerBelayCli(bb, runtimeCore, router.executeAction);
+    registerBelayCli(bb, runtimeCore, router.executeAction, {
+      cleanupOrphanedReviewEnvironments,
+    });
     bb.events.on("thread.idle", (event) => {
       void handleThreadIdle(event.thread.id).catch((error: unknown) => {
         logger.warn("belay thread.idle handling failed", {
@@ -524,15 +590,44 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
 
   if (options.reconcileOnStart !== false) {
     void lifecycle.reconcileRunning().then(
-      (result) => {
+      async (result) => {
+        if (startupAbort.signal.aborted) return;
         if (result.gates > 0 || result.roundsSettled > 0 || result.roundsRearmed > 0) {
           logger.info("belay startup reconcile", { ...result });
         }
+        try {
+          const swept = await cleanupOrphanedReviewEnvironments({
+            signal: startupAbort.signal,
+          });
+          if (
+            !startupAbort.signal.aborted &&
+            (swept.deletedEnvironmentIds.length > 0 ||
+              swept.failed.length > 0 ||
+              swept.prunedDiskSnapshots > 0)
+          ) {
+            logger.info("belay startup snapshot cleanup", {
+              scanned: swept.scanned,
+              matchedSnapshots: swept.matchedSnapshots,
+              deletedCount: swept.deletedEnvironmentIds.length,
+              skippedCount: swept.skipped.length,
+              failedCount: swept.failed.length,
+              prunedDiskSnapshots: swept.prunedDiskSnapshots,
+            });
+          }
+        } catch (error: unknown) {
+          if (!startupAbort.signal.aborted) {
+            logger.warn("belay startup snapshot cleanup failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
       },
       (error: unknown) => {
-        logger.warn("belay startup reconcile failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        if (!startupAbort.signal.aborted) {
+          logger.warn("belay startup reconcile failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       },
     );
   }
@@ -541,6 +636,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     ...runtimeCore,
     lifecycle,
     breakerService: breaker.breakerService,
+    cleanupOrphanedReviewEnvironments,
     reconcileRunning: (
       input: Parameters<typeof lifecycle.reconcileRunning>[0] = {},
     ): ReturnType<typeof lifecycle.reconcileRunning> => lifecycle.reconcileRunning(input),

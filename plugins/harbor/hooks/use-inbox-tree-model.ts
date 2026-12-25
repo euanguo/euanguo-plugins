@@ -346,6 +346,7 @@ export function useInboxTreeModel(input: {
         workspaceOwnership,
         workspaceIndex,
         sidebarMode: viewPreferences.sidebarMode,
+        activeThreadId,
         activeWorkspaceKey,
         openPullRequestWorkspaceKeys,
         surface: effectiveSurface,
@@ -368,6 +369,7 @@ export function useInboxTreeModel(input: {
         featureProjectIds: sources.featuresApi.featureProjectIds,
       }),
     [
+      activeThreadId,
       activeWorkspaceKey,
       effectiveSurface,
       featuresSurfaceMode,

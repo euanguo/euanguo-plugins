@@ -1,14 +1,17 @@
 import { useMemo, type CSSProperties } from "react";
 import { useBbContext } from "@get-bb/plugin-sdk/app";
 import { useThreadActions } from "@/hooks/use-thread-actions";
-import { useAppearance } from "@/hooks/use-harbor-state";
+import {
+  useAppearance,
+  useEffectiveWorkspaceOwnership,
+  useProjectColors,
+  useThreadShelves,
+} from "@/hooks/use-harbor-state";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
+import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
 import { Icon } from "@bb-ui/icon";
 import { familyStatusColor } from "@/components/inbox/family-status";
-import { useThreadShelves } from "@/hooks/use-harbor-state";
 import { useThreadView } from "@/hooks/use-thread-view";
-import { useProjectColors } from "@/hooks/use-harbor-state";
-import { useRepoFacts } from "@/hooks/use-harbor-state";
 import {
   useTitleBarBand,
   type TitleBarBand,
@@ -48,7 +51,8 @@ function TitleAttentionChips({
   const { threadId: activeThreadId } = useBbContext();
   const actions = useThreadActions();
   const { overrides: projectColors } = useProjectColors();
-  const repoFacts = useRepoFacts();
+  const workspaceOwnership = useEffectiveWorkspaceOwnership();
+  const workspaceIndex = useWorkspaceIndex();
   const now = useMinuteClock();
 
   const entries = useMemo(
@@ -57,21 +61,20 @@ function TitleAttentionChips({
         threads: view.threads,
         projects: view.projects,
         projectColors,
-        workspaceOwnership:
-          preferences.workspaceOwnership === "filesystem"
-            ? repoFacts.workspaceOwnership
-            : undefined,
+        workspaceOwnership,
+        workspaceKeyOf: (thread) =>
+          workspaceIndex.workspaceOfThread(thread)?.key ?? null,
         now,
         isActive: (thread) => shelves.shelfFor(thread) === "active",
       }),
     [
       now,
       projectColors,
-      preferences.workspaceOwnership,
-      repoFacts.workspaceOwnership,
       shelves.shelfFor,
       view.projects,
       view.threads,
+      workspaceIndex,
+      workspaceOwnership,
     ],
   );
 

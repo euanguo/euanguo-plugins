@@ -23,9 +23,10 @@ import {
   type StrictOptionSpec,
   type StrictParsedOptions,
 } from "./cli-register-decision.ts";
+import type { CleanupOrphanedReviewEnvironmentsResult } from "./review-env-cleanup.ts";
 import { resolveImplicitTarget } from "./run-target.ts";
 
-/** Registers `bb belay status|audit|scenarios|debts|skills|resume|decision|verify-tree` CLI commands. */
+/** Registers `bb belay status|audit|scenarios|debts|skills|resume|decision|verify-tree|cleanup-snapshots` CLI commands. */
 function parseOption(tokens: readonly string[], flag: string): string | undefined {
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
@@ -38,6 +39,10 @@ function parseOption(tokens: readonly string[], flag: string): string | undefine
 const RESUME_OPTION_SPEC: StrictOptionSpec = {
   values: ["--session", "--repo"],
   booleans: ["--detailed", "--json"],
+};
+const CLEANUP_SNAPSHOTS_OPTION_SPEC: StrictOptionSpec = {
+  values: [],
+  booleans: ["--dry-run", "--json"],
 };
 
 function hasSeatEnvMarker(): boolean {
@@ -56,13 +61,13 @@ function assertCliNotReviewSeat(
   if (threadId && runtime.metaStore.findRunningSeatByActorId(threadId) !== null) {
     throw new BelayServiceError(
       "ROLE_FORBIDDEN" as BelayServiceErrorCode,
-      "Review seat threads cannot invoke Belay resume, decision, or verify-tree commands.",
+      "Review seat threads cannot invoke Belay resume, decision, verify-tree, or cleanup-snapshots commands.",
     );
   }
   if (hasSeatEnvMarker()) {
     throw new BelayServiceError(
       "ROLE_FORBIDDEN" as BelayServiceErrorCode,
-      "Review seat environment cannot invoke Belay resume, decision, or verify-tree commands.",
+      "Review seat environment cannot invoke Belay resume, decision, verify-tree, or cleanup-snapshots commands.",
     );
   }
 }
@@ -74,21 +79,29 @@ function helpText(): string {
     "Usage: bb belay <command> [--session <id>] [--repo <path>]",
     "",
     "Commands:",
-    "  status        Compact session summary and audit status",
-    "  audit         Honest verification audit status",
-    "  scenarios     List flat PASS/FAIL/BLOCKED acceptance scenarios",
-    "  debts         List cross-session branch debt records",
-    "  skills        List discovered agentskills.io skill bundles",
-    "  resume        Render compact resume capsule [--detailed] [--json]",
-    "  decision      list|add immutable decisions (--json supported)",
-    "  verify-tree   Verify clean tree matches --expected-tree <sha> [--json]",
+    "  status             Compact session summary and audit status",
+    "  audit              Honest verification audit status",
+    "  scenarios          List flat PASS/FAIL/BLOCKED acceptance scenarios",
+    "  debts              List cross-session branch debt records",
+    "  skills             List discovered agentskills.io skill bundles",
+    "  resume             Render compact resume capsule [--detailed] [--json]",
+    "  decision           list|add immutable decisions (--json supported)",
+    "  verify-tree        Verify clean tree matches --expected-tree <sha> [--json]",
+    "  cleanup-snapshots  Sweep orphaned blind-review snapshot envs and stale disk dirs [--dry-run] [--json]",
   ].join("\n")}\n`;
+}
+
+export interface BelayCliExtras {
+  readonly cleanupOrphanedReviewEnvironments?: (options?: {
+    readonly dryRun?: boolean;
+  }) => Promise<CleanupOrphanedReviewEnvironmentsResult>;
 }
 
 export function registerBelayCli(
   bb: BbPluginApi,
   runtime: BelayActionRuntime,
   executeAction: (name: string, input: unknown, caller: BelayActionCaller) => Promise<unknown>,
+  extras: BelayCliExtras = {},
 ): void {
   bb.cli.register({
     name: "belay",
@@ -102,6 +115,7 @@ export function registerBelayCli(
       { name: "resume", summary: "Render compact resume capsule", usage: "bb belay resume [--session <id>] [--detailed] [--json]" },
       { name: "decision", summary: "List or append immutable decisions", usage: "bb belay decision <list|add> ..." },
       { name: "verify-tree", summary: "Verify clean working tree against expected tree SHA", usage: "bb belay verify-tree --expected-tree <sha> [--expected-content-digest <sha256>] [--session <id>] [--json]" },
+      { name: "cleanup-snapshots", summary: "Sweep orphaned blind-review snapshot environments and stale disk snapshots", usage: "bb belay cleanup-snapshots [--dry-run] [--json]" },
     ],
     async run(argv: string[], ctx: PluginCliContext): Promise<PluginCliResult> {
       const cmd = argv[0];
@@ -131,6 +145,36 @@ export function registerBelayCli(
         } else if (cmd === "verify-tree") {
           assertCliNotReviewSeat(runtime, ctx.threadId);
           strictVerifyTree = parseStrictOptions(argv.slice(1), VERIFY_TREE_OPTION_SPEC);
+        } else if (cmd === "cleanup-snapshots") {
+          assertCliNotReviewSeat(runtime, ctx.threadId);
+          const parsed = parseStrictOptions(argv.slice(1), CLEANUP_SNAPSHOTS_OPTION_SPEC);
+          const sweep = extras.cleanupOrphanedReviewEnvironments;
+          if (sweep === undefined) {
+            throw new BelayServiceError(
+              "HOST_ERROR",
+              "Snapshot cleanup is not available in this CLI context.",
+            );
+          }
+          const res = await sweep({ dryRun: parsed.flags.has("--dry-run") });
+          const exitCode = res.failed.length > 0 ? 1 : 0;
+          if (parsed.flags.has("--json")) {
+            return { exitCode, stdout: `${JSON.stringify(res, null, 2)}\n` };
+          }
+          const text = formatKv([
+            ["dryRun", res.dryRun],
+            ["matchedSnapshots", res.matchedSnapshots],
+            ["deletedCount", res.deletedEnvironmentIds.length],
+            [
+              "deletedIds",
+              res.deletedEnvironmentIds.length > 0
+                ? res.deletedEnvironmentIds.join(",")
+                : "none",
+            ],
+            ["skippedCount", res.skipped.length],
+            ["failedCount", res.failed.length],
+            ["prunedDiskSnapshots", res.prunedDiskSnapshots],
+          ]);
+          return { exitCode, stdout: `${text}\n` };
         }
         const strictCommand = cmd === "resume" || cmd === "decision" || cmd === "verify-tree";
         const strictParsed = strictResume ?? strictDecisionList ?? strictDecisionAdd ?? strictVerifyTree;

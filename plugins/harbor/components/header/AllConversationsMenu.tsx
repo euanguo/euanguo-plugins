@@ -12,7 +12,13 @@ import {
   ProviderGlyph,
   type ProviderGlyphInfo,
 } from "@/components/inbox/provider-glyph";
-import { StatusDot, familyStatusColor } from "@/components/inbox/family-status";
+import {
+  FamilyStatusIcon,
+  StatusDot,
+  familyStatusColor,
+} from "@/components/inbox/family-status";
+import { familyStatusPresentation } from "@/lib/domain/family-status";
+import { worstKind } from "@/lib/domain/rollup";
 import {
   FamilyDrilldownBody,
   FamilyStatusMarker,
@@ -288,10 +294,13 @@ export function AllConversationsMenu({
         : (current?.status ?? null);
   const compactIsChild =
     activeFamily.kind === "orphan-child" ||
-    (activeFamily.kind === "attached" && activeFamily.isChild);
+    (activeFamily.kind === "attached" &&
+      (activeFamily.isChild || activeFamily.externalParent != null));
   const compactParent =
     activeFamily.kind === "attached"
-      ? (activeFamily.parentThread ?? activeFamily.rootTab.thread)
+      ? activeFamily.isChild
+        ? (activeFamily.parentThread ?? activeFamily.rootTab.thread)
+        : (activeFamily.externalParent ?? null)
       : activeFamily.kind === "orphan-child"
         ? activeFamily.externalParent
         : null;
@@ -305,6 +314,14 @@ export function AllConversationsMenu({
           (child) => child.thread.id === activeFamily.activeThread.id,
         ) ?? null)
       : null;
+  const worstTabKind =
+    tabs.length === 0 ? null : worstKind(tabs.map((tab) => tab.status.kind));
+  const workspaceStatus =
+    worstTabKind === null ||
+    worstTabKind === "inactive" ||
+    worstTabKind === "stale"
+      ? null
+      : familyStatusPresentation(worstTabKind);
 
   const stopClick = (event: MouseEvent) => {
     event.preventDefault();
@@ -327,7 +344,9 @@ export function AllConversationsMenu({
       (childrenStatus !== null &&
         (childrenStatus.kind === "working" || childrenStatus.kind === "unread"));
     const showSearchChildren = !queryEmpty && match.forceExpand && visibleChildren.length > 0;
-    const canPin = onTogglePin !== undefined && tab.isOrphanFallback !== true;
+    const canPin =
+      onTogglePin !== undefined &&
+      (tab.isOrphanFallback !== true || tab.thread.isPinned);
     const canSettle =
       onSettle !== undefined &&
       (canSettleTab === undefined || canSettleTab(tab));
@@ -713,9 +732,18 @@ export function AllConversationsMenu({
         ) : (
           <button
             type="button"
-            className="inline-flex h-7 cursor-pointer shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
+            className="inline-flex h-7 cursor-pointer shrink-0 items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
           >
-            All ({tabs.length})
+            {workspaceStatus === null ? null : (
+              <span aria-hidden="true" className="inline-flex shrink-0 items-center">
+                <FamilyStatusIcon
+                  status={workspaceStatus}
+                  variant="dot"
+                  className="size-3"
+                />
+              </span>
+            )}
+            <span>All ({tabs.length})</span>
             <Icon name="ChevronDown" className="size-3" aria-hidden />
           </button>
         )

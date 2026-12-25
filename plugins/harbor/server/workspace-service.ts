@@ -1,7 +1,11 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+import { isEphemeralReviewSnapshotPath } from "../lib/domain/ephemeral-snapshot.ts";
+import { isWithin, type WorkspaceFacts } from "../lib/domain/repo-identity.ts";
+import { normalizeWorkspacePath } from "../lib/domain/workspace-key.ts";
 import type { WorktreeSurvey } from "../lib/domain/worktree-removal.ts";
+import type { WorkspaceProbe } from "../lib/stores/repo-facts.ts";
 
 export const WORKTREE_REMOVAL_TIMEOUT_MS = 120_000;
 
@@ -54,8 +58,9 @@ export function createWorkspaceService(input: {
     hostId: string;
     mainRepoPath: string;
   }) => Promise<GitRemovalResult>;
+  readonly probeWorkspaceFacts?: WorkspaceProbe;
 }) {
-  const { bb, removeViaGit } = input;
+  const { bb, removeViaGit, probeWorkspaceFacts } = input;
 
   const readWorktreeStatus = async (
     environmentId: string,
@@ -103,7 +108,8 @@ export function createWorkspaceService(input: {
         ? null
         : `origin/${environment.defaultBranch}`);
     const status = await readWorktreeStatus(environmentId, baseRef);
-    const [threads, terminals, project] = await Promise.all([
+    const listProjects = bb.sdk.projects.list;
+    const [threads, terminals, project, allProjects] = await Promise.all([
       bb.sdk.threads.list({
         environmentId,
         archived: false,
@@ -114,6 +120,9 @@ export function createWorkspaceService(input: {
         scope: { kind: "environment", environmentId },
       }),
       bb.sdk.projects.get({ projectId: environment.projectId }),
+      typeof listProjects === "function"
+        ? listProjects({}).catch(() => null)
+        : Promise.resolve(null),
     ]);
     const source =
       project.sources.find((candidate) => candidate.isDefault) ??
@@ -130,6 +139,86 @@ export function createWorkspaceService(input: {
     const files = status?.workingTree.files ?? [];
     const directoryExists = path.length > 0 && existence[path] === true;
     const alias = environment.name?.trim() ?? "";
+    const normalizedPath = normalizeWorkspacePath(path);
+
+    const sameHostSourcePaths: string[] = [];
+    const seenRawSources = new Set<string>();
+    for (const candidateProject of [project, ...(allProjects ?? [])]) {
+      for (const candidate of candidateProject.sources) {
+        const candidateHostId = (candidate as { readonly hostId?: string | null }).hostId;
+        if (
+          candidateHostId !== undefined &&
+          candidateHostId !== null &&
+          candidateHostId !== environment.hostId
+        ) {
+          continue;
+        }
+        const normalizedSource = normalizeWorkspacePath(candidate.path);
+        if (normalizedSource === null || seenRawSources.has(candidate.path)) continue;
+        seenRawSources.add(candidate.path);
+        sameHostSourcePaths.push(candidate.path);
+      }
+    }
+
+    const factsByPath = new Map<string, WorkspaceFacts>();
+    if (probeWorkspaceFacts !== undefined && path.length > 0) {
+      const probePaths = [...new Set([path, ...sameHostSourcePaths])];
+      try {
+        const probed = await probeWorkspaceFacts(environment.hostId, probePaths);
+        for (const fact of probed) {
+          const normalizedFactPath = normalizeWorkspacePath(fact.path);
+          if (normalizedFactPath !== null) factsByPath.set(normalizedFactPath, fact);
+        }
+      } catch {
+        // Leave factsByPath empty so snapshot verification fails closed below.
+      }
+    }
+
+    const targetFact =
+      normalizedPath === null ? undefined : factsByPath.get(normalizedPath);
+    const targetCandidates = new Set<string>();
+    if (normalizedPath !== null) targetCandidates.add(normalizedPath);
+    const targetRealPath = normalizeWorkspacePath(targetFact?.realPath);
+    if (targetRealPath !== null) targetCandidates.add(targetRealPath);
+
+    const sourceCandidates = new Set<string>();
+    for (const rawSourcePath of sameHostSourcePaths) {
+      const normalizedSource = normalizeWorkspacePath(rawSourcePath);
+      if (normalizedSource === null) continue;
+      sourceCandidates.add(normalizedSource);
+      const sourceRealPath = normalizeWorkspacePath(
+        factsByPath.get(normalizedSource)?.realPath,
+      );
+      if (sourceRealPath !== null) sourceCandidates.add(sourceRealPath);
+    }
+
+    const matchesProjectSource =
+      targetCandidates.size > 0 &&
+      [...targetCandidates].some((candidate) =>
+        [...sourceCandidates].some(
+          (sourcePath) =>
+            candidate === sourcePath || isWithin(sourcePath, candidate),
+        ),
+      );
+    const isProjectSource =
+      matchesProjectSource || targetFact?.isMainWorktree === true;
+
+    const snapshotDeleteUnsafe =
+      !environment.isWorktree &&
+      isEphemeralReviewSnapshotPath(path) &&
+      (environment.isGitRepo === true ||
+        (targetFact !== undefined &&
+          (targetFact.isMainWorktree ||
+            targetFact.isLinkedWorktree ||
+            targetFact.isNestedRepository ||
+            targetFact.commonDir !== null)) ||
+        (directoryExists &&
+          targetFact !== undefined &&
+          (targetFact.realPath === null ||
+            !isEphemeralReviewSnapshotPath(targetFact.realPath))) ||
+        (directoryExists &&
+          probeWorkspaceFacts !== undefined &&
+          targetFact === undefined));
 
     return {
       path,
@@ -140,6 +229,8 @@ export function createWorkspaceService(input: {
       gitWorktree: environment.isWorktree,
       directoryExists,
       mainRepoPath: source?.path ?? null,
+      ...(isProjectSource ? { isProjectSource: true } : {}),
+      ...(snapshotDeleteUnsafe ? { snapshotDeleteUnsafe: true } : {}),
       changedFiles: files.filter((file) => file.status !== "??").length,
       untrackedFiles: files.filter((file) => file.status === "??").length,
       aheadCommits: status?.mergeBase?.aheadCount ?? 0,

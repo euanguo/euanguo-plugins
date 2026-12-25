@@ -290,7 +290,13 @@ export function computeRevealScrollLeft(
   tab: { readonly offsetLeft: number; readonly offsetWidth: number },
   paddingPx = SCROLL_REVEAL_PADDING_PX,
 ): number | null {
-  if (scroller.scrollWidth <= scroller.clientWidth + 1) return null;
+  if (
+    scroller.clientWidth <= 0 ||
+    tab.offsetWidth <= 0 ||
+    scroller.scrollWidth <= scroller.clientWidth + 1
+  ) {
+    return null;
+  }
   const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
   const current = Math.max(0, Math.min(maxScroll, scroller.scrollLeft));
 
@@ -312,6 +318,7 @@ export function computeRevealScrollLeft(
 export interface TabShapeMemory {
   readonly frame: TabShapeFrame;
   readonly stripLeft: number;
+  readonly stripTop?: number;
   readonly stripWidth: number;
   readonly scopeKey: string | null;
   readonly targetTabId: string | null;
@@ -341,7 +348,7 @@ export type TabShapeReplayResult =
 export function tabShapeReplay(
   previous: TabShapeMemory | null,
   frame: TabShapeFrame,
-  strip: { readonly left: number; readonly width: number },
+  strip: { readonly left: number; readonly top?: number; readonly width: number },
   now: number,
   options?: {
     readonly scopeKey?: string | null;
@@ -353,6 +360,13 @@ export function tabShapeReplay(
   const expectedScope = options?.scopeKey ?? null;
   if (previous.scopeKey !== expectedScope) return null;
   if (Math.abs(previous.stripLeft - strip.left) > 8) return null;
+  if (
+    strip.top !== undefined &&
+    previous.stripTop !== undefined &&
+    Math.abs(previous.stripTop - strip.top) > 8
+  ) {
+    return null;
+  }
   if (previous.unmountedAt !== null && now - previous.unmountedAt > REMOUNT_STALE_MS) {
     return null;
   }

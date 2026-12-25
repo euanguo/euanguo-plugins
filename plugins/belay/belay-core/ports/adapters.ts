@@ -75,6 +75,14 @@ export interface VerifierPort {
   stop(actorId: string): Promise<void>;
   /** Best-effort archival of a settled review seat's actor (never fails settlement). */
   archiveSeat?(actorId: string): Promise<void>;
+  /** Best-effort release of any ephemeral host workspace/environment created for a review round's snapshot. */
+  releaseReviewWorkspace?(req: {
+    readonly sessionId: string;
+    readonly roundId: string;
+    readonly repoPath: string;
+    readonly snapshotPath: string | null;
+    readonly actorIds: readonly string[];
+  }): Promise<void>;
 }
 
 /** Host-neutral settle event handed to a `NotificationPort` implementation. */

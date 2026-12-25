@@ -12,7 +12,11 @@ import { ProviderGlyph, type ProviderGlyphInfo } from "@/components/inbox/provid
 import { RowMenu, type RowMenuItem } from "@/components/inbox/row-context-menu";
 import { Icon } from "@bb-ui/icon";
 import { threadLinkUrl } from "@/lib/domain/thread-link";
-import { tabsToClose, type WorkspaceTab } from "@/lib/domain/workspace-tabs";
+import {
+  tabsToClose,
+  type OrphanRootReason,
+  type WorkspaceTab,
+} from "@/lib/domain/workspace-tabs";
 import { copyWithAnnouncement } from "@/lib/ui/clipboard";
 import { cn } from "@/lib/ui/utils";
 import {
@@ -49,6 +53,36 @@ const SLOT_GLYPH_CLASS =
 const SLOT_ACTION_CLASS =
   "pointer-events-auto absolute inset-0 z-10 flex items-center justify-center rounded-sm text-subtle-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 focus-visible:opacity-100";
 
+const ORPHAN_BADGE_CLASS =
+  "pointer-events-none inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground/80";
+
+function orphanOriginTooltip(
+  reason: OrphanRootReason | null | undefined,
+  externalParentTitle: string | null,
+): string {
+  const source = (() => {
+    switch (reason) {
+      case "cross-project":
+        return "Parent in another project";
+      case "cross-workspace":
+        return "Parent in another workspace";
+      case "archived":
+        return "Parent archived";
+      case "settled":
+        return "Parent settled";
+      case "snoozed":
+        return "Parent snoozed";
+      case "hidden":
+        return "Parent conversation hidden";
+      case "missing":
+      case null:
+      case undefined:
+        return "Parent conversation unavailable";
+    }
+  })();
+  return externalParentTitle ? `${source}: ${externalParentTitle}` : source;
+}
+
 function buildTabMenuItems({
   tab,
   tabs,
@@ -70,7 +104,10 @@ function buildTabMenuItems({
 }): RowMenuItem[] {
   const parkable = canParkTab ? canParkTab(tab) : true;
   const items: RowMenuItem[] = [];
-  if (onTogglePin !== undefined && tab.isOrphanFallback !== true) {
+  if (
+    onTogglePin !== undefined &&
+    (tab.isOrphanFallback !== true || tab.thread.isPinned)
+  ) {
     items.push({
       key: "pin",
       icon: tab.thread.isPinned ? "PinOff" : "Pin",
@@ -203,6 +240,15 @@ export function WorkspaceTabItem({
     onPointerUp: (event: PointerEvent<HTMLButtonElement>) => event.stopPropagation(),
     onClick: (event: MouseEvent<HTMLButtonElement>) => event.stopPropagation(),
   };
+  const isOrphanRoot =
+    tab.isOrphanFallback === true ||
+    (tab.orphanReason !== undefined && tab.orphanReason !== null);
+  const orphanLabel = isOrphanRoot
+    ? orphanOriginTooltip(
+        tab.orphanReason ?? "missing",
+        tab.externalParent?.displayTitle ?? null,
+      )
+    : null;
   const workflowBadge =
     tab.childCount === 0 ? null : (
       <WorkspaceFamilyMenu
@@ -293,7 +339,8 @@ export function WorkspaceTabItem({
               interactive={false}
             />
           </span>
-          {onTogglePin === undefined || tab.isOrphanFallback === true ? null : (
+          {onTogglePin === undefined ||
+          (tab.isOrphanFallback === true && !tab.thread.isPinned) ? null : (
             <button
               type="button"
               aria-label={`${tab.thread.isPinned ? "Unpin" : "Pin"} ${tab.thread.displayTitle}`}
@@ -323,15 +370,18 @@ export function WorkspaceTabItem({
             <ThreadTitle threadId={tab.thread.id} />
           </span>
         )}
-        {workflowBadge}
-        {tab.isOrphanFallback === true && tab.childCount === 0 ? (
+        {orphanLabel === null ? null : (
           <span
-            className={CHILD_BADGE_CLASS}
-            title="Temporary conversation outside this workspace"
+            data-harbor-orphan-origin={tab.orphanReason ?? "missing"}
+            className={ORPHAN_BADGE_CLASS}
+            title={orphanLabel}
+            aria-label={orphanLabel}
+            role="img"
           >
-            <Icon name="Workflow" className="size-2.5 shrink-0" aria-hidden />
+            <Icon name="CornerUpLeft" className="size-3 shrink-0" aria-hidden />
           </span>
-        ) : null}
+        )}
+        {workflowBadge}
         <span className={TRAILING_SLOT_CLASS}>
           <span
             className={

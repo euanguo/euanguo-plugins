@@ -1305,6 +1305,141 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(orphanSubbarHtml, /Back to parent:/);
     assert.match(orphanSubbarHtml, /another workspace/);
 
+    // Promoted cross-project orphan root WITH children renders BOTH CornerUpLeft origin cue + Workflow badge,
+    // and its sub-bar offers Back to parent alongside Main + child pills.
+    const externalPlanThread = makeThread({
+      id: "thr_personal_plan",
+      projectId: "proj_personal",
+      displayTitle: "Cross-project planner",
+      parentThreadId: null,
+    });
+    const crossProjectTab = {
+      ...rootTab,
+      thread: makeThread({
+        id: "thr_cross_orch",
+        projectId: "proj_sample0001",
+        displayTitle: "Orchestrator",
+        parentThreadId: "thr_personal_plan",
+      }),
+      isOrphanFallback: true,
+      orphanReason: "cross-project" as const,
+      externalParent: externalPlanThread,
+    };
+    const crossProjectTabHtml = renderToStaticMarkup(
+      createElement(WorkspaceTabItem, {
+        tab: crossProjectTab,
+        tabs: [crossProjectTab],
+        active: true,
+        activeThreadId: "thr_cross_orch",
+        closable: false,
+        singleScrollingTab: false,
+        providerInfoById: new Map(),
+      }),
+    );
+    assert.match(crossProjectTabHtml, /data-harbor-orphan-origin="cross-project"/);
+    assert.match(crossProjectTabHtml, /data-bb-icon="CornerUpLeft"/);
+    assert.match(crossProjectTabHtml, /data-bb-icon="Workflow"/);
+    const crossProjectSubbarHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilySubbar, {
+        compact: false,
+        activeFamily: {
+          kind: "attached",
+          rootTab: crossProjectTab,
+          activeThread: crossProjectTab.thread,
+          isChild: false,
+          parentThread: null,
+          members: [crossProjectTab.thread, childOne, childTwo],
+          orphanReason: "cross-project",
+          externalParent: externalPlanThread,
+        },
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(crossProjectSubbarHtml, /Back to parent/);
+    assert.match(crossProjectSubbarHtml, /another project/);
+    assert.match(crossProjectSubbarHtml, /aria-label="Main thread: Orchestrator"/);
+
+    // Desktop All (N) trigger wraps its decorative status dot in aria-hidden="true" when active, and omits it when quiet.
+    const allActiveTriggerHtml = renderToStaticMarkup(
+      createElement(AllConversationsMenu, {
+        tabs: [rootTab],
+        currentThreadId: "thr_root",
+        onOpen: () => {},
+        providerInfoById: new Map(),
+      }),
+    );
+    assert.match(allActiveTriggerHtml, /aria-hidden="true"[^>]*><span[^>]*data-harbor-family-status-icon="needs-you"/);
+    assert.match(allActiveTriggerHtml, /All \(1\)/);
+    const allQuietTriggerHtml = renderToStaticMarkup(
+      createElement(AllConversationsMenu, {
+        tabs: [{ ...rootTab, status: idleStatus, childrenStatus: null, children: [], childCount: 0 }],
+        currentThreadId: "thr_root",
+        onOpen: () => {},
+        providerInfoById: new Map(),
+      }),
+    );
+    assert.doesNotMatch(allQuietTriggerHtml, /data-harbor-family-status-icon=/);
+
+    // Already-pinned orphan root remains unpinnable, and compact bar + drilldown menu expose Back to parent.
+    const pinnedOrphanHtml = renderToStaticMarkup(
+      createElement(WorkspaceTabItem, {
+        tab: {
+          ...crossProjectTab,
+          thread: makeThread({
+            id: "thr_cross_orch",
+            projectId: "proj_sample0001",
+            displayTitle: "Orchestrator",
+            parentThreadId: "thr_personal_plan",
+            isPinned: true,
+          }),
+        },
+        tabs: [crossProjectTab],
+        active: false,
+        closable: false,
+        singleScrollingTab: false,
+        onTogglePin: () => {},
+        providerInfoById: new Map(),
+      }),
+    );
+    assert.match(pinnedOrphanHtml, /aria-label="Unpin Orchestrator"/);
+
+    const compactOrphanWithChildrenHtml = renderToStaticMarkup(
+      createElement(WorkspaceCompactTabBar, {
+        newChatLabel: "New conversation",
+        switcher: createElement("span", null, "Switcher"),
+        activeFamily: {
+          kind: "attached",
+          rootTab: crossProjectTab,
+          activeThread: crossProjectTab.thread,
+          isChild: false,
+          parentThread: null,
+          members: [crossProjectTab.thread, childOne, childTwo],
+          orphanReason: "cross-project",
+          externalParent: externalPlanThread,
+        },
+        touchSized: true,
+        onNewChat: () => {},
+        onOpenThread: () => {},
+      }),
+    );
+    assert.match(
+      compactOrphanWithChildrenHtml,
+      /aria-label="Back to parent: Cross-project planner"/,
+    );
+
+    const orphanFamilyMenuHtml = renderToStaticMarkup(
+      createElement(WorkspaceFamilyMenu, {
+        tab: crossProjectTab,
+        activeThreadId: "thr_cross_orch",
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+        trigger: createElement("button", { type: "button" }, "Workflow 2"),
+      }),
+    );
+    assert.match(orphanFamilyMenuHtml, /data-harbor-family-external-parent=""/);
+    assert.match(orphanFamilyMenuHtml, /Back to parent: Cross-project planner/);
+
     // Mobile M1 compact bar: standard @bb-ui/button ghost icon Back control (zero primary peach tint), split pill with 2-line child+parent and single-sheet Workflow trigger.
     const switcher = createElement(WorkspaceTabSwitcher, {
       tabs: [rootTab],

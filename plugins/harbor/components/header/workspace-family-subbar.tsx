@@ -12,7 +12,14 @@ import {
 } from "@/components/header/workspace-family-menu";
 import { ScrollStrip } from "@/components/ui/scroll-strip";
 import { Icon } from "@bb-ui/icon";
-import type { ActiveFamilyContext } from "@/lib/domain/workspace-tabs";
+import type {
+  ActiveFamilyContext,
+  OrphanRootReason,
+} from "@/lib/domain/workspace-tabs";
+import {
+  computeRevealScrollLeft,
+  SCROLL_REVEAL_PADDING_PX,
+} from "@/lib/ui/tab-strip-motion-math";
 import { cn } from "@/lib/ui/utils";
 
 const BAR_CLASS =
@@ -23,6 +30,27 @@ const PILL_CLASS =
 
 const ACTIVE_PILL_CLASS =
   "border-border/80 bg-sidebar-accent font-medium text-foreground";
+
+function orphanReasonLabel(reason: OrphanRootReason | null | undefined): string {
+  switch (reason) {
+    case "cross-project":
+      return "another project";
+    case "cross-workspace":
+      return "another workspace";
+    case "archived":
+      return "archived";
+    case "settled":
+      return "settled";
+    case "snoozed":
+      return "snoozed";
+    case "hidden":
+      return "hidden";
+    case "missing":
+    case null:
+    case undefined:
+      return "missing";
+  }
+}
 
 /**
  * The desktop-only second row that makes a thread family visible without ever
@@ -40,12 +68,34 @@ export function WorkspaceFamilySubbar({
   readonly providerInfoById: ReadonlyMap<string, ProviderGlyphInfo>;
   readonly onOpenThread: (threadId: string) => void;
 }) {
+  const barRef = useRef<HTMLDivElement | null>(null);
   const activePillRef = useRef<HTMLButtonElement | null>(null);
   const activeMemberId =
     activeFamily.kind === "attached" ? activeFamily.activeThread.id : null;
 
   useEffect(() => {
-    activePillRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const pill = activePillRef.current;
+    const scroller = barRef.current?.querySelector<HTMLElement>(
+      "[data-harbor-scroll-strip]",
+    );
+    if (pill === null || scroller === null || scroller === undefined) return;
+    if (!scroller.contains(pill)) return;
+    const scrollerBox = scroller.getBoundingClientRect();
+    const pillBox = pill.getBoundingClientRect();
+    if (scrollerBox.width <= 0 || pillBox.width <= 0) return;
+    const nextScroll = computeRevealScrollLeft(
+      {
+        scrollLeft: scroller.scrollLeft,
+        scrollWidth: scroller.scrollWidth,
+        clientWidth: scroller.clientWidth,
+      },
+      {
+        offsetLeft: scroller.scrollLeft + (pillBox.left - scrollerBox.left),
+        offsetWidth: pillBox.width,
+      },
+      SCROLL_REVEAL_PADDING_PX,
+    );
+    if (nextScroll !== null) scroller.scrollLeft = nextScroll;
   }, [activeMemberId]);
 
   if (compact) return null;
@@ -53,14 +103,9 @@ export function WorkspaceFamilySubbar({
   if (activeFamily.kind === "orphan-child") {
     const parent = activeFamily.externalParent;
     if (parent === null) return null;
-    const reason =
-      activeFamily.reason === "cross-workspace"
-        ? "another workspace"
-        : activeFamily.reason === "archived"
-          ? "archived"
-          : "missing";
+    const reason = orphanReasonLabel(activeFamily.reason);
     return (
-      <div data-harbor-family-subbar="" className={BAR_CLASS}>
+      <div ref={barRef} data-harbor-family-subbar="" className={BAR_CLASS}>
         <button
           type="button"
           aria-label={`Back to parent: ${parent.displayTitle}`}
@@ -88,7 +133,8 @@ export function WorkspaceFamilySubbar({
     return null;
   }
 
-  const { rootTab, activeThread } = activeFamily;
+  const { rootTab, activeThread, externalParent = null, orphanReason = null } =
+    activeFamily;
   const rootActive = rootTab.thread.id === activeThread.id;
   const overflowStatus = rootTab.childrenStatus;
   const overflowTinted =
@@ -98,7 +144,22 @@ export function WorkspaceFamilySubbar({
       overflowStatus.kind === "working" ||
       overflowStatus.kind === "unread");
   return (
-    <div data-harbor-family-subbar="" className={BAR_CLASS}>
+    <div ref={barRef} data-harbor-family-subbar="" className={BAR_CLASS}>
+      {externalParent === null ? null : (
+        <>
+          <button
+            type="button"
+            aria-label={`Back to parent: ${externalParent.displayTitle} (${orphanReasonLabel(orphanReason)})`}
+            title={`Back to parent (${orphanReasonLabel(orphanReason)}): ${externalParent.displayTitle}`}
+            className={cn(PILL_CLASS, "text-primary")}
+            onClick={() => onOpenThread(externalParent.id)}
+          >
+            <Icon name="CornerUpLeft" className="size-3.5 shrink-0" aria-hidden />
+            <span>Back to parent</span>
+          </button>
+          <span aria-hidden className="h-3.5 w-px shrink-0 bg-border-hairline" />
+        </>
+      )}
       <button
         ref={rootActive ? activePillRef : undefined}
         type="button"

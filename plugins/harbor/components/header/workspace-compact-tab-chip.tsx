@@ -221,8 +221,10 @@ export function WorkspaceCompactTabBar({
   onOpenThread?: (threadId: string) => void;
 }) {
   const backTarget =
-    activeFamily.kind === "attached" && activeFamily.isChild
-      ? activeFamily.parentThread
+    activeFamily.kind === "attached"
+      ? activeFamily.isChild
+        ? activeFamily.parentThread
+        : (activeFamily.externalParent ?? null)
       : activeFamily.kind === "orphan-child"
         ? activeFamily.externalParent
         : null;

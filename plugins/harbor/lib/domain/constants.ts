@@ -280,6 +280,7 @@ export const REPO_DIAGNOSTIC_CODES = [
   "duplicate-path",
   "unseen-worktree",
   "path-not-canonical",
+  "ephemeral-snapshot-residue",
 ] as const;
 export const REPO_KINDS = ["git-remote", "git-local", "directory"] as const;
 export const OWNERSHIP_CONFIDENCES = [

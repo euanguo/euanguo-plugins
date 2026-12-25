@@ -56,9 +56,13 @@ leading partition.
 Worktrees use active-first two-tier disclosure (`classifyWorktreeTier`): active,
 named, open-PR, or recently created worktrees remain primary rows, while older
 idle worktrees with zero active threads collapse into a single summary row
-(`▸ N inactive worktrees`) with batch survey and cleanup. Time- and name-based
-sorts are lenses over the stored manual order, so switching back restores that
-order untouched.
+(`▸ N inactive worktrees`) with batch survey and cleanup. Ephemeral read-only
+review snapshot paths (`lib/domain/ephemeral-snapshot.ts`, matching Belay
+`rvr_*` and Workflow Harness `rev_*` directories) remain visible while active
+(`openFamilyCount > 0` or `isActiveWorkspace`), manually ordered, or aliased,
+and immediately fold to `inactive` once idle. Time- and name-based sorts are
+lenses over the stored manual order, so switching back restores that order
+untouched.
 
 ## Derived ownership
 
@@ -68,6 +72,22 @@ checkout anchors same-repository worktrees, a directory inside the anchor
 belongs to the nearest project source, and ambiguous or unreadable claims are
 reported rather than guessed. `bb claims` restores bb's stored ownership when it
 was deliberate.
+
+In `inferRepos` (`lib/domain/repo-identity.ts`), ephemeral review snapshots
+that are neither a main worktree nor a configured project source are isolated
+from `repos` and aggregated into one `ephemeral-snapshot-residue` diagnostic per
+project (subjects `[projectId, ...environmentIds]`) so they never spawn fake
+`multi-repo-project` or per-snapshot `orphan-workspace` alerts; every configured
+source path across each project (not only its default source) is protected from
+snapshot isolation. Environments in normal `lifecycle.phase === "teardown"`
+(`teardown.needsRecovery !== true && teardown.status !== "failed"`) are filtered
+from the sidebar index immediately while failed or recovery teardowns remain
+visible. Feature-owned directories are exempted from `orphan-workspace`, and
+`harbor_sidebar_map` (`renderSidebarMap`) hides diagnostics whose subjects all
+resolve to hidden feature projects, their environments, or their non-shared
+paths (plus single-project `multi-repo-project` / `ephemeral-snapshot-residue`
+diagnostics for hidden projects), while keeping mixed visible/hidden conflicts
+visible and truncating `subjects` past 25 items.
 
 ## Two modes and Feature Hub
 
@@ -86,12 +106,56 @@ In the non-compact strip, the selected conversation renders as a 3-piece
 browser-tab cutout (`cap-start`, `body`, `cap-end`) over a recessed track so its
 `var(--background)` fill merges seamlessly into the conversation canvas below;
 tab clicks launch optimistic compositor-only Web Animations API keyframes
-immediately and hand off `document.timeline` `startTime` plus per-workspace
-scroll offset across host header remounts.
+immediately and hand off `document.timeline` `startTime` across host header
+remounts. Horizontal scrolling is owned by a single-writer scroll anchor state
+machine (`hooks/use-tab-strip-scroll.ts` + `lib/ui/tab-strip-scroll-math.ts`):
+there are zero `scrollIntoView` calls on either the main strip or the contextual
+sub-bar, a renderless `<TabStripScrollAnchorSync>` sibling runs strictly before
+`<WorkspaceTabShape>` so cutout measurement sees the restored `scrollLeft` on
+frame 1, every programmatic write notifies `TabShapeController.notifyProgrammaticScroll`
+so reveal scrolls never cancel active 190ms WAAPI slides, zero-width unlaid-out
+strips defer without consuming handoffs, collapsing to compact resets handled
+state so widening back re-reveals the active tab, clicking an already visible
+tab yields `ΔscrollLeft === 0`, background updates (`lastReadAt`, titles, status,
+`tabs.length`) never trigger scrolling, and click-only one-shot `ScrollHandoff`
+plus bounded `TabShapeMemory` stores (keyed by `scopeKey`, `stripLeft`, and
+`stripTop` with a 1.5s TTL — never written on ordinary unmount) isolate both
+horizontal and vertical split panes.
+
+Sidebar rollups, title-bar attention chips, and header tabs share one pure
+visible-family resolver (`lib/domain/workspace-family-view.ts` —
+`resolveWorkspaceFamilies`, `shouldSurfaceThread`, `visibleRootOf`,
+`resolveLandingThreadId`) plus `useEffectiveWorkspaceOwnership()` (gating
+`repoFacts.workspaceOwnership` strictly on `workspaceOwnership === "filesystem"`)
+and `mergeSettledThreads` (keeping settled archived parents addressable for
+`Back to parent`). Both sides apply per-thread shelf filtering before upward
+promotion (keeping the opened `currentThreadId` visible so parked views stay
+intact), surface `isHidden` threads only when opened or carrying an actionable
+signal (`failed` / `needs-you` / `working` / `unread`), resolve dirty parent
+cycles deterministically without double-counting, and split families whenever
+the parent is archived, settled, snoozed, quiet-hidden, missing, or in another
+project/workspace (`orphanReason` + optional `externalParent`). `tree.ts`
+backfills `refsByKey` from `workspaceIndex.byKey` when two projects share one
+physical directory in `claimed` mode so no family drops silently. `canParkWorkspaceTab`
+blocks close/settle/snooze whenever any live descendant is unparkable.
+The desktop strip keeps pinned tabs left-fixed by `pinSortKey` (numeric
+`pinnedAt` fallback) and sorts unpinned tabs strictly `created-desc` (tie-break
+`id` ascending) so clicking or reading a tab never reshuffles the strip
+(`safeLastReadAt` guards any `0` read timestamps); already-pinned orphan roots
+remain unpinnable. Workspace landing targets (`workspaceOpenTarget`,
+`workspaceSwitchTarget`, `untitledCloseTarget`) share one priority order:
+`failed` lead → `needs-you` lead → valid `lastActiveId` (including promoted
+orphan roots and descendants) → `working` lead → `tabs[0]` (newest visible).
+When actionable tabs scroll outside `<ScrollStrip>`, a pinned
+`OverflowAttentionPill` (`@bb-ui/button` + `HarborTooltip` +
+`FamilyStatusIcon`) appears beside `All (N)` to jump and reveal them, and
+`All (N)` carries a matching status dot whenever the workspace is active.
 
 The header is a family tree, never a flat duplicate list. The main desktop strip
-locks to root tabs: a child in the same workspace resolves to its root, and a
-read on any descendant keeps that root fresh in MRU order. A status-tinted
+locks to visible root tabs (including promoted orphan roots, marked with a
+`CornerUpLeft` origin indicator and never pinnable, while still showing their
+own `Workflow N` pill and contextual sub-bar if they have same-workspace
+children). A status-tinted
 `Workflow N` pill opens the whole tree as a native BB menu, while the active
 family gets a 32px contextual sub-bar directly beneath the strip; the tab-shape
 hook measures only the 36px tab row, so the cutout still blends into the
@@ -100,9 +164,9 @@ outside its horizontally scrollable (including vertical-wheel-to-horizontal
 translation) `ScrollStrip`, orders sibling descendants newest-first in DFS tree
 order so newly spawned subthreads stay visible up front, and adds an `All N`
 overflow trigger pinned on the right for families with five or more children. An
-orphan child whose root is archived, missing, or
-in another workspace appears as a temporary tab with a direct **Back to
-parent** affordance and is never pinnable. Compact panes and phones keep one
+orphan root whose parent is archived, settled, snoozed, missing, or
+in another project/workspace shows a direct **Back to parent** affordance (and
+keeps its own `Main` + child pills when it owns same-workspace descendants). Compact panes and phones keep one
 `h-9`/`min-h-12` bar: the left control uses `@bb-ui/button` (`variant="ghost" size="icon"`)
 so `+` and monochrome **Back** match the rest of the host header's square icon chrome,
 and a split pill offers the full workspace switcher plus a 48×40px `Workflow N`
@@ -339,7 +403,14 @@ defaulting to **`read-only`**:
   batch organization with name-or-ID target resolution), `harbor_thread_spawn`
   (single or `spawns` fan-out inheriting per-feature dispatch defaults and
   optional brief prelude), and `harbor_admin_delete` (including batch
-  `worktree_remove` backed by `batchSurvey`/`batchRemove` and `preview_token`).
+  `worktree_remove` backed by bounded-concurrency `batchSurvey` / `batchRemove`,
+  single-use `preview_token` (subset-checked against previewed IDs and placed
+  ahead of item lists to avoid truncation), and up to 50 `environment_ids` per
+  batch; `surveyWorktree` probes `realPath` and `.git` across every same-host
+  project source, blocking disk deletion for project sources/parents,
+  non-snapshot external directories, symlink-escaped or git-backed snapshots,
+  and unverified probe failures while allowing clean idle snapshots to be
+  removed or released).
 
 A single canonical table (`lib/domain/agent-access.ts`) drives tool visibility
 in `bb.agents.configure`, runtime execution gating in `registerTool`, and the

@@ -28,6 +28,7 @@ import type { ScopeStripMode } from "@/lib/domain/scope-strip";
 import { isWithinSettledWindow, toSidebarThread } from "@/lib/domain/settled-threads";
 import type { ProjectSortMode, ThreadSortMode, WorktreeSortMode } from "@/lib/domain/sort-modes";
 import type { WorkspacePaths } from "@/lib/domain/workspace";
+import type { WorkspaceOwnershipMap } from "@/lib/domain/workspace-ownership";
 import type {
   RenameSidebarPresetInput,
   SaveSidebarPresetInput,
@@ -435,6 +436,19 @@ export function useRepoFacts(): RepoFacts {
   return useHarborStore((s) => s.repoFacts);
 }
 
+/**
+ * Effective ownership map gated by the user's `workspaceOwnership` preference:
+ * `"filesystem"` returns derived ownership; `"claimed"` returns `undefined` so
+ * sidebar, header tabs, breadcrumbs, NewChat, and title attention never diverge.
+ */
+export function useEffectiveWorkspaceOwnership(): WorkspaceOwnershipMap | undefined {
+  const { preferences } = useAppearance();
+  const repoFacts = useRepoFacts();
+  return preferences.workspaceOwnership === "filesystem"
+    ? repoFacts.workspaceOwnership
+    : undefined;
+}
+
 export interface SettledThreadsApi {
   threads: readonly PluginSidebarThread[];
   rowsPending: boolean;
@@ -461,6 +475,7 @@ function signalsFor(thread: PluginSidebarThread): ThreadActivitySignals {
 
 export interface ThreadShelvesApi {
   shelfFor(thread: PluginSidebarThread): ThreadShelf;
+  parkedThreadIds: ReadonlySet<string>;
   canPark(thread: PluginSidebarThread): boolean;
   shelvesReady: boolean;
 }
@@ -532,14 +547,15 @@ function useLifecycleSnapshot() {
 }
 
 export function useThreadShelves(): ThreadShelvesApi {
-  const { rows, now, shelvesReady } = useLifecycleSnapshot();
+  const { rows, now, shelvesReady, parkedThreadIds } = useLifecycleSnapshot();
   return useMemo(
     () => ({
       shelfFor: (thread) => resolveShelf(rows.get(thread.id), signalsFor(thread), now),
+      parkedThreadIds,
       canPark: (thread) => canPark(signalsFor(thread)),
       shelvesReady,
     }),
-    [now, rows, shelvesReady],
+    [now, parkedThreadIds, rows, shelvesReady],
   );
 }
 

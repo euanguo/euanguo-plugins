@@ -5,6 +5,7 @@
 
 import { z } from "zod";
 import { classifyWorkspace } from "../domain/workspace.ts";
+import { normalizeWorkspacePath } from "../domain/workspace-key.ts";
 import { ownedWorkspaces } from "../domain/workspace-ownership.ts";
 import type { AgentToolDeps } from "./actions.ts";
 import type { SidebarIndex } from "./index-cache.ts";
@@ -156,12 +157,91 @@ export function renderSidebarMap(
 
   const findingsLines: string[] = [];
   if (wantedSections.has("findings")) {
+    const visibleEnvironmentIds = new Set<string>();
+    const hiddenEnvironmentIds = new Set<string>();
+    const visibleWorkspacePaths = new Set<string>();
+    const hiddenWorkspacePaths = new Set<string>();
+    if (hiddenProjectIds.size > 0) {
+      for (const env of Object.values(index.environments)) {
+        const ownerProjectId =
+          index.repoFacts.workspaceOwnership[env.id]?.ownerProjectId ?? "";
+        const isHiddenEnv =
+          hiddenProjectIds.has(env.projectId) ||
+          hiddenProjectIds.has(ownerProjectId);
+        if (isHiddenEnv) {
+          hiddenEnvironmentIds.add(env.id);
+        } else {
+          visibleEnvironmentIds.add(env.id);
+          const normalizedPath = normalizeWorkspacePath(env.path);
+          if (normalizedPath !== null) visibleWorkspacePaths.add(normalizedPath);
+        }
+      }
+      for (const repo of index.repoFacts.repos) {
+        for (const ws of repo.workspaces) {
+          if (ws.environmentIds.some((id) => visibleEnvironmentIds.has(id))) {
+            const normalizedPath = normalizeWorkspacePath(ws.path);
+            if (normalizedPath !== null) visibleWorkspacePaths.add(normalizedPath);
+            for (const rawPath of ws.rawPaths) {
+              const normalizedRaw = normalizeWorkspacePath(rawPath);
+              if (normalizedRaw !== null) visibleWorkspacePaths.add(normalizedRaw);
+            }
+          }
+        }
+      }
+      for (const env of Object.values(index.environments)) {
+        if (!hiddenEnvironmentIds.has(env.id)) continue;
+        const normalizedPath = normalizeWorkspacePath(env.path);
+        if (normalizedPath !== null && !visibleWorkspacePaths.has(normalizedPath)) {
+          hiddenWorkspacePaths.add(normalizedPath);
+        }
+      }
+      for (const repo of index.repoFacts.repos) {
+        for (const ws of repo.workspaces) {
+          if (
+            ws.environmentIds.length > 0 &&
+            ws.environmentIds.every((id) => hiddenEnvironmentIds.has(id))
+          ) {
+            const normalizedPath = normalizeWorkspacePath(ws.path);
+            if (normalizedPath !== null && !visibleWorkspacePaths.has(normalizedPath)) {
+              hiddenWorkspacePaths.add(normalizedPath);
+            }
+            for (const rawPath of ws.rawPaths) {
+              const normalizedRaw = normalizeWorkspacePath(rawPath);
+              if (normalizedRaw !== null && !visibleWorkspacePaths.has(normalizedRaw)) {
+                hiddenWorkspacePaths.add(normalizedRaw);
+              }
+            }
+          }
+        }
+      }
+    }
+    const isHiddenSubject = (subject: string): boolean => {
+      if (hiddenProjectIds.has(subject)) return true;
+      if (hiddenEnvironmentIds.has(subject)) return true;
+      const normalized = normalizeWorkspacePath(subject);
+      return normalized !== null && hiddenWorkspacePaths.has(normalized);
+    };
     const filteredProjectIds = new Set(filteredProjects.map((project) => project.id));
     const visibleDiagnostics = index.repoFacts.diagnostics.filter((diagnostic) => {
-      if (diagnostic.subjects.some((subject) => hiddenProjectIds.has(subject))) return false;
+      if (
+        (diagnostic.code === "multi-repo-project" ||
+          diagnostic.code === "ephemeral-snapshot-residue") &&
+        diagnostic.subjects[0] !== undefined &&
+        hiddenProjectIds.has(diagnostic.subjects[0])
+      ) {
+        return false;
+      }
+      if (
+        hiddenProjectIds.size > 0 &&
+        diagnostic.subjects.length > 0 &&
+        diagnostic.subjects.every(isHiddenSubject)
+      ) {
+        return false;
+      }
       if (!isFiltered) return true;
       return diagnostic.subjects.some((subject) => filteredProjectIds.has(subject));
     });
+    const MAX_FINDING_SUBJECTS = 25;
     findingsLines.push("", "## Findings");
     if (visibleDiagnostics.length === 0) {
       findingsLines.push("  Every workspace agrees with the project bb filed it under.");
@@ -169,7 +249,14 @@ export function renderSidebarMap(
       for (const diagnostic of visibleDiagnostics) {
         findingsLines.push(`  [${diagnostic.code}] ${diagnostic.message}`);
         if (diagnostic.subjects.length > 0) {
-          findingsLines.push(`    ${diagnostic.subjects.join(", ")}`);
+          if (diagnostic.subjects.length > MAX_FINDING_SUBJECTS) {
+            const shown = diagnostic.subjects.slice(0, MAX_FINDING_SUBJECTS);
+            findingsLines.push(
+              `    ${shown.join(", ")}, ... (+${diagnostic.subjects.length - MAX_FINDING_SUBJECTS} more)`,
+            );
+          } else {
+            findingsLines.push(`    ${diagnostic.subjects.join(", ")}`);
+          }
         }
       }
     }

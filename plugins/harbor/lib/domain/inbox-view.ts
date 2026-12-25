@@ -72,6 +72,9 @@ import {
   type FeatureMember,
 } from "./features.ts";
 import {
+  shouldSurfaceThread,
+} from "./workspace-family-view.ts";
+import {
   ownerProjectIdForThread,
   type UnseenOwnedWorkspace,
   type WorkspaceOwnershipMap,
@@ -143,6 +146,8 @@ export interface InboxViewInput {
    */
   readonly workspaceIndex: WorkspaceIndex;
   readonly sidebarMode: SidebarMode;
+  /** Currently open thread id so a quiet hidden thread stays aligned if opened. */
+  readonly activeThreadId?: string | null;
   /** Workspace key currently opened in the main viewport. */
   readonly activeWorkspaceKey?: string | null;
   /** Workspace keys with open or draft PRs, always kept in primary tier. */
@@ -296,11 +301,18 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     const shelf = shelfFor(thread);
     if (shelf === "snoozed") onSnoozeShelf.push(thread);
     else if (shelf === "settled") onSettledShelf.push(thread);
-    else active.push(thread);
+    else if (shouldSurfaceThread(thread, input.activeThreadId ?? null)) {
+      active.push(thread);
+    }
   }
 
   const allProjectGroups = orderProjectGroups(
-    buildProjectGroups(active, projects, workspaceOwnership),
+    buildProjectGroups(
+      active,
+      projects,
+      workspaceOwnership,
+      (thread) => workspaceIndex.workspaceOfThread(thread)?.key ?? null,
+    ),
     {
       assignment: organization.assignment,
       groupOrder: organization.sections.map((section) => section.id),

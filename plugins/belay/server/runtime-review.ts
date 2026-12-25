@@ -17,6 +17,7 @@ import type {
 import { BELAY_PARENT_TOOLS, BELAY_SEAT_TOOLS } from "./agent-tools.ts";
 import type { SpawnNonceBinding, SpawnNonceRegistry } from "./bb-adapters.ts";
 import type { BbMetaStore } from "./bb-sqlite-adapter.ts";
+import { normalizeWorkspacePath } from "./review-env-cleanup.ts";
 
 const MAX_TRACKED_SEATS = 2_000;
 
@@ -82,15 +83,46 @@ export function wrapSeatVerifier(deps: {
   readonly stores: BelayStores;
   readonly metaStore: BbMetaStore;
   readonly spawnNonces: SpawnNonceRegistry;
+  readonly seats?: SeatRegistry;
 }): VerifierPort {
-  const { baseVerifier, stores, metaStore, spawnNonces } = deps;
+  const { baseVerifier, stores, metaStore, spawnNonces, seats } = deps;
   const archiveSeat = baseVerifier.archiveSeat;
+  const releaseReviewWorkspace = baseVerifier.releaseReviewWorkspace;
   return {
     // BB seat nonces live only in this plugin process: pre-restart seats can never validate.
     tokensSurviveRestart: false,
     ...(archiveSeat === undefined
       ? {}
-      : { archiveSeat: (actorId: string) => archiveSeat(actorId) }),
+      : {
+          archiveSeat: async (actorId: string) => {
+            try {
+              await archiveSeat.call(baseVerifier, actorId);
+            } finally {
+              seats?.revoke(actorId);
+            }
+          },
+        }),
+    ...(releaseReviewWorkspace === undefined
+      ? {}
+      : {
+          releaseReviewWorkspace: async (req) => {
+            if (req.snapshotPath === null) return;
+            const session = stores.ledger.getSessionById(req.sessionId);
+            if (
+              session !== null &&
+              normalizeWorkspacePath(req.snapshotPath) === normalizeWorkspacePath(session.repoPath)
+            ) {
+              return;
+            }
+            try {
+              await releaseReviewWorkspace.call(baseVerifier, req);
+            } finally {
+              for (const actorId of req.actorIds) {
+                seats?.revoke(actorId);
+              }
+            }
+          },
+        }),
     async spawnSeat(req: VerifierSpawnRequest) {
       const session = stores.ledger.getSessionById(req.sessionId);
       const meta = metaStore.getSessionMeta(req.sessionId);

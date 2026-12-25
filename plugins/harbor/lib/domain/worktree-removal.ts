@@ -17,6 +17,8 @@
 import {
   MAX_BATCH_WORKTREES,
 } from "./constants.ts";
+import { isEphemeralReviewSnapshotPath } from "./ephemeral-snapshot.ts";
+import { normalizeWorkspacePath } from "./workspace-key.ts";
 import type {
   BatchRemoveWorktreesResult,
   BatchWorktreeRemovalItem,
@@ -53,6 +55,8 @@ export function worktreePlanDigest(survey: WorktreeSurvey): string {
     survey.path,
     survey.gitWorktree,
     survey.directoryExists,
+    survey.isProjectSource === true,
+    survey.snapshotDeleteUnsafe === true,
     survey.changedFiles,
     survey.untrackedFiles,
     survey.aheadCommits,
@@ -119,13 +123,30 @@ export function planWorktreeRemoval(survey: WorktreeSurvey): WorktreeRemovalPlan
 }
 
 /**
- * A project's own checkout is the one directory this feature must never take:
- * it is where the project lives, not a copy of it. A directory that is already
- * gone needs no removal either — the row is then only stale bookkeeping.
+ * A project's own checkout (or parent directory holding a project source) must
+ * never be deleted. Plain external directories are likewise refused on disk
+ * deletion, while ephemeral review snapshots are allowed once idle. A
+ * directory that is already gone needs no removal either — the row is then only
+ * stale bookkeeping.
  */
 function directoryRefusal(survey: WorktreeSurvey): string | null {
-  if (!survey.gitWorktree) {
+  const normalizedPath = normalizeWorkspacePath(survey.path);
+  const normalizedMainRepo = normalizeWorkspacePath(survey.mainRepoPath);
+  if (
+    survey.isProjectSource === true ||
+    (normalizedPath !== null &&
+      normalizedMainRepo !== null &&
+      normalizedPath === normalizedMainRepo)
+  ) {
     return "This is the project's own checkout, not a worktree.";
+  }
+  if (!survey.gitWorktree) {
+    if (!isEphemeralReviewSnapshotPath(survey.path)) {
+      return "This is an external directory, not a git worktree or review snapshot; release the environment without delete_directory instead.";
+    }
+    if (survey.snapshotDeleteUnsafe === true) {
+      return "This snapshot path could not be verified as a standalone non-git snapshot directory; release the environment without delete_directory instead.";
+    }
   }
   if (!survey.directoryExists) {
     return "The directory is already gone.";

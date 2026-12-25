@@ -170,6 +170,7 @@ function reviewNextHint(
 export function createLifecycleService(deps: LifecycleServiceDeps) {
   const attempts = new Map<string, number>();
   const watchdogs = new Map<string, WatchdogHandles>();
+  let disposed = false;
 
   function logWarn(message: string, fields?: Readonly<Record<string, unknown>>): void {
     deps.logger?.warn(message, fields);
@@ -474,6 +475,36 @@ export function createLifecycleService(deps: LifecycleServiceDeps) {
     }
   }
 
+  async function releaseRoundWorkspace(
+    round: StoredReviewRound,
+    seats: readonly StoredReviewSeat[],
+    warnings: string[],
+  ): Promise<void> {
+    if (round.snapshotPath === null) return;
+    const verifier = deps.verifier;
+    if (verifier?.releaseReviewWorkspace === undefined) return;
+    const actorIds = [
+      ...new Set(
+        seats
+          .map((seat) => seat.actorId)
+          .filter((actorId): actorId is string => actorId !== null && actorId.length > 0),
+      ),
+    ];
+    try {
+      await verifier.releaseReviewWorkspace({
+        sessionId: round.sessionId,
+        roundId: round.roundId,
+        repoPath: round.repoPath,
+        snapshotPath: round.snapshotPath,
+        actorIds,
+      });
+    } catch (error) {
+      warnings.push(
+        `Failed to release review workspace "${round.snapshotPath}": ${errorMessage(error)}`,
+      );
+    }
+  }
+
   async function onReviewRoundSettled(
     roundId: string,
     hostId?: string,
@@ -508,6 +539,7 @@ export function createLifecycleService(deps: LifecycleServiceDeps) {
       }
       await archiveTerminalSeats(round, seats, warnings);
       await cleanupRoundSnapshot(round, hostId, warnings);
+      await releaseRoundWorkspace(round, seats, warnings);
       const roundForHooks = round;
       await invokeSafe(
         "onReviewTerminal",
@@ -565,6 +597,7 @@ export function createLifecycleService(deps: LifecycleServiceDeps) {
   }
 
   function scheduleRoundWatchdog(round: StoredReviewRound): boolean {
+    if (disposed) return false;
     if (round.status !== "running") {
       clearRoundWatchdog(round.roundId);
       return false;
@@ -649,6 +682,9 @@ export function createLifecycleService(deps: LifecycleServiceDeps) {
       .filter((actorId): actorId is string => actorId !== null);
     const summary = `Review round ${roundId} hard-timed out after ${round.hardTimeoutMin}m.`;
     const failed = deps.stores.review.failRoundAndClearNonces(roundId, summary, nowMs);
+    if (!failed && deps.stores.review.getRound(roundId)?.status === "cancelled") {
+      return { settled: false, notified: false };
+    }
     const verifier = deps.verifier;
     if (verifier !== undefined) {
       for (const actorId of actorIds) {
@@ -685,6 +721,7 @@ export function createLifecycleService(deps: LifecycleServiceDeps) {
     const inScope = (sessionId: string): boolean =>
       scopeSessionId === undefined || sessionId === scopeSessionId;
     for (const ledger of deps.stores.workspace.listRunningGateLedgers()) {
+      if (disposed) break;
       if (!inScope(ledger.sessionId)) continue;
       result.gates += 1;
       try {
@@ -704,6 +741,7 @@ export function createLifecycleService(deps: LifecycleServiceDeps) {
 
     const tokensSurviveRestart = deps.verifier?.tokensSurviveRestart === true;
     for (const round of deps.stores.review.listRunningRounds()) {
+      if (disposed) break;
       if (!inScope(round.sessionId)) continue;
       try {
         if (!tokensSurviveRestart) {
@@ -859,6 +897,7 @@ export function createLifecycleService(deps: LifecycleServiceDeps) {
   }
 
   function dispose(): void {
+    disposed = true;
     if (deps.timers !== undefined) {
       for (const handles of watchdogs.values()) {
         if (handles.soft !== undefined) deps.timers.clearTimeout(handles.soft);

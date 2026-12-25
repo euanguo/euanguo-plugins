@@ -7,6 +7,7 @@ import type {
   WorkspacePaths,
   WorkspaceProjectDescriptor,
 } from "../schemas/workspace.ts";
+import { isEphemeralReviewSnapshotPath } from "./ephemeral-snapshot.ts";
 import {
   environmentWorkspaceKey,
   normalizeWorkspacePath,
@@ -388,6 +389,13 @@ export function classifyWorktreeTier(input: {
   if (ref.kind === "project-checkout" || ref.kind === "personal") return "primary";
   if (isActiveWorkspace) return "primary";
   if (openFamilyCount > 0) return "primary";
+  if (
+    isEphemeralReviewSnapshotPath(ref.path) &&
+    ref.alias === null &&
+    !inManualOrder
+  ) {
+    return "inactive";
+  }
   if (hasOpenPullRequest) return "primary";
   if (ref.alias !== null) return "primary";
   if (inManualOrder) return "primary";

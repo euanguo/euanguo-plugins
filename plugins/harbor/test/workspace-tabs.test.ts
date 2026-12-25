@@ -373,8 +373,10 @@ describe("family-aware workspace tabs", () => {
     assert.equal(tab.children[1]?.status.kind, "working");
   });
 
-  it("elevates a root when one of its children was read most recently", () => {
-    const mruThreads = [
+  it("keeps stable created-desc order even when a child was read more recently", () => {
+    // Under stable `created-desc` ordering, reading a child never reshuffles
+    // the tab strip, preventing click-triggered jumps and trailing scroll drift.
+    const stableThreads = [
       thread("old-root", "env_a", { createdAt: 1, lastReadAt: 10 }),
       thread("mru-child", "env_a", {
         parentThreadId: "old-root",
@@ -384,10 +386,10 @@ describe("family-aware workspace tabs", () => {
       thread("middle-root", "env_a", { createdAt: 3, lastReadAt: 50 }),
     ];
     assert.deepEqual(
-      workspaceTabs(mruThreads, keyA, "old-root", index, NOW).map(
+      workspaceTabs(stableThreads, keyA, "old-root", index, NOW).map(
         (tab) => tab.thread.id,
       ),
-      ["old-root", "middle-root"],
+      ["middle-root", "old-root"],
     );
   });
 
@@ -532,7 +534,7 @@ describe("a workspace with 44 conversations", () => {
     }),
   );
 
-  it("keeps every conversation, most recently used first", () => {
+  it("keeps every conversation, newest created first", () => {
     const tabs = workspaceTabs(threads, keyA, "", index, NOW);
     assert.equal(tabs.length, 44);
     assert.equal(tabs[0]?.thread.id, "conversation-43");
@@ -587,7 +589,8 @@ describe("the strip's order", () => {
     );
   });
 
-  it("puts the rest in the order they were last read", () => {
+  it("keeps unpinned tabs in stable created-desc order regardless of lastReadAt", () => {
+    // Clicking or reading an older tab must never jump it ahead of newer tabs.
     const threads = [
       thread("read-long-ago", "env_a", { createdAt: 1, lastReadAt: 5 }),
       thread("never-opened", "env_a", { createdAt: 30 }),
@@ -596,7 +599,7 @@ describe("the strip's order", () => {
     ];
     assert.deepEqual(
       workspaceTabs(threads, keyA, "", index, 1_000).map((tab) => tab.thread.id),
-      ["read-just-now", "never-opened", "read-mid", "read-long-ago"],
+      ["never-opened", "read-mid", "read-just-now", "read-long-ago"],
     );
   });
 });
@@ -737,7 +740,9 @@ describe("sibling workspaces and where choosing one goes", () => {
     );
   });
 
-  it("falls back to the oldest visible conversation", () => {
+  it("falls back to the newest visible conversation (tabs[0])", () => {
+    // Unified landing contract matches the strip's left-most `created-desc` tab
+    // instead of jumping to the oldest tail conversation.
     const workspace = index.byKey.get(keyA);
     assert.ok(workspace);
     const threads = [
@@ -746,7 +751,7 @@ describe("sibling workspaces and where choosing one goes", () => {
     ];
     assert.deepEqual(
       workspaceSwitchTarget(workspace, threads, index, "archived-elsewhere"),
-      { kind: "thread", threadId: "oldest" },
+      { kind: "thread", threadId: "newest" },
     );
   });
 

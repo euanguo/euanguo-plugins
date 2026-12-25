@@ -373,6 +373,17 @@ function buildProjectNode(input: ProjectRow & {
       refsByKey.set(workspace.key, workspace);
     }
   }
+  // In `claimed` ownership mode or during cold-start when two projects point at
+  // the same physical directory, `workspaceIndex.byProject` files the record
+  // under only one project; pull in the workspace ref so the second project's
+  // families are never silently dropped.
+  for (const key of familiesByKey.keys()) {
+    if (key === NO_WORKSPACE_KEY || drawnElsewhere.has(key) || refsByKey.has(key)) {
+      continue;
+    }
+    const resolved = workspaceIndex.byKey.get(key);
+    if (resolved !== undefined) refsByKey.set(key, resolved);
+  }
   const rankOf = (featureId: string) => featureRank.get(featureId) ?? Infinity;
   const leadFeatureId = featureIds.reduce<string | null>(
     (lead, featureId) => (lead === null || rankOf(featureId) < rankOf(lead) ? featureId : lead),

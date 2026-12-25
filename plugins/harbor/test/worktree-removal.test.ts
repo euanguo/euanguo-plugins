@@ -91,10 +91,23 @@ describe("planWorktreeRemoval", () => {
   });
 
   it("refuses the project's own checkout", () => {
-    const plan = planWorktreeRemoval(survey({ gitWorktree: false }));
+    const plan = planWorktreeRemoval(
+      survey({
+        path: "/Users/example/Documents/Code/example-repo",
+        gitWorktree: false,
+      }),
+    );
     assert.equal(
       plan.directory.refusal,
       "This is the project's own checkout, not a worktree.",
+    );
+  });
+
+  it("refuses deleting a plain external directory that is not a worktree or snapshot", () => {
+    const plan = planWorktreeRemoval(survey({ gitWorktree: false }));
+    assert.equal(
+      plan.directory.refusal,
+      "This is an external directory, not a git worktree or review snapshot; release the environment without delete_directory instead.",
     );
   });
 
@@ -162,7 +175,12 @@ describe("removalSubmissionBlocker", () => {
   });
 
   it("refuses a directory that must not be removed, acknowledged or not", () => {
-    const checkout = planWorktreeRemoval(survey({ gitWorktree: false }));
+    const checkout = planWorktreeRemoval(
+      survey({
+        path: "/Users/example/Documents/Code/example-repo",
+        gitWorktree: false,
+      }),
+    );
     assert.equal(
       removalSubmissionBlocker(checkout, {
         deleteDirectory: true,

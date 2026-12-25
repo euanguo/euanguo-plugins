@@ -2,6 +2,7 @@ import type {
   PluginSidebarProject,
   PluginSidebarThread,
 } from "@get-bb/plugin-sdk";
+import { visibleRootOf } from "./workspace-family-view.ts";
 import {
   ownerProjectIdForThread,
   type WorkspaceOwnershipMap,
@@ -87,6 +88,7 @@ export function buildProjectGroups(
   threads: readonly PluginSidebarThread[],
   projects: readonly PluginSidebarProject[],
   ownership: WorkspaceOwnershipMap | undefined = undefined,
+  workspaceKeyOf?: (thread: PluginSidebarThread) => string | null,
 ): ProjectThreadGroup[] {
   const threadsByProject = new Map<string, PluginSidebarThread[]>();
   for (const thread of threads) {
@@ -96,11 +98,14 @@ export function buildProjectGroups(
     threadsByProject.set(projectId, bucket);
   }
 
+  const projectIdOf = (thread: PluginSidebarThread) =>
+    ownerProjectIdForThread(thread, ownership);
   const groups: ProjectThreadGroup[] = projects.map((project) => ({
     project,
     families: threadFamilies(
       threadsByProject.get(project.id) ?? [],
-      (thread) => ownerProjectIdForThread(thread, ownership),
+      projectIdOf,
+      workspaceKeyOf,
     ),
   }));
 
@@ -119,7 +124,8 @@ export function buildProjectGroups(
       } satisfies PluginSidebarProject,
       families: threadFamilies(
         threadsByProject.get(projectId) ?? [],
-        (thread) => ownerProjectIdForThread(thread, ownership),
+        projectIdOf,
+        workspaceKeyOf,
       ),
     });
   }
@@ -136,20 +142,34 @@ export function threadFamilies(
   projectThreads: readonly PluginSidebarThread[],
   projectIdOf: (thread: PluginSidebarThread) => string = (thread) =>
     thread.projectId,
+  workspaceKeyOf?: (thread: PluginSidebarThread) => string | null,
 ): ThreadFamily[] {
   const threadById = new Map(
     projectThreads.map((thread) => [thread.id, thread]),
   );
   const familyByRootId = new Map<string, ThreadFamily>();
+  const sameOwner = (
+    candidate: PluginSidebarThread,
+    current: PluginSidebarThread,
+  ) =>
+    projectIdOf(candidate) === projectIdOf(current) &&
+    (workspaceKeyOf === undefined ||
+      workspaceKeyOf(candidate) === workspaceKeyOf(current));
 
+  const rootByThreadId = new Map<string, PluginSidebarThread>();
   for (const thread of projectThreads) {
-    const root = visibleRootOf(thread, threadById, projectIdOf);
-    let family = familyByRootId.get(root.id);
-    if (family === undefined) {
-      family = { root, children: [] };
-      familyByRootId.set(root.id, family);
+    const root = visibleRootOf(thread, threadById, sameOwner);
+    rootByThreadId.set(thread.id, root);
+    if (!familyByRootId.has(root.id)) {
+      familyByRootId.set(root.id, { root, children: [] });
     }
-    if (thread.id !== root.id) family.children.push(thread);
+  }
+  for (const thread of projectThreads) {
+    const root = rootByThreadId.get(thread.id);
+    if (root === undefined || thread.id === root.id || familyByRootId.has(thread.id)) {
+      continue;
+    }
+    familyByRootId.get(root.id)?.children.push(thread);
   }
 
   const families = [...familyByRootId.values()];
@@ -195,29 +215,6 @@ export function searchProjectThreadGroups(
     });
     return families.length > 0 ? [{ ...group, families }] : [];
   });
-}
-
-function visibleRootOf(
-  thread: PluginSidebarThread,
-  threadById: ReadonlyMap<string, PluginSidebarThread>,
-  projectIdOf: (thread: PluginSidebarThread) => string = (candidate) =>
-    candidate.projectId,
-): PluginSidebarThread {
-  let current = thread;
-  const visited = new Set([thread.id]);
-  while (current.parentThreadId !== null) {
-    const parent = threadById.get(current.parentThreadId);
-    if (
-      parent === undefined ||
-      projectIdOf(parent) !== projectIdOf(thread) ||
-      visited.has(parent.id)
-    ) {
-      break;
-    }
-    visited.add(parent.id);
-    current = parent;
-  }
-  return current;
 }
 
 /**

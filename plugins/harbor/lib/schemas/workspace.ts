@@ -192,6 +192,8 @@ export const worktreeSurveySchema = z.object({
   gitWorktree: z.boolean(),
   directoryExists: z.boolean(),
   mainRepoPath: z.string().nullable(),
+  isProjectSource: z.boolean().optional(),
+  snapshotDeleteUnsafe: z.boolean().optional(),
   changedFiles: z.number().int().nonnegative(),
   untrackedFiles: z.number().int().nonnegative(),
   aheadCommits: z.number().int().nonnegative(),

@@ -56,6 +56,9 @@ function threadPreviewText(preview: {
   return lines.join("\n");
 }
 
+const NON_OVERRIDABLE_SKIP_REASONS =
+  /not a worktree|external directory|already gone|snapshot path could not be verified/i;
+
 function worktreePreviewText(
   survey: {
     readonly items: readonly {
@@ -77,25 +80,7 @@ function worktreePreviewText(
   const lines = [
     `Inspected ${survey.items.length} worktree${survey.items.length === 1 ? "" : "s"} (${deleteDirectory ? "will delete directory on disk when clean/forced" : "will release environment and keep directory"}):`,
   ];
-  let hasDirty = false;
-  for (const item of survey.items) {
-    const label = item.survey?.branch
-      ? `${item.environmentId} (${quoteName(item.survey.branch)})`
-      : item.environmentId;
-    const dirNote =
-      item.survey !== null && !item.survey.directoryExists ? " [dangling: directory gone]" : "";
-    if (!item.ok) {
-      lines.push(`- ${label}: inspect failed — ${item.error ?? "unavailable"}`);
-    } else if (item.dirty) {
-      hasDirty = true;
-      lines.push(`- ${label}${dirNote}: DIRTY (${item.blockedReason ?? "holds local work"})`);
-    } else {
-      lines.push(`- ${label}${dirNote}: clean`);
-    }
-    if (item.survey?.path) {
-      lines.push(`    path: ${item.survey.path}`);
-    }
-  }
+  const hasDirty = survey.items.some((item) => item.ok && item.dirty);
   if (survey.previewToken !== null) {
     lines.push(`Preview token: ${survey.previewToken}`);
     lines.push(
@@ -103,7 +88,31 @@ function worktreePreviewText(
         ? "Nothing has been removed yet. Show this summary to the user, then call again with acknowledged true (and preview_token; pass force: true if dirty worktrees should also be removed)."
         : "Nothing has been removed yet. Call again with acknowledged true and preview_token to remove.",
     );
-  } else {
+  }
+  const compact = survey.items.length > 20;
+  for (const item of survey.items) {
+    const label = item.survey?.branch
+      ? `${item.environmentId} (${quoteName(item.survey.branch)})`
+      : item.environmentId;
+    const dirNote =
+      item.survey !== null && !item.survey.directoryExists ? " [dangling: directory gone]" : "";
+    const status = !item.ok
+      ? `inspect failed — ${item.error ?? "unavailable"}`
+      : item.dirty
+        ? `DIRTY (${item.blockedReason ?? "holds local work"})`
+        : "clean";
+    if (compact) {
+      lines.push(
+        `- ${label}${dirNote}: ${status}${item.survey?.path ? ` | ${item.survey.path}` : ""}`,
+      );
+    } else {
+      lines.push(`- ${label}${dirNote}: ${status}`);
+      if (item.survey?.path) {
+        lines.push(`    path: ${item.survey.path}`);
+      }
+    }
+  }
+  if (survey.previewToken === null) {
     lines.push("None of these worktrees could be inspected safely. Nothing was removed.");
   }
   return lines.join("\n");
@@ -151,9 +160,9 @@ export function registerDestructiveTools(registry: AgentToolRegistry, deps: Agen
       environment_ids: z
         .array(z.string().min(1))
         .min(1)
-        .max(20)
+        .max(50)
         .optional()
-        .describe("Worktree ids, aliases, branches, or paths up to 20 (for batch worktree_remove)."),
+        .describe("Worktree ids, aliases, branches, or paths up to 50 (for batch worktree_remove)."),
       delete_directory: z
         .boolean()
         .default(false)
@@ -325,9 +334,11 @@ export function registerDestructiveTools(registry: AgentToolRegistry, deps: Agen
                   : "directory kept";
               lines.push(`- ${item.environmentId}: removed (${dirNote})`);
             } else if (item.status === "skipped") {
-              lines.push(
-                `- ${item.environmentId}: skipped (${item.reason ?? "holds local work"}; pass force: true if you want to override)`,
-              );
+              const reason = item.reason ?? "holds local work";
+              const hint = NON_OVERRIDABLE_SKIP_REASONS.test(reason)
+                ? ""
+                : "; pass force: true if you want to override";
+              lines.push(`- ${item.environmentId}: skipped (${reason}${hint})`);
             } else {
               lines.push(`- ${item.environmentId}: failed (${item.reason ?? "removal error"})`);
             }

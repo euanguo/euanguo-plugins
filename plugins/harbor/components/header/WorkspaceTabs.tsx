@@ -15,7 +15,11 @@ import {
   hubDirectoryForWorkspace,
 } from "@/components/feature-hub/hub-tab-ref";
 import { useParkConversation } from "@/components/header/use-park-conversation";
-import { useThreadShelves } from "@/hooks/use-harbor-state";
+import {
+  useEffectiveWorkspaceOwnership,
+  useSettledThreads,
+  useThreadShelves,
+} from "@/hooks/use-harbor-state";
 import type { harborRpcContract } from "@/server/contract";
 import { WorkspaceMenu } from "@/components/header/WorkspaceMenu";
 import { WorkspaceTabStrip } from "@/components/header/WorkspaceTabStrip";
@@ -27,14 +31,15 @@ import { useSidebarMode } from "@/hooks/use-sidebar-mode";
 import { useSharedHeaderWorkspaceTabsMode } from "@/lib/ui/workspace-index-store";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
+import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import { formatLineCount } from "@/lib/domain/workspace";
 import {
+  canParkWorkspaceTab,
   deferSettleUntilOpen,
   findDiffTabKey,
   isWorkspaceHeaderVisible,
   nextFamilyMember,
   resolveActiveFamily,
-  resolveRootInWorkspace,
   tabAfterBulkClose,
   tabAfterClose,
   takePendingSettle,
@@ -67,14 +72,20 @@ export function WorkspaceTabs({
   const headerTabsMode = useSharedHeaderWorkspaceTabsMode() ?? "auto";
   const rpc = useRpc<typeof harborRpcContract>();
   const [removing, setRemoving] = useState(false);
-  const { threads } = useSidebarThreads();
+  const { threads: hostThreads } = useSidebarThreads();
   const shelves = useThreadShelves();
+  const ownership = useEffectiveWorkspaceOwnership();
   const actions = useThreadActions();
   const { settle, snoozeUntilTomorrow } = useParkConversation();
   const navigate = useBbNavigate();
   const panel = useAppPanel();
   const panelTabs = usePanelTabs();
   const now = useMinuteClock();
+  const { threads: settledThreads } = useSettledThreads(now);
+  const threads = useMemo(
+    () => mergeSettledThreads(hostThreads, settledThreads),
+    [hostThreads, settledThreads],
+  );
   const thread = threads.find((entry) => entry.id === threadId);
   // The host may omit the environment prop; the thread row still carries it.
   const environmentId = environment?.id ?? thread?.environment?.id ?? null;
@@ -90,37 +101,40 @@ export function WorkspaceTabs({
     workspace?.canonicalEnvironmentId ?? environmentId,
   );
 
-  const activeRootId =
-    workspaceKey === null
-      ? null
-      : (resolveRootInWorkspace(
-          threads,
-          workspaceKey,
-          threadId,
-          index,
-        )?.id ?? null);
+  const familyOptions = useMemo(
+    () => ({
+      ownership,
+      parkedThreadIds: shelves.parkedThreadIds,
+      shelfFor: shelves.shelfFor,
+    }),
+    [ownership, shelves.parkedThreadIds, shelves.shelfFor],
+  );
+
+  const tabs = useMemo(
+    () =>
+      workspaceKey === null
+        ? []
+        : workspaceTabs(threads, workspaceKey, threadId, index, now, familyOptions),
+    [familyOptions, index, now, threadId, threads, workspaceKey],
+  );
+
+  // Derived strictly from the resolved `tabs` array so active selection and
+  // tab rendering can never diverge under hidden or settled parents.
+  const activeRootId = useMemo(
+    () =>
+      workspaceKey === null
+        ? null
+        : (tabs.find(
+            (tab) =>
+              tab.thread.id === threadId ||
+              tab.children.some((child) => child.thread.id === threadId),
+          )?.thread.id ?? null),
+    [tabs, threadId, workspaceKey],
+  );
 
   useEffect(() => {
     if (workspaceKey !== null) recordLastActive(workspaceKey, activeRootId ?? threadId);
   }, [activeRootId, threadId, workspaceKey]);
-
-  const rawTabs = useMemo(
-    () =>
-      workspaceKey === null
-        ? []
-        : workspaceTabs(threads, workspaceKey, threadId, index, now),
-    [index, now, threadId, threads, workspaceKey],
-  );
-  const tabs = useMemo(
-    () =>
-      rawTabs.filter(
-        (tab) =>
-          tab.thread.id === threadId ||
-          tab.thread.id === activeRootId ||
-          shelves.shelfFor(tab.thread) === "active",
-      ),
-    [activeRootId, rawTabs, shelves, threadId],
-  );
   const activeFamily = resolveActiveFamily(tabs, threads, threadId);
   const stripVisible =
     isWorkspaceHeaderVisible({
@@ -161,8 +175,10 @@ export function WorkspaceTabs({
       let nextThread: PluginSidebarThread | null = null;
       if (event.key === "ArrowUp") {
         nextThread =
-          activeFamily.kind === "attached" && activeFamily.isChild
-            ? activeFamily.parentThread
+          activeFamily.kind === "attached"
+            ? activeFamily.isChild
+              ? activeFamily.parentThread
+              : (activeFamily.externalParent ?? null)
             : activeFamily.kind === "orphan-child"
               ? activeFamily.externalParent
               : null;
@@ -212,8 +228,10 @@ export function WorkspaceTabs({
    * Only the open one needs the neighbour-first handoff the single close uses;
    * the rest can settle straight away, because no pane is pointing at them.
    */
+  const canParkTab = (tab: (typeof tabs)[number]) =>
+    canParkWorkspaceTab(tab, shelves.canPark);
   const closeTabs = (list: readonly (typeof tabs)[number][]) => {
-    const allowed = list.filter((tab) => !tab.thread.isPinned && shelves.canPark(tab.thread));
+    const allowed = list.filter((tab) => !tab.thread.isPinned && canParkTab(tab));
     if (allowed.length === 0 || allowed.length >= tabs.length) return;
     const closingIds = new Set(allowed.map((tab) => tab.thread.id));
     const next = tabAfterBulkClose(chats, closingIds, activeTabThreadId);
@@ -232,7 +250,7 @@ export function WorkspaceTabs({
     );
   };
   const closeTab = (tab: (typeof tabs)[number]) => {
-    if (tab.thread.isPinned || !shelves.canPark(tab.thread) || tabs.length <= 1) {
+    if (tab.thread.isPinned || !canParkTab(tab) || tabs.length <= 1) {
       return;
     }
     const next = tabAfterClose(chats, tab.thread.id);
@@ -252,8 +270,9 @@ export function WorkspaceTabs({
         activeTabId={activeRootId ?? threadId}
         activeFamily={activeFamily}
         scopeKey={workspace.key}
+        now={now}
         untitled={false}
-        canParkTab={(tab) => shelves.canPark(tab.thread)}
+        canParkTab={canParkTab}
         onNewChat={() =>
           navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
             subPath: targetEnvironmentId ?? "",
@@ -263,7 +282,9 @@ export function WorkspaceTabs({
         onOpenTab={(tab) => navigate.toThread(tab.thread.id)}
         onOpenThread={(id) => navigate.toThread(id)}
         onTogglePin={togglePin}
-        onSnooze={(tab) => snoozeUntilTomorrow(tab.thread.id)}
+        onSnooze={(tab) => {
+          if (canParkTab(tab)) snoozeUntilTomorrow(tab.thread.id);
+        }}
         onCloseTabs={closeTabs}
         onBatchSettleIdle={(threadIds) => {
           void rpc

@@ -107,6 +107,16 @@ function isFailed(thread: FamilyStatusThread): boolean {
   return thread.indicator === "unread-error";
 }
 
+/** True when a thread carries any actionable signal that rollup counts. */
+export function threadHasAttentionSignal(thread: FamilyStatusThread): boolean {
+  return (
+    isFailed(thread) ||
+    needsYou(thread) ||
+    isWorking(thread) ||
+    isUnread(thread)
+  );
+}
+
 /**
  * Fold a set of threads into one rollup. Doubles as the calculation for a
  * single thread, so a leaf row and a group header agree by construction.
@@ -145,13 +155,7 @@ export function rollupThreads(
     // threads are usually the quiet ones, and the colour is supposed to point at
     // what is happening.
     discIds: threads
-      .filter(
-        (thread) =>
-          isFailed(thread) ||
-          needsYou(thread) ||
-          isWorking(thread) ||
-          isUnread(thread),
-      )
+      .filter(threadHasAttentionSignal)
       .slice(0, MAX_DISC_IDS)
       .map((thread) => thread.id),
     leadThreadId: lead?.id ?? threads[0]?.id ?? null,

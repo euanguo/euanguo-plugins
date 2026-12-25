@@ -144,29 +144,6 @@ export default function plugin(bb: BbPluginApi) {
   const worktreeHost = bb.hosts.experimental_client({
     contract: worktreeDirectoryContract,
   });
-  const workspaceService = createWorkspaceService({
-    bb,
-    removeViaGit: (args) =>
-      worktreeHost.call(
-        "removeWorktree",
-        { path: args.path, mainRepoPath: args.mainRepoPath },
-        {
-          hostId: args.hostId,
-          timeoutMs: WORKTREE_REMOVAL_TIMEOUT_MS,
-        },
-      ),
-  });
-
-  /**
-   * The one worktree-removal implementation, shared by the RPC and the agent
-   * tools so both survey twice and follow the same archive-before-delete order.
-   */
-  const worktreeRemoval = createWorktreeRemovalService({
-    bb,
-    surveyWorktree: workspaceService.surveyWorktree,
-    removeWorktreeDirectory: workspaceService.removeWorktreeDirectory,
-    invalidateFacts: () => repoFacts.invalidate(),
-  });
 
   /**
    * What each machine last said about the directories it holds.
@@ -192,6 +169,31 @@ export default function plugin(bb: BbPluginApi) {
     return facts;
   };
   const repoFacts = createRepoFactsCache({ probe: probeWorkspaceFacts });
+
+  const workspaceService = createWorkspaceService({
+    bb,
+    removeViaGit: (args) =>
+      worktreeHost.call(
+        "removeWorktree",
+        { path: args.path, mainRepoPath: args.mainRepoPath },
+        {
+          hostId: args.hostId,
+          timeoutMs: WORKTREE_REMOVAL_TIMEOUT_MS,
+        },
+      ),
+    probeWorkspaceFacts,
+  });
+
+  /**
+   * The one worktree-removal implementation, shared by the RPC and the agent
+   * tools so both survey twice and follow the same archive-before-delete order.
+   */
+  const worktreeRemoval = createWorktreeRemovalService({
+    bb,
+    surveyWorktree: workspaceService.surveyWorktree,
+    removeWorktreeDirectory: workspaceService.removeWorktreeDirectory,
+    invalidateFacts: () => repoFacts.invalidate(),
+  });
 
   /**
    * The four writes an agent and the sidebar's own menus share.

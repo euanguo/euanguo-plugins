@@ -36,9 +36,10 @@ metadata:
 ## Output
 - `concise` < 1.5 KB; `detailed` for full records; spills return a path for `read_file`.
 - Omit `projectId`/`repoPath` in project threads. On `INVALID_INPUT`, follow `usage:`.
+- `bb belay cleanup-snapshots [--dry-run] [--json]` sweeps orphaned snapshot envs.
 
 ## Hard Boundaries
 - **UI-only**: `review.waive`, `debt.waive`, `session.approve_signoff`, `loop.reset_breaker`, `policy.update`, `decision.supersede`.
 - **No silent PASS/SKIP**: add ≥1 `scenario_add` before coding; missing controls, drift, untrusted receipts, or unmet `benchmarkRequirement` → `BLOCKED`/`FAIL`.
-- **No push / dirty `.belay/config.json`**; record `one_way` via `decision_add`.
-- **P0 & Anti-Goodhart rules are never debt**. A `TRIPPED` breaker blocks mutations but never `belay_submit_review`.
+- **No push / dirty `.belay/config.json`**; log `one_way` via `decision_add`.
+- **P0/Anti-Goodhart never debt**. `TRIPPED` blocks mutations, never `belay_submit_review`.

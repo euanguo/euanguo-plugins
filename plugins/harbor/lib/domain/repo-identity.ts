@@ -27,6 +27,7 @@ import type {
   RepoKind,
   RepoWorktree,
 } from "../schemas/workspace.ts";
+import { isEphemeralReviewSnapshotPath } from "./ephemeral-snapshot.ts";
 import {
   normalizeWorkspacePath,
   physicalWorkspaceKey,
@@ -237,6 +238,14 @@ export interface RepoInferenceInput {
    * Features and must never be reported as `unseen-worktree`.
    */
   readonly featureOwnedPaths?: Iterable<FeatureOwnedPathInput>;
+  /**
+   * Additional non-default project source paths so ephemeral snapshot isolation
+   * protects every configured source of a project, not only the default one.
+   */
+  readonly additionalProjectSources?: Iterable<{
+    readonly hostId: string;
+    readonly path: string;
+  }>;
 }
 
 /** The physical answer for one project's configured source. */
@@ -314,6 +323,80 @@ export const NO_REPO_FACTS: RepoFacts = {
   const diagnostics: RepoDiagnostic[] = [];
   const unverified = new Map<string, string[]>();
 
+  // Resolve configured project sources and feature-owned prefixes before
+  // scanning environments so ephemeral review snapshots can be isolated without
+  // ever hiding a configured project source directory.
+  const sourceRepoKeyByProject = new Map<string, string>();
+  const sourceByProject = new Map<string, ProjectSourceFacts>();
+  const projectSourceKeys = new Set<string>();
+  for (const [projectId, project] of input.projects) {
+    const { sourcePath, sourceHostId } = project;
+    if (sourcePath === null || sourceHostId === null) continue;
+    const rawSourcePath = normalizeRepoPath(sourcePath);
+    if (rawSourcePath !== null) {
+      projectSourceKeys.add(physicalWorkspaceKey(sourceHostId, rawSourcePath));
+    }
+    const sourceFacts = factsFor(factsIndex, sourceHostId, sourcePath);
+    const sourcePathCanonical =
+      normalizeRepoPath(sourceFacts?.realPath ?? null) ??
+      rawSourcePath ??
+      sourcePath;
+    projectSourceKeys.add(physicalWorkspaceKey(sourceHostId, sourcePathCanonical));
+    const repoKey = sourceFacts === undefined
+      ? `repo:dir:${sourceHostId}:${sourcePathCanonical}`
+      : repoKeyOf(sourceFacts);
+    sourceRepoKeyByProject.set(projectId, repoKey);
+    sourceByProject.set(projectId, {
+      projectId,
+      hostId: sourceHostId,
+      path: sourcePathCanonical,
+      repoKey,
+      isGitRepository:
+        sourceFacts !== undefined &&
+        sourceFacts.commonDir !== null,
+      repositoryRoot:
+        sourceFacts?.repositoryRoot ??
+        (sourceFacts?.isMainWorktree === true ? sourceFacts.realPath : null),
+      facts: sourceFacts ?? null,
+    });
+  }
+  for (const extraSource of input.additionalProjectSources ?? []) {
+    const rawExtraPath = normalizeRepoPath(extraSource.path);
+    if (rawExtraPath === null) continue;
+    projectSourceKeys.add(physicalWorkspaceKey(extraSource.hostId, rawExtraPath));
+    const extraFacts = factsFor(factsIndex, extraSource.hostId, extraSource.path);
+    const extraRealPath = normalizeRepoPath(extraFacts?.realPath ?? null);
+    if (extraRealPath !== null) {
+      projectSourceKeys.add(physicalWorkspaceKey(extraSource.hostId, extraRealPath));
+    }
+  }
+
+  const normalizedFeatureOwned: { readonly hostId: string | null; readonly path: string }[] = [];
+  for (const entry of input.featureOwnedPaths ?? []) {
+    const raw = typeof entry === "string" ? entry : entry.path;
+    const hostId = typeof entry === "string" ? null : (entry.hostId ?? null);
+    const normalized = normalizeRepoPath(raw);
+    if (normalized !== null) normalizedFeatureOwned.push({ hostId, path: normalized });
+  }
+  const isFeatureOwnedPath = (hostId: string, worktreePath: string): boolean => {
+    const real = normalizeRepoPath(factsFor(factsIndex, hostId, worktreePath)?.realPath ?? null);
+    for (const owned of normalizedFeatureOwned) {
+      if (owned.hostId !== null && owned.hostId !== hostId) continue;
+      if (isWithin(worktreePath, owned.path)) return true;
+      if (real !== null && isWithin(real, owned.path)) return true;
+    }
+    return false;
+  };
+
+  const ephemeralSnapshotsByProject = new Map<
+    string,
+    {
+      environmentIds: string[];
+      seenEnvIds: Set<string>;
+      danglingCount: number;
+    }
+  >();
+
   for (const environment of input.environments) {
     // A personal workspace is not a project workspace at all: it is a scratch
     // directory bb made for one thread, and grouping it under a repository
@@ -330,6 +413,31 @@ export const NO_REPO_FACTS: RepoFacts = {
     // checkout is one workspace with two keys rather than two workspaces.
     const key = physicalWorkspaceKey(environment.hostId, rawPath);
     const alias = physicalWorkspaceKey(environment.hostId, realPath);
+
+    // Ephemeral review snapshots (Belay rvr_* / Workflow Harness rev_*) strip
+    // `.git` and live outside the repository; isolate them into one aggregated
+    // diagnostic per project instead of spawning fake repos/orphans.
+    if (
+      isEphemeralReviewSnapshotPath(rawPath) &&
+      !facts?.isMainWorktree &&
+      !projectSourceKeys.has(key) &&
+      !projectSourceKeys.has(alias)
+    ) {
+      const bucket = ephemeralSnapshotsByProject.get(environment.projectId) ?? {
+        environmentIds: [],
+        seenEnvIds: new Set<string>(),
+        danglingCount: 0,
+      };
+      if (!bucket.seenEnvIds.has(environment.id)) {
+        bucket.seenEnvIds.add(environment.id);
+        bucket.environmentIds.push(environment.id);
+        if (facts !== undefined && !facts.isDirectory) {
+          bucket.danglingCount += 1;
+        }
+      }
+      ephemeralSnapshotsByProject.set(environment.projectId, bucket);
+      continue;
+    }
 
     const repoKey = facts === undefined
       ? `repo:dir:${environment.hostId}:${realPath}`
@@ -388,42 +496,6 @@ export const NO_REPO_FACTS: RepoFacts = {
       message:
         `${mismatched[0]} resolves to ${workspace.path}. The workspace is ` +
         `grouped by the resolved path.`,
-    });
-  }
-
-  // The repository each project is configured against.
-  //
-  // This is what makes "orphan" a real statement. A worktree is by definition
-  // outside its checkout — bb's own managed ones live in bb's plugin data
-  // directory — so comparing paths would call every worktree an orphan. What
-  // matters is whether the workspace is in a *different repository* from the
-  // one its project points at, which is the mistake worth reporting.
-  const sourceRepoKeyByProject = new Map<string, string>();
-  const sourceByProject = new Map<string, ProjectSourceFacts>();
-  for (const [projectId, project] of input.projects) {
-    const { sourcePath, sourceHostId } = project;
-    if (sourcePath === null || sourceHostId === null) continue;
-    const sourceFacts = factsFor(factsIndex, sourceHostId, sourcePath);
-    const sourcePathCanonical =
-      normalizeRepoPath(sourceFacts?.realPath ?? null) ??
-      normalizeRepoPath(sourcePath) ??
-      sourcePath;
-    const repoKey = sourceFacts === undefined
-      ? `repo:dir:${sourceHostId}:${sourcePathCanonical}`
-      : repoKeyOf(sourceFacts);
-    sourceRepoKeyByProject.set(projectId, repoKey);
-    sourceByProject.set(projectId, {
-      projectId,
-      hostId: sourceHostId,
-      path: sourcePathCanonical,
-      repoKey,
-      isGitRepository:
-        sourceFacts !== undefined &&
-        sourceFacts.commonDir !== null,
-      repositoryRoot:
-        sourceFacts?.repositoryRoot ??
-        (sourceFacts?.isMainWorktree === true ? sourceFacts.realPath : null),
-      facts: sourceFacts ?? null,
     });
   }
 
@@ -510,23 +582,6 @@ export const NO_REPO_FACTS: RepoFacts = {
     repos.set(source.repoKey, bucket);
   }
 
-  const normalizedFeatureOwned: { readonly hostId: string | null; readonly path: string }[] = [];
-  for (const entry of input.featureOwnedPaths ?? []) {
-    const raw = typeof entry === "string" ? entry : entry.path;
-    const hostId = typeof entry === "string" ? null : (entry.hostId ?? null);
-    const normalized = normalizeRepoPath(raw);
-    if (normalized !== null) normalizedFeatureOwned.push({ hostId, path: normalized });
-  }
-  const isFeatureOwnedPath = (hostId: string, worktreePath: string): boolean => {
-    const real = normalizeRepoPath(factsFor(factsIndex, hostId, worktreePath)?.realPath ?? null);
-    for (const owned of normalizedFeatureOwned) {
-      if (owned.hostId !== null && owned.hostId !== hostId) continue;
-      if (isWithin(worktreePath, owned.path)) return true;
-      if (real !== null && isWithin(real, owned.path)) return true;
-    }
-    return false;
-  };
-
   const result: RepoIdentity[] = [];
   for (const bucket of repos.values()) {
     const localDiagnostics: RepoDiagnostic[] = [];
@@ -583,6 +638,7 @@ export const NO_REPO_FACTS: RepoFacts = {
     }
 
     const orphan = bucket.workspaces.filter((workspace) =>
+      !isFeatureOwnedPath(workspace.hostId, workspace.path) &&
       workspace.projectIds.some((projectId) => {
         const sourceRepoKey = sourceRepoKeyByProject.get(projectId);
         // No configured source to compare against is not a misconfiguration.
@@ -648,6 +704,22 @@ export const NO_REPO_FACTS: RepoFacts = {
       message:
         `One bb project has workspaces in ${keys.size} repositories. ` +
         `Each is drawn under its own repository.`,
+    });
+  }
+
+  for (const [projectId, bucket] of ephemeralSnapshotsByProject) {
+    const count = bucket.environmentIds.length;
+    diagnostics.push({
+      code: "ephemeral-snapshot-residue",
+      repoKey:
+        sourceRepoKeyByProject.get(projectId) ??
+        `repo:ephemeral-snapshots:${projectId}`,
+      subjects: [projectId, ...bucket.environmentIds],
+      message:
+        `${count} ephemeral review-snapshot environment` +
+        `${count === 1 ? " remains" : "s remain"} under ${projectId}` +
+        `${bucket.danglingCount > 0 ? ` (${bucket.danglingCount} with missing snapshot directory)` : ""}; ` +
+        `excluded from repository counts. Release idle snapshots via harbor_admin_delete (worktree_remove).`,
     });
   }
 

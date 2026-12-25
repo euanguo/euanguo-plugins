@@ -14,9 +14,14 @@ import { toast } from "sonner";
 import { FeatureHubModal } from "@/components/feature-hub/feature-hub-modal";
 import { useParkConversation } from "@/components/header/use-park-conversation";
 import { WorkspaceTabStrip } from "@/components/header/WorkspaceTabStrip";
+import { HarborTooltipProvider } from "@/components/ui/tooltip";
 import { Icon } from "@bb-ui/icon";
 import { useFeatures } from "@/hooks/use-harbor-mutations";
-import { useThreadShelves } from "@/hooks/use-harbor-state";
+import {
+  useEffectiveWorkspaceOwnership,
+  useSettledThreads,
+  useThreadShelves,
+} from "@/hooks/use-harbor-state";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
 import {
   useWorkspaceSpawn,
@@ -26,7 +31,9 @@ import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
 import { isFeatureRoot } from "@/lib/domain/features";
 import { featureRootParent, normalizePath } from "@/lib/domain/feature-root";
+import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import {
+  canParkWorkspaceTab,
   untitledCloseTarget,
   workspaceTabs,
 } from "@/lib/domain/workspace-tabs";
@@ -125,10 +132,16 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
   const index = useWorkspaceIndex();
   const featuresApi = useFeatures();
   const shelves = useThreadShelves();
-  const { threads, projects } = useSidebarThreads();
+  const ownership = useEffectiveWorkspaceOwnership();
+  const { threads: hostThreads, projects } = useSidebarThreads();
   const { settle, snoozeUntilTomorrow } = useParkConversation();
   const actions = useThreadActions();
   const now = useMinuteClock();
+  const { threads: settledThreads } = useSettledThreads(now);
+  const threads = useMemo(
+    () => mergeSettledThreads(hostThreads, settledThreads),
+    [hostThreads, settledThreads],
+  );
   const [hubOpen, setHubOpen] = useState(false);
   type EnvironmentRecord = Awaited<
     ReturnType<ReturnType<typeof useSdk>["environments"]["get"]>
@@ -210,12 +223,19 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
       ? (workspace?.projectId ?? featureHomeProjectId)
       : (workspace?.projectId ?? fallbackEnv?.projectId ?? null);
 
+  const familyOptions = useMemo(
+    () => ({
+      ownership,
+      parkedThreadIds: shelves.parkedThreadIds,
+      shelfFor: shelves.shelfFor,
+    }),
+    [ownership, shelves.parkedThreadIds, shelves.shelfFor],
+  );
+
   const tabs = useMemo(() => {
     if (workspace === null) return [];
-    return workspaceTabs(threads, workspace.key, "", index, now).filter(
-      (tab) => shelves.shelfFor(tab.thread) === "active",
-    );
-  }, [index, now, shelves, threads, workspace]);
+    return workspaceTabs(threads, workspace.key, "", index, now, familyOptions);
+  }, [familyOptions, index, now, threads, workspace]);
   const chats = useMemo(() => tabs.map((tab) => tab.thread), [tabs]);
 
   const environmentSeed = useMemo<WorkspaceSpawnEnvironment | undefined>(() => {
@@ -283,6 +303,7 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
       threads,
       index,
       lastActiveFor(workspace.key),
+      { ...familyOptions, now },
     );
     if (targetThread !== null) navigate.toThread(targetThread);
   };
@@ -311,59 +332,68 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
     targetFeatureId !== null &&
     (feature === null || resolvedProjectId === null || environmentSeed === undefined);
 
+  const canParkTab = (tab: (typeof tabs)[number]) =>
+    canParkWorkspaceTab(tab, shelves.canPark);
+
   return (
     <div
       data-harbor-new-chat={targetFeatureId ?? environmentId ?? ""}
       className="flex h-full min-h-0 flex-col"
     >
-      <WorkspaceTabStrip
-        tabs={tabs}
-        activeThreadId={null}
-        activeFamily={{ kind: "none" }}
-        scopeKey={workspace?.key ?? targetFeatureId ?? environmentId ?? null}
-        untitled
-        newChatLabel={
-          targetFeatureId !== null
-            ? "New conversation in this feature"
-            : "New conversation in this workspace"
-        }
-        onNewChat={spawn.requestFocus}
-        onOpenTab={(tab) => navigate.toThread(tab.thread.id)}
-        onOpenThread={(id) => navigate.toThread(id)}
-        onCloseTab={(tab) => {
-          if (!tab.thread.isPinned && shelves.canPark(tab.thread)) {
-            settle(tab.thread.id);
+      <HarborTooltipProvider>
+        <WorkspaceTabStrip
+          tabs={tabs}
+          activeThreadId={null}
+          activeFamily={{ kind: "none" }}
+          scopeKey={workspace?.key ?? targetFeatureId ?? environmentId ?? null}
+          now={now}
+          untitled
+          canParkTab={canParkTab}
+          newChatLabel={
+            targetFeatureId !== null
+              ? "New conversation in this feature"
+              : "New conversation in this workspace"
           }
-        }}
-        onTogglePin={(tab) => {
-          void actions.setPinned(tab.thread.id, !tab.thread.isPinned).catch(() =>
-            toast.error("Could not change the pin."),
-          );
-        }}
-        onSnooze={(tab) => snoozeUntilTomorrow(tab.thread.id)}
-        onCloseTabs={(list) => {
-          for (const tab of list) {
-            if (!tab.thread.isPinned && shelves.canPark(tab.thread)) {
+          onNewChat={spawn.requestFocus}
+          onOpenTab={(tab) => navigate.toThread(tab.thread.id)}
+          onOpenThread={(id) => navigate.toThread(id)}
+          onCloseTab={(tab) => {
+            if (!tab.thread.isPinned && canParkTab(tab)) {
               settle(tab.thread.id);
             }
+          }}
+          onTogglePin={(tab) => {
+            void actions.setPinned(tab.thread.id, !tab.thread.isPinned).catch(() =>
+              toast.error("Could not change the pin."),
+            );
+          }}
+          onSnooze={(tab) => {
+            if (canParkTab(tab)) snoozeUntilTomorrow(tab.thread.id);
+          }}
+          onCloseTabs={(list) => {
+            for (const tab of list) {
+              if (!tab.thread.isPinned && canParkTab(tab)) {
+                settle(tab.thread.id);
+              }
+            }
+          }}
+          onCloseUntitled={workspace === null ? undefined : closeUntitled}
+          trailing={
+            feature === null ? undefined : (
+              <button
+                type="button"
+                title="Open Feature Hub"
+                aria-label="Open Feature Hub"
+                className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
+                onClick={() => setHubOpen(true)}
+              >
+                <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
+                <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
+              </button>
+            )
           }
-        }}
-        onCloseUntitled={workspace === null ? undefined : closeUntitled}
-        trailing={
-          feature === null ? undefined : (
-            <button
-              type="button"
-              title="Open Feature Hub"
-              aria-label="Open Feature Hub"
-              className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
-              onClick={() => setHubOpen(true)}
-            >
-              <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-              <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
-            </button>
-          )
-        }
-      />
+        />
+      </HarborTooltipProvider>
       <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 overflow-y-auto px-6 py-5 text-sm text-muted-foreground">
         {targetFeatureId !== null && featuresApi.ready && feature === null ? (
           <p className="text-destructive">Feature is no longer available.</p>
