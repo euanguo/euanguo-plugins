@@ -197,10 +197,12 @@ export default async function antigravity(bb: BbPluginApi) {
       });
     }
 
+    let disposed = false;
     const pendingTelemetryInvalidate = new Map<string, ReturnType<typeof setTimeout>>();
     const scheduleTelemetryInvalidate = (threadId: string) => {
-      if (!telemetry || pendingTelemetryInvalidate.has(threadId)) return;
+      if (disposed || !telemetry || pendingTelemetryInvalidate.has(threadId)) return;
       const timer = setTimeout(() => {
+        if (disposed) return;
         pendingTelemetryInvalidate.delete(threadId);
         telemetry?.invalidateThread(threadId);
         bb.rpc?.experimental_invalidate([`telemetry:${threadId}`]);
@@ -240,13 +242,14 @@ export default async function antigravity(bb: BbPluginApi) {
       telemetry?.deleteThread(thread.id);
     });
     bb.onDispose?.(() => {
+      disposed = true;
       threadEventsRevision += 1;
       threadIdentityCache.clear();
       for (const timer of pendingTelemetryInvalidate.values()) {
         clearTimeout(timer);
       }
       pendingTelemetryInvalidate.clear();
-      telemetry?.clear();
+      telemetry?.dispose();
     });
   }
 

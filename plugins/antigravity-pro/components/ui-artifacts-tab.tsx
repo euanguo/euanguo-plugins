@@ -93,6 +93,10 @@ export function AntigravityArtifactsTab({ threadId }: ExperimentalThreadTabProps
 
   const lastSeqRef = useRef<number | null>(null);
   const previewCardRef = useRef<HTMLDivElement | null>(null);
+  const activeThreadIdRef = useRef(threadId);
+  activeThreadIdRef.current = threadId;
+  const previewThreadGenRef = useRef(0);
+  const previewPathGenRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     if (!fixedTarget) return;
@@ -105,10 +109,13 @@ export function AntigravityArtifactsTab({ threadId }: ExperimentalThreadTabProps
   }, [fixedTarget]);
 
   useEffect(() => {
+    previewThreadGenRef.current += 1;
+    previewPathGenRef.current.clear();
     setPreviews({});
     setSelectedId(null);
     setLightboxIndex(null);
     setPreviewError(null);
+    setLoadingPath(null);
   }, [threadId]);
 
   const artifactItems = useMemo(() => {
@@ -173,27 +180,51 @@ export function AntigravityArtifactsTab({ threadId }: ExperimentalThreadTabProps
     );
   }, [artifactItems, selectedId]);
 
+  const selectedRelRef = useRef<string | null>(null);
+  selectedRelRef.current = selectedArtifact?.relativePath ?? null;
+
+  useEffect(() => {
+    setPreviewError(null);
+  }, [selectedArtifact?.relativePath]);
+
   const loadPreview = async (item: ArtifactEntry, force = false) => {
     if (!item.relativePath) return;
     const rel = item.relativePath;
     if (!force && previews[rel]?.ok) return;
+    const reqThreadId = threadId;
+    const reqThreadGen = previewThreadGenRef.current;
+    const reqPathGen = (previewPathGenRef.current.get(rel) ?? 0) + 1;
+    previewPathGenRef.current.set(rel, reqPathGen);
+    const isStale = () =>
+      activeThreadIdRef.current !== reqThreadId ||
+      previewThreadGenRef.current !== reqThreadGen ||
+      previewPathGenRef.current.get(rel) !== reqPathGen;
+
     setLoadingPath(rel);
-    setPreviewError(null);
+    if (selectedRelRef.current === rel) {
+      setPreviewError(null);
+    }
     try {
       const mode = item.kind === "image" ? "image" : "text";
       const result = await rpc.call("getArtifactPreview", {
-        threadId,
+        threadId: reqThreadId,
         relativePath: rel,
         mode,
       });
+      if (isStale()) return;
       setPreviews((prev) => ({ ...prev, [rel]: result }));
-      if (!result.ok && result.error) {
+      if (!result.ok && result.error && selectedRelRef.current === rel) {
         setPreviewError(result.error);
       }
     } catch (error) {
-      setPreviewError(error instanceof Error ? error.message : String(error));
+      if (isStale()) return;
+      if (selectedRelRef.current === rel) {
+        setPreviewError(error instanceof Error ? error.message : String(error));
+      }
     } finally {
-      setLoadingPath((curr) => (curr === rel ? null : curr));
+      if (!isStale()) {
+        setLoadingPath((curr) => (curr === rel ? null : curr));
+      }
     }
   };
 

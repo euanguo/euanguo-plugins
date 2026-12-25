@@ -6,6 +6,7 @@ import { isWithin, type WorkspaceFacts } from "../lib/domain/repo-identity.ts";
 import { normalizeWorkspacePath } from "../lib/domain/workspace-key.ts";
 import type { WorktreeSurvey } from "../lib/domain/worktree-removal.ts";
 import type { WorkspaceProbe } from "../lib/stores/repo-facts.ts";
+import { retryIdempotentSdkRead, type RetryOptions } from "./loopback-retry.ts";
 
 export const WORKTREE_REMOVAL_TIMEOUT_MS = 120_000;
 
@@ -59,8 +60,11 @@ export function createWorkspaceService(input: {
     mainRepoPath: string;
   }) => Promise<GitRemovalResult>;
   readonly probeWorkspaceFacts?: WorkspaceProbe;
+  readonly signal?: AbortSignal;
+  readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
 }) {
-  const { bb, removeViaGit, probeWorkspaceFacts } = input;
+  const { bb, removeViaGit, probeWorkspaceFacts, signal, retry } = input;
+  const readRetryOpts: RetryOptions = { ...retry, disposeSignal: signal };
 
   const readWorktreeStatus = async (
     environmentId: string,
@@ -99,7 +103,10 @@ export function createWorkspaceService(input: {
   const surveyWorktree = async (
     environmentId: string,
   ): Promise<WorktreeSurvey> => {
-    const environment = await bb.sdk.environments.get({ environmentId });
+    const environment = await retryIdempotentSdkRead(
+      () => bb.sdk.environments.get({ environmentId }),
+      readRetryOpts,
+    );
     const path = environment.path ?? "";
     const baseRef =
       environment.mergeBaseBranch ??
@@ -110,18 +117,31 @@ export function createWorkspaceService(input: {
     const status = await readWorktreeStatus(environmentId, baseRef);
     const listProjects = bb.sdk.projects.list;
     const [threads, terminals, project, allProjects] = await Promise.all([
-      bb.sdk.threads.list({
-        environmentId,
-        archived: false,
-        includeHidden: true,
-        limit: 200,
-      }),
-      bb.sdk.terminals.list({
-        scope: { kind: "environment", environmentId },
-      }),
-      bb.sdk.projects.get({ projectId: environment.projectId }),
+      retryIdempotentSdkRead(
+        () =>
+          bb.sdk.threads.list({
+            environmentId,
+            archived: false,
+            includeHidden: true,
+            limit: 200,
+          }),
+        readRetryOpts,
+      ),
+      retryIdempotentSdkRead(
+        () =>
+          bb.sdk.terminals.list({
+            scope: { kind: "environment", environmentId },
+          }),
+        readRetryOpts,
+      ),
+      retryIdempotentSdkRead(
+        () => bb.sdk.projects.get({ projectId: environment.projectId }),
+        readRetryOpts,
+      ),
       typeof listProjects === "function"
-        ? listProjects({}).catch(() => null)
+        ? retryIdempotentSdkRead(() => listProjects({}), readRetryOpts).catch(
+            () => null,
+          )
         : Promise.resolve(null),
     ]);
     const source =
@@ -131,10 +151,14 @@ export function createWorkspaceService(input: {
       path.length === 0
         ? {}
         : (
-            await bb.sdk.hosts.pathsExist({
-              hostId: environment.hostId,
-              paths: [path],
-            })
+            await retryIdempotentSdkRead(
+              () =>
+                bb.sdk.hosts.pathsExist({
+                  hostId: environment.hostId,
+                  paths: [path],
+                }),
+              readRetryOpts,
+            )
           ).existence;
     const files = status?.workingTree.files ?? [];
     const directoryExists = path.length > 0 && existence[path] === true;
@@ -289,7 +313,10 @@ export function createWorkspaceService(input: {
   const projectSource = async (
     projectId: string,
   ): Promise<{ path: string; hostId: string } | null> => {
-    const project = await bb.sdk.projects.get({ projectId });
+    const project = await retryIdempotentSdkRead(
+      () => bb.sdk.projects.get({ projectId }),
+      readRetryOpts,
+    );
     const source =
       project.sources.find((candidate) => candidate.isDefault) ??
       project.sources[0];

@@ -11,6 +11,19 @@ import {
   catalogReasoningOptionSchema,
   catalogServiceTierOptionSchema,
 } from "./contract.ts";
+import {
+  allSettledWithConcurrency,
+  createRateLimitedWarn,
+  DEFAULT_CATALOG_CONCURRENCY,
+  errorSignature,
+  isCallerDisconnectOrAbortError,
+  isTransientLoopbackError,
+  makeAbortError,
+  raceWithSignal,
+  retryIdempotentSdkRead,
+  WARN_WINDOW_MS,
+  type RetryOptions,
+} from "./loopback-retry.ts";
 
 const DEFAULT_SOFT_TTL_MS = 2 * 60_000;
 const DEFAULT_HARD_TTL_MS = 30 * 60_000;
@@ -20,6 +33,7 @@ const UNAVAILABLE_PROVIDER_TIMEOUT_MS = 800;
 const FORCE_REFRESH_TIMEOUT_MS = 6_000;
 const KV_CATALOG_KEY = "catalog_cache_v1";
 const MAX_WORKSPACE_BUCKETS = 24;
+const MAX_SCOPE_CACHE_ENTRIES = 256;
 const KV_PERSIST_DEBOUNCE_MS = 200;
 
 const providerMetaSchema = z.object({
@@ -80,6 +94,8 @@ export interface CatalogServiceOptions {
   hardTtlMs?: number;
   persistToKv?: boolean;
   now?: () => number;
+  warnWindowMs?: number;
+  retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
   onCatalogUpdated?: (event: { scopeKey: string; fetchedAt: string }) => void;
 }
 
@@ -97,20 +113,47 @@ function combineSignals(
 ): AbortSignal | undefined {
   if (!a) return b;
   if (!b) return a;
+  if (a === b) return a;
   if (typeof AbortSignal.any === "function") {
     return AbortSignal.any([a, b]);
   }
   const controller = new AbortController();
-  const abortFrom = (source: AbortSignal) => {
-    if (!controller.signal.aborted) {
-      controller.abort(source.reason);
-    }
+  const cleanup = () => {
+    a.removeEventListener("abort", onAbortA);
+    b.removeEventListener("abort", onAbortB);
   };
-  if (a.aborted) abortFrom(a);
-  else a.addEventListener("abort", () => abortFrom(a), { once: true });
-  if (b.aborted) abortFrom(b);
-  else b.addEventListener("abort", () => abortFrom(b), { once: true });
+  const onAbortA = () => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(a.reason);
+  };
+  const onAbortB = () => {
+    cleanup();
+    if (!controller.signal.aborted) controller.abort(b.reason);
+  };
+  if (a.aborted) controller.abort(a.reason);
+  else if (b.aborted) controller.abort(b.reason);
+  else {
+    a.addEventListener("abort", onAbortA, { once: true });
+    b.addEventListener("abort", onAbortB, { once: true });
+  }
   return controller.signal;
+}
+
+function setBoundedMap<K, V>(
+  map: Map<K, V>,
+  key: K,
+  value: V,
+  maxEntries: number,
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  while (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+  map.set(key, value);
 }
 
 function mapProviderReasoningFallback(
@@ -186,6 +229,13 @@ export function createCatalogService(
   const hardTtlMs = Math.max(softTtlMs, options?.hardTtlMs ?? DEFAULT_HARD_TTL_MS);
   const persistToKv = options?.persistToKv ?? true;
   const now = options?.now ?? (() => Date.now());
+  const retryOptions = options?.retry ?? {};
+  const rateLimitedWarn = createRateLimitedWarn(
+    bb.log ?? {},
+    options?.warnWindowMs ?? WARN_WINDOW_MS,
+    now,
+  );
+  const disposeController = new AbortController();
   const onCatalogUpdated = options?.onCatalogUpdated;
 
   const hostBuckets = new Map<string, HostBucket>();
@@ -297,15 +347,28 @@ export function createCatalogService(
         environmentId = cachedThreadEnv.environmentId;
       } else {
         try {
-          const thread = await bb.sdk.threads.get({
-            threadId,
-            ...(query?.signal ? { signal: query.signal } : {}),
-          });
+          const thread = await retryIdempotentSdkRead(
+            () =>
+              bb.sdk.threads.get({
+                threadId,
+                ...(query?.signal ? { signal: query.signal } : {}),
+              }),
+            {
+              ...retryOptions,
+              callerSignal: query?.signal,
+              disposeSignal: disposeController.signal,
+            },
+          );
           environmentId = thread.environmentId ?? null;
-          threadEnvCache.set(threadId, {
-            environmentId,
-            expiresAtMs: now() + THREAD_ENV_CACHE_TTL_MS,
-          });
+          setBoundedMap(
+            threadEnvCache,
+            threadId,
+            {
+              environmentId,
+              expiresAtMs: now() + THREAD_ENV_CACHE_TTL_MS,
+            },
+            MAX_SCOPE_CACHE_ENTRIES,
+          );
         } catch {
           // Fall back to project or default host scope if thread lookup fails.
         }
@@ -317,13 +380,26 @@ export function createCatalogService(
       hostId = envHostCache.get(environmentId) ?? null;
       if (!hostId && typeof bb.sdk.environments?.get === "function") {
         try {
-          const envRes = await bb.sdk.environments.get({
-            environmentId,
-            ...(query?.signal ? { signal: query.signal } : {}),
-          });
+          const envRes = await retryIdempotentSdkRead(
+            () =>
+              bb.sdk.environments.get({
+                environmentId,
+                ...(query?.signal ? { signal: query.signal } : {}),
+              }),
+            {
+              ...retryOptions,
+              callerSignal: query?.signal,
+              disposeSignal: disposeController.signal,
+            },
+          );
           if (envRes?.hostId) {
             hostId = envRes.hostId;
-            envHostCache.set(environmentId, hostId);
+            setBoundedMap(
+              envHostCache,
+              environmentId,
+              hostId,
+              MAX_SCOPE_CACHE_ENTRIES,
+            );
           }
         } catch {
           // Optional host lookup; falls back to shared primary host bucket.
@@ -367,21 +443,31 @@ export function createCatalogService(
     forceRefresh: boolean,
     outerSignal?: AbortSignal,
   ): Promise<ProviderMetaEntry[]> {
-    const fetchSignal = combineSignals(
-      outerSignal,
-      AbortSignal.timeout(
-        forceRefresh ? FORCE_REFRESH_TIMEOUT_MS : AVAILABLE_PROVIDER_TIMEOUT_MS,
-      ),
-    );
-    const list = await bb.sdk.providers.list(
-      environmentId
-        ? {
-            environmentId,
-            ...(fetchSignal ? { signal: fetchSignal } : {}),
-          }
-        : fetchSignal
-          ? { signal: fetchSignal }
-          : undefined,
+    const timeoutMs = forceRefresh
+      ? FORCE_REFRESH_TIMEOUT_MS
+      : AVAILABLE_PROVIDER_TIMEOUT_MS;
+    const list = await retryIdempotentSdkRead(
+      () => {
+        const fetchSignal = combineSignals(
+          combineSignals(outerSignal, disposeController.signal),
+          AbortSignal.timeout(timeoutMs),
+        );
+        return bb.sdk.providers.list(
+          environmentId
+            ? {
+                environmentId,
+                ...(fetchSignal ? { signal: fetchSignal } : {}),
+              }
+            : fetchSignal
+              ? { signal: fetchSignal }
+              : undefined,
+        );
+      },
+      {
+        ...retryOptions,
+        callerSignal: outerSignal,
+        disposeSignal: disposeController.signal,
+      },
     );
     return list.map(toProviderMeta);
   }
@@ -398,18 +484,30 @@ export function createCatalogService(
       : meta.available
         ? AVAILABLE_PROVIDER_TIMEOUT_MS
         : UNAVAILABLE_PROVIDER_TIMEOUT_MS;
-    const fetchSignal = combineSignals(outerSignal, AbortSignal.timeout(timeoutMs));
     let models: CatalogModelEntry[] = [];
     let modelLoadError: string | null = null;
     let failed = false;
 
     try {
-      const res = await bb.sdk.providers.models({
-        ...modelsScopeArg,
-        providerId: meta.id,
-        preferCached: !forceRefresh,
-        ...(fetchSignal ? { signal: fetchSignal } : {}),
-      });
+      const res = await retryIdempotentSdkRead(
+        () => {
+          const fetchSignal = combineSignals(
+            combineSignals(outerSignal, disposeController.signal),
+            AbortSignal.timeout(timeoutMs),
+          );
+          return bb.sdk.providers.models({
+            ...modelsScopeArg,
+            providerId: meta.id,
+            preferCached: !forceRefresh,
+            ...(fetchSignal ? { signal: fetchSignal } : {}),
+          });
+        },
+        {
+          ...retryOptions,
+          callerSignal: outerSignal,
+          disposeSignal: disposeController.signal,
+        },
+      );
       models = res.models.map((m) => ({
         id: m.id,
         model: m.model,
@@ -486,6 +584,7 @@ export function createCatalogService(
         lastAccessedAtMs: now(),
       };
       workspaceBuckets.set(key, bucket);
+      pruneWorkspaceBuckets();
     } else {
       bucket.lastAccessedAtMs = now();
     }
@@ -558,8 +657,10 @@ export function createCatalogService(
   }): Promise<void> {
     if (input.metas.length === 0) return;
 
-    const settled = await Promise.allSettled(
-      input.metas.map(async (meta) => {
+    const settled = await allSettledWithConcurrency(
+      input.metas,
+      DEFAULT_CATALOG_CONCURRENCY,
+      async (meta) => {
         const prev =
           meta.modelCatalogScope === "workspace"
             ? input.workspaceBucket.providers[meta.id]
@@ -572,7 +673,7 @@ export function createCatalogService(
           input.signal,
         );
         return { meta, nextRecord };
-      }),
+      },
     );
 
     let changed = false;
@@ -670,6 +771,28 @@ export function createCatalogService(
     inflightBackground.set(bgKey, task);
   }
 
+  function buildFallbackCatalogResult(
+    hostBucket: HostBucket,
+    workspaceBucket: WorkspaceBucket,
+    scopeKey: string,
+  ): CatalogResult {
+    if (hostBucket.providerList.length === 0) {
+      return {
+        providers: [],
+        fetchedAt: new Date(now()).toISOString(),
+        scopeKey,
+        stale: true,
+      };
+    }
+    const merged = buildMergedProviders(hostBucket, workspaceBucket);
+    return {
+      providers: merged.providers,
+      fetchedAt: new Date(merged.newestFetchedAtMs || now()).toISOString(),
+      scopeKey,
+      stale: true,
+    };
+  }
+
   async function resolveCatalogForeground(
     query?: CatalogScopeQuery,
   ): Promise<CatalogResult> {
@@ -684,11 +807,38 @@ export function createCatalogService(
       modelsScopeArg,
     } = await resolveScope(query);
 
+    const hostBucketSnapshot = getOrInitHostBucket(hostBucketKey);
+    const workspaceBucketSnapshot = getOrInitWorkspaceBucket(workspaceBucketKey);
+    if (disposed || disposeController.signal.aborted || query?.signal?.aborted) {
+      bb.log?.debug?.("catalog read skipped due to aborted/disposed context");
+      return buildFallbackCatalogResult(
+        hostBucketSnapshot,
+        workspaceBucketSnapshot,
+        scopeKey,
+      );
+    }
+
     const fgKey = `${forceRefresh ? "force:" : ""}${hostBucketKey}|${workspaceBucketKey}`;
-    if (!forceRefresh) {
-      const pending = inflightForeground.get(fgKey);
-      if (pending) {
-        return pending;
+    const pending = inflightForeground.get(fgKey);
+    if (pending) {
+      try {
+        return await raceWithSignal(pending, query?.signal);
+      } catch (error) {
+        if (
+          isCallerDisconnectOrAbortError(error, query?.signal) ||
+          disposed ||
+          disposeController.signal.aborted
+        ) {
+          bb.log?.debug?.(
+            `catalog read aborted/disconnected while waiting: ${String(error)}`,
+          );
+          return buildFallbackCatalogResult(
+            hostBucketSnapshot,
+            workspaceBucketSnapshot,
+            scopeKey,
+          );
+        }
+        throw error;
       }
     }
 
@@ -699,14 +849,43 @@ export function createCatalogService(
 
       // Ensure we know the provider list (only block if empty or forceRefresh).
       if (forceRefresh || hostBucket.providerList.length === 0) {
-        const list = await fetchProviderList(
-          environmentId,
-          forceRefresh,
-          query?.signal,
-        );
-        hostBucket.providerList = list;
-        hostBucket.providerListFetchedAtMs = now();
-        schedulePersist();
+        try {
+          const list = await fetchProviderList(
+            environmentId,
+            forceRefresh,
+            disposeController.signal,
+          );
+          hostBucket.providerList = list;
+          hostBucket.providerListFetchedAtMs = now();
+          schedulePersist();
+        } catch (error) {
+          if (
+            isCallerDisconnectOrAbortError(error) ||
+            disposed ||
+            disposeController.signal.aborted
+          ) {
+            bb.log?.debug?.(
+              `provider list fetch aborted/disconnected: ${String(error)}`,
+            );
+            return buildFallbackCatalogResult(
+              hostBucket,
+              workspaceBucket,
+              scopeKey,
+            );
+          }
+          if (isTransientLoopbackError(error)) {
+            rateLimitedWarn.warn(
+              `provider-list:${errorSignature(error)}`,
+              `provider list fetch failed transiently; serving cached/empty catalog: ${String(error)}`,
+            );
+            return buildFallbackCatalogResult(
+              hostBucket,
+              workspaceBucket,
+              scopeKey,
+            );
+          }
+          throw error;
+        }
       }
 
       const preMerged = buildMergedProviders(hostBucket, workspaceBucket);
@@ -721,7 +900,7 @@ export function createCatalogService(
           metas: hostBucket.providerList,
           modelsScopeArg,
           forceRefresh: true,
-          signal: query?.signal,
+          signal: disposeController.signal,
         });
         const finalMerged = buildMergedProviders(hostBucket, workspaceBucket);
         return {
@@ -743,7 +922,7 @@ export function createCatalogService(
           metas: preMerged.missingProviders,
           modelsScopeArg,
           forceRefresh: false,
-          signal: query?.signal,
+          signal: disposeController.signal,
         });
       }
 
@@ -781,7 +960,25 @@ export function createCatalogService(
     });
 
     inflightForeground.set(fgKey, run);
-    return run;
+    try {
+      return await raceWithSignal(run, query?.signal);
+    } catch (error) {
+      if (
+        isCallerDisconnectOrAbortError(error, query?.signal) ||
+        disposed ||
+        disposeController.signal.aborted
+      ) {
+        bb.log?.debug?.(
+          `catalog read aborted/disconnected: ${String(error)}`,
+        );
+        return buildFallbackCatalogResult(
+          hostBucketSnapshot,
+          workspaceBucketSnapshot,
+          scopeKey,
+        );
+      }
+      throw error;
+    }
   }
 
   return {
@@ -806,6 +1003,7 @@ export function createCatalogService(
 
     dispose() {
       disposed = true;
+      disposeController.abort(makeAbortError("catalog service disposed"));
       if (persistTimer !== null) {
         clearTimeout(persistTimer);
         persistTimer = null;

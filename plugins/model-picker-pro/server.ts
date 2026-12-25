@@ -7,10 +7,16 @@ import {
   type PickerProvider,
   type PickerProState,
 } from "./lib/types.ts";
+import {
+  DEFAULT_CATALOG_CONCURRENCY,
+  createCatalogClient,
+  isCallerDisconnectOrAbortError,
+  mapWithConcurrency,
+  retryIdempotentSdkRead,
+} from "./server/catalog-client.ts";
 import { modelPickerProRpcContract } from "./server/contract.ts";
 import { ModelPickerProStore, type PersistedSnapshot } from "./server/store.ts";
 
-const MODEL_CACHE_TTL_MS = 20_000;
 const THREAD_META_CACHE_MAX = 200;
 
 export function toPickerModel(model: {
@@ -59,13 +65,12 @@ function mergeProviderModels(
 
 export default async function plugin(bb: BbPluginApi) {
   const store = new ModelPickerProStore(bb.storage.kv);
-  const modelCache = new Map<
-    string,
-    {
-      at: number;
-      value: Pick<PickerProvider, "models" | "more" | "showRouteProvider">;
-    }
-  >();
+  const disposeController = new AbortController();
+  let disposed = false;
+  const catalogClient = createCatalogClient({
+    bb,
+    mergeModels: mergeProviderModels,
+  });
   const threadMetaCache = new Map<
     string,
     { providerId: string; visibility: string }
@@ -90,7 +95,10 @@ export default async function plugin(bb: BbPluginApi) {
     const cached = threadMetaCache.get(threadId);
     if (cached) return cached;
     try {
-      const thread = await bb.sdk.threads.get({ threadId });
+      const thread = await retryIdempotentSdkRead(
+        () => bb.sdk.threads.get({ threadId }),
+        { disposeSignal: disposeController.signal },
+      );
       const meta = {
         providerId: thread.providerId,
         visibility: thread.visibility,
@@ -102,53 +110,14 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
-  async function modelsFor(
-    providerId: string,
-  ): Promise<Pick<PickerProvider, "models" | "more" | "showRouteProvider">> {
-    const cached = modelCache.get(providerId);
-    if (cached && Date.now() - cached.at < MODEL_CACHE_TTL_MS) {
-      return cached.value;
-    }
-    let value: Pick<PickerProvider, "models" | "more" | "showRouteProvider"> = {
-      models: [],
-      more: [],
-      showRouteProvider: false,
-    };
-    try {
-      const options = await bb.sdk.providers.models({ providerId });
-      value = mergeProviderModels(options.models, options.selectedOnlyModels);
-    } catch (error) {
-      bb.log.debug(`model catalog failed for ${providerId}: ${String(error)}`);
-    }
-    modelCache.set(providerId, { at: Date.now(), value });
-    return value;
-  }
-
-  async function providerCatalog(): Promise<PickerProvider[]> {
-    const catalog = await bb.sdk.providers.catalog();
-    const enabled = catalog.filter(
-      (provider) => provider.enabled && provider.pluginEnabled,
-    );
-    return Promise.all(
-      enabled.map(async (provider): Promise<PickerProvider> => ({
-        id: provider.id,
-        displayName: provider.info?.displayName ?? provider.displayName,
-        ...(provider.info?.strings?.brandPrefix
-          ? { brandPrefix: provider.info.strings.brandPrefix }
-          : {}),
-        ...(await modelsFor(provider.id)),
-      })),
-    );
-  }
-
   async function buildState(
     snapshot?: PersistedSnapshot,
     refreshModels = false,
+    signal?: AbortSignal,
   ): Promise<PickerProState> {
-    if (refreshModels) modelCache.clear();
     const [persisted, providers] = await Promise.all([
       snapshot ? Promise.resolve(snapshot) : store.getSnapshot(),
-      providerCatalog(),
+      catalogClient.getProviders({ forceRefresh: refreshModels, signal }),
     ]);
     return {
       ...persisted,
@@ -157,14 +126,19 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   function broadcastUpdate(): void {
+    if (disposed) return;
     bb.realtime.publish(STATE_CHANNEL, { updatedAt: Date.now() });
     bb.rpc.experimental_invalidate([STATE_TAG]);
   }
 
   async function seedRecentFromThreadsOnce(): Promise<void> {
-    if (await store.hasSeededRecent()) return;
+    if (disposed || (await store.hasSeededRecent())) return;
     try {
-      const list = await bb.sdk.threads.list({ limit: 30 });
+      const list = await retryIdempotentSdkRead(
+        () => bb.sdk.threads.list({ limit: 30 }),
+        { disposeSignal: disposeController.signal },
+      );
+      if (disposed) return;
       const visibleThreads = list
         .filter((thread) => thread.visibility !== "hidden")
         .slice(0, 20);
@@ -175,17 +149,25 @@ export default async function plugin(bb: BbPluginApi) {
         serviceTier?: string;
         usedAt: number;
       }[] = [];
+      let hadTransientFailure = false;
 
-      await Promise.all(
-        visibleThreads.map(async (thread) => {
+      await mapWithConcurrency(
+        visibleThreads,
+        DEFAULT_CATALOG_CONCURRENCY,
+        async (thread) => {
           cacheThreadMeta(thread.id, {
             providerId: thread.providerId,
             visibility: thread.visibility,
           });
+          if (disposed) return;
           try {
-            const opts = await bb.sdk.threads.defaultExecutionOptions({
-              threadId: thread.id,
-            });
+            const opts = await retryIdempotentSdkRead(
+              () =>
+                bb.sdk.threads.defaultExecutionOptions({
+                  threadId: thread.id,
+                }),
+              { disposeSignal: disposeController.signal },
+            );
             if (!opts?.model) return;
             seeded.push({
               providerId: thread.providerId,
@@ -194,17 +176,22 @@ export default async function plugin(bb: BbPluginApi) {
               ...(opts.serviceTier ? { serviceTier: opts.serviceTier } : {}),
               usedAt: thread.updatedAt,
             });
-          } catch {
-            // Skip threads whose defaults cannot be queried.
+          } catch (error) {
+            if (!isCallerDisconnectOrAbortError(error)) {
+              hadTransientFailure = true;
+            }
           }
-        }),
+        },
       );
 
+      if (disposed) return;
       if (seeded.length > 0) {
         await store.seedRecentBatch(seeded);
         broadcastUpdate();
       }
-      await store.markSeededRecent();
+      if (!(hadTransientFailure && seeded.length === 0)) {
+        await store.markSeededRecent();
+      }
     } catch (error) {
       bb.log.debug(`initial recent-model seed skipped: ${String(error)}`);
     }
@@ -246,49 +233,59 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.rpc.register(modelPickerProRpcContract, {
-    async getState() {
-      return buildState(undefined, true);
+    async getState(input, context) {
+      return buildState(
+        undefined,
+        input?.refreshModels === true,
+        context?.experimental_signal,
+      );
     },
     async saveConfig(input) {
       const next = await store.saveConfig(input);
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
     async toggleFavorite(input) {
       const next = await store.toggleFavorite(input);
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
     async removeFavorite(input) {
       const next = await store.removeFavorite(input);
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
     async clearFavorites() {
       const next = await store.clearFavorites();
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
     async recordRecent(input) {
       const next = await store.recordRecent(input);
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
     async removeRecent(input) {
       const next = await store.removeRecent(input);
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
     async clearRecent() {
       const next = await store.clearRecent();
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
     async resetAll() {
       const next = await store.resetAll();
       broadcastUpdate();
-      return buildState(next);
+      return buildState(next, false);
     },
+  });
+
+  bb.onDispose(() => {
+    disposed = true;
+    disposeController.abort(new Error("plugin disposed"));
+    catalogClient.dispose();
   });
 
   void seedRecentFromThreadsOnce();

@@ -438,3 +438,377 @@ test("server.ts registers telemetry RPCs, new settings defaults, and invalidates
 
   for (const fn of disposeHooks) fn();
 });
+
+function makeLoopbackResetError() {
+  return Object.assign(new TypeError("fetch failed"), {
+    cause: Object.assign(new Error("connect ECONNRESET 127.0.0.1:38886"), {
+      code: "ECONNRESET",
+    }),
+  });
+}
+
+function makeTelemetryFixture({ eventsList, readLocal }) {
+  const debugLogs = [];
+  const warnLogs = [];
+  const bb = {
+    log: {
+      debug: (msg) => debugLogs.push(String(msg)),
+      warn: (msg) => warnLogs.push(String(msg)),
+    },
+    sdk: {
+      threads: {
+        async get({ threadId }) {
+          return {
+            thread: {
+              id: threadId,
+              providerId: "antigravity-pro",
+              environmentId: "env_primary",
+              status: "active",
+              updatedAt: 1_700_000_010_000,
+              title: "Sample Thread",
+            },
+            environment: { id: "env_primary", hostId: "host_sample01" },
+          };
+        },
+        events: {
+          list: eventsList,
+        },
+      },
+      environments: {
+        async get({ environmentId }) {
+          return { environment: { id: environmentId, hostId: "host_sample01" } };
+        },
+      },
+    },
+  };
+  const service = createTelemetryService({
+    bb,
+    providerId: "antigravity-pro",
+    retryDelaysMs: [1, 2],
+    hostBridge: {
+      readThreadLocalTelemetry:
+        readLocal ?? (async () => emptyLocalThreadTelemetry("11111111-2222-3333-4444-555555555555")),
+      async readThreadArtifactPreview({ relativePath, mode }) {
+        return {
+          ok: true,
+          mode,
+          relativePath,
+          hostPath: null,
+          content: "preview body",
+          mimeType: "text/plain",
+          truncated: false,
+          error: null,
+        };
+      },
+    },
+  });
+  return { service, debugLogs, warnLogs };
+}
+
+test("TelemetryService degrades gracefully on bare disconnect strings, AbortError, and ECONNRESET (retry + exhaust)", async () => {
+  // 1. Bare string from @hono/node-server
+  const bare = makeTelemetryFixture({
+    eventsList: async () => {
+      throw "Client connection prematurely closed.";
+    },
+  });
+  const bareSnap = await bare.service.getThreadTelemetry("thr_sample0001");
+  assert.equal(bareSnap.threadId, "thr_sample0001");
+  assert.equal(bareSnap.providerId, "antigravity-pro");
+  assert.equal(bare.warnLogs.length, 0);
+  assert.ok(bare.debugLogs.length >= 1);
+  const barePreview = await bare.service.getArtifactPreview({
+    threadId: "thr_sample0001",
+    relativePath: "plan.md",
+    mode: "text",
+  });
+  assert.equal(barePreview.ok, false);
+  assert.equal(barePreview.error, "Thread events temporarily unavailable.");
+
+  // 2. AbortError
+  const aborted = makeTelemetryFixture({
+    eventsList: async () => {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    },
+  });
+  const abortSnap = await aborted.service.getThreadTelemetry("thr_sample0002");
+  assert.equal(abortSnap.threadId, "thr_sample0002");
+  assert.equal(aborted.warnLogs.length, 0);
+  const abortPreview = await aborted.service.getArtifactPreview({
+    threadId: "thr_sample0002",
+    relativePath: "plan.md",
+    mode: "text",
+  });
+  assert.equal(abortPreview.ok, false);
+
+  // 3. ECONNRESET recovers on retry
+  let retryCalls = 0;
+  const recovering = makeTelemetryFixture({
+    eventsList: async () => {
+      retryCalls += 1;
+      if (retryCalls === 1) throw makeLoopbackResetError();
+      return [
+        makeEvent(1, "thread/identity", {
+          providerThreadId: "11111111-2222-3333-4444-555555555555",
+        }, { threadId: "thr_sample0003" }),
+      ];
+    },
+  });
+  const recoveredSnap = await recovering.service.getThreadTelemetry("thr_sample0003");
+  assert.equal(retryCalls, 2);
+  assert.equal(recoveredSnap.providerThreadId, "11111111-2222-3333-4444-555555555555");
+  assert.equal(recovering.warnLogs.length, 0);
+
+  // 4. ECONNRESET exhausts retries, degrades cleanly, and emits a 60s rate-limited warn per key.
+  let exhaustedCalls = 0;
+  const exhausted = makeTelemetryFixture({
+    eventsList: async () => {
+      exhaustedCalls += 1;
+      throw makeLoopbackResetError();
+    },
+  });
+  const exhaustedSnap = await exhausted.service.getThreadTelemetry("thr_sample0004");
+  assert.equal(exhaustedCalls, 3);
+  assert.equal(exhaustedSnap.threadId, "thr_sample0004");
+  assert.equal(exhausted.warnLogs.length, 1);
+  // Repeating within the 60s window does not spam duplicate warns for the same key.
+  await exhausted.service.getThreadTelemetry("thr_sample0004");
+  assert.equal(exhausted.warnLogs.length, 1);
+  const exhaustedPreview = await exhausted.service.getArtifactPreview({
+    threadId: "thr_sample0004",
+    relativePath: "notes.md",
+    mode: "text",
+  });
+  assert.equal(exhaustedPreview.ok, false);
+  assert.equal(exhaustedPreview.error, "Thread events temporarily unavailable.");
+  assert.equal(exhausted.warnLogs.length, 2);
+});
+
+test("TelemetryService preserves page 1 cursor lastSeq on page 2 disconnect and resumes without rescanning", async () => {
+  const page1 = Array.from({ length: 100 }, (_, i) =>
+    makeEvent(i + 1, "item/completed", {
+      item: { id: `p1_${i}`, type: "fileRead", path: `/Users/example/src/f${i}.ts` },
+    }, { threadId: "thr_sample0005" }),
+  );
+  const page2 = [
+    makeEvent(101, "item/completed", {
+      item: {
+        id: "step_p2",
+        type: "toolCall",
+        tool: "update_steps",
+        status: "completed",
+        arguments: { steps: [{ title: "Resumed from page 2", status: "in_progress" }] },
+      },
+    }, { threadId: "thr_sample0005" }),
+  ];
+  const seenAfterSeqs = [];
+  let failPage2 = true;
+  const { service } = makeTelemetryFixture({
+    eventsList: async ({ afterSeq }) => {
+      seenAfterSeqs.push(afterSeq ?? null);
+      if (!afterSeq) return page1;
+      if (afterSeq === "100" && failPage2) {
+        failPage2 = false;
+        throw "Client connection prematurely closed.";
+      }
+      if (afterSeq === "100") return page2;
+      return [];
+    },
+  });
+
+  const partial = await service.getThreadTelemetry("thr_sample0005");
+  assert.equal(partial.plan.total, 0);
+  assert.deepEqual(seenAfterSeqs, [null, "100"]);
+
+  const resumed = await service.getThreadTelemetry("thr_sample0005");
+  assert.deepEqual(seenAfterSeqs, [null, "100", "100"]);
+  assert.equal(resumed.plan.total, 1);
+  assert.equal(resumed.plan.activeStepTitle, "Resumed from page 2");
+});
+
+test("TelemetryService rethrows genuine programming errors without swallowing them", async () => {
+  const { service } = makeTelemetryFixture({
+    eventsList: async () => {
+      throw new TypeError("Cannot read properties of undefined (reading 'seq')");
+    },
+  });
+  await assert.rejects(
+    () => service.getThreadTelemetry("thr_sample0006"),
+    (err) => err instanceof TypeError && /Cannot read properties of undefined/.test(err.message),
+  );
+});
+
+test("TelemetryService single-flights 5 concurrent calls and isolates a single caller abort", async () => {
+  let eventsListCalls = 0;
+  let localReadCalls = 0;
+  let releaseEvents;
+  const eventsGate = new Promise((resolve) => {
+    releaseEvents = resolve;
+  });
+  const { service } = makeTelemetryFixture({
+    eventsList: async () => {
+      eventsListCalls += 1;
+      await eventsGate;
+      return [
+        makeEvent(1, "thread/identity", {
+          providerThreadId: "11111111-2222-3333-4444-555555555555",
+        }, { threadId: "thr_sample0007" }),
+        makeEvent(2, "item/completed", {
+          item: {
+            id: "step_sf",
+            type: "toolCall",
+            tool: "update_steps",
+            status: "completed",
+            arguments: { steps: [{ title: "Coalesced step", status: "done" }] },
+          },
+        }, { threadId: "thr_sample0007" }),
+      ];
+    },
+    readLocal: async () => {
+      localReadCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const snap = emptyLocalThreadTelemetry("11111111-2222-3333-4444-555555555555");
+      snap.exists = true;
+      snap.usage.model = "gemini-test";
+      return snap;
+    },
+  });
+
+  const abortController = new AbortController();
+  const calls = [
+    service.getThreadTelemetry("thr_sample0007", abortController.signal),
+    service.getThreadTelemetry("thr_sample0007", new AbortController().signal),
+    service.getThreadTelemetry("thr_sample0007", new AbortController().signal),
+    service.getThreadTelemetry("thr_sample0007", new AbortController().signal),
+    service.getThreadTelemetry("thr_sample0007", new AbortController().signal),
+  ];
+
+  // Wait a tick so all 5 callers enter the shared single-flight fold before aborting caller 0.
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  abortController.abort("Client connection prematurely closed.");
+  const abortedResult = await calls[0];
+  assert.equal(abortedResult.threadId, "thr_sample0007");
+
+  releaseEvents();
+  const remaining = await Promise.all(calls.slice(1));
+  assert.equal(eventsListCalls, 1);
+  assert.equal(localReadCalls, 1);
+  for (const snap of remaining) {
+    assert.equal(snap.plan.total, 1);
+    assert.equal(snap.plan.doneCount, 1);
+    assert.equal(snap.usage.model, "gemini-test");
+  }
+});
+
+test("TelemetryService retries dual-stack AggregateError, does not retry ENOTFOUND, and resumes after hitting maxEventPages", async () => {
+  // 1. AggregateError dual-stack loopback error retries and recovers with 0 warns.
+  let aggCalls = 0;
+  const agg = makeTelemetryFixture({
+    eventsList: async () => {
+      aggCalls += 1;
+      if (aggCalls === 1) {
+        throw Object.assign(new TypeError("fetch failed"), {
+          cause: new AggregateError(
+            [
+              Object.assign(new Error("connect ECONNREFUSED ::1:38886"), { code: "ECONNREFUSED" }),
+              Object.assign(new Error("read ECONNRESET 127.0.0.1:38886"), { code: "ECONNRESET" }),
+            ],
+            "dual-stack failure",
+          ),
+        });
+      }
+      return [
+        makeEvent(1, "thread/identity", {
+          providerThreadId: "11111111-2222-3333-4444-555555555555",
+        }, { threadId: "thr_sample0008" }),
+      ];
+    },
+  });
+  const aggSnap = await agg.service.getThreadTelemetry("thr_sample0008");
+  assert.equal(aggCalls, 2);
+  assert.equal(aggSnap.providerThreadId, "11111111-2222-3333-4444-555555555555");
+  assert.equal(agg.warnLogs.length, 0);
+
+  // 2. Non-transient DNS ENOTFOUND inside fetch failed is neither retried nor swallowed.
+  let dnsCalls = 0;
+  const dns = makeTelemetryFixture({
+    eventsList: async () => {
+      dnsCalls += 1;
+      throw Object.assign(new TypeError("fetch failed"), {
+        cause: Object.assign(new Error("getaddrinfo ENOTFOUND bad.example"), { code: "ENOTFOUND" }),
+      });
+    },
+  });
+  await assert.rejects(
+    () => dns.service.getThreadTelemetry("thr_sample0009"),
+    (err) => err instanceof TypeError && err.message === "fetch failed",
+  );
+  assert.equal(dnsCalls, 1);
+
+  // 3. Reaching maxEventPages keeps fullyScanned=false so the next call resumes forward.
+  const page1 = Array.from({ length: 100 }, (_, i) =>
+    makeEvent(i + 1, "item/completed", {
+      item: { id: `cap_${i}`, type: "fileRead", path: `/Users/example/src/f${i}.ts` },
+    }, { threadId: "thr_sample0010" }),
+  );
+  const page2 = [
+    makeEvent(101, "item/completed", {
+      item: {
+        id: "step_cap_tail",
+        type: "toolCall",
+        tool: "update_steps",
+        status: "completed",
+        arguments: { steps: [{ title: "Beyond page cap", status: "in_progress" }] },
+      },
+    }, { threadId: "thr_sample0010" }),
+  ];
+  const afterSeqSeen = [];
+  const bbCap = {
+    log: { debug() {}, warn() {} },
+    sdk: {
+      threads: {
+        async get({ threadId }) {
+          return {
+            thread: {
+              id: threadId,
+              providerId: "antigravity-pro",
+              environmentId: "env_primary",
+              status: "active",
+              updatedAt: 1_700_000_010_000,
+              title: "Capped Thread",
+            },
+            environment: { id: "env_primary", hostId: "host_sample01" },
+          };
+        },
+        events: {
+          async list({ afterSeq }) {
+            afterSeqSeen.push(afterSeq ?? null);
+            if (!afterSeq) return page1;
+            if (afterSeq === "100") return page2;
+            return [];
+          },
+        },
+      },
+      environments: {
+        async get({ environmentId }) {
+          return { environment: { id: environmentId, hostId: "host_sample01" } };
+        },
+      },
+    },
+  };
+  const cappedService = createTelemetryService({
+    bb: bbCap,
+    providerId: "antigravity-pro",
+    hostBridge: null,
+    retryDelaysMs: [1, 2],
+    maxEventPages: 1,
+  });
+  const firstCap = await cappedService.getThreadTelemetry("thr_sample0010");
+  assert.equal(firstCap.plan.total, 0);
+  assert.deepEqual(afterSeqSeen, [null]);
+
+  const secondCap = await cappedService.getThreadTelemetry("thr_sample0010");
+  assert.deepEqual(afterSeqSeen, [null, "100"]);
+  assert.equal(secondCap.plan.total, 1);
+  assert.equal(secondCap.plan.activeStepTitle, "Beyond page cap");
+});

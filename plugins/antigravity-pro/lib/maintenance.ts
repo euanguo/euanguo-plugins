@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { sanitizeSubprocessEnv } from "./runtime-primitives.ts";
+import { createAbortError, raceWithCallerSignal } from "./rpc-errors.ts";
 import { experimental_execHostFile } from "@get-bb/plugin-sdk/process";
 import { existsSync } from "node:fs";
 import {
@@ -11,7 +13,7 @@ import {
   parseAgyVersion,
 } from "./acp-proxy.ts";
 import { resolveAntigravityCommand } from "./cli.ts";
-import { readAntigravityProviderUsage } from "./usage.ts";
+import { readAntigravityProviderUsage } from "./usage-probe.ts";
 
 type AntigravityProviderUsageResult = Awaited<
   ReturnType<typeof readAntigravityProviderUsage>
@@ -30,6 +32,10 @@ export interface MaintenanceProbeOptions {
   command?: string;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  /** Per-caller detach signal; never aborts shared single-flight probes. */
+  signal?: AbortSignal;
+  /** Host shutdown signal bound to shared child subprocesses. */
+  disposeSignal?: AbortSignal;
   platform?: NodeJS.Platform;
   arch?: string;
   isMusl?: boolean;
@@ -162,6 +168,11 @@ async function fetchLatestAntigravityVersion(
   if (typeof fetchImpl !== "function") return null;
 
   const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) return null;
+    options.signal.addEventListener("abort", onParentAbort, { once: true });
+  }
   const timer = setTimeout(() => controller.abort(), UPDATE_CHECK_TIMEOUT_MS);
   timer.unref?.();
   try {
@@ -189,6 +200,7 @@ async function fetchLatestAntigravityVersion(
     return null;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -229,14 +241,22 @@ export async function readAntigravityInstallationStatus(
   }
 
   const readInstalledVersion = async (): Promise<SemverTuple | null> => {
+    const execSignal = options.disposeSignal ?? options.signal;
     try {
       const { stdout, stderr } = await run(executablePath, ["--version"], {
         cwd: options.cwd,
         env,
         timeout: 10_000,
+        ...(execSignal ? { signal: execSignal } : {}),
       });
       return parseAgyVersion(`${stdout}\n${stderr}`) ?? null;
-    } catch {
+    } catch (error) {
+      if (options.disposeSignal?.aborted) {
+        throw createAbortError(options.disposeSignal);
+      }
+      if (error && typeof error === "object" && "name" in error && error.name === "AbortError" && execSignal?.aborted) {
+        throw createAbortError(execSignal);
+      }
       return null;
     }
   };
@@ -306,15 +326,87 @@ export async function planAntigravityInstallationRun(
   };
 }
 
+const healthFnIds = new WeakMap<Function, number>();
+let nextHealthFnId = 1;
+
+function healthFnId(fn: Function | undefined): number {
+  if (!fn) return 0;
+  let id = healthFnIds.get(fn);
+  if (id === undefined) {
+    id = nextHealthFnId;
+    nextHealthFnId += 1;
+    healthFnIds.set(fn, id);
+  }
+  return id;
+}
+
+const pendingHealthProbes = new Map<string, Promise<AntigravityHealthResult>>();
+
+function buildHealthProbeKey(options: MaintenanceProbeOptions): string {
+  const command = options.command?.trim() || "agy";
+  const cwd = options.cwd ?? "";
+  const platform = options.platform ?? "";
+  const arch = options.arch ?? "";
+  const isMusl = options.isMusl === undefined ? "" : String(options.isMusl);
+  const env = sanitizeSubprocessEnv(options.env);
+  const envDigest = createHash("sha256")
+    .update(JSON.stringify(Object.entries(env).sort(([a], [b]) => a.localeCompare(b))))
+    .digest("hex");
+  return [
+    command,
+    cwd,
+    platform,
+    arch,
+    isMusl,
+    envDigest,
+    healthFnId(options.execFile),
+    healthFnId(options.resolveCommand),
+    healthFnId(options.checkUsage),
+    healthFnId(options.fetch),
+  ].join("\0");
+}
+
 export async function readAntigravityHealth(
+  options: MaintenanceProbeOptions = {},
+): Promise<AntigravityHealthResult> {
+  if (options.signal?.aborted) {
+    throw createAbortError(options.signal);
+  }
+  if (options.disposeSignal?.aborted) {
+    throw createAbortError(options.disposeSignal);
+  }
+  const probeKey = buildHealthProbeKey(options);
+  let pending = pendingHealthProbes.get(probeKey);
+  if (!pending) {
+    const sharedOptions: MaintenanceProbeOptions = {
+      ...options,
+      signal: undefined,
+      disposeSignal: options.disposeSignal,
+    };
+    pending = readAntigravityHealthUncached(sharedOptions).finally(() => {
+      if (pendingHealthProbes.get(probeKey) === pending) {
+        pendingHealthProbes.delete(probeKey);
+      }
+    });
+    pending.catch(() => {});
+    pendingHealthProbes.set(probeKey, pending);
+  }
+  return raceWithCallerSignal(pending, options.signal);
+}
+
+async function readAntigravityHealthUncached(
   options: MaintenanceProbeOptions = {},
 ): Promise<AntigravityHealthResult> {
   const requested = options.command?.trim() || "agy";
   const loginCmd = `${requested} acp --login`;
   const status = await readAntigravityInstallationStatus({
     ...options,
+    signal: options.disposeSignal,
     checkUpdates: false,
   });
+  if (options.disposeSignal?.aborted) {
+    throw createAbortError(options.disposeSignal);
+  }
   if (!status.installed) {
     return {
       supported: true,
@@ -356,9 +448,13 @@ export async function readAntigravityHealth(
           command: status.executablePath ?? requested,
           cwd: options.cwd,
           env: options.env,
+          disposeSignal: options.disposeSignal,
           execFile: options.execFile,
           resolveCommand: options.resolveCommand,
         });
+    if (options.disposeSignal?.aborted) {
+      throw createAbortError(options.disposeSignal);
+    }
     const usage = usageResult.usage as
       | {
           status?: string;
@@ -417,7 +513,13 @@ export async function readAntigravityHealth(
         },
       };
     }
-  } catch {
+  } catch (error) {
+    if (options.disposeSignal?.aborted) {
+      throw createAbortError(options.disposeSignal);
+    }
+    if (error instanceof Error && error.name === "AbortError") {
+      throw error;
+    }
     // Fall through to ready if usage probe is transiently unavailable while CLI is valid.
   }
   return {

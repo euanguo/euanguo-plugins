@@ -33,4 +33,7 @@
 - **Profile & Auth Reload (`lib/profile-bindings.ts`, `lib/auth-state.ts`, `lib/auth-reload.ts`)**:
   - Binds each thread to its `--gemini-dir` / `--app-data-dir` profile and invalidates usage caches when active auth state changes (`statSync` metadata stamp only; no credential parsing).
 - **Maintenance & Native Skill Roots (`lib/maintenance.ts`, `lib/native-roots.ts`)**:
-  - Version verification (`>= 1.5.15`), official `agy update` / install guidance, and discovery of skills under `.gemini/config` & plugin manifests.
+  - Version verification (`>= 1.5.15`), official `agy update` / install guidance, single-flight usage/health probing with abort propagation on host shutdown, and discovery of skills under `.gemini/config` & plugin manifests.
+- **Disconnect Resilience & Single-Flight RPCs (`lib/rpc-errors.ts`, `lib/telemetry-db.ts`, `lib/usage.ts`, `components/`)**:
+  - Classifies expected client disconnects (including bare abort strings), stale plugin contexts, and transient local loopback resets (`ECONNRESET`, etc.) with bounded retries on idempotent reads while rethrowing genuine programming errors.
+  - Coalesces concurrent `getThreadTelemetry`, `readThreadLocalTelemetry`, `provider-usage.v1.getResource`, and CLI probe calls via single-flight locks decoupled from individual caller `AbortSignal`s, preserves incremental pagination cursors on partial failures, returns `experimental_PluginRpcRefusal` for expected usage rejections, clears local transcript cache on host disposal, uses non-overlapping visibility-aware polling with exponential backoff, and guards artifact previews against cross-thread stale responses.

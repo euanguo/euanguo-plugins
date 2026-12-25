@@ -1206,4 +1206,337 @@ describe("Belay review snapshot environment lifecycle", () => {
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+
+  it("defers startup reconcile into bb.background.service, tolerates worker exits, aborts on serviceSignal, and single-flights concurrent sweeps", async () => {
+    const dataDir = mkdtempSync(path.join(os.tmpdir(), "belay-env-lifecycle-gate-"));
+    const { raw, db } = createMemorySqliteAdapter();
+    try {
+      const oldCreatedAt = Date.now() - 120_000;
+
+      // 1. Strict factory registration gate: zero host calls until background service starts.
+      let activated = false;
+      let factoryHostCalls = 0;
+      const warnings1: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      const debugs1: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      const services = new Map<string, { start(signal: AbortSignal): void | Promise<void> }>();
+      const gateFake = createFakeBb(dataDir);
+      Object.assign(gateFake.bb as unknown as Record<string, unknown>, {
+        background: {
+          service(name: string, service: { start(signal: AbortSignal): void | Promise<void> }) {
+            services.set(name, service);
+          },
+        },
+      });
+      const gateSdk = attachFakeBbSdk(gateFake.bb, {
+        activeHosts: [{ id: "host_sample01", lifecycle: { phase: "active" } }],
+      });
+      const gateSnapPath = snapshotPathFor("rvr_gate0001");
+      gateSdk.environments.set("env_gate01", {
+        id: "env_gate01",
+        projectId: PROJECT_ID,
+        path: gateSnapPath,
+        status: "ready",
+        managed: false,
+        environmentProviderId: "project-checkout",
+        workspaceProvisionType: "unmanaged",
+        createdAt: oldCreatedAt,
+        lifecycle: { phase: "active" },
+        environmentProviderSelection: { inputs: { path: gateSnapPath } },
+      });
+      let gatePruned = 0;
+      const gateHost = createFakeHost({
+        pruneReviewSnapshots: async () => {
+          factoryHostCalls += 1;
+          if (!activated) {
+            throw new Error(
+              "host plugin calls are unavailable during factory registration; call from a handler, service, or timer",
+            );
+          }
+          gatePruned += 1;
+          return { prunedCount: 1 };
+        },
+      });
+      const gateLogger = {
+        debug: (message: string, meta?: Record<string, unknown>) => debugs1.push({ message, meta }),
+        info: () => {},
+        warn: (message: string, meta?: Record<string, unknown>) => warnings1.push({ message, meta }),
+        error: () => {},
+      };
+      const gateRuntime = createBelayServerRuntime({
+        bb: gateFake.bb,
+        db,
+        dataDir,
+        host: gateHost,
+        logger: gateLogger,
+        defaultHostId: "host_sample01",
+        reconcileOnStart: true,
+      });
+
+      // Drain microtasks while still unactivated.
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      assert.equal(factoryHostCalls, 0);
+      assert.equal(gateSdk.environments.get("env_gate01")?.status, "ready");
+      const startupService = services.get("belay-startup-reconcile");
+      assert.ok(startupService);
+
+      activated = true;
+      await startupService.start(new AbortController().signal);
+      assert.equal(gateSdk.environments.get("env_gate01")?.status, "destroyed");
+      assert.equal(gatePruned, 1);
+      assert.equal(warnings1.length, 0);
+      gateRuntime.dispose();
+
+      // 2. Multi-host worker exit (0) is debug-skipped; real disk EACCES still warns.
+      const multiFake = createFakeBb(dataDir);
+      attachFakeBbSdk(multiFake.bb, {
+        activeHosts: [
+          { id: "host_sample01", lifecycle: { phase: "active" } },
+          { id: "host_sample02", lifecycle: { phase: "active" } },
+        ],
+      });
+      const multiWarnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      const multiDebugs: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      const multiLogger = {
+        debug: (message: string, meta?: Record<string, unknown>) =>
+          multiDebugs.push({ message, meta }),
+        info: () => {},
+        warn: (message: string, meta?: Record<string, unknown>) =>
+          multiWarnings.push({ message, meta }),
+        error: () => {},
+      };
+      let host1Error = new Error("host plugin worker exited (0)");
+      const multiRouter = {
+        resolveDefaultHostId: async () => "host_sample01",
+        forHost: (hostId: string) =>
+          createFakeHost({
+            pruneReviewSnapshots: async () => {
+              if (hostId === "host_sample01") throw host1Error;
+              return { prunedCount: 3 };
+            },
+          }),
+      };
+      const exitRes = await cleanupOrphanedBelayReviewEnvironments(multiFake.bb, {
+        stores: gateRuntime.stores,
+        hosts: multiRouter,
+        logger: multiLogger,
+        retryDelaysMs: [1, 2],
+      });
+      assert.equal(exitRes.prunedDiskSnapshots, 3);
+      assert.equal(multiWarnings.length, 0);
+      assert.ok(
+        multiDebugs.some(
+          (entry) =>
+            entry.message.includes("skipped on unavailable host") &&
+            entry.meta?.hostId === "host_sample01",
+        ),
+      );
+
+      host1Error = new Error("EACCES: permission denied");
+      const permRes = await cleanupOrphanedBelayReviewEnvironments(multiFake.bb, {
+        stores: gateRuntime.stores,
+        hosts: multiRouter,
+        logger: multiLogger,
+        retryDelaysMs: [1, 2],
+      });
+      assert.equal(permRes.prunedDiskSnapshots, 3);
+      assert.equal(multiWarnings.length, 1);
+      assert.match(String(multiWarnings[0]?.meta?.error ?? ""), /EACCES/u);
+
+      // 3. Aborting serviceSignal mid-environments.list halts before pruneReviewSnapshots with zero warnings.
+      const abortWarnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      let releaseList = () => {};
+      const listStarted = new Promise<void>((resolve) => {
+        releaseList = resolve;
+      });
+      let unblockList = () => {};
+      const listGate = new Promise<void>((resolve) => {
+        unblockList = resolve;
+      });
+      let abortPruneCalls = 0;
+      const abortFake = createFakeBb(dataDir);
+      attachFakeBbSdk(abortFake.bb, {
+        activeHosts: [{ id: "host_sample01", lifecycle: { phase: "active" } }],
+        onListEnvironments: async () => {
+          releaseList();
+          await listGate;
+        },
+      });
+      const serviceAbort = new AbortController();
+      const abortSweepPromise = cleanupOrphanedBelayReviewEnvironments(abortFake.bb, {
+        stores: gateRuntime.stores,
+        hosts: {
+          resolveDefaultHostId: async () => "host_sample01",
+          forHost: () =>
+            createFakeHost({
+              pruneReviewSnapshots: async () => {
+                abortPruneCalls += 1;
+                return { prunedCount: 1 };
+              },
+            }),
+        },
+        logger: {
+          debug: () => {},
+          info: () => {},
+          warn: (message, meta) => abortWarnings.push({ message, meta }),
+          error: () => {},
+        },
+        disposeSignal: serviceAbort.signal,
+        retryDelaysMs: [1, 2],
+      });
+      await listStarted;
+      serviceAbort.abort();
+      unblockList();
+      const abortSweepRes = await abortSweepPromise;
+      assert.equal(abortSweepRes.prunedDiskSnapshots, 0);
+      assert.equal(abortPruneCalls, 0);
+      assert.equal(abortWarnings.length, 0);
+
+      // 4. Concurrent non-dry-run sweeps coalesce via single-flight.
+      let sfListCalls = 0;
+      let sfPruneCalls = 0;
+      const sfFake = createFakeBb(dataDir);
+      attachFakeBbSdk(sfFake.bb, {
+        activeHosts: [{ id: "host_sample01", lifecycle: { phase: "active" } }],
+        onListEnvironments: async () => {
+          sfListCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        },
+      });
+      const sfDeps = {
+        stores: gateRuntime.stores,
+        hosts: {
+          resolveDefaultHostId: async () => "host_sample01",
+          forHost: () =>
+            createFakeHost({
+              pruneReviewSnapshots: async () => {
+                sfPruneCalls += 1;
+                await new Promise((resolve) => setTimeout(resolve, 10));
+                return { prunedCount: 2 };
+              },
+            }),
+        },
+        retryDelaysMs: [1, 2],
+      };
+      const [sfA, sfB] = await Promise.all([
+        cleanupOrphanedBelayReviewEnvironments(sfFake.bb, sfDeps),
+        cleanupOrphanedBelayReviewEnvironments(sfFake.bb, sfDeps),
+      ]);
+      assert.equal(sfListCalls, 1);
+      assert.equal(sfPruneCalls, 1);
+      assert.equal(sfA.prunedDiskSnapshots, 2);
+      assert.equal(sfB.prunedDiskSnapshots, 2);
+
+      // 5. Single-flight signal isolation: Caller A aborting mid-scan must NOT abort Caller B.
+      let releaseIsoList = () => {};
+      const isoListStarted = new Promise<void>((resolve) => {
+        releaseIsoList = resolve;
+      });
+      let unblockIsoList = () => {};
+      const isoListGate = new Promise<void>((resolve) => {
+        unblockIsoList = resolve;
+      });
+      const isoFake = createFakeBb(dataDir);
+      const isoSdk = attachFakeBbSdk(isoFake.bb, {
+        activeHosts: [{ id: "host_sample01", lifecycle: { phase: "active" } }],
+        onListEnvironments: async () => {
+          releaseIsoList();
+          await isoListGate;
+        },
+      });
+      const isoSnapPath = snapshotPathFor("rvr_iso0001");
+      isoSdk.environments.set("env_iso01", {
+        id: "env_iso01",
+        projectId: PROJECT_ID,
+        path: isoSnapPath,
+        status: "ready",
+        managed: false,
+        environmentProviderId: "project-checkout",
+        workspaceProvisionType: "unmanaged",
+        createdAt: oldCreatedAt,
+        lifecycle: { phase: "active" },
+        environmentProviderSelection: { inputs: { path: isoSnapPath } },
+      });
+      let isoListCalls = 0;
+      const origIsoList = isoFake.bb.sdk.environments.list.bind(isoFake.bb.sdk.environments);
+      Object.assign(isoFake.bb.sdk.environments, {
+        list: async (args: Parameters<typeof origIsoList>[0]) => {
+          isoListCalls += 1;
+          return origIsoList(args);
+        },
+      });
+      const acA = new AbortController();
+      const isoDeps = {
+        stores: gateRuntime.stores,
+        hosts: {
+          resolveDefaultHostId: async () => "host_sample01",
+          forHost: () =>
+            createFakeHost({
+              pruneReviewSnapshots: async () => ({ prunedCount: 1 }),
+            }),
+        },
+        retryDelaysMs: [1, 2],
+      };
+      const callerA = cleanupOrphanedBelayReviewEnvironments(isoFake.bb, {
+        ...isoDeps,
+        signal: acA.signal,
+      });
+      const callerB = cleanupOrphanedBelayReviewEnvironments(isoFake.bb, isoDeps);
+      await isoListStarted;
+      acA.abort();
+      const resA = await callerA;
+      assert.equal(resA.scanned, 0);
+      unblockIsoList();
+      const resB = await callerB;
+      assert.equal(isoListCalls, 1);
+      assert.ok(resB.scanned > 0);
+      assert.deepEqual(resB.deletedEnvironmentIds, ["env_iso01"]);
+      assert.equal(resB.prunedDiskSnapshots, 1);
+
+      // 6. Dual-stack AggregateError inside TypeError("fetch failed") retries and recovers with 0 warns.
+      const aggWarnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      let aggAttempts = 0;
+      const aggFake = createFakeBb(dataDir);
+      attachFakeBbSdk(aggFake.bb, {
+        activeHosts: [{ id: "host_sample01", lifecycle: { phase: "active" } }],
+        overrideEnvironmentsList: async () => {
+          aggAttempts += 1;
+          if (aggAttempts === 1) {
+            const errRefused = Object.assign(new Error("connect ECONNREFUSED ::1:38886"), {
+              code: "ECONNREFUSED",
+            });
+            const errReset = Object.assign(new Error("read ECONNRESET 127.0.0.1:38886"), {
+              code: "ECONNRESET",
+            });
+            throw Object.assign(new TypeError("fetch failed"), {
+              cause: new AggregateError([errRefused, errReset], "dual-stack failure"),
+            });
+          }
+          return [];
+        },
+      });
+      const aggRes = await cleanupOrphanedBelayReviewEnvironments(aggFake.bb, {
+        stores: gateRuntime.stores,
+        hosts: {
+          resolveDefaultHostId: async () => "host_sample01",
+          forHost: () =>
+            createFakeHost({
+              pruneReviewSnapshots: async () => ({ prunedCount: 4 }),
+            }),
+        },
+        logger: {
+          debug: () => {},
+          info: () => {},
+          warn: (message, meta) => aggWarnings.push({ message, meta }),
+          error: () => {},
+        },
+        retryDelaysMs: [1, 2],
+      });
+      assert.equal(aggAttempts, 2);
+      assert.equal(aggRes.prunedDiskSnapshots, 4);
+      assert.equal(aggWarnings.length, 0);
+    } finally {
+      raw.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
 });

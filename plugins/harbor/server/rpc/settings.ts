@@ -23,6 +23,7 @@ import type { createProjectColorStore } from "../../lib/stores/project-color-sto
 import type { createProjectIconStore } from "../../lib/stores/project-icon-store.ts";
 import type { createViewPreferenceStore } from "../../lib/stores/view-preference-store.ts";
 import type { HarborRpcHandlers } from "../contract.ts";
+import { retryIdempotentSdkRead, type RetryOptions } from "../loopback-retry.ts";
 
 export const PROJECT_ICON_MISS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const PROJECT_ICON_DETECT_TIMEOUT_MS = 10_000;
@@ -57,10 +58,13 @@ export interface ProjectIconDeps {
   readonly projectSource: (
     projectId: string,
   ) => Promise<{ path: string; hostId: string } | null>;
+  readonly signal?: AbortSignal;
+  readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
 }
 
 export function createProjectIconReader(deps: ProjectIconDeps) {
-  const { bb, projectIcons, worktreeHost, appearance, projectSource } = deps;
+  const { bb, projectIcons, worktreeHost, appearance, projectSource, signal, retry } = deps;
+  const readRetryOpts: RetryOptions = { ...retry, disposeSignal: signal };
 
   /**
    * One project's probe. A local icon whose mtime still matches the cached row
@@ -166,7 +170,10 @@ export function createProjectIconReader(deps: ProjectIconDeps) {
   };
 
   async function listProjectIcons() {
-    const projects = await bb.sdk.projects.list({});
+    const projects = await retryIdempotentSdkRead(
+      () => bb.sdk.projects.list({}),
+      readRetryOpts,
+    );
     const sources = new Map<string, { path: string | null; hostId: string | null }>();
     for (const project of projects) {
       const source =
@@ -197,7 +204,10 @@ export function createProjectIconReader(deps: ProjectIconDeps) {
   }
 
   async function refreshProjectIcons() {
-    const projects = await bb.sdk.projects.list({});
+    const projects = await retryIdempotentSdkRead(
+      () => bb.sdk.projects.list({}),
+      readRetryOpts,
+    );
     let refreshed = 0;
     let unchanged = 0;
     const diagnostics: string[] = [];
@@ -228,6 +238,8 @@ export interface SettingsHandlerDeps {
   readonly projectSource: ProjectIconDeps["projectSource"];
   readonly refreshFeatures: () => Promise<unknown>;
   readonly refreshSidebarIndex: () => Promise<unknown>;
+  readonly signal?: AbortSignal;
+  readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
 }
 
 export function settingsHandlers(
@@ -250,8 +262,11 @@ export function settingsHandlers(
     projectColors,
     refreshFeatures,
     refreshSidebarIndex,
+    signal,
+    retry,
   } = deps;
   const iconReader = createProjectIconReader(deps);
+  const readRetryOpts: RetryOptions = { ...retry, disposeSignal: signal };
 
   return {
     async setAppearance(patch) {
@@ -271,7 +286,10 @@ export function settingsHandlers(
     async mutateProjectBadge(input) {
       switch (input.action) {
         case "setColor": {
-          await bb.sdk.projects.get({ projectId: input.projectId });
+          await retryIdempotentSdkRead(
+            () => bb.sdk.projects.get({ projectId: input.projectId }),
+            readRetryOpts,
+          );
           const color = projectColors.set(input.projectId, input.color);
           bb.realtime.publish(SIDEBAR_CHANNEL, {
             scopes: ["colors"],
@@ -280,7 +298,10 @@ export function settingsHandlers(
           return { color };
         }
         case "resetColor": {
-          await bb.sdk.projects.get({ projectId: input.projectId });
+          await retryIdempotentSdkRead(
+            () => bb.sdk.projects.get({ projectId: input.projectId }),
+            readRetryOpts,
+          );
           const reset = projectColors.reset(input.projectId);
           bb.realtime.publish(SIDEBAR_CHANNEL, {
             scopes: ["colors"],

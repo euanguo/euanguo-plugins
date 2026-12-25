@@ -370,7 +370,33 @@ export interface ProjectIconsApi {
   isLoading: boolean;
 }
 
+const PROJECT_ICON_RETRY_COOLDOWN_MS = 10_000;
+const MAX_PROJECT_ICON_CACHE_KEYS = 500;
 const askedProjectIcons = new Set<string>();
+const inFlightProjectIcons = new Set<string>();
+const projectIconRetryAfter = new Map<string, number>();
+
+function markAskedProjectIcon(projectId: string): void {
+  if (askedProjectIcons.has(projectId)) askedProjectIcons.delete(projectId);
+  while (askedProjectIcons.size >= MAX_PROJECT_ICON_CACHE_KEYS) {
+    const oldest = askedProjectIcons.values().next().value;
+    if (oldest === undefined) break;
+    askedProjectIcons.delete(oldest);
+  }
+  askedProjectIcons.add(projectId);
+}
+
+function setProjectIconRetryAfter(projectId: string, retryAt: number): void {
+  if (projectIconRetryAfter.has(projectId)) {
+    projectIconRetryAfter.delete(projectId);
+  }
+  while (projectIconRetryAfter.size >= MAX_PROJECT_ICON_CACHE_KEYS) {
+    const oldest = projectIconRetryAfter.keys().next().value;
+    if (oldest === undefined) break;
+    projectIconRetryAfter.delete(oldest);
+  }
+  projectIconRetryAfter.set(projectId, retryAt);
+}
 
 export function useProjectIcons({
   projectIds,
@@ -389,25 +415,45 @@ export function useProjectIcons({
 
   useEffect(() => {
     if (!enabled) return;
-    const pending = idsRef.current.filter((id) => !askedProjectIcons.has(id));
+    const now = Date.now();
+    const pending = idsRef.current.filter(
+      (id) =>
+        !askedProjectIcons.has(id) &&
+        !inFlightProjectIcons.has(id) &&
+        (projectIconRetryAfter.get(id) ?? 0) <= now,
+    );
     if (pending.length === 0) return;
     let cancelled = false;
     void (async () => {
       for (const projectId of pending) {
         if (cancelled) return;
-        askedProjectIcons.add(projectId);
+        if (askedProjectIcons.has(projectId) || inFlightProjectIcons.has(projectId)) {
+          continue;
+        }
+        inFlightProjectIcons.add(projectId);
         try {
           const res = await rpc.call("mutateProjectBadge", { action: "detectIcon", projectId });
-          if (cancelled) return;
           const icon = res.iconEntry?.icon ?? null;
           if (icon !== null) {
+            // Write into the singleton store before marking asked so an unmount
+            // during flight never drops the resolved icon or permanently skips it.
             store.setState((prev) => ({
               ...prev,
               projectIcons: new Map(prev.projectIcons).set(projectId, icon),
             }));
           }
+          markAskedProjectIcon(projectId);
+          projectIconRetryAfter.delete(projectId);
+          if (cancelled) return;
         } catch {
-          // Leave letter badge standing without retrying until next mount.
+          // Cooldown before allowing a retry so transient loopback errors do not
+          // permanently lock out project icons for the rest of the session.
+          setProjectIconRetryAfter(
+            projectId,
+            Date.now() + PROJECT_ICON_RETRY_COOLDOWN_MS,
+          );
+        } finally {
+          inFlightProjectIcons.delete(projectId);
         }
       }
     })();
@@ -623,9 +669,12 @@ export function useLifecycle(threads: readonly PluginSidebarThread[]): Lifecycle
             : null;
         }),
       unsnooze: (threadId) =>
-        void rpc
-          .call("mutateThreadLifecycle", { action: "unsnooze", threadId })
-          .then(refreshLifecycle),
+        void runAction("Could not wake this thread.", async () => {
+          const r = await rpc.call("mutateThreadLifecycle", { action: "unsnooze", threadId });
+          return r.ok
+            ? null
+            : `Could not wake this thread: ${r.message ?? "the archive could not be taken back"}.`;
+        }),
       snooze: (threadId, snoozedUntil) =>
         void runAction("Could not snooze this thread.", async () => {
           const r = await rpc.call("mutateThreadLifecycle", {

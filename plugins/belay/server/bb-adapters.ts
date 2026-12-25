@@ -69,6 +69,10 @@ export interface BelayHostExtras {
     readonly receiptPath: string;
     readonly artifactPath?: string;
   }): Promise<VerifySignedReceiptOutput>;
+  readonly pruneReviewSnapshotsWithSignal?: (
+    input: Parameters<HostPort["pruneReviewSnapshots"]>[0],
+    options?: { readonly signal?: AbortSignal },
+  ) => ReturnType<HostPort["pruneReviewSnapshots"]>;
 }
 
 export type BelayBbHostPort = HostPort & BelayHostExtras;
@@ -112,10 +116,15 @@ function hostTimeoutMs(method: HostMethodName, input: unknown): number {
 }
 
 function createHostPortForHost(client: HostClient, hostId: string): BelayBbHostPort {
-  const call = async <T>(method: HostMethodName, input: unknown): Promise<T> =>
+  const call = async <T>(
+    method: HostMethodName,
+    input: unknown,
+    callOptions?: { readonly signal?: AbortSignal },
+  ): Promise<T> =>
     (await client.call(method, input as never, {
       hostId,
       timeoutMs: hostTimeoutMs(method, input),
+      ...(callOptions?.signal ? { signal: callOptions.signal } : {}),
     })) as T;
 
   return {
@@ -152,6 +161,8 @@ function createHostPortForHost(client: HostClient, hostId: string): BelayBbHostP
     createReviewSnapshot: (input) => call("createReviewSnapshot", input),
     cleanupReviewSnapshot: (input) => call("cleanupReviewSnapshot", input),
     pruneReviewSnapshots: (input) => call("pruneReviewSnapshots", input),
+    pruneReviewSnapshotsWithSignal: (input, callOptions) =>
+      call("pruneReviewSnapshots", input, callOptions),
     createWorktree: (input) => call("createWorktree", input),
     mergeWorktree: (input) => call("mergeWorktree", input),
     cleanupWorktree: (input) => call("cleanupWorktree", input),
@@ -170,6 +181,7 @@ function createHostPortForHost(client: HostClient, hostId: string): BelayBbHostP
 
 interface HostListEntry {
   readonly id: string;
+  readonly status?: string;
   readonly lifecycle?: { readonly phase?: string };
 }
 
@@ -185,9 +197,12 @@ async function listActiveHosts(bb: BbPluginApi): Promise<readonly HostListEntry[
   } catch {
     return [];
   }
-  return listed.some((host) => host.lifecycle?.phase !== undefined)
-    ? listed.filter((host) => host.lifecycle?.phase === "active")
-    : listed;
+  const hasPhase = listed.some((host) => host.lifecycle?.phase !== undefined);
+  return listed.filter((host) => {
+    if (host.status === "disconnected") return false;
+    if (hasPhase && host.lifecycle?.phase !== "active") return false;
+    return true;
+  });
 }
 
 function isResolvedHostId(value: string | null | undefined): value is string {

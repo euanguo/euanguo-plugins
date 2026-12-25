@@ -7,7 +7,9 @@ import {
   readAntigravityProviderUsage,
   registerAntigravityUsageSource,
 } from '../lib/usage.ts';
+import { readAntigravityHealth } from '../lib/maintenance.ts';
 import { experimental_providerBridge } from '../host.ts';
+import { experimental_PluginRpcRefusal } from '@get-bb/plugin-sdk';
 import { providerUsageResultSchema } from '@get-bb/plugin-sdk/provider-bridge';
 
 const SAMPLE_USAGE_JSON = JSON.stringify({
@@ -322,4 +324,280 @@ test('rejects /usage payload if model generation occurred (num_turns > 0 or non-
   assert.equal(resTurns.usage.status, 'error');
   const resTokens = normalizeAntigravityUsageOutput(JSON.stringify({ ...base, num_turns: 0, usage: { input_tokens: 12 } }));
   assert.equal(resTokens.usage.status, 'error');
+});
+
+test('usage RPC returns experimental_PluginRpcRefusal for invalid, missing, and disposed states', async () => {
+  let handlers;
+  const disposeHooks = [];
+  const bb = {
+    pluginId: 'antigravity-pro',
+    rpc: { register(_contract, registered) { handlers = registered; } },
+    onDispose(fn) { disposeHooks.push(fn); },
+    sdk: {
+      hosts: {
+        list: async () => [{ id: 'host_sample01', name: 'Sample Machine', status: 'connected' }],
+        get: async ({ hostId }) => {
+          if (hostId === 'host_missing') {
+            throw Object.assign(new Error('not found'), { status: 404 });
+          }
+          return { id: hostId, name: 'Sample Machine', status: 'connected' };
+        },
+      },
+      providers: {
+        list: async () => [{ id: 'antigravity-pro', pluginId: 'antigravity-pro', displayName: 'Antigravity Pro' }],
+      },
+      system: {
+        usageLimits: async () => ({
+          'antigravity-pro': normalizeAntigravityUsageOutput(SAMPLE_USAGE_JSON).usage,
+        }),
+      },
+    },
+  };
+  registerAntigravityUsageSource(bb, { retryDelaysMs: [1, 2] });
+  const getResource = handlers['provider-usage.v1.getResource'];
+  const ctx = { experimental_signal: new AbortController().signal };
+
+  await assert.rejects(
+    () => getResource({ resourceId: '{malformed', refresh: false }, ctx),
+    (err) => err instanceof experimental_PluginRpcRefusal && err.code === 'invalid',
+  );
+  await assert.rejects(
+    () => getResource({ resourceId: JSON.stringify(['only-one']), refresh: false }, ctx),
+    (err) => err instanceof experimental_PluginRpcRefusal && err.code === 'invalid',
+  );
+  await assert.rejects(
+    () => getResource({ resourceId: JSON.stringify(['host_missing', 'antigravity-pro']), refresh: false }, ctx),
+    (err) =>
+      err instanceof experimental_PluginRpcRefusal &&
+      err.code === 'not_found' &&
+      /no longer exists/.test(err.message),
+  );
+
+  for (const fn of disposeHooks) fn();
+  await assert.rejects(
+    () => getResource({ resourceId: JSON.stringify(['host_sample01', 'antigravity-pro']), refresh: false }, ctx),
+    (err) => err instanceof experimental_PluginRpcRefusal && err.code === 'conflict',
+  );
+});
+
+test('usage listResources retries ECONNRESET and degrades to cached resources without crashing', async () => {
+  let handlers;
+  let mode = 'ok';
+  let listCalls = 0;
+  const resetErr = () =>
+    Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('connect ECONNRESET 127.0.0.1:38886'), { code: 'ECONNRESET' }),
+    });
+  const bb = {
+    pluginId: 'antigravity-pro',
+    log: { debug() {} },
+    rpc: { register(_contract, registered) { handlers = registered; } },
+    sdk: {
+      hosts: {
+        list: async () => {
+          listCalls += 1;
+          if (mode === 'retry-once' && listCalls === 1) throw resetErr();
+          if (mode === 'down') throw resetErr();
+          return [{ id: 'host_sample01', name: 'Sample Machine', status: 'connected' }];
+        },
+        get: async ({ hostId }) => ({ id: hostId, name: 'Sample Machine', status: 'connected' }),
+      },
+      providers: {
+        list: async () => [{ id: 'antigravity-pro', pluginId: 'antigravity-pro', displayName: 'Antigravity Pro' }],
+      },
+      system: {
+        usageLimits: async () => ({
+          'antigravity-pro': normalizeAntigravityUsageOutput(SAMPLE_USAGE_JSON).usage,
+        }),
+      },
+    },
+  };
+  registerAntigravityUsageSource(bb, { retryDelaysMs: [1, 2] });
+  const listResources = handlers['provider-usage.v1.listResources'];
+
+  const first = await listResources({}, { experimental_signal: new AbortController().signal });
+  assert.equal(first.resources.length, 1);
+
+  mode = 'retry-once';
+  listCalls = 0;
+  const retried = await listResources({}, { experimental_signal: new AbortController().signal });
+  assert.equal(listCalls, 2);
+  assert.equal(retried.resources.length, 1);
+
+  mode = 'down';
+  listCalls = 0;
+  const degraded = await listResources({}, { experimental_signal: new AbortController().signal });
+  assert.equal(listCalls, 3);
+  assert.equal(degraded.resources.length, 1);
+  assert.equal(degraded.resources[0].scope.hostId, 'host_sample01');
+});
+
+test('usage getResource coalesces lookupHost, readAuthStamp, and usageLimits for concurrent calls', async () => {
+  let handlers;
+  let hostGetCalls = 0;
+  let authStampCalls = 0;
+  let usageCalls = 0;
+  const bb = {
+    pluginId: 'antigravity-pro',
+    rpc: { register(_contract, registered) { handlers = registered; } },
+    sdk: {
+      hosts: {
+        get: async ({ hostId }) => {
+          hostGetCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return { id: hostId, name: 'Sample Machine', status: 'connected' };
+        },
+      },
+      providers: {
+        list: async () => [{ id: 'antigravity-pro', pluginId: 'antigravity-pro', displayName: 'Antigravity Pro' }],
+      },
+      system: {
+        usageLimits: async () => {
+          usageCalls += 1;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          return { 'antigravity-pro': normalizeAntigravityUsageOutput(SAMPLE_USAGE_JSON).usage };
+        },
+      },
+    },
+  };
+  registerAntigravityUsageSource(bb, {
+    retryDelaysMs: [1, 2],
+    readHostAuthStamp: async () => {
+      authStampCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return 'stamp_v1';
+    },
+  });
+  const getResource = handlers['provider-usage.v1.getResource'];
+  const resourceId = JSON.stringify(['host_sample01', 'antigravity-pro']);
+
+  const results = await Promise.all([
+    getResource({ resourceId, refresh: true }, { experimental_signal: new AbortController().signal }),
+    getResource({ resourceId, refresh: true }, { experimental_signal: new AbortController().signal }),
+    getResource({ resourceId, refresh: true }, { experimental_signal: new AbortController().signal }),
+  ]);
+  assert.equal(hostGetCalls, 1);
+  assert.equal(authStampCalls, 2); // 1 pre-fetch + 1 post-fetch inside the single-flight load
+  assert.equal(usageCalls, 1);
+  for (const res of results) assert.equal(res.usage.status, 'ok');
+});
+
+test('readAntigravityProviderUsage single-flights concurrent identical probes', async () => {
+  let execCalls = 0;
+  const execFile = async () => {
+    execCalls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return { stdout: SAMPLE_USAGE_JSON, stderr: '' };
+  };
+  const resolveCommand = () => '/usr/bin/agy';
+  const results = await Promise.all([
+    readAntigravityProviderUsage({ command: 'agy', cwd: '/Users/example', env: {}, execFile, resolveCommand }),
+    readAntigravityProviderUsage({ command: 'agy', cwd: '/Users/example', env: {}, execFile, resolveCommand }),
+    readAntigravityProviderUsage({ command: 'agy', cwd: '/Users/example', env: {}, execFile, resolveCommand }),
+  ]);
+  assert.equal(execCalls, 1);
+  for (const res of results) assert.equal(res.usage.status, 'ok');
+});
+
+test('readAntigravityProviderUsage and readAntigravityHealth isolate caller aborts and never fake ready on disposeSignal', async () => {
+  const resolveCommand = () => '/usr/bin/agy';
+
+  // 1. readAntigravityProviderUsage: Caller A abort does not abort shared execFile or Caller B.
+  let usageExecCalls = 0;
+  let usageExecSignalAborted = false;
+  let releaseUsage;
+  const usageStarted = new Promise((resolve) => { releaseUsage = resolve; });
+  let unblockUsage;
+  const usageGate = new Promise((resolve) => { unblockUsage = resolve; });
+  const usageExec = async (_cmd, _args, opts) => {
+    usageExecCalls += 1;
+    releaseUsage();
+    await usageGate;
+    usageExecSignalAborted = Boolean(opts?.signal?.aborted);
+    return { stdout: SAMPLE_USAGE_JSON, stderr: '' };
+  };
+  const acUsageA = new AbortController();
+  const usageA = readAntigravityProviderUsage({
+    command: 'agy',
+    cwd: '/Users/example',
+    env: {},
+    signal: acUsageA.signal,
+    execFile: usageExec,
+    resolveCommand,
+  });
+  const usageB = readAntigravityProviderUsage({
+    command: 'agy',
+    cwd: '/Users/example',
+    env: {},
+    execFile: usageExec,
+    resolveCommand,
+  });
+  await usageStarted;
+  acUsageA.abort();
+  await assert.rejects(() => usageA, (err) => err instanceof Error && err.name === 'AbortError');
+  unblockUsage();
+  const resUsageB = await usageB;
+  assert.equal(usageExecCalls, 1);
+  assert.equal(usageExecSignalAborted, false);
+  assert.equal(resUsageB.usage.status, 'ok');
+
+  // 2. readAntigravityHealth: Caller A abort does not affect Caller B.
+  let healthUsageCalls = 0;
+  let releaseHealth;
+  const healthStarted = new Promise((resolve) => { releaseHealth = resolve; });
+  let unblockHealth;
+  const healthGate = new Promise((resolve) => { unblockHealth = resolve; });
+  const healthExec = async (_cmd, args, opts) => {
+    if (args.includes('--version')) return { stdout: '1.5.15\n', stderr: '' };
+    healthUsageCalls += 1;
+    releaseHealth();
+    await healthGate;
+    if (opts?.signal?.aborted) {
+      throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    }
+    return { stdout: SAMPLE_USAGE_JSON, stderr: '' };
+  };
+  const acHealthA = new AbortController();
+  const healthA = readAntigravityHealth({
+    command: 'agy',
+    cwd: '/Users/example',
+    env: {},
+    signal: acHealthA.signal,
+    execFile: healthExec,
+    resolveCommand,
+  });
+  const healthB = readAntigravityHealth({
+    command: 'agy',
+    cwd: '/Users/example',
+    env: {},
+    execFile: healthExec,
+    resolveCommand,
+  });
+  await healthStarted;
+  acHealthA.abort();
+  await assert.rejects(() => healthA, (err) => err instanceof Error && err.name === 'AbortError');
+  unblockHealth();
+  const resHealthB = await healthB;
+  assert.equal(healthUsageCalls, 1);
+  assert.equal(resHealthB.health.status, 'ready');
+
+  // 3. readAntigravityHealth: disposeSignal abort MUST reject instead of fabricating status: "ready".
+  const disposeAc = new AbortController();
+  const disposeExec = async (_cmd, args) => {
+    if (args.includes('--version')) return { stdout: '1.5.15\n', stderr: '' };
+    disposeAc.abort();
+    throw Object.assign(new Error('aborted during shutdown'), { name: 'AbortError' });
+  };
+  await assert.rejects(
+    () =>
+      readAntigravityHealth({
+        command: 'agy',
+        cwd: '/Users/example',
+        env: {},
+        disposeSignal: disposeAc.signal,
+        execFile: disposeExec,
+        resolveCommand,
+      }),
+    (err) => err instanceof Error && err.name === 'AbortError',
+  );
 });

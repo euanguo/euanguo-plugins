@@ -22,8 +22,12 @@ import { readSwarmBoard } from "./lib/swarm-board.ts";
 import { hostContract } from "./lib/swarm-contract.ts";
 import { createTelemetryBridgeEnricher } from "./lib/telemetry-bridge.ts";
 import { telemetryHostContract } from "./lib/telemetry-contract.ts";
-import { readThreadArtifactPreview, readThreadLocalTelemetry } from "./lib/telemetry-local.ts";
-import { readAntigravityProviderUsage } from "./lib/usage.ts";
+import {
+  clearTelemetryLocalCache,
+  readThreadArtifactPreview,
+  readThreadLocalTelemetry,
+} from "./lib/telemetry-local.ts";
+import { readAntigravityProviderUsage } from "./lib/usage-probe.ts";
 import { createQuotaLimitTracker } from "./lib/quota-limit.ts";
 import {
   AGY_LOGIN_COMMAND,
@@ -436,8 +440,14 @@ function isSandboxEscapeApproval(payload: any, threadId?: string): boolean {
   return false;
 }
 
+let hostDisposed = false;
+const maintenanceAbort = new AbortController();
+
 function replyToAcpBridge(line: string): void {
-  queueMicrotask(() => experimental_acpProviderBridge.handleLine(line));
+  queueMicrotask(() => {
+    if (hostDisposed) return;
+    experimental_acpProviderBridge.handleLine(line);
+  });
 }
 
 const subagentController = createSubagentController({ replyToBridge: replyToAcpBridge });
@@ -684,6 +694,11 @@ function notifyThreadLifecycle(event: Exclude<keyof ThreadLifecycle, "dispose">,
 }
 
 function disposeTracker(): void {
+  hostDisposed = true;
+  if (!maintenanceAbort.signal.aborted) {
+    maintenanceAbort.abort();
+  }
+  clearTelemetryLocalCache();
   for (const tracker of threadLifecycles()) tracker?.dispose();
   trackerInstance = null;
   autoCompactionInstance = null;
@@ -700,11 +715,16 @@ function writeRequestError({ id, message }: { id: string | number; message: stri
 }
 
 function handleMaintenanceRequest(maintenanceRequest: NonNullable<ReturnType<typeof parseMaintenanceRequest>>): void {
-  const write = (line: string) => process.stdout.write(line);
+  if (hostDisposed) return;
+  const write = (line: string) => {
+    if (hostDisposed) return;
+    process.stdout.write(line);
+  };
   const probeOptions = {
     command: maintenanceRequest.command,
     cwd: maintenanceRequest.cwd,
     env: sanitizeSubprocessEnv({ ...process.env, ...maintenanceRequest.env }),
+    disposeSignal: maintenanceAbort.signal,
     resolveCommand: (command: string, options?: { cwd?: string; env?: NodeJS.ProcessEnv }) =>
       resolveAntigravityCommand(command, command === "agy" ? { env: process.env } : options),
   };

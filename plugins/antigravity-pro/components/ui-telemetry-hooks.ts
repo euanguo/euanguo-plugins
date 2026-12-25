@@ -79,37 +79,134 @@ export function useAntigravityThreadState(threadId: string | null) {
 }
 
 const ACTIVE_TELEMETRY_POLL_MS = 3000;
-const ACTIVE_POLL_LISTENERS = new Map<string, Set<() => void>>();
-const ACTIVE_POLL_TIMERS = new Map<string, ReturnType<typeof setInterval>>();
+const MAX_TELEMETRY_POLL_BACKOFF_MS = 30_000;
 
-function subscribeActivePoll(threadId: string, onTick: () => void): () => void {
-  let listeners = ACTIVE_POLL_LISTENERS.get(threadId);
-  if (!listeners) {
-    listeners = new Set();
-    ACTIVE_POLL_LISTENERS.set(threadId, listeners);
-  }
-  listeners.add(onTick);
+interface ActivePollListener {
+  tick: () => Promise<unknown>;
+  isFetching: () => boolean;
+  hasError: () => boolean;
+}
 
-  if (!ACTIVE_POLL_TIMERS.has(threadId)) {
-    const timer = setInterval(() => {
-      const current = ACTIVE_POLL_LISTENERS.get(threadId);
-      const first = current?.values().next().value;
-      if (first) first();
-    }, ACTIVE_TELEMETRY_POLL_MS);
-    ACTIVE_POLL_TIMERS.set(threadId, timer);
+interface ActivePollState {
+  listeners: Set<ActivePollListener>;
+  timer: ReturnType<typeof setTimeout> | null;
+  inFlight: boolean;
+  failures: number;
+}
+
+const ACTIVE_POLL_STATES = new Map<string, ActivePollState>();
+let visibilityListenerAttached = false;
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.hidden === true;
+}
+
+function nextTelemetryPollDelay(failures: number): number {
+  if (failures <= 0) return ACTIVE_TELEMETRY_POLL_MS;
+  return Math.min(
+    MAX_TELEMETRY_POLL_BACKOFF_MS,
+    ACTIVE_TELEMETRY_POLL_MS * Math.pow(2, Math.min(failures, 6)),
+  );
+}
+
+function clearPollTimer(state: ActivePollState): void {
+  if (state.timer !== null) {
+    clearTimeout(state.timer);
+    state.timer = null;
   }
+}
+
+function scheduleActivePoll(threadId: string, state: ActivePollState, delayMs: number): void {
+  clearPollTimer(state);
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    if (ACTIVE_POLL_STATES.get(threadId) !== state || state.listeners.size === 0) return;
+    if (isDocumentHidden()) {
+      scheduleActivePoll(threadId, state, ACTIVE_TELEMETRY_POLL_MS);
+      return;
+    }
+    const listeners = [...state.listeners];
+    if (state.inFlight || listeners.some((listener) => listener.isFetching())) {
+      scheduleActivePoll(threadId, state, nextTelemetryPollDelay(state.failures));
+      return;
+    }
+    const first = listeners[0];
+    if (!first) return;
+    state.inFlight = true;
+    let failed = false;
+    let resolvedIsError: boolean | undefined;
+    void Promise.resolve()
+      .then(() => first.tick())
+      .then((result) => {
+        if (result && typeof result === "object" && "isError" in result) {
+          resolvedIsError = Boolean((result as { isError?: unknown }).isError);
+        }
+      })
+      .catch(() => {
+        failed = true;
+      })
+      .finally(() => {
+        state.inFlight = false;
+        if (ACTIVE_POLL_STATES.get(threadId) !== state || state.listeners.size === 0) return;
+        const isErr = resolvedIsError !== undefined ? resolvedIsError : failed || first.hasError();
+        state.failures = isErr ? state.failures + 1 : 0;
+        scheduleActivePoll(threadId, state, nextTelemetryPollDelay(state.failures));
+      });
+  }, delayMs);
+}
+
+function handleGlobalVisibilityChange(): void {
+  if (isDocumentHidden()) return;
+  for (const [threadId, state] of ACTIVE_POLL_STATES.entries()) {
+    if (state.listeners.size === 0) continue;
+    state.failures = 0;
+    if (!state.inFlight) {
+      scheduleActivePoll(threadId, state, 0);
+    }
+  }
+}
+
+function ensureVisibilityListener(): void {
+  if (visibilityListenerAttached || typeof document === "undefined") return;
+  document.addEventListener("visibilitychange", handleGlobalVisibilityChange);
+  visibilityListenerAttached = true;
+}
+
+function maybeDetachVisibilityListener(): void {
+  if (
+    !visibilityListenerAttached ||
+    ACTIVE_POLL_STATES.size > 0 ||
+    typeof document === "undefined"
+  ) {
+    return;
+  }
+  document.removeEventListener("visibilitychange", handleGlobalVisibilityChange);
+  visibilityListenerAttached = false;
+}
+
+function subscribeActivePoll(threadId: string, listener: ActivePollListener): () => void {
+  let state = ACTIVE_POLL_STATES.get(threadId);
+  if (!state) {
+    state = {
+      listeners: new Set(),
+      timer: null,
+      inFlight: false,
+      failures: 0,
+    };
+    ACTIVE_POLL_STATES.set(threadId, state);
+    ensureVisibilityListener();
+    scheduleActivePoll(threadId, state, ACTIVE_TELEMETRY_POLL_MS);
+  }
+  state.listeners.add(listener);
 
   return () => {
-    const current = ACTIVE_POLL_LISTENERS.get(threadId);
+    const current = ACTIVE_POLL_STATES.get(threadId);
     if (!current) return;
-    current.delete(onTick);
-    if (current.size === 0) {
-      ACTIVE_POLL_LISTENERS.delete(threadId);
-      const timer = ACTIVE_POLL_TIMERS.get(threadId);
-      if (timer) {
-        clearInterval(timer);
-        ACTIVE_POLL_TIMERS.delete(threadId);
-      }
+    current.listeners.delete(listener);
+    if (current.listeners.size === 0) {
+      clearPollTimer(current);
+      ACTIVE_POLL_STATES.delete(threadId);
+      maybeDetachVisibilityListener();
     }
   };
 }
@@ -137,12 +234,21 @@ export function useAntigravityThreadTelemetry(
     enabled: queryEnabled,
   });
 
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
+  const isFetchingRef = useRef(query.isFetching);
+  isFetchingRef.current = query.isFetching;
+  const hasErrorRef = useRef(Boolean(query.error));
+  hasErrorRef.current = Boolean(query.error);
+
   useEffect(() => {
     if (!queryEnabled || !isActive || !threadId) return;
-    return subscribeActivePoll(threadId, () => {
-      void query.refetch();
+    return subscribeActivePoll(threadId, {
+      tick: () => refetchRef.current(),
+      isFetching: () => isFetchingRef.current,
+      hasError: () => hasErrorRef.current,
     });
-  }, [queryEnabled, isActive, threadId, query.refetch]);
+  }, [queryEnabled, isActive, threadId]);
 
   const realtimeState = useRealtimeConnectionState();
   const prevRealtimeRef = useRef<string | null>(null);

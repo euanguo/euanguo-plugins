@@ -3,6 +3,7 @@ import {
   type BbPluginApi,
 } from "@get-bb/plugin-sdk";
 
+import { retryIdempotentSdkRead, type RetryOptions } from "./loopback-retry.ts";
 import type {
   AuthoritativeThreadRow,
   RecoverySdkThreadRow,
@@ -108,15 +109,30 @@ export function toThreadWireRow(
   };
 }
 
-export function createThreadReader(bb: BbPluginApi): ThreadReader {
+export function createThreadReader(
+  bb: BbPluginApi,
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
+  },
+): ThreadReader {
+  const readRetryOpts: RetryOptions = {
+    ...options?.retry,
+    disposeSignal: options?.signal,
+  };
+
   const listArchivedThreads = async (): Promise<ThreadPage> => {
     const collected: RecoverySdkThreadRow[] = [];
     for (let page = 0; page < ARCHIVED_PAGE_LIMIT; page += 1) {
-      const rows = await bb.sdk.threads.list({
-        archived: true,
-        limit: ARCHIVED_PAGE_SIZE,
-        offset: page * ARCHIVED_PAGE_SIZE,
-      });
+      const rows = await retryIdempotentSdkRead(
+        () =>
+          bb.sdk.threads.list({
+            archived: true,
+            limit: ARCHIVED_PAGE_SIZE,
+            offset: page * ARCHIVED_PAGE_SIZE,
+          }),
+        readRetryOpts,
+      );
       collected.push(...rows);
       if (rows.length < ARCHIVED_PAGE_SIZE) break;
     }
@@ -131,13 +147,17 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
   ): Promise<ThreadPage> => {
     const collected: RecoverySdkThreadRow[] = [];
     for (let page = 0; page < BULK_PAGE_LIMIT; page += 1) {
-      const rows = await bb.sdk.threads.list({
-        ...filters,
-        // Bulk deletion needs the full family, including rows bb hides.
-        includeHidden: true,
-        limit: BULK_PAGE_SIZE,
-        offset: page * BULK_PAGE_SIZE,
-      });
+      const rows = await retryIdempotentSdkRead(
+        () =>
+          bb.sdk.threads.list({
+            ...filters,
+            // Bulk deletion needs the full family, including rows bb hides.
+            includeHidden: true,
+            limit: BULK_PAGE_SIZE,
+            offset: page * BULK_PAGE_SIZE,
+          }),
+        readRetryOpts,
+      );
       collected.push(...rows);
       if (rows.length < BULK_PAGE_SIZE) {
         return { rows: collected, truncated: false };
@@ -173,11 +193,15 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
     const collected: RecoverySdkThreadRow[] = [];
     let scanned = 0;
     for (let page = 0; page < BULK_PAGE_LIMIT; page += 1) {
-      const rows: RecoverySdkThreadRow[] = await bb.sdk.threads.list({
-        archived: false,
-        limit: BULK_PAGE_SIZE,
-        offset: page * BULK_PAGE_SIZE,
-      });
+      const rows: RecoverySdkThreadRow[] = await retryIdempotentSdkRead(
+        () =>
+          bb.sdk.threads.list({
+            archived: false,
+            limit: BULK_PAGE_SIZE,
+            offset: page * BULK_PAGE_SIZE,
+          }),
+        readRetryOpts,
+      );
       scanned += rows.length;
       collected.push(...rows.filter((row) => row.visibility === "visible"));
       // Stop on the raw page size. Hidden rows still count toward pagination.
@@ -198,12 +222,16 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
       archived: boolean,
     ): Promise<RecoverySdkThreadRow | null> => {
       try {
-        const rows = await bb.sdk.threads.list({
-          threadIds: [threadId],
-          archived,
-          includeHidden: true,
-          limit: 1,
-        });
+        const rows = await retryIdempotentSdkRead(
+          () =>
+            bb.sdk.threads.list({
+              threadIds: [threadId],
+              archived,
+              includeHidden: true,
+              limit: 1,
+            }),
+          readRetryOpts,
+        );
         return rows.find((row) => row.id === threadId) ?? null;
       } catch {
         return null;
@@ -232,7 +260,10 @@ export function createThreadReader(bb: BbPluginApi): ThreadReader {
   };
 
   const hostsById = async (): Promise<Map<string, ResolvedHostSummary>> => {
-    const hosts = await bb.sdk.hosts.list();
+    const hosts = await retryIdempotentSdkRead(
+      () => bb.sdk.hosts.list(),
+      readRetryOpts,
+    );
     return new Map(
       hosts.map((host) => [
         host.id,

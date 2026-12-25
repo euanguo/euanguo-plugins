@@ -329,6 +329,7 @@ export class PickerProMenu {
   private frame = 0;
   private started = false;
   private disposed = false;
+  private waitTimers = new Set<number>();
   private pendingKeys = new Set<string>();
   private searchTerm = "";
 
@@ -388,6 +389,10 @@ export class PickerProMenu {
       }
       this.frame = 0;
     }
+    for (const timer of this.waitTimers) {
+      this.win.clearTimeout(timer);
+    }
+    this.waitTimers.clear();
     this.restore();
   }
 
@@ -1899,12 +1904,18 @@ export class PickerProMenu {
   private waitFor(check: () => boolean, timeoutMs = 800): Promise<void> {
     const started = Date.now();
     return new Promise((resolve) => {
+      let timerId: number | null = null;
       const tick = () => {
+        if (timerId !== null) {
+          this.waitTimers.delete(timerId);
+          timerId = null;
+        }
         if (this.disposed || check() || Date.now() - started > timeoutMs) {
           resolve();
           return;
         }
-        this.win.setTimeout(tick, 16);
+        timerId = this.win.setTimeout(tick, 16);
+        this.waitTimers.add(timerId);
       };
       tick();
     });

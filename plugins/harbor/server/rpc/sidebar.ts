@@ -11,6 +11,16 @@ import type { createGroupStore } from "../../lib/stores/group-store.ts";
 import type { createOrderStore, OrderWrite } from "../../lib/stores/order-store.ts";
 import type { HarborRpcHandlers } from "../contract.ts";
 import type { StoredLifecycleRow } from "../lifecycle-service.ts";
+import {
+  createRateLimitedWarn,
+  errorSignature,
+  isCallerDisconnectOrAbortError,
+  isTransientLoopbackError,
+  raceWithSignal,
+  retryIdempotentSdkRead,
+  type RateLimitedLogger,
+  type RetryOptions,
+} from "../loopback-retry.ts";
 import type { ProjectService } from "../project-service.ts";
 import {
   toThreadWireFields,
@@ -49,6 +59,8 @@ export interface SidebarHandlerDeps {
   readonly threads: ThreadReader;
   readonly listVisibleThreadRows: () => Promise<ThreadPage>;
   readonly bulkDelete: ReturnType<typeof createBulkDeleteCoordinator>;
+  readonly signal?: AbortSignal;
+  readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
 }
 
 function compareCodepoints(left: string, right: string): number {
@@ -75,27 +87,107 @@ export async function readPinnedOrder(
   };
 }
 
+type SettledThreadsResult = {
+  truncated?: boolean;
+  threads: Array<
+    { settledAt: number } & ReturnType<typeof toThreadWireFields>
+  >;
+};
+
+const settledStateByReader = new WeakMap<
+  ThreadReader,
+  {
+    lastKnown: SettledThreadsResult | null;
+    warnLogger: RateLimitedLogger;
+  }
+>();
+
+function settledStateFor(
+  bb: BbPluginApi,
+  threads: ThreadReader,
+  warnWindowMs?: number,
+  now?: () => number,
+) {
+  let state = settledStateByReader.get(threads);
+  if (!state) {
+    state = {
+      lastKnown: null,
+      warnLogger: createRateLimitedWarn(bb.log, warnWindowMs, now),
+    };
+    settledStateByReader.set(threads, state);
+  }
+  return state;
+}
+
+function filterSettledSnapshot(
+  snapshot: SettledThreadsResult | null,
+  settledAtById: ReadonlyMap<string, number>,
+): SettledThreadsResult {
+  if (!snapshot) return { threads: [] };
+  return {
+    ...(snapshot.truncated ? { truncated: true } : {}),
+    threads: snapshot.threads
+      .filter((thread) => settledAtById.has(thread.id))
+      .map((thread) => ({
+        ...thread,
+        settledAt: settledAtById.get(thread.id) ?? thread.settledAt,
+      })),
+  };
+}
+
 export async function readSettledThreads(
   bb: BbPluginApi,
   readAll: () => StoredLifecycleRow[],
   threads: ThreadReader,
-) {
-  const now = Date.now();
+  options?: {
+    readonly signal?: AbortSignal;
+    readonly disposeSignal?: AbortSignal;
+    readonly warnWindowMs?: number;
+    readonly now?: () => number;
+  },
+): Promise<SettledThreadsResult> {
+  const nowMs = options?.now ? options.now() : Date.now();
   const settledAtById = new Map<string, number>();
   for (const row of readAll()) {
-    if (row.settledAt !== null && isWithinSettledWindow(row.settledAt, now)) {
+    if (row.settledAt !== null && isWithinSettledWindow(row.settledAt, nowMs)) {
       settledAtById.set(row.threadId, row.settledAt);
     }
   }
-  if (settledAtById.size === 0) return { threads: [] };
+  const state = settledStateFor(bb, threads, options?.warnWindowMs, options?.now);
+  if (settledAtById.size === 0) {
+    state.lastKnown = { threads: [] };
+    return { threads: [] };
+  }
+  if (options?.signal?.aborted || options?.disposeSignal?.aborted) {
+    bb.log.debug?.("listing archived threads skipped due to aborted context");
+    return filterSettledSnapshot(state.lastKnown, settledAtById);
+  }
   let archived: Awaited<ReturnType<typeof threads.listArchivedThreads>>;
   try {
-    archived = await threads.listArchivedThreads();
+    archived = await raceWithSignal(
+      threads.listArchivedThreads(),
+      options?.signal,
+    );
   } catch (error) {
-    bb.log.warn(`listing archived threads failed: ${String(error)}`);
+    if (
+      isCallerDisconnectOrAbortError(error, options?.signal) ||
+      options?.disposeSignal?.aborted
+    ) {
+      bb.log.debug?.(
+        `listing archived threads aborted/disconnected: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return filterSettledSnapshot(state.lastKnown, settledAtById);
+    }
+    if (isTransientLoopbackError(error)) {
+      state.warnLogger.warn(
+        `archived:${errorSignature(error)}`,
+        `listing archived threads failed: ${String(error)}`,
+      );
+      return filterSettledSnapshot(state.lastKnown, settledAtById);
+    }
     throw error;
   }
-  return {
+  const result: SettledThreadsResult = {
     ...(archived.truncated ? { truncated: true } : {}),
     threads: archived.rows
       .filter((thread) => settledAtById.has(thread.id))
@@ -104,6 +196,8 @@ export async function readSettledThreads(
         ...toThreadWireFields(thread),
       })),
   };
+  state.lastKnown = result;
+  return result;
 }
 
 export function sidebarHandlers(
@@ -128,7 +222,10 @@ export function sidebarHandlers(
     batchSettleThreads,
     threads,
     bulkDelete,
+    signal,
+    retry,
   } = deps;
+  const readRetryOpts: RetryOptions = { ...retry, disposeSignal: signal };
 
   return {
     async mutateGroup(input) {
@@ -221,7 +318,10 @@ export function sidebarHandlers(
     async listThreadsForRecovery() {
       const [rows, projectList, hostsById] = await Promise.all([
         threads.listVisibleThreadRows(),
-        bb.sdk.projects.list({ includePersonal: true }),
+        retryIdempotentSdkRead(
+          () => bb.sdk.projects.list({ includePersonal: true }),
+          readRetryOpts,
+        ),
         threads.hostsById(),
       ]);
       return {

@@ -74,28 +74,45 @@ export function ModelPickerProSettings() {
   const rpc = useRpc<typeof modelPickerProRpcContract>();
   const [state, setState] = useState<PickerProState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmAction, setConfirmAction] = useState<ConfirmAction>(null);
-  // Sequence guard prevents stale getState responses from overwriting newer mutations.
+  // Sequence and mount guards prevent stale or post-unmount updates.
   const requestSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const load = useCallback(() => {
-    const seq = ++requestSeqRef.current;
-    void rpc
-      .call("getState", {})
-      .then((next) => {
-        if (seq !== requestSeqRef.current) return;
-        setState(next);
-        setError(null);
-      })
-      .catch((cause: unknown) => {
-        if (seq !== requestSeqRef.current) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
-      });
-  }, [rpc]);
+  const load = useCallback(
+    (refreshModels = false) => {
+      const seq = ++requestSeqRef.current;
+      if (refreshModels) setRefreshing(true);
+      void rpc
+        .call("getState", refreshModels ? { refreshModels: true } : {})
+        .then((next) => {
+          if (!mountedRef.current || seq !== requestSeqRef.current) return;
+          setState(next);
+          setError(null);
+          if (refreshModels) announcePickerProStateChanged(next);
+        })
+        .catch((cause: unknown) => {
+          if (!mountedRef.current || seq !== requestSeqRef.current) return;
+          setError(cause instanceof Error ? cause.message : String(cause));
+        })
+        .finally(() => {
+          if (mountedRef.current && seq === requestSeqRef.current) {
+            setRefreshing(false);
+          }
+        });
+    },
+    [rpc],
+  );
 
   useEffect(() => {
+    mountedRef.current = true;
     load();
+    return () => {
+      mountedRef.current = false;
+      requestSeqRef.current += 1;
+    };
   }, [load]);
 
   useRealtime(STATE_CHANNEL, () => {
@@ -113,19 +130,24 @@ export function ModelPickerProSettings() {
       try {
         const next = await action();
         requestSeqRef.current += 1;
+        if (!mountedRef.current) return true;
         setState(next);
         announcePickerProStateChanged(next);
         return true;
       } catch (cause: unknown) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        if (mountedRef.current) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
         return false;
       } finally {
-        setBusyKeys((prev) => {
-          if (!prev.has(key)) return prev;
-          const next = new Set(prev);
-          next.delete(key);
-          return next;
-        });
+        if (mountedRef.current) {
+          setBusyKeys((prev) => {
+            if (!prev.has(key)) return prev;
+            const next = new Set(prev);
+            next.delete(key);
+            return next;
+          });
+        }
       }
     },
     [],
@@ -203,7 +225,7 @@ export function ModelPickerProSettings() {
     } else if (confirmAction === "clearRecent") {
       ok = await applyMutation("clearRecent", () => rpc.call("clearRecent", {}));
     }
-    if (ok) setConfirmAction(null);
+    if (ok && mountedRef.current) setConfirmAction(null);
   }, [applyMutation, confirmAction, rpc]);
 
   const favoriteKeys = useMemo(
@@ -215,7 +237,17 @@ export function ModelPickerProSettings() {
     return (
       <div className={SETTINGS_CARD_CLASS}>
         {error ? (
-          <SettingsListMessage tone="error">{error}</SettingsListMessage>
+          <div className="flex flex-col items-start gap-3">
+            <SettingsListMessage tone="error">{error}</SettingsListMessage>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={refreshing}
+              onClick={() => load(true)}
+            >
+              {refreshing ? "刷新中…" : "重试"}
+            </Button>
+          </div>
         ) : (
           <SettingsListMessage>正在加载模型选择器设置…</SettingsListMessage>
         )}
@@ -267,14 +299,24 @@ export function ModelPickerProSettings() {
         title="功能开关"
         description="分别控制总开关、行内收藏星标以及最近使用模型置顶；关闭总开关会立刻恢复 BB 原生模型选择器。"
         action={
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={resetBusy}
-            onClick={() => openConfirm("reset")}
-          >
-            恢复默认
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={refreshing}
+              onClick={() => load(true)}
+            >
+              {refreshing ? "刷新中…" : "刷新目录"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={resetBusy}
+              onClick={() => openConfirm("reset")}
+            >
+              恢复默认
+            </Button>
+          </div>
         }
       >
         <SettingsRowList>

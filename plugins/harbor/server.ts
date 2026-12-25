@@ -126,6 +126,7 @@ import { harborRpcContract } from "./server/contract.ts";
 const WORKSPACE_FACTS_TIMEOUT_MS = 15_000;
 
 export default function plugin(bb: BbPluginApi) {
+  const disposeController = new AbortController();
   const agentAccess = createAgentAccessStore(bb);
   const appearance = createAppearanceStore(bb);
   const sidebarPresets = createSidebarPresetStore(bb);
@@ -140,7 +141,9 @@ export default function plugin(bb: BbPluginApi) {
   const groups = createGroupStore(db);
   const orders = createOrderStore(db);
   const viewPreferences = createViewPreferenceStore(db);
-  const threadReader = createThreadReader(bb);
+  const threadReader = createThreadReader(bb, {
+    signal: disposeController.signal,
+  });
   const worktreeHost = bb.hosts.experimental_client({
     contract: worktreeDirectoryContract,
   });
@@ -182,6 +185,7 @@ export default function plugin(bb: BbPluginApi) {
         },
       ),
     probeWorkspaceFacts,
+    signal: disposeController.signal,
   });
 
   /**
@@ -237,9 +241,11 @@ export default function plugin(bb: BbPluginApi) {
     index: sidebarIndex,
     featureStore: featureWiring.store,
     featureMembers: () => featureWiring.service.snapshot().members,
+    signal: disposeController.signal,
   });
   const {
     readWorkspaceDescriptors,
+    refreshAndReadDescriptors,
     refresh: refreshSidebarIndex,
   } = sidebarIndexService;
 
@@ -310,6 +316,7 @@ export default function plugin(bb: BbPluginApi) {
       threads: threadReader,
       listVisibleThreadRows: () => threadReader.listVisibleThreadRows(),
       featureService: featureWiring.service,
+      signal: disposeController.signal,
     }),
     ...settingsHandlers({
       bb,
@@ -324,6 +331,7 @@ export default function plugin(bb: BbPluginApi) {
       projectSource,
       refreshFeatures: () => featureWiring.service.refresh({ afterWrite: true }),
       refreshSidebarIndex,
+      signal: disposeController.signal,
     }),
     ...sidebarHandlers({
       bb,
@@ -339,6 +347,7 @@ export default function plugin(bb: BbPluginApi) {
       threads: threadReader,
       listVisibleThreadRows: () => threadReader.listVisibleThreadRows(),
       bulkDelete,
+      signal: disposeController.signal,
     }),
     ...workspaceHandlers({
       bb,
@@ -346,7 +355,9 @@ export default function plugin(bb: BbPluginApi) {
       harborAgentActions,
       readWorkspaceDescriptors,
       refreshSidebarIndex,
+      refreshAndReadDescriptors,
       removal: worktreeRemoval,
+      signal: disposeController.signal,
     }),
     ...featureWiring.handlers,
   });
@@ -376,7 +387,10 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.active", onThreadActivity);
   bb.events.on("thread.idle", onThreadActivity);
   bb.events.on("thread.failed", onThreadActivity);
-  bb.onDispose(() => featureWiring.service.dispose());
+  bb.onDispose(() => {
+    disposeController.abort(new Error("plugin disposed"));
+    featureWiring.service.dispose();
+  });
 
   /**
    * Harbor in front of agents: the map they can read, the four writes they may

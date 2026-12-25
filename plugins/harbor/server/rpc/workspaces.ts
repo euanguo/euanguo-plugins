@@ -20,13 +20,18 @@ import type {
   WorktreeSurvey,
 } from "../../lib/domain/worktree-removal.ts";
 import type { HarborRpcHandlers } from "../contract.ts";
+import { retryIdempotentSdkRead, type RetryOptions } from "../loopback-retry.ts";
 import type { ProjectService } from "../project-service.ts";
+import type { SidebarRefreshOutcome } from "../sidebar-index-service.ts";
 
 export interface WorkspaceHandlerDeps {
   readonly bb: BbPluginApi;
   readonly projects: ProjectService;
   readonly harborAgentActions: HarborAgentActions;
   readonly refreshSidebarIndex: () => Promise<SidebarIndex | null>;
+  readonly refreshAndReadDescriptors?: (
+    signal?: AbortSignal,
+  ) => Promise<SidebarRefreshOutcome>;
   readonly readWorkspaceDescriptors: () => Promise<{
     environments: Readonly<Record<string, WorkspaceEnvironmentDescriptor>>;
     projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
@@ -34,6 +39,8 @@ export interface WorkspaceHandlerDeps {
     localHostId?: string | null;
     truncated: boolean;
   }>;
+  readonly signal?: AbortSignal;
+  readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
   readonly removal: {
     inspect: (environmentId: string) => Promise<{
       survey: WorktreeSurvey;
@@ -66,15 +73,30 @@ export function workspaceHandlers(
   | "renameEnvironment"
   | "spawnThread"
 > {
-  const { bb, projects, harborAgentActions, readWorkspaceDescriptors, refreshSidebarIndex, removal } =
-    deps;
+  const {
+    bb,
+    projects,
+    harborAgentActions,
+    readWorkspaceDescriptors,
+    refreshSidebarIndex,
+    refreshAndReadDescriptors,
+    signal,
+    retry,
+    removal,
+  } = deps;
+  const readRetryOpts: RetryOptions = { ...retry, disposeSignal: signal };
 
   return {
-    async getWorkspaceState() {
-      const [paths, index] = await Promise.all([
-        readWorkspaceDescriptors(),
-        refreshSidebarIndex(),
-      ]);
+    async getWorkspaceState(_input, context) {
+      const { paths, index } = refreshAndReadDescriptors
+        ? await refreshAndReadDescriptors(context?.experimental_signal)
+        : await Promise.all([
+            readWorkspaceDescriptors(),
+            refreshSidebarIndex(),
+          ]).then(([pathsValue, indexValue]) => ({
+            paths: pathsValue,
+            index: indexValue,
+          }));
       const repoFacts =
         index === null
           ? NO_REPO_FACTS
@@ -109,18 +131,25 @@ export function workspaceHandlers(
         }
         case "activateOrphan": {
           const normalizedTarget = normalizeFeaturePath(input.path);
-          const environments = await bb.sdk.environments
-            .list({ hostId: input.hostId, limit: 1_000 })
-            .catch(() => []);
+          const environments = await retryIdempotentSdkRead(
+            () => bb.sdk.environments.list({ hostId: input.hostId, limit: 1_000 }),
+            readRetryOpts,
+          ).catch(() => []);
           const existingEnv = environments.find(
             (candidate) =>
               typeof candidate.path === "string" &&
               normalizeFeaturePath(candidate.path) === normalizedTarget,
           );
           if (existingEnv !== undefined && (!input.prompt || input.prompt.trim().length === 0)) {
-            const threads = await bb.sdk.threads
-              .list({ environmentId: existingEnv.id, archived: false, limit: 200 })
-              .catch(() => []);
+            const threads = await retryIdempotentSdkRead(
+              () =>
+                bb.sdk.threads.list({
+                  environmentId: existingEnv.id,
+                  archived: false,
+                  limit: 200,
+                }),
+              readRetryOpts,
+            ).catch(() => []);
             if (threads[0] !== undefined) {
               return { environmentId: existingEnv.id, threadId: threads[0].id };
             }

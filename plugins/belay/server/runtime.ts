@@ -537,7 +537,13 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     await publishMainThreadAttention(threadId);
   }
 
+  let startupTimer: ReturnType<typeof setTimeout> | null = null;
+
   function dispose(): void {
+    if (startupTimer !== null) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+    }
     startupAbort.abort();
     unsubSignal();
     unsubExit();
@@ -558,6 +564,7 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
       stores,
       hosts,
       logger,
+      disposeSignal: startupAbort.signal,
       ...opts,
     });
 
@@ -588,48 +595,68 @@ export function createBelayServerRuntime(options: CreateBelayServerRuntimeOption
     bb.onDispose(() => dispose());
   }
 
+  async function runStartupSweep(signal: AbortSignal): Promise<void> {
+    if (signal.aborted || startupAbort.signal.aborted) return;
+    let result: Awaited<ReturnType<typeof lifecycle.reconcileRunning>>;
+    try {
+      result = await lifecycle.reconcileRunning();
+    } catch (error: unknown) {
+      if (!signal.aborted && !startupAbort.signal.aborted) {
+        logger.warn("belay startup reconcile failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return;
+    }
+    if (signal.aborted || startupAbort.signal.aborted) return;
+    if (result.gates > 0 || result.roundsSettled > 0 || result.roundsRearmed > 0) {
+      logger.info("belay startup reconcile", { ...result });
+    }
+    try {
+      const swept = await cleanupOrphanedReviewEnvironments({ signal });
+      if (
+        !signal.aborted &&
+        !startupAbort.signal.aborted &&
+        (swept.deletedEnvironmentIds.length > 0 ||
+          swept.failed.length > 0 ||
+          swept.prunedDiskSnapshots > 0)
+      ) {
+        logger.info("belay startup snapshot cleanup", {
+          scanned: swept.scanned,
+          matchedSnapshots: swept.matchedSnapshots,
+          deletedCount: swept.deletedEnvironmentIds.length,
+          skippedCount: swept.skipped.length,
+          failedCount: swept.failed.length,
+          prunedDiskSnapshots: swept.prunedDiskSnapshots,
+        });
+      }
+    } catch (error: unknown) {
+      if (!signal.aborted && !startupAbort.signal.aborted) {
+        logger.warn("belay startup snapshot cleanup failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
   if (options.reconcileOnStart !== false) {
-    void lifecycle.reconcileRunning().then(
-      async (result) => {
-        if (startupAbort.signal.aborted) return;
-        if (result.gates > 0 || result.roundsSettled > 0 || result.roundsRearmed > 0) {
-          logger.info("belay startup reconcile", { ...result });
-        }
-        try {
-          const swept = await cleanupOrphanedReviewEnvironments({
-            signal: startupAbort.signal,
-          });
-          if (
-            !startupAbort.signal.aborted &&
-            (swept.deletedEnvironmentIds.length > 0 ||
-              swept.failed.length > 0 ||
-              swept.prunedDiskSnapshots > 0)
-          ) {
-            logger.info("belay startup snapshot cleanup", {
-              scanned: swept.scanned,
-              matchedSnapshots: swept.matchedSnapshots,
-              deletedCount: swept.deletedEnvironmentIds.length,
-              skippedCount: swept.skipped.length,
-              failedCount: swept.failed.length,
-              prunedDiskSnapshots: swept.prunedDiskSnapshots,
-            });
-          }
-        } catch (error: unknown) {
-          if (!startupAbort.signal.aborted) {
-            logger.warn("belay startup snapshot cleanup failed", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-      },
-      (error: unknown) => {
-        if (!startupAbort.signal.aborted) {
-          logger.warn("belay startup reconcile failed", {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      },
-    );
+    if (options.registerSurfaces !== false && typeof bb.background?.service === "function") {
+      bb.background.service("belay-startup-reconcile", {
+        async start(serviceSignal) {
+          await runStartupSweep(serviceSignal);
+        },
+      });
+    } else if (options.registerSurfaces === false) {
+      // Preserve synchronous reconcileRunning() prologue only in surface-less unit tests.
+      void runStartupSweep(startupAbort.signal);
+    } else {
+      // Host without bb.background.service: defer out of factory registration via unref'd timer.
+      startupTimer = setTimeout(() => {
+        startupTimer = null;
+        void runStartupSweep(startupAbort.signal);
+      }, 0);
+      (startupTimer as { readonly unref?: () => void }).unref?.();
+    }
   }
 
   return {

@@ -3,8 +3,10 @@ import type { BelayStores, SessionService } from "../belay-core/core/index.ts";
 import type { ClockPort, LoggerPort } from "../belay-core/ports/index.ts";
 import type { EffectiveBelayPolicy } from "../lib/bb-policy.ts";
 import type { BbMetaStore } from "./bb-sqlite-adapter.ts";
+import { logLifecycleOrTransientWarning } from "./review-env-cleanup.ts";
 
 const DEFAULT_MIN_ATTENTION_INTERVAL_MS = 5_000;
+const MAX_LAST_CHECKED_ENTRIES = 500;
 
 /**
  * BB-specific `thread.idle` reaction for the *main* (non-review-seat) thread: a soft, purely
@@ -39,7 +41,20 @@ export function createMainThreadAttention(
       .find((session) => metaStore.getSessionMeta(session.sessionId)?.originThreadId === threadId);
     if (!activeSession) return;
     inFlight.add(threadId);
+    lastCheckedAt.delete(threadId);
     lastCheckedAt.set(threadId, now);
+    if (lastCheckedAt.size > MAX_LAST_CHECKED_ENTRIES) {
+      for (const [id, checkedAt] of lastCheckedAt.entries()) {
+        if (now - checkedAt >= minIntervalMs) {
+          lastCheckedAt.delete(id);
+        }
+      }
+      while (lastCheckedAt.size > MAX_LAST_CHECKED_ENTRIES) {
+        const oldest = lastCheckedAt.keys().next().value;
+        if (oldest === undefined) break;
+        lastCheckedAt.delete(oldest);
+      }
+    }
     const meta = metaStore.getSessionMeta(activeSession.sessionId);
     const policy = getEffectivePolicy(meta?.projectId);
     try {
@@ -78,9 +93,14 @@ export function createMainThreadAttention(
         at: clock.nowMs(),
       });
     } catch (error) {
-      logger.warn("belay main-thread idle attention check failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logLifecycleOrTransientWarning(
+        logger,
+        "attention:idle-check",
+        "belay main-thread idle attention check skipped",
+        "belay main-thread idle attention check failed",
+        { error: error instanceof Error ? error.message : String(error) },
+        error,
+      );
     } finally {
       inFlight.delete(threadId);
     }

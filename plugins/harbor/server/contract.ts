@@ -5,7 +5,10 @@
  * full Zod input/output validation on the server and zero runtime `zod` weight
  * in browser bundles (frontend uses `import type { harborRpcContract }`).
  */
-import type { PluginRpcHandlers } from "@get-bb/plugin-sdk";
+import type {
+  ExperimentalPluginRpcHandlerContext,
+  PluginRpcHandlers,
+} from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 import { DEFAULT_GROUP_ICON } from "../lib/domain/group-icons.ts";
@@ -845,7 +848,9 @@ export const harborRpcContract = defineRpcContract({
   },
 });
 
-export type HarborRpcHandlers<Method extends keyof typeof harborRpcContract> = Pick<
-  PluginRpcHandlers<typeof harborRpcContract>,
-  Method
->;
+export type HarborRpcHandlers<Method extends keyof typeof harborRpcContract> = {
+  [Key in Method]: (
+    input: Parameters<PluginRpcHandlers<typeof harborRpcContract>[Key]>[0],
+    context?: ExperimentalPluginRpcHandlerContext,
+  ) => ReturnType<PluginRpcHandlers<typeof harborRpcContract>[Key]>;
+};

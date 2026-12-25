@@ -6,6 +6,13 @@ export type ThreadEventRow = Awaited<
 >[number];
 import { BoundedMap } from "./runtime-primitives.ts";
 import {
+  createRateLimitedWarn,
+  isExpectedDisconnectOrAbortError,
+  isTransientLoopbackError,
+  raceWithCallerSignal,
+  retryIdempotentSdkRead,
+} from "./rpc-errors.ts";
+import {
   emptyPlanSnapshot,
   emptyThreadTelemetrySnapshot,
   emptyUsageTelemetry,
@@ -565,28 +572,52 @@ export function foldThreadEventRow(
   }
 }
 
+interface ThreadMeta {
+  providerId: string | null;
+  hostId: string | null;
+  updatedAt: number | null;
+  status: string | null;
+}
+
+interface FullFoldResult {
+  state: ThreadFoldState;
+  degraded: boolean;
+}
+
 export function createTelemetryService(options: {
   bb: BbPluginApi;
   providerId: string;
   hostBridge: HostTelemetryBridge | null;
+  retryDelaysMs?: readonly number[];
+  maxEventPages?: number;
 }) {
-  const { bb, providerId, hostBridge } = options;
+  const { bb, providerId, hostBridge, retryDelaysMs } = options;
+  const maxEventPages = options.maxEventPages ?? MAX_EVENT_PAGES;
+  const warnTransient = createRateLimitedWarn(60_000, 200);
   const cursorCache = new BoundedMap<string, ThreadFoldState>(MAX_THREAD_CURSORS);
   const hostCache = new BoundedMap<string, HostLocalCacheEntry>(MAX_THREAD_CURSORS);
   const childMetaCache = new BoundedMap<string, ChildThreadMetaCache>(200);
+  const inflightFullTelemetry = new Map<string, Promise<FullFoldResult>>();
+  const inflightHostTelemetry = new Map<
+    string,
+    Promise<{ local: LocalThreadTelemetry | null; reachable: boolean }>
+  >();
+  const disposeController = new AbortController();
 
   async function resolveThreadMeta(
     threadId: string,
     signal?: AbortSignal,
-  ): Promise<{
-    providerId: string | null;
-    hostId: string | null;
-    updatedAt: number | null;
-    status: string | null;
-  } | null> {
+  ): Promise<ThreadMeta | null> {
     let detail: any;
     try {
-      detail = await bb.sdk.threads.get({ threadId, include: "environment", signal });
+      detail = await retryIdempotentSdkRead(
+        () => bb.sdk.threads.get({ threadId, include: "environment", signal }),
+        {
+          callerSignal: signal,
+          disposeSignal: disposeController.signal,
+          delaysMs: retryDelaysMs,
+        },
+      );
     } catch {
       return null;
     }
@@ -599,10 +630,18 @@ export function createTelemetryService(options: {
         : null;
     if (!hostId && typeof thread.environmentId === "string" && thread.environmentId.length > 0) {
       try {
-        const envDetail: any = await bb.sdk.environments.get({
-          environmentId: thread.environmentId,
-          signal,
-        });
+        const envDetail: any = await retryIdempotentSdkRead(
+          () =>
+            bb.sdk.environments.get({
+              environmentId: thread.environmentId,
+              signal,
+            }),
+          {
+            callerSignal: signal,
+            disposeSignal: disposeController.signal,
+            delaysMs: retryDelaysMs,
+          },
+        );
         const envObj = envDetail?.environment ?? envDetail;
         if (typeof envObj?.hostId === "string" && envObj.hostId.length > 0) {
           hostId = envObj.hostId;
@@ -622,35 +661,88 @@ export function createTelemetryService(options: {
 
   async function syncFoldStateFull(
     threadId: string,
-    signal?: AbortSignal,
-  ): Promise<ThreadFoldState> {
+    foldSignal: AbortSignal,
+  ): Promise<FullFoldResult> {
     let state = cursorCache.get(threadId);
-    if (!state || !state.fullyScanned) {
+    if (!state) {
       state = emptyFoldState();
       cursorCache.set(threadId, state);
     } else {
       cursorCache.touch(threadId);
     }
 
-    for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
-      const rows = await bb.sdk.threads.events.list({
-        threadId,
-        ...(state.lastSeq > 0 ? { afterSeq: String(state.lastSeq) } : {}),
-        types: [...EVENT_TYPES_FULL],
-        order: "asc",
-        limit: EVENT_PAGE_LIMIT,
-        signal,
-      });
-      if (!rows.length) break;
+    let reachedEnd = false;
+    for (let page = 0; page < maxEventPages; page += 1) {
+      if (foldSignal.aborted) {
+        return { state, degraded: true };
+      }
+      let rows: ThreadEventRow[];
+      try {
+        rows = await retryIdempotentSdkRead(
+          () =>
+            bb.sdk.threads.events.list({
+              threadId,
+              ...(state.lastSeq > 0 ? { afterSeq: String(state.lastSeq) } : {}),
+              types: [...EVENT_TYPES_FULL],
+              order: "asc",
+              limit: EVENT_PAGE_LIMIT,
+              signal: foldSignal,
+            }),
+          {
+            disposeSignal: foldSignal,
+            delaysMs: retryDelaysMs,
+          },
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (isExpectedDisconnectOrAbortError(error, foldSignal)) {
+          // Preserve already-folded pages and lastSeq so the next scan resumes from the breakpoint.
+          bb.log?.debug?.(
+            `syncFoldStateFull degraded for ${threadId} at seq ${state.lastSeq}: ${message}`,
+          );
+          return { state, degraded: true };
+        }
+        if (isTransientLoopbackError(error)) {
+          warnTransient(`telemetry:fold:${threadId}`, () => {
+            bb.log?.warn?.(
+              `syncFoldStateFull transient loopback retries exhausted for ${threadId} at seq ${state.lastSeq}: ${message}`,
+            );
+          });
+          return { state, degraded: true };
+        }
+        throw error;
+      }
+      if (!rows.length) {
+        reachedEnd = true;
+        break;
+      }
       const prevSeq = state.lastSeq;
       for (const row of rows) {
         foldThreadEventRow(state, row);
       }
-      if (state.lastSeq <= prevSeq) break;
-      if (rows.length < Number(EVENT_PAGE_LIMIT)) break;
+      if (state.lastSeq <= prevSeq || rows.length < Number(EVENT_PAGE_LIMIT)) {
+        reachedEnd = true;
+        break;
+      }
     }
-    state.fullyScanned = true;
-    return state;
+    if (reachedEnd) {
+      state.fullyScanned = true;
+    }
+    return { state, degraded: false };
+  }
+
+  function getOrStartFullFold(threadId: string): Promise<FullFoldResult> {
+    const existing = inflightFullTelemetry.get(threadId);
+    if (existing) return existing;
+    const promise = syncFoldStateFull(threadId, disposeController.signal).finally(() => {
+      if (inflightFullTelemetry.get(threadId) === promise) {
+        inflightFullTelemetry.delete(threadId);
+      }
+    });
+    // Prevent unhandled rejection if every waiting caller aborts early before a non-benign error settles.
+    promise.catch(() => {});
+    inflightFullTelemetry.set(threadId, promise);
+    return promise;
   }
 
   async function syncFoldStateQuick(
@@ -705,17 +797,32 @@ export function createTelemetryService(options: {
       hostCache.touch(cacheKey);
       return { local: cached.data, reachable: true };
     }
-    try {
-      const local = await hostBridge.readThreadLocalTelemetry({
-        providerThreadId,
-        hostId,
-        signal,
+    let shared = inflightHostTelemetry.get(cacheKey);
+    if (!shared) {
+      const fetchedAt = Date.now();
+      shared = (async () => {
+        try {
+          const local = await hostBridge.readThreadLocalTelemetry({
+            providerThreadId,
+            hostId,
+            signal: disposeController.signal,
+          });
+          if (!disposeController.signal.aborted) {
+            hostCache.set(cacheKey, { fetchedAt, data: local });
+          }
+          return { local, reachable: true };
+        } catch {
+          return { local: hostCache.get(cacheKey)?.data ?? cached?.data ?? null, reachable: false };
+        }
+      })().finally(() => {
+        if (inflightHostTelemetry.get(cacheKey) === shared) {
+          inflightHostTelemetry.delete(cacheKey);
+        }
       });
-      hostCache.set(cacheKey, { fetchedAt: now, data: local });
-      return { local, reachable: true };
-    } catch {
-      return { local: cached?.data ?? null, reachable: false };
+      shared.catch(() => {});
+      inflightHostTelemetry.set(cacheKey, shared);
     }
+    return raceWithCallerSignal(shared, signal);
   }
 
   async function hydrateChildThreads(
@@ -1002,6 +1109,46 @@ export function createTelemetryService(options: {
     };
   }
 
+  function findCachedHostTelemetry(
+    hostId: string | null,
+    providerThreadId: string | null,
+  ): HostLocalCacheEntry | null {
+    if (!providerThreadId) return null;
+    if (hostId) {
+      return hostCache.get(`${hostId}::${providerThreadId}`) ?? null;
+    }
+    const suffix = `::${providerThreadId}`;
+    for (const [key, entry] of hostCache.entries()) {
+      if (key.endsWith(suffix)) return entry;
+    }
+    return null;
+  }
+
+  function buildFallbackSnapshot(
+    threadId: string,
+    meta: ThreadMeta | null,
+    stateOverride?: ThreadFoldState,
+  ): ThreadTelemetrySnapshot {
+    const cachedState = stateOverride ?? cursorCache.get(threadId);
+    if (!cachedState) {
+      return emptyThreadTelemetrySnapshot(threadId, meta?.providerId ?? null);
+    }
+    const cachedHost = findCachedHostTelemetry(meta?.hostId ?? null, cachedState.providerThreadId);
+    return mergeTelemetrySnapshot({
+      threadId,
+      meta: meta ?? {
+        providerId,
+        hostId: null,
+        updatedAt: null,
+        status: null,
+      },
+      state: cachedState,
+      local: cachedHost?.data ?? null,
+      reachable: cachedHost !== null,
+      childThreads: [...cachedState.childThreads.values()],
+    });
+  }
+
   return {
     invalidateThread(threadId: string): void {
       // Preserve incremental cursor (`lastSeq`) while expiring cached host telemetry!
@@ -1018,37 +1165,77 @@ export function createTelemetryService(options: {
     deleteThread(threadId: string): void {
       this.invalidateThread(threadId);
       cursorCache.delete(threadId);
+      inflightFullTelemetry.delete(threadId);
     },
 
     clear(): void {
       cursorCache.clear();
       hostCache.clear();
       childMetaCache.clear();
+      inflightFullTelemetry.clear();
+      inflightHostTelemetry.clear();
+    },
+
+    dispose(): void {
+      if (!disposeController.signal.aborted) {
+        disposeController.abort();
+      }
+      this.clear();
     },
 
     async getThreadTelemetry(
       threadId: string,
       signal?: AbortSignal,
     ): Promise<ThreadTelemetrySnapshot> {
-      const meta = await resolveThreadMeta(threadId, signal);
-      if (!meta || meta.providerId !== providerId) {
-        return emptyThreadTelemetrySnapshot(threadId, meta?.providerId ?? null);
+      let meta: ThreadMeta | null = null;
+      try {
+        meta = await resolveThreadMeta(threadId, signal);
+        if (!meta || meta.providerId !== providerId) {
+          if (signal?.aborted) {
+            return buildFallbackSnapshot(threadId, meta);
+          }
+          return emptyThreadTelemetrySnapshot(threadId, meta?.providerId ?? null);
+        }
+
+        const { state, degraded } = await raceWithCallerSignal(
+          getOrStartFullFold(threadId),
+          signal,
+        );
+        if (degraded) {
+          return buildFallbackSnapshot(threadId, meta, state);
+        }
+        const [{ local, reachable }, childThreads] = await Promise.all([
+          readHostTelemetryCached(state.providerThreadId, meta.hostId, signal),
+          hydrateChildThreads([...state.childThreads.values()], signal),
+        ]);
+
+        return mergeTelemetrySnapshot({
+          threadId,
+          meta,
+          state,
+          local,
+          reachable,
+          childThreads,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (
+          isExpectedDisconnectOrAbortError(error, signal) ||
+          isExpectedDisconnectOrAbortError(error, disposeController.signal)
+        ) {
+          bb.log?.debug?.(`getThreadTelemetry degraded for ${threadId}: ${message}`);
+          return buildFallbackSnapshot(threadId, meta);
+        }
+        if (isTransientLoopbackError(error)) {
+          warnTransient(`telemetry:get:${threadId}`, () => {
+            bb.log?.warn?.(
+              `getThreadTelemetry transient loopback retries exhausted for ${threadId}: ${message}`,
+            );
+          });
+          return buildFallbackSnapshot(threadId, meta);
+        }
+        throw error;
       }
-
-      const state = await syncFoldStateFull(threadId, signal);
-      const [{ local, reachable }, childThreads] = await Promise.all([
-        readHostTelemetryCached(state.providerThreadId, meta.hostId, signal),
-        hydrateChildThreads([...state.childThreads.values()], signal),
-      ]);
-
-      return mergeTelemetrySnapshot({
-        threadId,
-        meta,
-        state,
-        local,
-        reachable,
-        childThreads,
-      });
     },
 
     async listThreadsBadgeTelemetry(
@@ -1115,15 +1302,45 @@ export function createTelemetryService(options: {
       const cached = cursorCache.get(args.threadId);
       let providerThreadId = cached?.providerThreadId ?? null;
       if (!providerThreadId) {
-        const identityEvents = await bb.sdk.threads.events.list({
-          threadId: args.threadId,
-          types: ["thread/identity"],
-          order: "desc",
-          limit: "1",
-          signal,
-        });
-        const firstData = asRecord(identityEvents[0]?.data);
-        providerThreadId = nonEmptyString(firstData?.providerThreadId);
+        try {
+          const identityEvents = await retryIdempotentSdkRead(
+            () =>
+              bb.sdk.threads.events.list({
+                threadId: args.threadId,
+                types: ["thread/identity"],
+                order: "desc",
+                limit: "1",
+                signal,
+              }),
+            {
+              callerSignal: signal,
+              disposeSignal: disposeController.signal,
+              delaysMs: retryDelaysMs,
+            },
+          );
+          const firstData = asRecord(identityEvents[0]?.data);
+          providerThreadId = nonEmptyString(firstData?.providerThreadId);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (
+            isExpectedDisconnectOrAbortError(error, signal) ||
+            isExpectedDisconnectOrAbortError(error, disposeController.signal)
+          ) {
+            bb.log?.debug?.(
+              `getArtifactPreview events lookup degraded for ${args.threadId}: ${message}`,
+            );
+            return fail("Thread events temporarily unavailable.");
+          }
+          if (isTransientLoopbackError(error)) {
+            warnTransient(`telemetry:preview:${args.threadId}`, () => {
+              bb.log?.warn?.(
+                `getArtifactPreview transient loopback retries exhausted for ${args.threadId}: ${message}`,
+              );
+            });
+            return fail("Thread events temporarily unavailable.");
+          }
+          throw error;
+        }
       }
 
       if (!providerThreadId) {

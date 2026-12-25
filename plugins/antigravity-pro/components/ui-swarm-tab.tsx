@@ -24,6 +24,7 @@ import {
 } from "./ui-rpc-contracts.ts";
 
 const POLL_INTERVAL_MS = 2500;
+const MAX_POLL_BACKOFF_MS = 30_000;
 
 function SwarmGlyph({ className }: { className?: string }) {
   return (
@@ -93,6 +94,10 @@ export function SwarmBoardTab({ threadId }: ExperimentalThreadTabProps) {
 
   const refetchRef = useRef(query.refetch);
   refetchRef.current = query.refetch;
+  const isFetchingRef = useRef(query.isFetching);
+  isFetchingRef.current = query.isFetching;
+  const hasErrorRef = useRef(Boolean(query.error));
+  hasErrorRef.current = Boolean(query.error);
 
   useEffect(() => {
     setSelectedAgent(null);
@@ -100,11 +105,85 @@ export function SwarmBoardTab({ threadId }: ExperimentalThreadTabProps) {
 
   useEffect(() => {
     if (!isVisible) return;
-    void refetchRef.current();
-    const timer = window.setInterval(() => {
-      void refetchRef.current();
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    let cancelled = false;
+    let inFlight = false;
+    let failures = 0;
+    let timer: number | null = null;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const nextDelay = () =>
+      failures <= 0
+        ? POLL_INTERVAL_MS
+        : Math.min(MAX_POLL_BACKOFF_MS, POLL_INTERVAL_MS * Math.pow(2, Math.min(failures, 6)));
+
+    const schedule = (delayMs: number) => {
+      clearTimer();
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        runPoll();
+      }, delayMs);
+    };
+
+    const runPoll = () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden === true) {
+        schedule(POLL_INTERVAL_MS);
+        return;
+      }
+      if (inFlight || isFetchingRef.current) {
+        schedule(nextDelay());
+        return;
+      }
+      inFlight = true;
+      let failed = false;
+      let resolvedIsError: boolean | undefined;
+      void Promise.resolve()
+        .then(() => refetchRef.current() as Promise<unknown>)
+        .then((result) => {
+          if (result && typeof result === "object" && "isError" in result) {
+            resolvedIsError = Boolean((result as { isError?: unknown }).isError);
+          }
+        })
+        .catch(() => {
+          failed = true;
+        })
+        .finally(() => {
+          inFlight = false;
+          if (cancelled) return;
+          const isErr =
+            resolvedIsError !== undefined ? resolvedIsError : failed || hasErrorRef.current;
+          failures = isErr ? failures + 1 : 0;
+          schedule(nextDelay());
+        });
+    };
+
+    const onVisibilityChange = () => {
+      if (cancelled || (typeof document !== "undefined" && document.hidden === true)) return;
+      failures = 0;
+      if (!inFlight) {
+        clearTimer();
+        runPoll();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    runPoll();
+    return () => {
+      cancelled = true;
+      clearTimer();
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
   }, [isVisible, threadId]);
 
   const data = query.data;

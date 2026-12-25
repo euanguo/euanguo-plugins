@@ -381,6 +381,17 @@ export function useSpawnTargetState() {
   };
 }
 
+export function shouldPreserveCachedCatalogOnResponse(
+  res: { stale?: boolean; providers: readonly CatalogProviderEntry[] },
+  existingProviderCount: number,
+): boolean {
+  return (
+    res.stale === true &&
+    res.providers.length === 0 &&
+    existingProviderCount > 0
+  );
+}
+
 export function useSpawnTargetCatalog(scope?: {
   threadId?: string | null;
   projectId?: string | null;
@@ -457,6 +468,13 @@ export function useSpawnTargetCatalog(scope?: {
           forceRefresh,
         });
         if (requestSeqRef.current !== reqId) return;
+
+        if (
+          shouldPreserveCachedCatalogOnResponse(res, providersRef.current.length)
+        ) {
+          setError(null);
+          return;
+        }
 
         writeCachedCatalog(pluginId, clientScopeKey, {
           providers: res.providers,

@@ -59,7 +59,7 @@ export const recordRecentInputSchema = z
 
 export const modelPickerProRpcContract = defineRpcContract({
   getState: {
-    input: z.object({}).strict(),
+    input: z.object({ refreshModels: z.boolean().optional() }).strict(),
     output: pickerProStateSchema,
     tags: () => [STATE_TAG],
   },

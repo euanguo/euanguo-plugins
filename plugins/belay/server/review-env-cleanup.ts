@@ -9,6 +9,45 @@ const THREAD_LIST_PAGE_SIZE = 50;
 const THREAD_LIST_MAX_PAGES = 20;
 const DEFAULT_MAX_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MIN_ENVIRONMENT_AGE_MS = 60_000;
+const DEFAULT_READ_RETRY_DELAYS_MS = [50, 150] as const;
+const MAX_ERROR_TRAVERSAL_DEPTH = 4;
+const MAX_ERROR_TRAVERSAL_NODES = 32;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_KEYS = 200;
+
+const TRANSIENT_LOOPBACK_CODES = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EPIPE",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "ERR_STREAM_PREMATURE_CLOSE",
+]);
+
+const NON_TRANSIENT_CODE_RE =
+  /^(?:ENOTFOUND|EAI_AGAIN|EINVAL|ERR_TLS_.*|CERT_.*|ERR_CERT_.*)$/iu;
+
+const EXPECTED_LIFECYCLE_MESSAGE_RE =
+  /host plugin worker exited|host plugin call was cancelled|host is not connected|client connection prematurely closed|host plugin calls are unavailable during factory registration|this operation was aborted|premature close/iu;
+
+const EXPECTED_LIFECYCLE_STRING_RE =
+  /client connection prematurely closed|aborted|cancelled|canceled/iu;
+
+const EXPECTED_ERROR_NAMES = new Set([
+  "AbortError",
+  "TimeoutError",
+  "PluginContextStaleError",
+]);
+
+interface InflightCleanupEntry {
+  readonly signature: string;
+  readonly promise: Promise<CleanupOrphanedReviewEnvironmentsResult>;
+}
+
+const inflightCleanupByStores = new WeakMap<object, InflightCleanupEntry>();
+const warnLastEmittedAt = new Map<string, number>();
 
 const BELAY_REVIEW_SNAPSHOT_PATH_RE =
   /(?:^|\/)\.belay-workspaces\/[^/]+\/review-snapshots\/(rvr_[a-zA-Z0-9_-]+)$/u;
@@ -70,7 +109,11 @@ interface OptionalSdkShape {
   };
   readonly hosts?: {
     readonly list?: () => Promise<
-      readonly { readonly id: string; readonly lifecycle?: { readonly phase?: string } }[]
+      readonly {
+        readonly id: string;
+        readonly status?: string;
+        readonly lifecycle?: { readonly phase?: string };
+      }[]
     >;
   };
 }
@@ -156,6 +199,250 @@ function errorCodeOf(error: unknown): string | null {
   return typeof raw === "string" && raw.trim().length > 0 ? raw.trim().toLowerCase() : null;
 }
 
+function readHttpStatus(node: unknown): number | null {
+  if (!node || typeof node !== "object") return null;
+  const record = node as { status?: unknown; statusCode?: unknown };
+  if (typeof record.status === "number" && Number.isFinite(record.status)) {
+    return record.status;
+  }
+  if (typeof record.statusCode === "number" && Number.isFinite(record.statusCode)) {
+    return record.statusCode;
+  }
+  return null;
+}
+
+function isFetchFailedTypeError(node: object): boolean {
+  const record = node as { name?: unknown; message?: unknown };
+  return (
+    record.name === "TypeError" &&
+    typeof record.message === "string" &&
+    /^fetch failed$/iu.test(record.message.trim())
+  );
+}
+
+function collectErrorGraphNodes(root: unknown): readonly object[] {
+  if (!root || typeof root !== "object") return [];
+  const visited = new Set<object>();
+  const nodes: object[] = [];
+  const queue: Array<{ readonly node: object; readonly depth: number }> = [
+    { node: root, depth: 0 },
+  ];
+
+  while (queue.length > 0 && nodes.length < MAX_ERROR_TRAVERSAL_NODES) {
+    const current = queue.shift();
+    if (!current || visited.has(current.node)) continue;
+    visited.add(current.node);
+    nodes.push(current.node);
+
+    if (current.depth >= MAX_ERROR_TRAVERSAL_DEPTH) continue;
+    const record = current.node as { cause?: unknown; errors?: unknown };
+    if (record.cause && typeof record.cause === "object") {
+      queue.push({ node: record.cause, depth: current.depth + 1 });
+    }
+    if (Array.isArray(record.errors)) {
+      for (const item of record.errors) {
+        if (item && typeof item === "object") {
+          queue.push({ node: item, depth: current.depth + 1 });
+        }
+      }
+    }
+  }
+  return nodes;
+}
+
+function emitRateLimitedWarn(
+  logger: LoggerPort | undefined,
+  key: string,
+  message: string,
+  meta: Record<string, unknown>,
+): void {
+  if (!logger) return;
+  const now = Date.now();
+  const prev = warnLastEmittedAt.get(key);
+  if (prev !== undefined && now - prev < RATE_LIMIT_WINDOW_MS) return;
+  warnLastEmittedAt.delete(key);
+  warnLastEmittedAt.set(key, now);
+  while (warnLastEmittedAt.size > RATE_LIMIT_MAX_KEYS) {
+    const oldest = warnLastEmittedAt.keys().next().value;
+    if (oldest === undefined) break;
+    warnLastEmittedAt.delete(oldest);
+  }
+  logger.warn(message, meta);
+}
+
+function isTransientLoopbackReadError(error: unknown): boolean {
+  const nodes = collectErrorGraphNodes(error);
+  if (nodes.length === 0) return false;
+
+  let sawFetchFailed = false;
+  let matchedTransient = false;
+  let matchedNonTransient = false;
+
+  for (const node of nodes) {
+    const status = readHttpStatus(node);
+    if (status !== null && status >= 400 && status <= 599) return false;
+    if (isFetchFailedTypeError(node)) sawFetchFailed = true;
+    const record = node as { code?: unknown };
+    if (typeof record.code === "string") {
+      const upper = record.code.toUpperCase();
+      if (TRANSIENT_LOOPBACK_CODES.has(upper)) {
+        matchedTransient = true;
+      } else if (NON_TRANSIENT_CODE_RE.test(upper)) {
+        matchedNonTransient = true;
+      }
+    }
+  }
+
+  if (matchedTransient) return true;
+  return sawFetchFailed && !matchedNonTransient;
+}
+
+/**
+ * Strictly classifies expected host worker exits, offline hosts, aborts, client disconnects,
+ * and factory-registration races (excluding transient loopback retry exhaustion).
+ */
+export function isExpectedDisconnectOrLifecycleOnly(
+  error: unknown,
+  signal?: AbortSignal,
+): boolean {
+  if (signal?.aborted === true) return true;
+  if (typeof error === "string") {
+    return EXPECTED_LIFECYCLE_STRING_RE.test(error);
+  }
+  const nodes = collectErrorGraphNodes(error);
+  for (const node of nodes) {
+    const record = node as { name?: unknown; message?: unknown };
+    if (typeof record.name === "string" && EXPECTED_ERROR_NAMES.has(record.name)) return true;
+    if (typeof record.message === "string" && EXPECTED_LIFECYCLE_MESSAGE_RE.test(record.message)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Identifies benign host worker exits, offline hosts, aborts, client disconnects,
+ * factory-registration races, and transient loopback resets. Real filesystem/permission/logic
+ * errors return `false`.
+ */
+export function isExpectedHostLifecycleOrDisconnectError(
+  error: unknown,
+  signal?: AbortSignal,
+): boolean {
+  return isExpectedDisconnectOrLifecycleOnly(error, signal) || isTransientLoopbackReadError(error);
+}
+
+export function logLifecycleOrTransientWarning(
+  logger: LoggerPort | undefined,
+  key: string,
+  debugMessage: string,
+  warnMessage: string,
+  meta: Record<string, unknown>,
+  error: unknown,
+  signal?: AbortSignal,
+): void {
+  if (isExpectedDisconnectOrLifecycleOnly(error, signal)) {
+    logger?.debug?.(debugMessage, meta);
+  } else if (isTransientLoopbackReadError(error)) {
+    emitRateLimitedWarn(logger, key, warnMessage, meta);
+  } else {
+    logger?.warn(warnMessage, meta);
+  }
+}
+
+function emptyCleanupResult(dryRun: boolean): CleanupOrphanedReviewEnvironmentsResult {
+  return {
+    dryRun,
+    scanned: 0,
+    matchedSnapshots: 0,
+    deletedEnvironmentIds: [],
+    skipped: [],
+    failed: [],
+    prunedDiskSnapshots: 0,
+  };
+}
+
+function createAbortError(signal?: AbortSignal): Error {
+  if (signal?.aborted && signal.reason !== undefined) {
+    return signal.reason instanceof Error
+      ? signal.reason
+      : Object.assign(new Error(String(signal.reason)), { name: "AbortError" });
+  }
+  const err = new Error("This operation was aborted.");
+  err.name = "AbortError";
+  return err;
+}
+
+function raceWithCallerSignal<T>(
+  sharedPromise: Promise<T>,
+  callerSignal?: AbortSignal,
+): Promise<T> {
+  if (!callerSignal) return sharedPromise;
+  if (callerSignal.aborted) return Promise.reject(createAbortError(callerSignal));
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(createAbortError(callerSignal));
+    };
+    callerSignal.addEventListener("abort", onAbort, { once: true });
+    sharedPromise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        callerSignal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        if (settled) return;
+        settled = true;
+        callerSignal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  if (delayMs <= 0) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, delayMs);
+    (timer as { readonly unref?: () => void }).unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function retryIdempotentListRead<T>(
+  fn: () => Promise<T>,
+  options: { readonly signal?: AbortSignal; readonly delaysMs?: readonly number[] } = {},
+): Promise<T> {
+  const delays = options.delaysMs ?? DEFAULT_READ_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (
+        attempt >= delays.length ||
+        !isTransientLoopbackReadError(error) ||
+        options.signal?.aborted
+      ) {
+        throw error;
+      }
+      const keepGoing = await sleepWithAbort(delays[attempt] ?? 0, options.signal);
+      if (!keepGoing) throw error;
+    }
+  }
+}
+
 function isEnvironmentMissingOrDestroyedError(error: unknown): boolean {
   const code = errorCodeOf(error);
   if (code === "environment_not_found") return true;
@@ -229,13 +516,16 @@ function isExternallyHeld(env: SnapshotEnvironmentLike): boolean {
 async function listProjectSourcePaths(
   sdk: OptionalSdkShape,
   logger?: LoggerPort,
+  signal?: AbortSignal,
+  delaysMs?: readonly number[],
 ): Promise<ReadonlySet<string>> {
   const listFn = sdk.projects?.list;
   const paths = new Set<string>();
-  if (typeof listFn !== "function") return paths;
+  if (typeof listFn !== "function" || signal?.aborted) return paths;
   try {
-    const projects = await listFn({});
+    const projects = await retryIdempotentListRead(() => listFn({}), { signal, delaysMs });
     for (const project of projects) {
+      if (signal?.aborted) break;
       for (const source of project.sources ?? []) {
         if (typeof source.path === "string" && source.path.trim().length > 0) {
           paths.add(normalizeWorkspacePath(source.path));
@@ -243,9 +533,15 @@ async function listProjectSourcePaths(
       }
     }
   } catch (error) {
-    logger?.warn("belay snapshot cleanup project source scan failed", {
-      error: errorMessage(error),
-    });
+    logLifecycleOrTransientWarning(
+      logger,
+      "cleanup:project-source-scan",
+      "belay snapshot cleanup project source scan skipped",
+      "belay snapshot cleanup project source scan failed",
+      { error: errorMessage(error) },
+      error,
+      signal,
+    );
   }
   return paths;
 }
@@ -259,6 +555,7 @@ interface ActiveEnvironmentsScan {
 async function listActiveEnvironments(
   sdk: OptionalSdkShape,
   signal?: AbortSignal,
+  delaysMs?: readonly number[],
 ): Promise<ActiveEnvironmentsScan> {
   const listFn = sdk.environments?.list;
   if (typeof listFn !== "function") {
@@ -270,7 +567,13 @@ async function listActiveEnvironments(
       return { environments: results, truncated: true, aborted: true };
     }
     const offset = page * ENV_LIST_PAGE_SIZE;
-    const rows = await listFn({ limit: ENV_LIST_PAGE_SIZE, offset });
+    const rows = await retryIdempotentListRead(
+      () => listFn({ limit: ENV_LIST_PAGE_SIZE, offset }),
+      { signal, delaysMs },
+    );
+    if (signal?.aborted) {
+      return { environments: results, truncated: true, aborted: true };
+    }
     for (const row of rows) {
       if (isAlreadyDestroyedOrTeardown(row) === "destroyed") continue;
       results.push(row);
@@ -301,15 +604,34 @@ function readRunningRoundSets(stores: BelayStores): {
   return { activeRoundIds, activeRoundIdSet, activeSnapshotPaths };
 }
 
-async function listActiveHostIds(bb: BbPluginApi): Promise<readonly string[]> {
+async function listActiveHostIds(
+  bb: BbPluginApi,
+  signal?: AbortSignal,
+  delaysMs?: readonly number[],
+  logger?: LoggerPort,
+): Promise<readonly string[]> {
   const listFn = getOptionalSdk(bb)?.hosts?.list;
-  if (typeof listFn !== "function") return [];
+  if (typeof listFn !== "function" || signal?.aborted) return [];
   try {
-    const listed = await listFn();
+    const listed = await retryIdempotentListRead(() => listFn(), { signal, delaysMs });
+    if (signal?.aborted) return [];
     const hasPhase = listed.some((host) => host.lifecycle?.phase !== undefined);
-    const active = hasPhase ? listed.filter((host) => host.lifecycle?.phase === "active") : listed;
+    const active = listed.filter((host) => {
+      if (host.status === "disconnected") return false;
+      if (hasPhase && host.lifecycle?.phase !== "active") return false;
+      return true;
+    });
     return active.map((host) => host.id).filter((id) => id.length > 0);
-  } catch {
+  } catch (error) {
+    logLifecycleOrTransientWarning(
+      logger,
+      "cleanup:list-active-hosts",
+      "belay snapshot cleanup host list skipped",
+      "belay snapshot cleanup host list failed",
+      { error: errorMessage(error) },
+      error,
+      signal,
+    );
     return [];
   }
 }
@@ -330,6 +652,8 @@ export interface ReleaseBelaySnapshotEnvironmentOptions {
   readonly minAgeMs?: number;
   readonly nowMs?: number;
   readonly projectSourcePaths?: ReadonlySet<string>;
+  readonly signal?: AbortSignal;
+  readonly retryDelaysMs?: readonly number[];
 }
 
 /**
@@ -343,7 +667,10 @@ export async function releaseBelaySnapshotEnvironment(
   bb: BbPluginApi,
   options: ReleaseBelaySnapshotEnvironmentOptions,
 ): Promise<ReleaseSnapshotEnvironmentResult> {
-  const { environmentId, expectedSnapshotPath, logger, dryRun = false } = options;
+  const { environmentId, expectedSnapshotPath, logger, dryRun = false, signal } = options;
+  if (signal?.aborted) {
+    return { status: "skipped", environmentId, reason: "aborted" };
+  }
   const sdk = getOptionalSdk(bb);
   const deleteFn = sdk?.environments?.delete;
   const getFn = sdk?.environments?.get;
@@ -358,15 +685,35 @@ export async function releaseBelaySnapshotEnvironment(
       return { status: "skipped", environmentId, reason: "environments_get_unavailable" };
     }
     try {
-      env = await getFn({ environmentId });
+      env = await retryIdempotentListRead(() => getFn({ environmentId }), {
+        signal,
+        delaysMs: options.retryDelaysMs,
+      });
     } catch (error) {
       if (isEnvironmentMissingOrDestroyedError(error)) {
         return { status: "already_deleted", environmentId };
       }
+      if (isExpectedDisconnectOrLifecycleOnly(error, signal)) {
+        logger?.debug?.("belay snapshot env inspect skipped", {
+          environmentId,
+          error: errorMessage(error),
+        });
+        return { status: "skipped", environmentId, reason: "aborted" };
+      }
       const message = errorMessage(error);
-      logger?.warn("belay snapshot env inspect failed", { environmentId, error: message });
+      if (isTransientLoopbackReadError(error)) {
+        emitRateLimitedWarn(logger, "cleanup:env-inspect", "belay snapshot env inspect failed", {
+          environmentId,
+          error: message,
+        });
+      } else {
+        logger?.warn("belay snapshot env inspect failed", { environmentId, error: message });
+      }
       return { status: "failed", environmentId, error: message };
     }
+  }
+  if (signal?.aborted) {
+    return { status: "skipped", environmentId, reason: "aborted" };
   }
   if (!env) {
     return { status: "already_deleted", environmentId };
@@ -413,25 +760,39 @@ export async function releaseBelaySnapshotEnvironment(
   }
 
   try {
-    const activeThreads = await listThreadsFn({
-      environmentId,
-      archived: false,
-      includeHidden: true,
-      limit: THREAD_LIST_PAGE_SIZE,
-    });
+    if (signal?.aborted) {
+      return { status: "skipped", environmentId, reason: "aborted" };
+    }
+    const activeThreads = await retryIdempotentListRead(
+      () =>
+        listThreadsFn({
+          environmentId,
+          archived: false,
+          includeHidden: true,
+          limit: THREAD_LIST_PAGE_SIZE,
+        }),
+      { signal, delaysMs: options.retryDelaysMs },
+    );
     if (activeThreads.length > 0) {
       return { status: "skipped", environmentId, reason: "has_active_threads" };
     }
 
     let truncated = true;
     for (let page = 0; page < THREAD_LIST_MAX_PAGES; page += 1) {
-      const archivedThreads = await listThreadsFn({
-        environmentId,
-        archived: true,
-        includeHidden: true,
-        limit: THREAD_LIST_PAGE_SIZE,
-        offset: page * THREAD_LIST_PAGE_SIZE,
-      });
+      if (signal?.aborted) {
+        return { status: "skipped", environmentId, reason: "aborted" };
+      }
+      const archivedThreads = await retryIdempotentListRead(
+        () =>
+          listThreadsFn({
+            environmentId,
+            archived: true,
+            includeHidden: true,
+            limit: THREAD_LIST_PAGE_SIZE,
+            offset: page * THREAD_LIST_PAGE_SIZE,
+          }),
+        { signal, delaysMs: options.retryDelaysMs },
+      );
       if (archivedThreads.some((thread) => thread.pinnedAt !== null && thread.pinnedAt !== undefined)) {
         return { status: "skipped", environmentId, reason: "has_pinned_threads" };
       }
@@ -444,11 +805,30 @@ export async function releaseBelaySnapshotEnvironment(
       return { status: "skipped", environmentId, reason: "thread_check_truncated" };
     }
   } catch (error) {
+    if (isExpectedDisconnectOrLifecycleOnly(error, signal)) {
+      logger?.debug?.("belay snapshot env thread check skipped", {
+        environmentId,
+        error: errorMessage(error),
+      });
+      return { status: "skipped", environmentId, reason: "aborted" };
+    }
     const message = errorMessage(error);
-    logger?.warn("belay snapshot env thread check failed", { environmentId, error: message });
+    if (isTransientLoopbackReadError(error)) {
+      emitRateLimitedWarn(
+        logger,
+        "cleanup:env-thread-check",
+        "belay snapshot env thread check failed",
+        { environmentId, error: message },
+      );
+    } else {
+      logger?.warn("belay snapshot env thread check failed", { environmentId, error: message });
+    }
     return { status: "failed", environmentId, error: message };
   }
 
+  if (signal?.aborted) {
+    return { status: "skipped", environmentId, reason: "aborted" };
+  }
   if (dryRun) {
     return { status: "would_delete", environmentId, path: safePath };
   }
@@ -484,9 +864,11 @@ export async function releaseRoundSnapshotEnvironments(
   options: {
     readonly actorEnvironmentCache?: ActorEnvironmentCache | undefined;
     readonly logger?: LoggerPort | undefined;
+    readonly signal?: AbortSignal;
+    readonly retryDelaysMs?: readonly number[];
   } = {},
 ): Promise<readonly ReleaseSnapshotEnvironmentResult[]> {
-  if (!isBelayReviewSnapshotPath(req.snapshotPath)) {
+  if (!isBelayReviewSnapshotPath(req.snapshotPath) || options.signal?.aborted) {
     return [];
   }
   const snapshotPath = req.snapshotPath as string;
@@ -498,6 +880,7 @@ export async function releaseRoundSnapshotEnvironments(
   const knownById = new Map<string, SnapshotEnvironmentLike>();
 
   for (const actorId of req.actorIds) {
+    if (options.signal?.aborted) return [];
     const cached = options.actorEnvironmentCache?.get(actorId);
     if (cached) {
       candidateIds.add(cached);
@@ -516,10 +899,11 @@ export async function releaseRoundSnapshotEnvironments(
     }
   }
 
-  if (candidateIds.size === 0) {
+  if (candidateIds.size === 0 && !options.signal?.aborted) {
     try {
-      const scan = await listActiveEnvironments(sdk);
+      const scan = await listActiveEnvironments(sdk, options.signal, options.retryDelaysMs);
       for (const env of scan.environments) {
+        if (options.signal?.aborted) break;
         const { path: envPath, consistent } = extractEnvironmentPath(env);
         if (
           consistent &&
@@ -531,22 +915,33 @@ export async function releaseRoundSnapshotEnvironments(
         }
       }
     } catch (error) {
-      options.logger?.warn("belay snapshot env discovery failed", {
-        roundId: req.roundId,
-        snapshotPath,
-        error: errorMessage(error),
-      });
+      logLifecycleOrTransientWarning(
+        options.logger,
+        "cleanup:env-discovery",
+        "belay snapshot env discovery skipped",
+        "belay snapshot env discovery failed",
+        {
+          roundId: req.roundId,
+          snapshotPath,
+          error: errorMessage(error),
+        },
+        error,
+        options.signal,
+      );
     }
   }
 
   const results: ReleaseSnapshotEnvironmentResult[] = [];
   for (const environmentId of candidateIds) {
+    if (options.signal?.aborted) break;
     const result = await releaseBelaySnapshotEnvironment(bb, {
       environmentId,
       expectedSnapshotPath: snapshotPath,
       knownEnvironment: knownById.get(environmentId),
       logger: options.logger,
       minAgeMs: 0,
+      signal: options.signal,
+      retryDelaysMs: options.retryDelaysMs,
     });
     results.push(result);
     if (result.status === "skipped") {
@@ -572,7 +967,11 @@ export interface CleanupOrphanedReviewEnvironmentsDeps {
   readonly maxSnapshotAgeMs?: number;
   readonly minEnvironmentAgeMs?: number;
   readonly nowMs?: number;
+  /** Per-caller cancellation signal; detaches only that caller from shared single-flight work. */
   readonly signal?: AbortSignal;
+  /** Runtime/plugin disposal signal bound to the underlying shared single-flight execution. */
+  readonly disposeSignal?: AbortSignal;
+  readonly retryDelaysMs?: readonly number[];
 }
 
 export interface CleanupOrphanedReviewEnvironmentsResult {
@@ -585,15 +984,17 @@ export interface CleanupOrphanedReviewEnvironmentsResult {
   readonly prunedDiskSnapshots: number;
 }
 
-export async function cleanupOrphanedBelayReviewEnvironments(
+async function runCleanupOrphanedBelayReviewEnvironments(
   bb: BbPluginApi,
   deps: CleanupOrphanedReviewEnvironmentsDeps,
+  executionSignal?: AbortSignal,
 ): Promise<CleanupOrphanedReviewEnvironmentsResult> {
   const dryRun = deps.dryRun === true;
   const maxSnapshotAgeMs = deps.maxSnapshotAgeMs ?? DEFAULT_MAX_SNAPSHOT_AGE_MS;
   const minEnvironmentAgeMs = deps.minEnvironmentAgeMs ?? DEFAULT_MIN_ENVIRONMENT_AGE_MS;
   const nowMs = deps.nowMs ?? Date.now();
-  const signal = deps.signal;
+  const signal = executionSignal;
+  const retryDelaysMs = deps.retryDelaysMs;
   const sdk = getOptionalSdk(bb);
 
   const deletedEnvironmentIds: string[] = [];
@@ -605,17 +1006,28 @@ export async function cleanupOrphanedBelayReviewEnvironments(
   let envListComplete = false;
 
   if (sdk?.environments?.list !== undefined && !signal?.aborted) {
-    const projectSourcePaths = await listProjectSourcePaths(sdk, deps.logger);
+    const projectSourcePaths = await listProjectSourcePaths(
+      sdk,
+      deps.logger,
+      signal,
+      retryDelaysMs,
+    );
     if (!signal?.aborted) {
       let scan: ActiveEnvironmentsScan | null = null;
       try {
-        scan = await listActiveEnvironments(sdk, signal);
+        scan = await listActiveEnvironments(sdk, signal, retryDelaysMs);
       } catch (error) {
-        deps.logger?.warn("belay snapshot orphan env list failed", {
-          error: errorMessage(error),
-        });
+        logLifecycleOrTransientWarning(
+          deps.logger,
+          "cleanup:orphan-env-list",
+          "belay snapshot orphan env list skipped",
+          "belay snapshot orphan env list failed",
+          { error: errorMessage(error) },
+          error,
+          signal,
+        );
       }
-      if (scan !== null) {
+      if (scan !== null && !signal?.aborted) {
         scanned = scan.environments.length;
         envListComplete = !scan.truncated && !scan.aborted;
         for (const env of scan.environments) {
@@ -645,10 +1057,13 @@ export async function cleanupOrphanedBelayReviewEnvironments(
             minAgeMs: minEnvironmentAgeMs,
             nowMs,
             projectSourcePaths,
+            signal,
+            retryDelaysMs,
           });
           if (res.status === "deleted" || res.status === "would_delete") {
             deletedEnvironmentIds.push(res.environmentId);
           } else if (res.status === "skipped") {
+            if (res.reason === "aborted" && signal?.aborted) break;
             skipped.push({ environmentId: res.environmentId, reason: res.reason });
             if (roundId !== null) protectedRoundIds.add(roundId);
           } else if (res.status === "failed") {
@@ -665,20 +1080,40 @@ export async function cleanupOrphanedBelayReviewEnvironments(
     // Re-read running rounds once more and keep every skipped/failed live BB snapshot env protected.
     const finalRunning = readRunningRoundSets(deps.stores);
     const activeRoundIds = [...new Set([...finalRunning.activeRoundIds, ...protectedRoundIds])];
-    const activeHostIds = await listActiveHostIds(bb);
+    const activeHostIds = await listActiveHostIds(bb, signal, retryDelaysMs, deps.logger);
     for (const hostId of activeHostIds) {
       if (signal?.aborted) break;
       try {
-        const pruned = await deps.hosts.forHost(hostId).pruneReviewSnapshots({
-          activeRoundIds,
-          maxAgeMs: maxSnapshotAgeMs,
-        });
+        const hostPort = deps.hosts.forHost(hostId) as ReturnType<HostRouter["forHost"]> & {
+          readonly pruneReviewSnapshotsWithSignal?: (
+            input: { readonly activeRoundIds: readonly string[]; readonly maxAgeMs: number },
+            options?: { readonly signal?: AbortSignal },
+          ) => Promise<{ readonly prunedCount: number }>;
+        };
+        const pruned =
+          typeof hostPort.pruneReviewSnapshotsWithSignal === "function"
+            ? await hostPort.pruneReviewSnapshotsWithSignal(
+                { activeRoundIds, maxAgeMs: maxSnapshotAgeMs },
+                signal ? { signal } : undefined,
+              )
+            : await hostPort.pruneReviewSnapshots({
+                activeRoundIds,
+                maxAgeMs: maxSnapshotAgeMs,
+              });
         prunedDiskSnapshots += pruned.prunedCount;
       } catch (error) {
-        deps.logger?.warn("belay disk snapshot prune failed", {
-          hostId,
-          error: errorMessage(error),
-        });
+        logLifecycleOrTransientWarning(
+          deps.logger,
+          `cleanup:disk-prune:${hostId}`,
+          "belay disk snapshot prune skipped on unavailable host",
+          "belay disk snapshot prune failed",
+          {
+            hostId,
+            error: errorMessage(error),
+          },
+          error,
+          signal,
+        );
       }
     }
   }
@@ -692,4 +1127,84 @@ export async function cleanupOrphanedBelayReviewEnvironments(
     failed,
     prunedDiskSnapshots,
   };
+}
+
+function cleanupPolicySignature(deps: CleanupOrphanedReviewEnvironmentsDeps): string {
+  return JSON.stringify({
+    maxSnapshotAgeMs: deps.maxSnapshotAgeMs ?? DEFAULT_MAX_SNAPSHOT_AGE_MS,
+    minEnvironmentAgeMs: deps.minEnvironmentAgeMs ?? DEFAULT_MIN_ENVIRONMENT_AGE_MS,
+    nowMs: deps.nowMs ?? null,
+    retryDelaysMs: deps.retryDelaysMs ?? null,
+  });
+}
+
+async function awaitCallerCleanup(
+  promise: Promise<CleanupOrphanedReviewEnvironmentsResult>,
+  callerSignal: AbortSignal | undefined,
+  dryRun: boolean,
+): Promise<CleanupOrphanedReviewEnvironmentsResult> {
+  try {
+    return await raceWithCallerSignal(promise, callerSignal);
+  } catch (error) {
+    if (isExpectedDisconnectOrLifecycleOnly(error, callerSignal)) {
+      return emptyCleanupResult(dryRun);
+    }
+    throw error;
+  }
+}
+
+export async function cleanupOrphanedBelayReviewEnvironments(
+  bb: BbPluginApi,
+  deps: CleanupOrphanedReviewEnvironmentsDeps,
+): Promise<CleanupOrphanedReviewEnvironmentsResult> {
+  const dryRun = deps.dryRun === true;
+  if (deps.signal?.aborted || deps.disposeSignal?.aborted) {
+    return emptyCleanupResult(dryRun);
+  }
+  if (dryRun) {
+    const combined = new AbortController();
+    const onAbort = () => {
+      if (!combined.signal.aborted) combined.abort();
+    };
+    deps.signal?.addEventListener("abort", onAbort, { once: true });
+    deps.disposeSignal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await runCleanupOrphanedBelayReviewEnvironments(bb, deps, combined.signal);
+    } finally {
+      deps.signal?.removeEventListener("abort", onAbort);
+      deps.disposeSignal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  const signature = cleanupPolicySignature(deps);
+  const existing = inflightCleanupByStores.get(deps.stores);
+  if (existing) {
+    if (existing.signature === signature) {
+      return awaitCallerCleanup(existing.promise, deps.signal, false);
+    }
+    try {
+      await raceWithCallerSignal(
+        existing.promise.catch(() => undefined),
+        deps.signal,
+      );
+    } catch {
+      return emptyCleanupResult(false);
+    }
+    if (deps.signal?.aborted || deps.disposeSignal?.aborted) {
+      return emptyCleanupResult(false);
+    }
+    return cleanupOrphanedBelayReviewEnvironments(bb, deps);
+  }
+
+  // Bind the shared single-flight execution ONLY to `disposeSignal`, never to the first caller's `signal`.
+  const promise = runCleanupOrphanedBelayReviewEnvironments(bb, deps, deps.disposeSignal).finally(
+    () => {
+      if (inflightCleanupByStores.get(deps.stores)?.promise === promise) {
+        inflightCleanupByStores.delete(deps.stores);
+      }
+    },
+  );
+  promise.catch(() => undefined);
+  inflightCleanupByStores.set(deps.stores, { signature, promise });
+  return awaitCallerCleanup(promise, deps.signal, false);
 }

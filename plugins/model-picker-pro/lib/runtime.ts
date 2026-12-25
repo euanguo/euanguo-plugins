@@ -7,6 +7,7 @@ import {
 
 const STALE_FOCUS_REFRESH_MS = 30_000;
 const ERROR_RETRY_COOLDOWN_MS = 3_000;
+const RPC_TIMEOUT_MS = 10_000;
 const STATE_CACHE_KEY = "bb.model-picker-pro.state.v1";
 
 function readCachedState(): PickerProState | null {
@@ -30,32 +31,89 @@ function writeCachedState(next: PickerProState): void {
   }
 }
 
+function createRequestSignal(
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const onCallerAbort = () => {
+    controller.abort(callerSignal?.reason);
+  };
+  if (callerSignal?.aborted) {
+    controller.abort(callerSignal.reason);
+  } else {
+    callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    const err = new Error(`Model Picker Pro RPC timed out after ${timeoutMs}ms`);
+    err.name = "AbortError";
+    controller.abort(err);
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+    },
+  };
+}
+
 async function callPluginRpc<T>(
   pluginId: string,
   method: string,
   input: unknown,
+  options?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<T> {
-  const response = await fetch(
-    `/api/v1/plugins/${encodeURIComponent(pluginId)}/rpc/${encodeURIComponent(method)}`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    },
+  const { signal, cleanup } = createRequestSignal(
+    options?.signal,
+    options?.timeoutMs ?? RPC_TIMEOUT_MS,
   );
-  const payload = (await response.json()) as {
-    ok?: boolean;
-    result?: unknown;
-    error?: unknown;
-  };
-  if (!response.ok || payload.ok !== true || !("result" in payload)) {
-    const detail =
-      payload.error === undefined
-        ? `${response.status}`
-        : JSON.stringify(payload.error);
-    throw new Error(`Model Picker Pro RPC failed: ${detail}`);
+  try {
+    const response = await fetch(
+      `/api/v1/plugins/${encodeURIComponent(pluginId)}/rpc/${encodeURIComponent(method)}`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+        signal,
+      },
+    );
+    const rawText = await response.text();
+    let payload: { ok?: boolean; result?: unknown; error?: unknown } | null = null;
+    if (rawText.length > 0) {
+      try {
+        const parsed: unknown = JSON.parse(rawText);
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+          payload = parsed as { ok?: boolean; result?: unknown; error?: unknown };
+        }
+      } catch {
+        payload = null;
+      }
+    }
+    if (!response.ok) {
+      const detail =
+        payload?.error !== undefined
+          ? JSON.stringify(payload.error)
+          : rawText.trim().slice(0, 160) || response.statusText || "request failed";
+      throw new Error(`Model Picker Pro RPC failed (HTTP ${response.status}): ${detail}`);
+    }
+    if (payload === null) {
+      const snippet = rawText.trim().slice(0, 160) || "empty body";
+      throw new Error(
+        `Model Picker Pro RPC returned invalid JSON (HTTP ${response.status}): ${snippet}`,
+      );
+    }
+    if (payload.ok !== true || !("result" in payload)) {
+      const detail =
+        payload.error === undefined
+          ? `${response.status}`
+          : JSON.stringify(payload.error);
+      throw new Error(`Model Picker Pro RPC failed: ${detail}`);
+    }
+    return payload.result as T;
+  } finally {
+    cleanup();
   }
-  return payload.result as T;
 }
 
 export function announcePickerProStateChanged(nextState?: PickerProState): void {
@@ -75,42 +133,79 @@ export function mountPickerProRuntime({
   let state: PickerProState | null = readCachedState();
   let lastLoadedAt = 0;
   let lastAttemptAt = 0;
+  let lastFailedAt = 0;
+  let stateEpoch = 0;
+  let pendingForceReload = false;
+  let pendingForcePromise: Promise<void> | null = null;
   let loggedFailure = false;
   let disposed = false;
   let inflight: Promise<void> | null = null;
+  const disposeController = new AbortController();
 
-  const applyState = (next: PickerProState) => {
+  const applyState = (next: PickerProState, bumpEpoch = false) => {
+    if (bumpEpoch) stateEpoch += 1;
     state = next;
     lastLoadedAt = Date.now();
+    lastFailedAt = 0;
     loggedFailure = false;
     writeCachedState(next);
     controller.refresh();
   };
 
-  const load = async (force = false) => {
-    if (disposed) return;
+  const load = (force = false): Promise<void> => {
+    if (disposed) return Promise.resolve();
     const now = Date.now();
-    if (!force && state !== null && now - lastLoadedAt < 1000) return;
-    if (state === null && !force && now - lastAttemptAt < ERROR_RETRY_COOLDOWN_MS) {
-      return;
+    if (!force && state !== null && now - lastLoadedAt < 1000) {
+      return Promise.resolve();
     }
-    if (inflight) return inflight;
+    if (!force && lastFailedAt > 0 && now - lastFailedAt < ERROR_RETRY_COOLDOWN_MS) {
+      return Promise.resolve();
+    }
+    if (!force && state === null && now - lastAttemptAt < ERROR_RETRY_COOLDOWN_MS) {
+      return Promise.resolve();
+    }
+    if (inflight) {
+      if (force) {
+        pendingForceReload = true;
+        if (!pendingForcePromise) {
+          pendingForcePromise = inflight.then(() => {
+            pendingForcePromise = null;
+            if (disposed || !pendingForceReload) return;
+            pendingForceReload = false;
+            return load(true);
+          });
+        }
+        return pendingForcePromise;
+      }
+      return inflight;
+    }
+    const reqEpoch = force ? ++stateEpoch : stateEpoch;
     lastAttemptAt = now;
-    inflight = (async () => {
+    let run!: Promise<void>;
+    run = (async () => {
       try {
-        const raw = await callPluginRpc<unknown>(pluginId, "getState", {});
-        if (disposed) return;
-        applyState(pickerProStateSchema.parse(raw));
+        const raw = await callPluginRpc<unknown>(pluginId, "getState", {}, {
+          signal: disposeController.signal,
+        });
+        if (disposed || reqEpoch !== stateEpoch) return;
+        applyState(pickerProStateSchema.parse(raw), false);
       } catch (error) {
+        if (disposed || disposeController.signal.aborted) return;
+        if (reqEpoch === stateEpoch) {
+          lastFailedAt = Date.now();
+        }
         if (!loggedFailure) {
           loggedFailure = true;
           console.warn("[model-picker-pro] getState failed:", error);
         }
       } finally {
-        inflight = null;
+        if (inflight === run) {
+          inflight = null;
+        }
       }
     })();
-    return inflight;
+    inflight = run;
+    return run;
   };
 
   const controller = new PickerProMenu({
@@ -119,7 +214,7 @@ export function mountPickerProRuntime({
       const next = pickerProStateSchema.parse(
         await callPluginRpc<unknown>(pluginId, "toggleFavorite", input),
       );
-      applyState(next);
+      applyState(next, true);
       announcePickerProStateChanged(next);
       return next;
     },
@@ -127,12 +222,12 @@ export function mountPickerProRuntime({
       const next = pickerProStateSchema.parse(
         await callPluginRpc<unknown>(pluginId, "removeFavorite", input),
       );
-      applyState(next);
+      applyState(next, true);
       announcePickerProStateChanged(next);
       return next;
     },
     onStateChange: (next) => {
-      applyState(next);
+      applyState(next, true);
     },
     onNeedState: () => {
       if (state === null) {
@@ -150,7 +245,7 @@ export function mountPickerProRuntime({
   const onStateEvent = (event: Event) => {
     const custom = event as CustomEvent<PickerProState | null>;
     if (custom.detail) {
-      applyState(custom.detail);
+      applyState(custom.detail, true);
       return;
     }
     void load(true);
@@ -181,6 +276,8 @@ export function mountPickerProRuntime({
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    signal?.removeEventListener("abort", dispose);
+    disposeController.abort();
     window.removeEventListener(STATE_CHANGED_EVENT, onStateEvent);
     window.removeEventListener("focus", onFocusOrVisible);
     window.removeEventListener("pageshow", onResume);

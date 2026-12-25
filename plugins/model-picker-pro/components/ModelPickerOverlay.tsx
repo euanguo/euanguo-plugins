@@ -73,7 +73,8 @@ export function ModelPickerOverlay() {
         announcePickerProStateChanged(nextState);
       })
       .catch(() => {
-        announcePickerProStateChanged();
+        // Do not broadcast an empty state-change event here; that would trigger
+        // runtime.ts to immediately re-issue getState during transient failures.
       });
   });
 

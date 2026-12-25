@@ -34,8 +34,40 @@ import type {
   createRepoFactsCache,
   WorkspaceProbeTarget,
 } from "../lib/stores/repo-facts.ts";
+import {
+  createRateLimitedWarn,
+  errorSignature,
+  isCallerDisconnectOrAbortError,
+  isTransientLoopbackError,
+  raceWithSignal,
+  retryIdempotentSdkRead,
+  type RetryOptions,
+} from "./loopback-retry.ts";
 
 const WORKSPACE_PATH_LIMIT = 500;
+
+export interface WorkspaceDescriptorsSnapshot {
+  readonly environments: Readonly<Record<string, WorkspaceEnvironmentDescriptor>>;
+  readonly projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
+  readonly hosts: Readonly<Record<string, WorkspaceHostDescriptor>>;
+  readonly localHostId: string | null;
+  readonly truncated: boolean;
+}
+
+export interface SidebarRefreshOutcome {
+  readonly paths: WorkspaceDescriptorsSnapshot;
+  readonly index: SidebarIndex | null;
+}
+
+function emptyWorkspaceDescriptors(): WorkspaceDescriptorsSnapshot {
+  return {
+    environments: {},
+    projects: {},
+    hosts: {},
+    localHostId: null,
+    truncated: false,
+  };
+}
 
 function isDestroyedEnvironment(environment: {
   readonly status?: string | null;
@@ -84,94 +116,160 @@ export function createSidebarIndexService(input: {
     "list" | "containers" | "featuresRoots"
   >;
   readonly featureMembers?: () => readonly FeatureMember[];
+  readonly signal?: AbortSignal;
+  readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
+  readonly warnWindowMs?: number;
+  readonly now?: () => number;
 }) {
-  const { bb, groups, repoFacts, index, featureStore, featureMembers } = input;
+  const { bb, groups, repoFacts, index, featureStore, featureMembers, signal } =
+    input;
+  const retryOptions = input.retry ?? {};
+  const rateLimitedWarn = createRateLimitedWarn(
+    bb.log,
+    input.warnWindowMs,
+    input.now,
+  );
   const danglingByEnvironmentId = new Map<string, boolean>();
+  type LoadedDescriptors = {
+    readonly descriptors: WorkspaceDescriptorsSnapshot;
+    readonly rawProjects: Awaited<ReturnType<BbPluginApi["sdk"]["projects"]["list"]>>;
+  };
+  let lastKnownDescriptors: LoadedDescriptors | null = null;
+  let inFlightDescriptors: Promise<LoadedDescriptors> | null = null;
 
-  const loadWorkspaceDescriptors = async () => {
-    const [environments, projects, rawHosts] = await Promise.all([
-      // One past the cap, so "exactly at the cap" is not reported as a
-      // truncation. The extra row is dropped below.
-      bb.sdk.environments.list({ limit: WORKSPACE_PATH_LIMIT + 1 }),
-      bb.sdk.projects.list({}),
-      bb.sdk.hosts?.list?.().catch(() => []) ?? Promise.resolve([]),
-    ]);
-    const hosts: Record<string, WorkspaceHostDescriptor> = {};
-    for (const host of rawHosts) {
-      hosts[host.id] = {
-        id: host.id,
-        name: host.name,
-        type: host.type,
-        status: host.status,
-        machineProviderId: host.machineProviderId ?? null,
-        icon: experimental_machineIconName({
-          kind: host.kind ?? null,
-          os: host.os ?? null,
-        }),
+  const loadWorkspaceDescriptors = (): Promise<LoadedDescriptors> => {
+    if (inFlightDescriptors !== null) return inFlightDescriptors;
+    const active = (async (): Promise<LoadedDescriptors> => {
+      const readOpts: RetryOptions = {
+        ...retryOptions,
+        disposeSignal: signal,
       };
-    }
-    const localHostId = detectLocalHostId(rawHosts);
-    const kept = environments
-      .filter((environment) => !isDestroyedEnvironment(environment))
-      .slice(0, WORKSPACE_PATH_LIMIT);
-    const environmentDescriptors: Record<
-      string,
-      WorkspaceEnvironmentDescriptor
-    > = {};
-    for (const environment of kept) {
-      environmentDescriptors[environment.id] = {
-        id: environment.id,
-        projectId: environment.projectId,
-        hostId: environment.hostId,
-        path: environment.path,
-        isGitRepo: environment.isGitRepo,
-        isWorktree: environment.isWorktree,
-        branchName: environment.branchName,
-        name: environment.name,
-        providerId: environment.environmentProviderId,
-        workspaceDisplayKind: workspaceDisplayKindOf(environment),
-        managed: environment.managed ?? false,
-        createdAt: environment.createdAt ?? null,
-        updatedAt: environment.updatedAt ?? null,
-        providerInstanceKey: environment.environmentProviderInstanceKey ?? null,
-        dangling: danglingByEnvironmentId.get(environment.id) ?? false,
+      const [environments, projects, rawHosts] = await Promise.all([
+        // One past the cap, so "exactly at the cap" is not reported as a
+        // truncation. The extra row is dropped below.
+        retryIdempotentSdkRead(
+          () => bb.sdk.environments.list({ limit: WORKSPACE_PATH_LIMIT + 1 }),
+          readOpts,
+        ),
+        retryIdempotentSdkRead(() => bb.sdk.projects.list({}), readOpts),
+        bb.sdk.hosts?.list
+          ? retryIdempotentSdkRead(() => bb.sdk.hosts.list(), readOpts).catch(
+              () => null,
+            )
+          : Promise.resolve([]),
+      ]);
+      const hosts: Record<string, WorkspaceHostDescriptor> =
+        rawHosts === null && lastKnownDescriptors !== null
+          ? { ...lastKnownDescriptors.descriptors.hosts }
+          : {};
+      if (rawHosts !== null) {
+        for (const host of rawHosts) {
+          hosts[host.id] = {
+            id: host.id,
+            name: host.name,
+            type: host.type,
+            status: host.status,
+            machineProviderId: host.machineProviderId ?? null,
+            icon: experimental_machineIconName({
+              kind: host.kind ?? null,
+              os: host.os ?? null,
+            }),
+          };
+        }
+      }
+      const localHostId =
+        rawHosts === null && lastKnownDescriptors !== null
+          ? lastKnownDescriptors.descriptors.localHostId
+          : detectLocalHostId(rawHosts ?? []);
+      const kept = environments
+        .filter((environment) => !isDestroyedEnvironment(environment))
+        .slice(0, WORKSPACE_PATH_LIMIT);
+      const environmentDescriptors: Record<
+        string,
+        WorkspaceEnvironmentDescriptor
+      > = {};
+      for (const environment of kept) {
+        environmentDescriptors[environment.id] = {
+          id: environment.id,
+          projectId: environment.projectId,
+          hostId: environment.hostId,
+          path: environment.path,
+          isGitRepo: environment.isGitRepo,
+          isWorktree: environment.isWorktree,
+          branchName: environment.branchName,
+          name: environment.name,
+          providerId: environment.environmentProviderId,
+          workspaceDisplayKind: workspaceDisplayKindOf(environment),
+          managed: environment.managed ?? false,
+          createdAt: environment.createdAt ?? null,
+          updatedAt: environment.updatedAt ?? null,
+          providerInstanceKey: environment.environmentProviderInstanceKey ?? null,
+          dangling: danglingByEnvironmentId.get(environment.id) ?? false,
+        };
+      }
+      const projectDescriptors: Record<
+        string,
+        WorkspaceProjectDescriptor
+      > = {};
+      for (const project of projects) {
+        const source =
+          project.sources.find((candidate) => candidate.isDefault) ??
+          project.sources[0];
+        projectDescriptors[project.id] = {
+          projectId: project.id,
+          sourcePath: source?.path ?? null,
+          sourceHostId: source?.hostId ?? null,
+        };
+      }
+      const bundle: LoadedDescriptors = {
+        descriptors: {
+          environments: environmentDescriptors,
+          projects: projectDescriptors,
+          hosts,
+          localHostId,
+          truncated: environments.length > WORKSPACE_PATH_LIMIT,
+        },
+        rawProjects: projects,
       };
-    }
-    const projectDescriptors: Record<
-      string,
-      WorkspaceProjectDescriptor
-    > = {};
-    for (const project of projects) {
-      const source =
-        project.sources.find((candidate) => candidate.isDefault) ??
-        project.sources[0];
-      projectDescriptors[project.id] = {
-        projectId: project.id,
-        sourcePath: source?.path ?? null,
-        sourceHostId: source?.hostId ?? null,
-      };
-    }
-    return {
-      descriptors: {
-        environments: environmentDescriptors,
-        projects: projectDescriptors,
-        hosts,
-        localHostId,
-        truncated: environments.length > WORKSPACE_PATH_LIMIT,
-      },
-      rawProjects: projects,
-    };
+      lastKnownDescriptors = bundle;
+      return bundle;
+    })().finally(() => {
+      if (inFlightDescriptors === active) inFlightDescriptors = null;
+    });
+    inFlightDescriptors = active;
+    return active;
   };
 
-  const readWorkspaceDescriptors = async (): Promise<{
-    environments: Readonly<
-      Record<string, WorkspaceEnvironmentDescriptor>
-    >;
-    projects: Readonly<Record<string, WorkspaceProjectDescriptor>>;
-    hosts: Readonly<Record<string, WorkspaceHostDescriptor>>;
-    localHostId: string | null;
-    truncated: boolean;
-  }> => (await loadWorkspaceDescriptors()).descriptors;
+  const fallbackDescriptors = (): WorkspaceDescriptorsSnapshot =>
+    lastKnownDescriptors?.descriptors ?? emptyWorkspaceDescriptors();
+
+  const readWorkspaceDescriptors = async (
+    callerSignal?: AbortSignal,
+  ): Promise<WorkspaceDescriptorsSnapshot> => {
+    if (callerSignal?.aborted || signal?.aborted) {
+      bb.log.debug?.("readWorkspaceDescriptors skipped due to aborted context");
+      return fallbackDescriptors();
+    }
+    try {
+      return (await raceWithSignal(loadWorkspaceDescriptors(), callerSignal))
+        .descriptors;
+    } catch (error) {
+      if (isCallerDisconnectOrAbortError(error, callerSignal) || signal?.aborted) {
+        bb.log.debug?.(
+          `workspace descriptors aborted/disconnected: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return fallbackDescriptors();
+      }
+      if (isTransientLoopbackError(error)) {
+        rateLimitedWarn.warn(
+          `descriptors:${errorSignature(error)}`,
+          `could not read workspace descriptors transiently; using cached snapshot: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return fallbackDescriptors();
+      }
+      throw error;
+    }
+  };
 
 function detectLocalHostId(
   rawHosts: readonly {
@@ -197,15 +295,36 @@ function detectLocalHostId(
   return null;
 }
 
-  let inFlightRefresh: Promise<SidebarIndex | null> | null = null;
-  let queuedRefresh: Promise<SidebarIndex | null> | null = null;
+  let inFlightRefresh: Promise<SidebarRefreshOutcome> | null = null;
+  let queuedRefresh: Promise<SidebarRefreshOutcome> | null = null;
 
-  const runRefresh = async (): Promise<SidebarIndex | null> => {
+  const runRefresh = async (): Promise<SidebarRefreshOutcome> => {
+    let loaded: LoadedDescriptors;
+    try {
+      loaded = await loadWorkspaceDescriptors();
+    } catch (error) {
+      if (isCallerDisconnectOrAbortError(error) || signal?.aborted) {
+        bb.log.debug?.(
+          `sidebar index refresh aborted/disconnected: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return { paths: fallbackDescriptors(), index: index.read() };
+      }
+      if (isTransientLoopbackError(error)) {
+        rateLimitedWarn.warn(
+          `sidebar-index:${errorSignature(error)}`,
+          `could not refresh the sidebar index: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return { paths: fallbackDescriptors(), index: index.read() };
+      }
+      throw error;
+    }
+
     try {
       const {
-        descriptors: { environments, projects, truncated },
+        descriptors,
         rawProjects: list,
-      } = await loadWorkspaceDescriptors();
+      } = loaded;
+      const { environments, projects, truncated } = descriptors;
       const additionalProjectSources = list.flatMap((project) =>
         project.sources.flatMap((source) =>
           source.path && source.hostId
@@ -259,7 +378,7 @@ function detectLocalHostId(
       }
       const unavailableHostIds = [...unavailableSet];
       if (workspaceTargets.length > 0 && facts.length === 0) {
-        return index.read();
+        return { paths: loaded.descriptors, index: index.read() };
       }
 
       const factByKey = new Map<string, WorkspaceFacts>();
@@ -405,16 +524,34 @@ function detectLocalHostId(
         updatedAt: Date.now(),
       };
       index.write(next);
-      return next;
+      const refreshedPaths: WorkspaceDescriptorsSnapshot = {
+        ...loaded.descriptors,
+        environments: enrichedEnvironments,
+      };
+      lastKnownDescriptors = {
+        descriptors: refreshedPaths,
+        rawProjects: loaded.rawProjects,
+      };
+      return { paths: refreshedPaths, index: next };
     } catch (error) {
-      bb.log.warn(
-        `could not refresh the sidebar index: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return index.read();
+      const message = error instanceof Error ? error.message : String(error);
+      if (isCallerDisconnectOrAbortError(error) || signal?.aborted) {
+        bb.log.debug?.(
+          `sidebar index refresh aborted/disconnected: ${message}`,
+        );
+      } else if (isTransientLoopbackError(error)) {
+        rateLimitedWarn.warn(
+          `sidebar-index:${errorSignature(error)}`,
+          `could not refresh the sidebar index: ${message}`,
+        );
+      } else {
+        bb.log.warn(`could not refresh the sidebar index: ${message}`);
+      }
+      return { paths: loaded.descriptors, index: index.read() };
     }
   };
 
-  const startRefresh = (): Promise<SidebarIndex | null> => {
+  const startRefresh = (): Promise<SidebarRefreshOutcome> => {
     const active = runRefresh().finally(() => {
       if (inFlightRefresh === active) inFlightRefresh = null;
     });
@@ -423,12 +560,12 @@ function detectLocalHostId(
   };
 
   /**
-   * Single-flight index refresh: concurrent callers share the active host probe,
-   * and writes during a scan coalesce into at most one queued follow-up pass.
+   * Single-flight index refresh returning both freshly read descriptors and the
+   * updated sidebar index so callers avoid issuing duplicate list fan-outs.
    */
-  const refresh = (options?: {
+  const refreshOutcome = (options?: {
     readonly afterWrite?: boolean;
-  }): Promise<SidebarIndex | null> => {
+  }): Promise<SidebarRefreshOutcome> => {
     if (inFlightRefresh === null) return startRefresh();
     if (options?.afterWrite !== true) return inFlightRefresh;
     if (queuedRefresh === null) {
@@ -442,22 +579,68 @@ function detectLocalHostId(
     return queuedRefresh;
   };
 
-  const prime = async (attempts: number, signal?: AbortSignal): Promise<void> => {
+  const refreshAndReadDescriptors = async (
+    callerSignal?: AbortSignal,
+  ): Promise<SidebarRefreshOutcome> => {
+    if (callerSignal?.aborted || signal?.aborted) {
+      bb.log.debug?.("refreshAndReadDescriptors skipped due to aborted context");
+      return { paths: fallbackDescriptors(), index: index.read() };
+    }
+    try {
+      return await raceWithSignal(refreshOutcome(), callerSignal);
+    } catch (error) {
+      if (isCallerDisconnectOrAbortError(error, callerSignal) || signal?.aborted) {
+        bb.log.debug?.(
+          `refreshAndReadDescriptors caller aborted: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return { paths: fallbackDescriptors(), index: index.read() };
+      }
+      if (isTransientLoopbackError(error)) {
+        rateLimitedWarn.warn(
+          `sidebar-index:${errorSignature(error)}`,
+          `could not refresh the sidebar index: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return { paths: fallbackDescriptors(), index: index.read() };
+      }
+      throw error;
+    }
+  };
+
+  const refresh = (options?: {
+    readonly afterWrite?: boolean;
+  }): Promise<SidebarIndex | null> =>
+    refreshOutcome(options)
+      .then((outcome) => outcome.index)
+      .catch((error) => {
+        bb.log.warn(
+          `could not refresh the sidebar index: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return index.read();
+      });
+
+  const prime = async (attempts: number, primeSignal?: AbortSignal): Promise<void> => {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      if (signal?.aborted) return;
+      if (primeSignal?.aborted || signal?.aborted) return;
       if ((await refresh()) !== null) return;
-      if (signal?.aborted) return;
+      if (primeSignal?.aborted || signal?.aborted) return;
       await new Promise<void>((resolve) => {
         const finishWait = () => {
+          primeSignal?.removeEventListener("abort", finishWait);
           signal?.removeEventListener("abort", finishWait);
           clearTimeout(timer);
           resolve();
         };
         const timer = setTimeout(finishWait, 1000 * (attempt + 1));
+        primeSignal?.addEventListener("abort", finishWait, { once: true });
         signal?.addEventListener("abort", finishWait, { once: true });
       });
     }
   };
 
-  return { readWorkspaceDescriptors, refresh, prime };
+  return {
+    readWorkspaceDescriptors,
+    refreshAndReadDescriptors,
+    refresh,
+    prime,
+  };
 }

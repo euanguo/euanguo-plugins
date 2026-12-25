@@ -11,6 +11,7 @@ import {
   type BbPluginApi,
   type PluginAgentConfigurationContext,
 } from "@get-bb/plugin-sdk";
+import { waitFor } from "./wave-e1b-helpers.ts";
 import {
   canonicalJson,
   createInitialCircuitBreakerState,
@@ -1174,6 +1175,12 @@ describe("belay server runtime E2E", () => {
       runtime.dispose();
 
       const runtime2 = createBelayServerRuntime({ bb: fake.bb, db, dataDir, host, defaultHostId: "host_local" });
+      await waitFor(() => {
+        const row = raw
+          .prepare(`SELECT status FROM belay_review_rounds WHERE round_id = ?`)
+          .get(staleRound.round.roundId) as { status: string } | undefined;
+        return row?.status === "failed";
+      }, "deferred startup reconcile");
       const rowAfterRestart = raw
         .prepare(`SELECT status, summary FROM belay_review_rounds WHERE round_id = ?`)
         .get(staleRound.round.roundId) as { status: string; summary: string };

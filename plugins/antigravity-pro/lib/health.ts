@@ -2,7 +2,7 @@ import { experimental_execHostFile } from "@get-bb/plugin-sdk/process";
 import type { z } from "zod";
 import { providerHealthResultSchema } from "@get-bb/plugin-sdk/provider-bridge";
 import { resolveAntigravityCommand } from "./cli.ts";
-import { readAntigravityProviderUsage } from "./usage.ts";
+import { readAntigravityProviderUsage } from "./usage-probe.ts";
 
 export type HealthStatus = "ready" | "unauthenticated" | "expired" | "unknown";
 export type HealthResult = z.infer<typeof providerHealthResultSchema>;

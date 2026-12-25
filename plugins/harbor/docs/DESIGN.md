@@ -358,6 +358,21 @@ packaging around a strict backend/frontend split:
   chunks, while non-initial surfaces (`Settings`, `Studio`, `FeatureHub`,
   `NewChat`, `TitleAttention`, info/context rows) load via SDK
   `experimental_lazy` chunks so BB prefetches them after startup settles.
+- **Loopback read resilience & single-flight workspace refresh**: Server-only
+  `server/loopback-retry.ts` retries strictly idempotent SDK reads (`list`,
+  `get`, `pathsExist` — never mutating RPCs) on transient loopback socket
+  errors (`ECONNRESET` and related codes, or `TypeError("fetch failed")` without
+  HTTP 4xx/5xx status) up to 2 times with jittered `50ms -> 150ms` backoff,
+  exits immediately on caller disconnect/abort or plugin dispose, propagates
+  non-network programming errors, and rate-limits repeated warnings to once per
+  `60_000ms`. `sidebar-index-service.ts` shares `loadWorkspaceDescriptors()`
+  via single-flight `refreshAndReadDescriptors()` so `getWorkspaceState` scans
+  `environments.list` / `projects.list` / `hosts.list` once instead of twice,
+  falling back to `lastKnownDescriptors` on transient failures; similarly
+  `readSettledThreads` keeps the last known settled snapshot on transient
+  archive-list errors. On the client, `useLifecycle.unsnooze` routes errors
+  through `runAction`, and `useProjectIcons` locks `askedProjectIcons` only
+  after `detectIcon` resolves (with a `10_000ms` retry cooldown on failure).
 - **Server-placed & machine-aware workspace resolution**: Threads lacking a
   direct `environment` (such as server-placed `bb harness` sessions) resolve
   across all attached `experimental_workEnvironmentIds` (via shared

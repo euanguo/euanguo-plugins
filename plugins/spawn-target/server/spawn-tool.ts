@@ -91,28 +91,33 @@ export function registerSpawnTargetAgentSurface(input: {
           (p) => p.id === args.providerId,
         );
         if (!provider) {
-          const validIds = catalogData.providers
-            .map((p) => p.id)
-            .join(", ");
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Unknown providerId "${args.providerId}". Available providers: ${validIds || "(none)"}.`,
-              },
-            ],
-            isError: true,
-          };
-        }
-        resolvedProviderName = provider.displayName;
-        if (args.model && provider.models.length > 0) {
-          const modelEntry = provider.models.find(
-            (m) => m.model === args.model || m.id === args.model,
-          );
-          if (!modelEntry) {
-            warningNote = `Note: model "${args.model}" was not listed in cached catalog for "${args.providerId}"; passing verbatim to BB.`;
+          if (catalogData.stale || catalogData.providers.length === 0) {
+            warningNote = `Note: provider catalog was temporarily unavailable or stale; passing provider "${args.providerId}" verbatim to BB.`;
           } else {
-            resolvedModelDisplayName = modelEntry.displayName;
+            const validIds = catalogData.providers
+              .map((p) => p.id)
+              .join(", ");
+            return {
+              content: [
+                {
+                  type: "text",
+                  text: `Unknown providerId "${args.providerId}". Available providers: ${validIds || "(none)"}.`,
+                },
+              ],
+              isError: true,
+            };
+          }
+        } else {
+          resolvedProviderName = provider.displayName;
+          if (args.model && provider.models.length > 0) {
+            const modelEntry = provider.models.find(
+              (m) => m.model === args.model || m.id === args.model,
+            );
+            if (!modelEntry) {
+              warningNote = `Note: model "${args.model}" was not listed in cached catalog for "${args.providerId}"; passing verbatim to BB.`;
+            } else {
+              resolvedModelDisplayName = modelEntry.displayName;
+            }
           }
         }
       } catch {

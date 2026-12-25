@@ -8,6 +8,10 @@ import {
   type SpawnTargetSettingsSnapshot,
 } from "./lib/target-spec.ts";
 import { createCatalogService } from "./server/catalog.ts";
+import {
+  isCallerDisconnectOrAbortError,
+  isTransientLoopbackError,
+} from "./server/loopback-retry.ts";
 import { registerSpawnTargetCli } from "./server/cli.ts";
 import {
   settingsSnapshotSchema,
@@ -161,15 +165,32 @@ export default async function plugin(bb: BbPluginApi) {
     label: "子线程模型 (Spawn Target)",
     triggers: resolveTriggers(currentSettings.mentionTrigger),
     async search(ctx) {
-      const [catalogData, presets, recents] = await Promise.all([
-        catalog.getCatalog({
-          threadId: ctx.threadId,
-          projectId: ctx.projectId,
-          signal: ctx.experimental_signal,
-        }),
-        store.getPresets(),
-        store.getRecents(),
-      ]);
+      if (ctx.experimental_signal.aborted) return [];
+      let catalogData: Awaited<ReturnType<typeof catalog.getCatalog>>;
+      let presets: Awaited<ReturnType<typeof store.getPresets>>;
+      let recents: Awaited<ReturnType<typeof store.getRecents>>;
+      try {
+        [catalogData, presets, recents] = await Promise.all([
+          catalog.getCatalog({
+            threadId: ctx.threadId,
+            projectId: ctx.projectId,
+            signal: ctx.experimental_signal,
+          }),
+          store.getPresets(),
+          store.getRecents(),
+        ]);
+      } catch (error) {
+        if (
+          isCallerDisconnectOrAbortError(error, ctx.experimental_signal) ||
+          isTransientLoopbackError(error)
+        ) {
+          bb.log.debug?.(
+            `spawn-target mention search degraded gracefully: ${String(error)}`,
+          );
+          return [];
+        }
+        throw error;
+      }
 
       if (ctx.experimental_signal.aborted) return [];
 

@@ -19,6 +19,7 @@ import {
 } from "../contract.ts";
 import type { FeatureService } from "../feature/service.ts";
 import type { StoredLifecycleRow } from "../lifecycle-service.ts";
+import type { RetryOptions } from "../loopback-retry.ts";
 import type { ThreadPage, ThreadReader } from "../thread-reader.ts";
 import { createProjectIconReader, type ProjectIconDeps } from "./settings.ts";
 import { readPinnedOrder, readSettledThreads } from "./sidebar.ts";
@@ -40,6 +41,8 @@ export interface BootstrapHandlerDeps {
   readonly threads: ThreadReader;
   readonly listVisibleThreadRows: () => Promise<ThreadPage>;
   readonly featureService: FeatureService;
+  readonly signal?: AbortSignal;
+  readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
 }
 
 export function bootstrapHandlers(
@@ -51,10 +54,12 @@ export function bootstrapHandlers(
     worktreeHost: deps.worktreeHost,
     appearance: deps.appearance,
     projectSource: deps.projectSource,
+    signal: deps.signal,
+    retry: deps.retry,
   });
 
   return {
-    async getSidebarBootstrap(input) {
+    async getSidebarBootstrap(input, context) {
       const requested = new Set<BootstrapScope>(
         input.scopes && input.scopes.length > 0 ? input.scopes : BOOTSTRAP_SCOPES,
       );
@@ -122,7 +127,10 @@ export function bootstrapHandlers(
       }
       if (requested.has("settledThreads")) {
         tasks.push(
-          readSettledThreads(deps.bb, deps.readAllLifecycle, deps.threads).then(
+          readSettledThreads(deps.bb, deps.readAllLifecycle, deps.threads, {
+            signal: context?.experimental_signal,
+            disposeSignal: deps.signal,
+          }).then(
             (v) => {
               result.settledThreads = v;
             },
