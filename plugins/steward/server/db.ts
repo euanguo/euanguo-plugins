@@ -9,6 +9,7 @@ import type {
   StewardFirstRunState,
   StewardFollowUpMode,
   StewardItemDecision,
+  StewardItemEventKind,
   StewardItemEventRecord,
   StewardItemLink,
   StewardItemRecord,
@@ -360,6 +361,95 @@ export interface UpdateChatPatch {
   readonly prUrl?: string | null;
 }
 
+export interface CreateItemInput {
+  readonly uid?: string;
+  readonly stewardId: string;
+  readonly title: string;
+  readonly description?: string;
+  readonly state?: StewardItemState;
+  readonly statusNote?: string;
+  readonly waitReason?: string | null;
+  readonly waitTarget?: Record<string, unknown> | null;
+  readonly decisions?: readonly StewardItemDecision[];
+  readonly pendingInteractionId?: string | null;
+  readonly assigneeKind?: StewardAssigneeKind;
+  readonly assigneeStewardId?: string | null;
+  readonly snoozedUntil?: number | null;
+  readonly originChatId?: string | null;
+  readonly links?: readonly StewardItemLink[];
+  readonly askedBy?: string | null;
+  readonly closedAt?: number | null;
+}
+
+export interface UpdateItemPatch {
+  readonly stewardId?: string;
+  readonly title?: string;
+  readonly description?: string;
+  readonly state?: StewardItemState;
+  readonly statusNote?: string;
+  readonly waitReason?: string | null;
+  readonly waitTarget?: Record<string, unknown> | null;
+  readonly decisions?: readonly StewardItemDecision[];
+  readonly pendingInteractionId?: string | null;
+  readonly assigneeKind?: StewardAssigneeKind;
+  readonly assigneeStewardId?: string | null;
+  readonly snoozedUntil?: number | null;
+  readonly originChatId?: string | null;
+  readonly links?: readonly StewardItemLink[];
+  readonly askedBy?: string | null;
+  readonly seenEventId?: string | null;
+  readonly closedAt?: number | null;
+}
+
+export interface AppendItemEventInput {
+  readonly id?: string;
+  readonly itemUid: string;
+  readonly stewardId: string;
+  readonly kind: StewardItemEventKind | string;
+  readonly actor: string;
+  readonly body?: string;
+  readonly meta?: Record<string, unknown>;
+}
+
+export interface CreateScheduleInput {
+  readonly id?: string;
+  readonly stewardId: string;
+  readonly kind: StewardScheduleKind;
+  readonly name: string;
+  readonly prompt?: string;
+  readonly cronExpr?: string | null;
+  readonly timezone?: string | null;
+  readonly runAt?: number | null;
+  readonly itemUid?: string | null;
+  readonly runningChatId?: string | null;
+  readonly eventSpec?: Record<string, unknown> | null;
+  readonly enabled?: boolean;
+  readonly nextRunAt?: number | null;
+  readonly state?: Record<string, unknown>;
+}
+
+export interface UpdateSchedulePatch {
+  readonly name?: string;
+  readonly prompt?: string;
+  readonly cronExpr?: string | null;
+  readonly timezone?: string | null;
+  readonly runAt?: number | null;
+  readonly itemUid?: string | null;
+  readonly runningChatId?: string | null;
+  readonly eventSpec?: Record<string, unknown> | null;
+  readonly enabled?: boolean;
+  readonly lastRunAt?: number | null;
+  readonly nextRunAt?: number | null;
+  readonly lastStatus?: string | null;
+  readonly lastError?: string | null;
+  readonly state?: Record<string, unknown>;
+}
+
+export type ItemCasUpdateResult =
+  | { readonly status: "updated"; readonly item: StewardItemRecord }
+  | { readonly status: "not_found" }
+  | { readonly status: "conflict"; readonly current: StewardItemRecord };
+
 export function createStewardId(prefix: "stw" | "cht" | "itm" | "evt" | "sch"): string {
   return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 }
@@ -639,13 +729,173 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     return updateChat(current.id, { threadId: null, status: "idle" });
   };
 
-  const listItems = (stewardId: string): StewardItemRecord[] => {
-    const rows = db
-      .prepare(
-        "SELECT * FROM steward_items WHERE steward_id = ? ORDER BY updated_at DESC",
-      )
-      .all(stewardId) as Record<string, unknown>[];
+  const getItem = (uid: string): StewardItemRecord | null => {
+    const row = db
+      .prepare("SELECT * FROM steward_items WHERE uid = ? LIMIT 1")
+      .get(uid) as Record<string, unknown> | undefined;
+    return row ? mapItemRow(row) : null;
+  };
+
+  const listItems = (
+    stewardId: string,
+    options?: {
+      readonly state?: StewardItemState;
+      readonly query?: string;
+      readonly limit?: number;
+    },
+  ): StewardItemRecord[] => {
+    const clauses = ["steward_id = ?"];
+    const params: unknown[] = [stewardId];
+    if (options?.state) {
+      clauses.push("state = ?");
+      params.push(options.state);
+    }
+    if (options?.query?.trim()) {
+      const pattern = `%${options.query.trim().toLowerCase()}%`;
+      clauses.push("(LOWER(title) LIKE ? OR LOWER(description) LIKE ? OR LOWER(status_note) LIKE ?)");
+      params.push(pattern, pattern, pattern);
+    }
+    let sql = `SELECT * FROM steward_items WHERE ${clauses.join(" AND ")} ORDER BY updated_at DESC`;
+    if (options?.limit !== undefined && options.limit > 0) {
+      sql += " LIMIT ?";
+      params.push(Math.floor(options.limit));
+    }
+    const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
     return rows.map(mapItemRow);
+  };
+
+  const insertItem = (input: CreateItemInput): StewardItemRecord => {
+    const ts = now();
+    const uid = input.uid ?? createStewardId("itm");
+    const state = input.state ?? "planned";
+    const closedAt =
+      input.closedAt !== undefined
+        ? input.closedAt
+        : state === "done" || state === "canceled"
+          ? ts
+          : null;
+    db.prepare(
+      `INSERT INTO steward_items (
+        uid, steward_id, title, description, state, status_note,
+        wait_reason, wait_target_json, decisions_json, pending_interaction_id,
+        assignee_kind, assignee_steward_id, snoozed_until, origin_chat_id,
+        links_json, asked_by, version, seen_event_id, closed_at,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?)`,
+    ).run(
+      uid,
+      input.stewardId,
+      input.title,
+      input.description ?? "",
+      state,
+      input.statusNote ?? "",
+      input.waitReason ?? null,
+      input.waitTarget !== undefined && input.waitTarget !== null
+        ? JSON.stringify(input.waitTarget)
+        : null,
+      JSON.stringify(input.decisions ?? []),
+      input.pendingInteractionId ?? null,
+      input.assigneeKind ?? "owner",
+      input.assigneeStewardId ?? null,
+      input.snoozedUntil ?? null,
+      input.originChatId ?? null,
+      JSON.stringify(input.links ?? []),
+      input.askedBy ?? null,
+      closedAt,
+      ts,
+      ts,
+    );
+    const created = getItem(uid);
+    if (!created) throw new Error(`Failed to reload created item ${uid}`);
+    return created;
+  };
+
+  const updateItemCas = (
+    uid: string,
+    expectedVersion: number | undefined,
+    patch: UpdateItemPatch,
+  ): ItemCasUpdateResult => {
+    const current = getItem(uid);
+    if (!current) return { status: "not_found" };
+    if (expectedVersion !== undefined && current.version !== expectedVersion) {
+      return { status: "conflict", current };
+    }
+    const targetVersion = expectedVersion ?? current.version;
+    const ts = now();
+    const result = db
+      .prepare(
+        `UPDATE steward_items SET
+          steward_id = ?, title = ?, description = ?, state = ?, status_note = ?,
+          wait_reason = ?, wait_target_json = ?, decisions_json = ?, pending_interaction_id = ?,
+          assignee_kind = ?, assignee_steward_id = ?, snoozed_until = ?, origin_chat_id = ?,
+          links_json = ?, asked_by = ?, seen_event_id = ?, closed_at = ?,
+          version = version + 1, updated_at = ?
+         WHERE uid = ? AND version = ?`,
+      )
+      .run(
+        patch.stewardId ?? current.stewardId,
+        patch.title ?? current.title,
+        patch.description ?? current.description,
+        patch.state ?? current.state,
+        patch.statusNote ?? current.statusNote,
+        patch.waitReason !== undefined ? patch.waitReason : current.waitReason,
+        patch.waitTarget !== undefined
+          ? patch.waitTarget !== null
+            ? JSON.stringify(patch.waitTarget)
+            : null
+          : current.waitTarget !== null
+            ? JSON.stringify(current.waitTarget)
+            : null,
+        JSON.stringify(patch.decisions ?? current.decisions),
+        patch.pendingInteractionId !== undefined
+          ? patch.pendingInteractionId
+          : current.pendingInteractionId,
+        patch.assigneeKind ?? current.assigneeKind,
+        patch.assigneeStewardId !== undefined
+          ? patch.assigneeStewardId
+          : current.assigneeStewardId,
+        patch.snoozedUntil !== undefined ? patch.snoozedUntil : current.snoozedUntil,
+        patch.originChatId !== undefined ? patch.originChatId : current.originChatId,
+        JSON.stringify(patch.links ?? current.links),
+        patch.askedBy !== undefined ? patch.askedBy : current.askedBy,
+        patch.seenEventId !== undefined ? patch.seenEventId : current.seenEventId,
+        patch.closedAt !== undefined ? patch.closedAt : current.closedAt,
+        ts,
+        uid,
+        targetVersion,
+      );
+    if (Number(result.changes) === 0) {
+      const latest = getItem(uid);
+      if (!latest) return { status: "not_found" };
+      return { status: "conflict", current: latest };
+    }
+    const updated = getItem(uid);
+    if (!updated) return { status: "not_found" };
+    return { status: "updated", item: updated };
+  };
+
+  const appendItemEvent = (input: AppendItemEventInput): StewardItemEventRecord => {
+    const id = input.id ?? createStewardId("evt");
+    const ts = now();
+    db.prepare(
+      `INSERT INTO steward_item_events (
+        id, item_uid, steward_id, kind, actor, body, meta_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      input.itemUid,
+      input.stewardId,
+      input.kind,
+      input.actor,
+      input.body ?? "",
+      JSON.stringify(input.meta ?? {}),
+      ts,
+    );
+    const row = db
+      .prepare("SELECT * FROM steward_item_events WHERE id = ? LIMIT 1")
+      .get(id) as Record<string, unknown> | undefined;
+    if (!row) throw new Error(`Failed to reload created item event ${id}`);
+    return mapItemEventRow(row);
   };
 
   const listItemEvents = (itemUid: string): StewardItemEventRecord[] => {
@@ -657,21 +907,159 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     return rows.map(mapItemEventRow);
   };
 
-  const listSchedules = (stewardId: string): StewardScheduleRecord[] => {
-    const rows = db
-      .prepare(
-        "SELECT * FROM steward_schedules WHERE steward_id = ? ORDER BY created_at ASC",
-      )
-      .all(stewardId) as Record<string, unknown>[];
+  const reassignItemEventsSteward = (itemUid: string, targetStewardId: string): number => {
+    const result = db
+      .prepare("UPDATE steward_item_events SET steward_id = ? WHERE item_uid = ?")
+      .run(targetStewardId, itemUid);
+    return Number(result.changes);
+  };
+
+  const markItemsSeen = (stewardId: string, itemUids?: readonly string[]): number => {
+    const items = itemUids && itemUids.length > 0
+      ? itemUids
+          .map((uid) => getItem(uid))
+          .filter((item): item is StewardItemRecord => item !== null && item.stewardId === stewardId)
+      : listItems(stewardId);
+    const ts = now();
+    let updated = 0;
+    for (const item of items) {
+      const latest = db
+        .prepare(
+          "SELECT id FROM steward_item_events WHERE item_uid = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .get(item.uid) as { id?: string } | undefined;
+      if (!latest?.id || latest.id === item.seenEventId) continue;
+      const result = db
+        .prepare("UPDATE steward_items SET seen_event_id = ?, updated_at = ? WHERE uid = ?")
+        .run(latest.id, ts, item.uid);
+      updated += Number(result.changes);
+    }
+    return updated;
+  };
+
+  const getSchedule = (id: string): StewardScheduleRecord | null => {
+    const row = db
+      .prepare("SELECT * FROM steward_schedules WHERE id = ? LIMIT 1")
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? mapScheduleRow(row) : null;
+  };
+
+  const listSchedules = (
+    stewardId: string,
+    kind?: StewardScheduleKind,
+  ): StewardScheduleRecord[] => {
+    const rows = kind
+      ? (db
+          .prepare(
+            "SELECT * FROM steward_schedules WHERE steward_id = ? AND kind = ? ORDER BY created_at ASC",
+          )
+          .all(stewardId, kind) as Record<string, unknown>[])
+      : (db
+          .prepare(
+            "SELECT * FROM steward_schedules WHERE steward_id = ? ORDER BY created_at ASC",
+          )
+          .all(stewardId) as Record<string, unknown>[]);
     return rows.map(mapScheduleRow);
   };
 
+  const insertSchedule = (input: CreateScheduleInput): StewardScheduleRecord => {
+    const id = input.id ?? createStewardId("sch");
+    const ts = now();
+    db.prepare(
+      `INSERT INTO steward_schedules (
+        id, steward_id, kind, name, prompt, cron_expr, timezone, run_at,
+        item_uid, running_chat_id, event_spec_json, enabled,
+        last_run_at, next_run_at, last_status, last_error, state_json,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ?)`,
+    ).run(
+      id,
+      input.stewardId,
+      input.kind,
+      input.name,
+      input.prompt ?? "",
+      input.cronExpr ?? null,
+      input.timezone ?? null,
+      input.runAt ?? null,
+      input.itemUid ?? null,
+      input.runningChatId ?? null,
+      input.eventSpec !== undefined && input.eventSpec !== null
+        ? JSON.stringify(input.eventSpec)
+        : null,
+      input.enabled === false ? 0 : 1,
+      input.nextRunAt ?? input.runAt ?? null,
+      JSON.stringify(input.state ?? {}),
+      ts,
+      ts,
+    );
+    const created = getSchedule(id);
+    if (!created) throw new Error(`Failed to reload created schedule ${id}`);
+    return created;
+  };
+
+  const updateSchedule = (
+    id: string,
+    patch: UpdateSchedulePatch,
+  ): StewardScheduleRecord | null => {
+    const current = getSchedule(id);
+    if (!current) return null;
+    const ts = now();
+    db.prepare(
+      `UPDATE steward_schedules SET
+        name = ?, prompt = ?, cron_expr = ?, timezone = ?, run_at = ?,
+        item_uid = ?, running_chat_id = ?, event_spec_json = ?, enabled = ?,
+        last_run_at = ?, next_run_at = ?, last_status = ?, last_error = ?, state_json = ?,
+        updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      patch.name ?? current.name,
+      patch.prompt ?? current.prompt,
+      patch.cronExpr !== undefined ? patch.cronExpr : current.cronExpr,
+      patch.timezone !== undefined ? patch.timezone : current.timezone,
+      patch.runAt !== undefined ? patch.runAt : current.runAt,
+      patch.itemUid !== undefined ? patch.itemUid : current.itemUid,
+      patch.runningChatId !== undefined ? patch.runningChatId : current.runningChatId,
+      patch.eventSpec !== undefined
+        ? patch.eventSpec !== null
+          ? JSON.stringify(patch.eventSpec)
+          : null
+        : current.eventSpec !== null
+          ? JSON.stringify(current.eventSpec)
+          : null,
+      patch.enabled !== undefined
+        ? patch.enabled
+          ? 1
+          : 0
+        : current.enabled
+          ? 1
+          : 0,
+      patch.lastRunAt !== undefined ? patch.lastRunAt : current.lastRunAt,
+      patch.nextRunAt !== undefined ? patch.nextRunAt : current.nextRunAt,
+      patch.lastStatus !== undefined ? patch.lastStatus : current.lastStatus,
+      patch.lastError !== undefined ? patch.lastError : current.lastError,
+      JSON.stringify(patch.state ?? current.state),
+      ts,
+      id,
+    );
+    return getSchedule(id);
+  };
+
+  const deleteSchedule = (id: string): boolean => {
+    const result = db.prepare("DELETE FROM steward_schedules WHERE id = ?").run(id);
+    return Number(result.changes) > 0;
+  };
+
   const summarizeNow = (stewardId: string): StewardNowSummary => {
+    const ts = now();
     const stateCounts = db
       .prepare(
-        "SELECT state, COUNT(*) AS cnt FROM steward_items WHERE steward_id = ? GROUP BY state",
+        `SELECT state, COUNT(*) AS cnt
+         FROM steward_items
+         WHERE steward_id = ?
+           AND (snoozed_until IS NULL OR snoozed_until <= ?)
+         GROUP BY state`,
       )
-      .all(stewardId) as Array<{ state: string; cnt: number }>;
+      .all(stewardId, ts) as Array<{ state: string; cnt: number }>;
     const counts = new Map<string, number>();
     for (const row of stateCounts) {
       counts.set(String(row.state), Number(row.cnt));
@@ -727,9 +1115,19 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     insertChat,
     updateChat,
     clearThreadId,
+    getItem,
     listItems,
+    insertItem,
+    updateItemCas,
+    appendItemEvent,
     listItemEvents,
+    reassignItemEventsSteward,
+    markItemsSeen,
+    getSchedule,
     listSchedules,
+    insertSchedule,
+    updateSchedule,
+    deleteSchedule,
     summarizeNow,
   };
 }

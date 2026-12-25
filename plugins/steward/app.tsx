@@ -1,4 +1,5 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
+import { StewardAskInteraction } from "./components/StewardAskInteraction.tsx";
 import {
   StewardCardDirectiveShell,
   StewardCardFenceShell,
@@ -52,6 +53,11 @@ export default definePluginApp((app) => {
   app.slots.messageDirective({
     id: "steward-card",
     component: StewardCardDirectiveShell,
+  });
+
+  app.slots.pendingInteraction({
+    id: "steward-ask",
+    component: StewardAskInteraction,
   });
 
   app.slots.settingsSection({

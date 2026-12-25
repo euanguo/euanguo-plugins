@@ -2,7 +2,7 @@
 
 ## 1. Zero-`zod` Browser Bundle Split
 
-- `lib/domain/` holds 100% pure TypeScript models, templates, markdown helpers, and `steward-card` parsers with **zero `zod` imports**.
+- `lib/domain/` holds 100% pure TypeScript models, templates, markdown helpers, 6-state item grouping/decision helpers (`lib/domain/items.ts`), and `steward-card` parsers with **zero `zod` imports**.
 - `server/contract.ts` defines the Zod-validated `defineRpcContract` surface with live cache tags (`stewards:list`, `steward:<id>`, `steward:<id>:chats`, `steward:<id>:home`, `steward:<id>:items`, `steward:<id>:schedules`).
 - Frontend modules (`app.tsx`, `hooks/`, `components/`) reference the contract strictly via `import type { StewardRpcContract } from "../server/contract.ts"`.
 
@@ -34,11 +34,18 @@
   - Same `hostId` + `providerId`: calls `bb.sdk.threads.update` with `model` / `reasoningLevel` only (**never** `permissionMode` or `serviceTier`) across `home` and non-archived `topic` chats.
   - Changed `providerId` or `hostId`: stops live runtimes first, provisions and copies Steward Home on host change (with compensating delete on error), skips continuity spawn when `previousThreadId === null` (preserving `firstRunState`), spawns replacement + commits DB before archiving old threads, and detaches/archives old `topic` threads.
 
-## 5. Harbor-Safe Slot Footprint
+## 5. Harbor-Safe Slot Footprint & Dual-Surface `steward-ask`
 
-`app.tsx` registers only `navPanel` (`/plugins/steward/steward/*`), two fixed `nav-panel` tabs (`home`, `chats`), `experimental_codeFenceRenderer` (`steward-card`), `messageDirective` (`steward-card`), and `settingsSection`. It never registers `experimental_threadList` or `experimental_sidebarNavigation`.
+`app.tsx` registers only `navPanel` (`/plugins/steward/steward/*`), two fixed `nav-panel` tabs (`home`, `chats`), `experimental_codeFenceRenderer` (`steward-card`), `messageDirective` (`steward-card`), `pendingInteraction` (`steward-ask` via `components/StewardAskInteraction.tsx`), and `settingsSection`. It never registers `experimental_threadList` or `experimental_sidebarNavigation`.
 
-## 6. Resilience (`7010df3` Pattern)
+## 6. 6-State `StewardItem` Engine, 4 TOON ACI Tools & `bb steward` CLI
+
+- `server/items/item-service.ts` manages the 6 persisted states (`planned`, `working`, `waiting`, `needs_you`, `done`, `canceled`) and derived grouping (`needs_you -> working -> waiting -> planned -> snoozed -> stale -> closed`), optimistic `version` CAS (`conflict` refusal on mismatch), append-only `steward_item_events`, deterministic closed-item journal appends, and cross-steward reassignment (clearing old `origin_chat_id`, migrating event `steward_id`, invalidating both stewards, waking target Home Chat).
+- Dual-surface blocking ask (`askOwner` <-> `answerItem`): `bb.ui.requestInput` mounts `steward-ask` in the thread composer; answering via RPC/CLI aborts the pending in-memory handle so the waiting tool returns the owner's answer normally without duplicate wakes, answering after a restart wakes the steward via `sendChatMessage`, and plugin disposal aborts pending handles without mutating SQLite.
+- `server/tools.ts` registers 4 strict `z.strictObject` tools (`steward_items` with `experimental_alwaysListed: true`, `steward_memory`, `steward_work` backed by `server/work/work-port.ts`, `steward_schedules`) exposed only on authenticated Steward threads alongside skill `steward` (`skills/steward/SKILL.md`). Default `concise` TOON outputs stay `< 1.5 KB`; `detailed` payloads `> 4 KB` spill atomically via `server/spills.ts` (pruned to 40 files). Poka-Yoke omits `answer`/`snooze` from agent schemas and blocks moving unresolved `needs_you` asks out of owner review.
+- `server/cli.ts` uses `defineCli`/`cliCommand` to expose `bb steward list` (alias `status`), `show`, `create`, `item list/create/update/answer`, `memory read/remember/forget`, and `schedule list` with `--json` and `PluginCliError` hints.
+
+## 7. Resilience (`7010df3` Pattern)
 
 - `server/loopback-retry.ts`: retries idempotent SDK reads up to 3 times (`80ms -> 200ms -> 450ms` jittered backoff) on transient socket failures (`ECONNRESET`, `ECONNREFUSED`, `EPIPE`, `UND_ERR_SOCKET`, `fetch failed`, `AggregateError`), honors `AbortSignal` immediately, and never retries HTTP 4xx/5xx status errors or writes.
 - `server/rpc-errors.ts`: maps domain refusals to `experimental_PluginRpcRefusal` and rethrows caller aborts cleanly.

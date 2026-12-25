@@ -27,7 +27,10 @@
       "icon": "./assets/icon.svg"
     },
     "server": "./server.ts",
-    "app": "./app.tsx"
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
   },
   "bbMarketplace": {
     "category": "tasks-and-workflows",
@@ -48,6 +51,7 @@
     "hooks/",
     "lib/",
     "server/",
+    "skills/",
     "app.tsx",
     "server.ts",
     "tsconfig.json",

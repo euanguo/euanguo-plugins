@@ -1,7 +1,10 @@
+import os from "node:os";
+import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { slugifyStewardName } from "./lib/domain/memory.ts";
 import { findStewardTemplate, STEWARD_TEMPLATES } from "./lib/domain/templates.ts";
 import { STEWARD_REALTIME_CHANNEL } from "./lib/domain/types.ts";
+import { createStewardCli } from "./server/cli.ts";
 import {
   stewardChatsTag,
   stewardHomeTag,
@@ -9,11 +12,19 @@ import {
   stewardTag,
 } from "./server/contract.ts";
 import { createStewardStore, STEWARD_MIGRATIONS } from "./server/db.ts";
+import { createStewardItemService } from "./server/items/item-service.ts";
 import { createSdkFilePort } from "./server/steward-home/file-port.ts";
 import { MemoryReaddGuard } from "./server/steward-home/readd-guard.ts";
 import { createStewardHomeService } from "./server/steward-home/steward-home.ts";
 import { stewardNotFound, withStewardRpcBoundary } from "./server/rpc-errors.ts";
 import { createStewardSessionService } from "./server/sessions/session-service.ts";
+import { createSpillStore } from "./server/spills.ts";
+import {
+  registerStewardTools,
+  STEWARD_AGENT_SKILL_NAMES,
+  STEWARD_AGENT_TOOL_NAMES,
+} from "./server/tools.ts";
+import { createStewardWorkPort } from "./server/work/work-port.ts";
 
 export { STEWARD_MIGRATIONS };
 
@@ -43,6 +54,8 @@ export default function plugin(bb: BbPluginApi) {
 
   const sessionService = createStewardSessionService({
     pluginId: bb.pluginId,
+    agentTools: STEWARD_AGENT_TOOL_NAMES,
+    agentSkills: STEWARD_AGENT_SKILL_NAMES,
     store,
     homeService,
     readdGuard,
@@ -51,6 +64,33 @@ export default function plugin(bb: BbPluginApi) {
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
     warn: (message) => bb.log.warn(message),
     disposeSignal: disposeController.signal,
+  });
+
+  const itemService = createStewardItemService({
+    store,
+    homeService,
+    ui: bb.ui,
+    sessionService,
+    invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
+    publish: (channel, payload) => bb.realtime.publish(channel, payload),
+    warn: (message) => bb.log.warn(message),
+    disposeSignal: disposeController.signal,
+  });
+
+  const workPort = createStewardWorkPort({
+    store,
+    invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
+    publish: (channel, payload) => bb.realtime.publish(channel, payload),
+  });
+
+  const spillStore = createSpillStore({
+    resolveDir: () => {
+      try {
+        return path.join(bb.storage.experimental_directory(), "spills");
+      } catch {
+        return path.join(os.tmpdir(), "bb-steward-spills");
+      }
+    },
   });
 
   let createQueue: Promise<void> = Promise.resolve();
@@ -332,6 +372,162 @@ export default function plugin(bb: BbPluginApi) {
           })),
         }),
       ),
+
+    listItems: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "listItems",
+        async () => ({
+          items: itemService.listItems(input.stewardId, {
+            state: input.state,
+            query: input.query,
+            limit: input.limit,
+          }),
+        }),
+      ),
+
+    getItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "getItem",
+        async () => itemService.getItem(input.uid),
+      ),
+
+    createItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "createItem",
+        async () => ({
+          item: await itemService.createItem({
+            ...input,
+            actor: "owner",
+          }),
+        }),
+      ),
+
+    updateItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "updateItem",
+        async () => ({
+          item: await itemService.updateItem({
+            ...input,
+            actor: "owner",
+          }),
+        }),
+      ),
+
+    answerItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "answerItem",
+        async () =>
+          itemService.answerItem({
+            ...input,
+            actor: "owner",
+          }),
+      ),
+
+    commentOnItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "commentOnItem",
+        async () =>
+          itemService.commentOnItem({
+            ...input,
+            actor: "owner",
+          }),
+      ),
+
+    snoozeItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "snoozeItem",
+        async () => ({
+          item: itemService.snoozeItem({
+            ...input,
+            actor: "owner",
+          }),
+        }),
+      ),
+
+    reassignItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "reassignItem",
+        async () =>
+          itemService.reassignItem({
+            ...input,
+            actor: "owner",
+          }),
+      ),
+
+    markItemsSeen: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "markItemsSeen",
+        async () => ({
+          updatedCount: itemService.markItemsSeen(input.stewardId, input.itemUids),
+        }),
+      ),
+
+    listSchedules: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "listSchedules",
+        async () => ({
+          schedules: itemService.listSchedules(input.stewardId, input.kind),
+        }),
+      ),
+
+    createSchedule: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "createSchedule",
+        async () => ({
+          schedule: itemService.createSchedule(input),
+        }),
+      ),
+
+    updateSchedule: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "updateSchedule",
+        async () => ({
+          schedule: itemService.updateSchedule(input),
+        }),
+      ),
+
+    deleteSchedule: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "deleteSchedule",
+        async () => ({
+          deleted: itemService.deleteSchedule(input.scheduleId),
+        }),
+      ),
+  });
+
+  registerStewardTools(bb, {
+    store,
+    homeService,
+    readdGuard,
+    itemService,
+    workPort,
+    spillStore,
   });
 
   bb.agents.configure((context) => sessionService.configureAgent(context));
@@ -359,55 +555,26 @@ export default function plugin(bb: BbPluginApi) {
     start: (signal) => sessionService.startRuntimeService(signal),
   });
 
-  bb.cli.register({
-    name: "steward",
-    summary: "Inspect autonomous file-backed stewards in BB",
-    commands: [
-      {
-        name: "status",
-        summary: "List configured stewards and their active counts",
-        usage: "bb steward status [--json]",
+  bb.cli.register(
+    createStewardCli({
+      store,
+      itemService,
+      homeService,
+      ensureHomeChat: (steward) => sessionService.ensureHomeChat(steward),
+      onStewardCreated: (steward) => {
+        bb.rpc.experimental_invalidate([
+          "stewards:list",
+          stewardTag(steward.id),
+          stewardChatsTag(steward.id),
+          stewardHomeTag(steward.id),
+        ]);
+        bb.realtime.publish(STEWARD_REALTIME_CHANNEL, {
+          stewardId: steward.id,
+          scopes: ["stewards", "chats", "home"],
+        });
       },
-    ],
-    run(argv) {
-      const stewards = store.listStewards();
-      const rows = stewards.map((steward) => ({
-        id: steward.id,
-        slug: steward.slug,
-        name: steward.name,
-        provider: steward.providerId,
-        model: steward.model,
-        firstRunState: steward.firstRunState,
-        paused: steward.paused,
-        now: store.summarizeNow(steward.id),
-      }));
-      if (argv.includes("--json")) {
-        return {
-          exitCode: 0,
-          stdout: JSON.stringify({ stewards: rows }),
-          stderr: "",
-        };
-      }
-      if (rows.length === 0) {
-        return {
-          exitCode: 0,
-          stdout: "stewards: none configured",
-          stderr: "",
-        };
-      }
-      return {
-        exitCode: 0,
-        stdout: [
-          `stewards (${rows.length}):`,
-          ...rows.map(
-            (row) =>
-              `  ${row.slug} | ${row.provider}/${row.model} | first_run=${row.firstRunState} | ${row.now.headline}`,
-          ),
-        ].join("\n"),
-        stderr: "",
-      };
-    },
-  });
+    }),
+  );
 
   bb.onDispose(() => {
     disposeController.abort(new Error("steward plugin disposed"));

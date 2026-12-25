@@ -1,11 +1,14 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
+  STEWARD_ASSIGNEE_KINDS,
   STEWARD_CHAT_KINDS,
   STEWARD_CHAT_STATUSES,
   STEWARD_FIRST_RUN_STATES,
   STEWARD_FOLLOW_UP_MODES,
+  STEWARD_ITEM_STATES,
   STEWARD_PERMISSION_MODES,
+  STEWARD_SCHEDULE_KINDS,
 } from "../lib/domain/types.ts";
 
 const avatarSchema = z.object({
@@ -103,6 +106,112 @@ const templateSchema = z.object({
       content: z.string(),
     }),
   ),
+});
+
+const quickOptionSchema = z.object({
+  id: z.string().min(1).max(64),
+  label: z.string().min(1).max(120),
+  value: z.string().min(1).max(240),
+  description: z.string().max(400).optional(),
+  recommended: z.boolean().optional(),
+  style: z.enum(["default", "primary", "destructive"]).optional(),
+});
+
+const itemDecisionSchema = z.object({
+  id: z.string().min(1).max(64),
+  prompt: z.string().min(1).max(1_000),
+  resolvedValue: z.string().nullable(),
+  resolvedBy: z.string().nullable(),
+  resolvedAt: z.number().nullable(),
+  allowFreeText: z.boolean().optional(),
+  options: z.array(quickOptionSchema).readonly(),
+});
+
+const itemDecisionInputSchema = z.object({
+  id: z.string().min(1).max(64).optional(),
+  prompt: z.string().min(1).max(1_000),
+  allowFreeText: z.boolean().optional(),
+  options: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(64).optional(),
+        label: z.string().min(1).max(120),
+        value: z.string().min(1).max(240).optional(),
+        description: z.string().max(400).optional(),
+        recommended: z.boolean().optional(),
+        style: z.enum(["default", "primary", "destructive"]).optional(),
+      }),
+    )
+    .max(12)
+    .optional(),
+});
+
+const itemLinkSchema = z.object({
+  kind: z.enum(["pr", "issue", "branch", "commit", "thread", "url", "file"]),
+  label: z.string().min(1).max(160),
+  target: z.string().min(1).max(500),
+});
+
+const itemRecordSchema = z.object({
+  uid: z.string(),
+  stewardId: z.string(),
+  title: z.string(),
+  description: z.string(),
+  state: z.enum(STEWARD_ITEM_STATES),
+  statusNote: z.string(),
+  waitReason: z.string().nullable(),
+  waitTarget: z.record(z.string(), z.unknown()).nullable(),
+  decisions: z.array(itemDecisionSchema).readonly(),
+  pendingInteractionId: z.string().nullable(),
+  assigneeKind: z.enum(STEWARD_ASSIGNEE_KINDS),
+  assigneeStewardId: z.string().nullable(),
+  snoozedUntil: z.number().nullable(),
+  originChatId: z.string().nullable(),
+  links: z.array(itemLinkSchema).readonly(),
+  askedBy: z.string().nullable(),
+  version: z.number().int().positive(),
+  seenEventId: z.string().nullable(),
+  closedAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+
+const itemEventSchema = z.object({
+  id: z.string(),
+  itemUid: z.string(),
+  stewardId: z.string(),
+  kind: z.string(),
+  actor: z.string(),
+  body: z.string(),
+  meta: z.record(z.string(), z.unknown()),
+  createdAt: z.number(),
+});
+
+const itemAnswerInputSchema = z.object({
+  decisionId: z.string().min(1).max(64),
+  value: z.string().trim().min(1).max(4_000),
+});
+
+const scheduleRecordSchema = z.object({
+  id: z.string(),
+  stewardId: z.string(),
+  kind: z.enum(STEWARD_SCHEDULE_KINDS),
+  name: z.string(),
+  prompt: z.string(),
+  cronExpr: z.string().nullable(),
+  timezone: z.string().nullable(),
+  runAt: z.number().nullable(),
+  itemUid: z.string().nullable(),
+  runningChatId: z.string().nullable(),
+  eventSpec: z.record(z.string(), z.unknown()).nullable(),
+  enabled: z.boolean(),
+  lastRunAt: z.number().nullable(),
+  nextRunAt: z.number().nullable(),
+  lastStatus: z.string().nullable(),
+  lastError: z.string().nullable(),
+  state: z.record(z.string(), z.unknown()),
+  createdAt: z.number(),
+  updatedAt: z.number(),
 });
 
 export function stewardTag(stewardId: string): string {
@@ -252,6 +361,147 @@ export const stewardRpcContract = defineRpcContract({
     input: z.object({}).default({}),
     output: z.object({ templates: z.array(templateSchema) }),
     tags: () => ["stewards:list"],
+  },
+  listItems: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      state: z.enum(STEWARD_ITEM_STATES).optional(),
+      query: z.string().max(200).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    }),
+    output: z.object({ items: z.array(itemRecordSchema) }),
+    tags: (input) => [stewardItemsTag(input.stewardId)],
+  },
+  getItem: {
+    input: z.object({ uid: z.string().min(1) }),
+    output: z.object({
+      item: itemRecordSchema,
+      events: z.array(itemEventSchema),
+    }),
+    tags: (_input, output) => [stewardItemsTag(output.item.stewardId)],
+  },
+  createItem: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      title: z.string().trim().min(1).max(200),
+      description: z.string().max(20_000).optional(),
+      state: z.enum(STEWARD_ITEM_STATES).optional(),
+      statusNote: z.string().max(2_000).optional(),
+      waitReason: z.string().max(500).nullable().optional(),
+      waitTarget: z.record(z.string(), z.unknown()).nullable().optional(),
+      decisions: z.array(itemDecisionInputSchema).max(8).optional(),
+      assigneeKind: z.enum(STEWARD_ASSIGNEE_KINDS).optional(),
+      originChatId: z.string().min(1).nullable().optional(),
+      links: z.array(itemLinkSchema).max(20).optional(),
+      askedBy: z.string().max(120).nullable().optional(),
+    }),
+    output: z.object({ item: itemRecordSchema }),
+  },
+  updateItem: {
+    input: z.object({
+      uid: z.string().min(1),
+      expectedVersion: z.number().int().positive(),
+      title: z.string().trim().min(1).max(200).optional(),
+      description: z.string().max(20_000).optional(),
+      state: z.enum(STEWARD_ITEM_STATES).optional(),
+      statusNote: z.string().max(2_000).optional(),
+      waitReason: z.string().max(500).nullable().optional(),
+      waitTarget: z.record(z.string(), z.unknown()).nullable().optional(),
+      links: z.array(itemLinkSchema).max(40).optional(),
+      appendLinks: z.array(itemLinkSchema).max(20).optional(),
+    }),
+    output: z.object({ item: itemRecordSchema }),
+  },
+  answerItem: {
+    input: z.object({
+      uid: z.string().min(1),
+      expectedVersion: z.number().int().positive(),
+      answers: z.array(itemAnswerInputSchema).max(16),
+      comment: z.string().max(4_000).optional(),
+    }),
+    output: z.object({
+      item: itemRecordSchema,
+      wokeSteward: z.boolean(),
+    }),
+  },
+  commentOnItem: {
+    input: z.object({
+      uid: z.string().min(1),
+      body: z.string().trim().min(1).max(4_000),
+    }),
+    output: z.object({
+      item: itemRecordSchema,
+      event: itemEventSchema,
+    }),
+  },
+  snoozeItem: {
+    input: z.object({
+      uid: z.string().min(1),
+      expectedVersion: z.number().int().positive().optional(),
+      snoozedUntil: z.number().nullable(),
+    }),
+    output: z.object({ item: itemRecordSchema }),
+  },
+  reassignItem: {
+    input: z.object({
+      uid: z.string().min(1),
+      expectedVersion: z.number().int().positive().optional(),
+      target: z.discriminatedUnion("kind", [
+        z.object({ kind: z.literal("owner") }),
+        z.object({ kind: z.literal("steward"), targetStewardId: z.string().min(1) }),
+      ]),
+    }),
+    output: z.object({
+      item: itemRecordSchema,
+      wokeTarget: z.boolean(),
+    }),
+  },
+  markItemsSeen: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      itemUids: z.array(z.string().min(1)).max(200).optional(),
+    }),
+    output: z.object({ updatedCount: z.number().int().nonnegative() }),
+  },
+  listSchedules: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      kind: z.enum(STEWARD_SCHEDULE_KINDS).optional(),
+    }),
+    output: z.object({ schedules: z.array(scheduleRecordSchema) }),
+    tags: (input) => [stewardSchedulesTag(input.stewardId)],
+  },
+  createSchedule: {
+    input: z.object({
+      stewardId: z.string().min(1),
+      kind: z.enum(STEWARD_SCHEDULE_KINDS),
+      name: z.string().trim().min(1).max(160),
+      prompt: z.string().max(20_000).optional(),
+      cronExpr: z.string().max(120).nullable().optional(),
+      timezone: z.string().max(64).nullable().optional(),
+      runAt: z.number().nullable().optional(),
+      itemUid: z.string().min(1).nullable().optional(),
+      eventSpec: z.record(z.string(), z.unknown()).nullable().optional(),
+      enabled: z.boolean().optional(),
+    }),
+    output: z.object({ schedule: scheduleRecordSchema }),
+  },
+  updateSchedule: {
+    input: z.object({
+      scheduleId: z.string().min(1),
+      name: z.string().trim().min(1).max(160).optional(),
+      prompt: z.string().max(20_000).optional(),
+      cronExpr: z.string().max(120).nullable().optional(),
+      timezone: z.string().max(64).nullable().optional(),
+      runAt: z.number().nullable().optional(),
+      enabled: z.boolean().optional(),
+      eventSpec: z.record(z.string(), z.unknown()).nullable().optional(),
+    }),
+    output: z.object({ schedule: scheduleRecordSchema }),
+  },
+  deleteSchedule: {
+    input: z.object({ scheduleId: z.string().min(1) }),
+    output: z.object({ deleted: z.boolean() }),
   },
 });
 

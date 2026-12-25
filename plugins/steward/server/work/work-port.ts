@@ -1,0 +1,205 @@
+import {
+  STEWARD_REALTIME_CHANNEL,
+  type StewardChatRecord,
+  type StewardRecord,
+  type StewardScheduleRecord,
+} from "../../lib/domain/types.ts";
+import { stewardChatsTag, stewardSchedulesTag, stewardTag } from "../contract.ts";
+import type { StewardStore } from "../db.ts";
+import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
+
+export interface SpawnWorkerArgs {
+  readonly steward: StewardRecord;
+  readonly workerChat: StewardChatRecord;
+  readonly prompt: string;
+  readonly projectId: string | null;
+  readonly baseBranch?: string;
+}
+
+export interface StewardWorkerRunner {
+  spawnWorker?(args: SpawnWorkerArgs): Promise<{
+    readonly threadId?: string | null;
+    readonly worktreeEnvId?: string | null;
+    readonly branchName?: string | null;
+  }>;
+  steerWorker?(args: {
+    readonly workerChat: StewardChatRecord;
+    readonly prompt: string;
+  }): Promise<void>;
+  closeWorker?(args: { readonly workerChat: StewardChatRecord }): Promise<void>;
+}
+
+export interface StewardWorkPort {
+  listWorkers(stewardId: string): StewardChatRecord[];
+  getWorker(stewardId: string, workerChatId: string): StewardChatRecord;
+  spawnWorker(args: {
+    readonly steward: StewardRecord;
+    readonly title: string;
+    readonly prompt: string;
+    readonly projectId?: string | null;
+    readonly baseBranch?: string;
+    readonly itemUid?: string | null;
+    readonly parentChatId?: string | null;
+  }): Promise<StewardChatRecord>;
+  steerWorker(args: {
+    readonly stewardId: string;
+    readonly workerChatId: string;
+    readonly prompt: string;
+  }): Promise<StewardChatRecord>;
+  watchPr(args: {
+    readonly steward: StewardRecord;
+    readonly prUrl: string;
+    readonly workerChatId?: string | null;
+    readonly itemUid?: string | null;
+    readonly prompt?: string;
+  }): StewardScheduleRecord;
+  closeWorker(args: {
+    readonly stewardId: string;
+    readonly workerChatId: string;
+  }): Promise<StewardChatRecord>;
+}
+
+export function createStewardWorkPort(deps: {
+  readonly store: StewardStore;
+  readonly runner?: StewardWorkerRunner;
+  readonly invalidate?: (tags: readonly string[]) => void;
+  readonly publish?: (channel: string, payload: unknown) => void;
+  readonly now?: () => number;
+}): StewardWorkPort {
+  const now = deps.now ?? (() => Date.now());
+
+  const notifyChats = (stewardId: string) => {
+    deps.invalidate?.([stewardTag(stewardId), stewardChatsTag(stewardId)]);
+    deps.publish?.(STEWARD_REALTIME_CHANNEL, { stewardId, scopes: ["chats"] });
+  };
+
+  const notifySchedules = (stewardId: string) => {
+    deps.invalidate?.([stewardTag(stewardId), stewardSchedulesTag(stewardId)]);
+    deps.publish?.(STEWARD_REALTIME_CHANNEL, { stewardId, scopes: ["schedules"] });
+  };
+
+  const getWorker = (stewardId: string, workerChatId: string): StewardChatRecord => {
+    const chat = deps.store.getChat(workerChatId);
+    if (!chat || chat.stewardId !== stewardId || chat.kind !== "worker") {
+      throw stewardNotFound(`Worker chat "${workerChatId}" not found for steward.`);
+    }
+    return chat;
+  };
+
+  return {
+    listWorkers: (stewardId) => deps.store.listChats(stewardId, "worker"),
+
+    getWorker,
+
+    spawnWorker: async (args) => {
+      const title = args.title.trim();
+      if (!title) throw stewardInvalid("Worker title cannot be empty.");
+      if (!args.prompt.trim()) throw stewardInvalid("Worker prompt cannot be empty.");
+      if (args.itemUid) {
+        const item = deps.store.getItem(args.itemUid);
+        if (!item || item.stewardId !== args.steward.id) {
+          throw stewardNotFound(`Item "${args.itemUid}" not found for steward.`);
+        }
+      }
+
+      const projectId = args.projectId?.trim() || args.steward.projectId;
+      let chat = deps.store.insertChat({
+        stewardId: args.steward.id,
+        kind: "worker",
+        title,
+        parentChatId: args.parentChatId ?? deps.store.getHomeChat(args.steward.id)?.id ?? null,
+        projectId,
+        itemUid: args.itemUid ?? null,
+        branchName: args.baseBranch?.trim() || null,
+        status: deps.runner?.spawnWorker ? "active" : "idle",
+        isOwnerOnly: false,
+        lastActiveAt: now(),
+      });
+
+      if (deps.runner?.spawnWorker) {
+        const spawned = await deps.runner.spawnWorker({
+          steward: args.steward,
+          workerChat: chat,
+          prompt: args.prompt.trim(),
+          projectId,
+          baseBranch: args.baseBranch,
+        });
+        chat =
+          deps.store.updateChat(chat.id, {
+            ...(spawned.threadId !== undefined ? { threadId: spawned.threadId } : {}),
+            ...(spawned.worktreeEnvId !== undefined ? { worktreeEnvId: spawned.worktreeEnvId } : {}),
+            ...(spawned.branchName !== undefined ? { branchName: spawned.branchName } : {}),
+            status: "active",
+            lastActiveAt: now(),
+          }) ?? chat;
+      }
+
+      notifyChats(args.steward.id);
+      return chat;
+    },
+
+    steerWorker: async (args) => {
+      const worker = getWorker(args.stewardId, args.workerChatId);
+      if (!args.prompt.trim()) throw stewardInvalid("Steer prompt cannot be empty.");
+      if (worker.status === "archived") {
+        throw stewardInvalid(`Worker "${worker.id}" is already closed.`);
+      }
+      if (deps.runner?.steerWorker) {
+        await deps.runner.steerWorker({ workerChat: worker, prompt: args.prompt.trim() });
+      }
+      const updated =
+        deps.store.updateChat(worker.id, {
+          status: deps.runner?.steerWorker ? "active" : worker.status,
+          lastActiveAt: now(),
+        }) ?? worker;
+      notifyChats(args.stewardId);
+      return updated;
+    },
+
+    watchPr: (args) => {
+      const prUrl = args.prUrl.trim();
+      if (!/^https?:\/\//i.test(prUrl)) {
+        throw stewardInvalid("prUrl must be an http(s) URL.");
+      }
+      if (args.workerChatId) {
+        const worker = getWorker(args.steward.id, args.workerChatId);
+        deps.store.updateChat(worker.id, { prUrl, lastActiveAt: now() });
+        notifyChats(args.steward.id);
+      }
+      if (args.itemUid) {
+        const item = deps.store.getItem(args.itemUid);
+        if (!item || item.stewardId !== args.steward.id) {
+          throw stewardNotFound(`Item "${args.itemUid}" not found for steward.`);
+        }
+      }
+
+      const schedule = deps.store.insertSchedule({
+        stewardId: args.steward.id,
+        kind: "watch_pr",
+        name: `PR watch: ${prUrl.replace(/^https?:\/\//i, "").slice(0, 64)}`,
+        prompt: args.prompt?.trim() || `Watch PR ${prUrl} for CI, review comments, and merge readiness.`,
+        itemUid: args.itemUid ?? null,
+        runningChatId: args.workerChatId ?? null,
+        eventSpec: { prUrl },
+        enabled: true,
+        state: { prUrl, phase: "watching" },
+      });
+      notifySchedules(args.steward.id);
+      return schedule;
+    },
+
+    closeWorker: async (args) => {
+      const worker = getWorker(args.stewardId, args.workerChatId);
+      if (deps.runner?.closeWorker) {
+        await deps.runner.closeWorker({ workerChat: worker });
+      }
+      const closed =
+        deps.store.updateChat(worker.id, {
+          status: "archived",
+          lastActiveAt: now(),
+        }) ?? worker;
+      notifyChats(args.stewardId);
+      return closed;
+    },
+  };
+}

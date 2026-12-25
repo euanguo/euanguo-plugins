@@ -8,7 +8,14 @@ Autonomous file-backed stewards for BB with persistent `hold: "user"` Steward Ho
 - Persistent `hold: "user"` personal environments seeded with `steward.json`, `SOUL.md`, `MEMORY.md`, `memory/archive.md`, `AGENTS.md`, `CLAUDE.md`, and optional template skills
 - SHA-256 CAS file writes, `<steward-memory-data>` untrusted-data fencing, deterministic monthly journal appends, and `MemoryReaddGuard`
 - Hidden canonical `home` chat and `topic` chats reusing `homeEnvironmentId`, `<first-run>` lifecycle, safe `switchStewardRuntime` (same-provider in-place vs cross-provider/cross-host continuity handoff), and 25-minute idle hidden-thread reaper
-- Minimal Harbor-safe `app.tsx` shell registering `navPanel`, fixed `home` / `chats` tabs, `steward-card` fence & directive renderers, and `settingsSection` without touching `experimental_threadList` or `experimental_sidebarNavigation`
+- Minimal Harbor-safe `app.tsx` shell registering `navPanel`, fixed `home` / `chats` tabs, `steward-card` fence & directive renderers, `pendingInteraction` (`steward-ask`), and `settingsSection` without touching `experimental_threadList` or `experimental_sidebarNavigation`
+
+## Wave 2 Scope
+
+- 6-state `StewardItem` engine with pure-TS derived grouping (`needs_you -> working -> waiting -> planned -> snoozed -> stale -> closed`), optimistic `version` CAS, automatic `memory/journal/YYYY-MM.md` append on close, and cross-steward reassignment
+- Dual-surface synchronous blocking ask (`askOwner` via `bb.ui.requestInput` + `answerItem` RPC/CLI) unified with zero desync and reload-safe disposal
+- 4 role-scoped strict TOON ACI tools (`steward_items`, `steward_memory`, `steward_work`, `steward_schedules`), `< 1.5 KB` concise budget, atomic `> 4 KB` spill-to-file (`<= 40` files), Poka-Yoke safety, and lean `skills/steward/SKILL.md`
+- Declarative `bb steward` CLI (`list`/`status`, `show`, `create`, `item list/create/update/answer`, `memory read/remember/forget`, `schedule list`) and complete Wave 3 RPC contract
 
 ## Attribution
 

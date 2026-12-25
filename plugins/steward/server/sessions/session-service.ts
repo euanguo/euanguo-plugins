@@ -21,9 +21,15 @@ import type { MemoryReaddGuard } from "../steward-home/readd-guard.ts";
 import type { StewardHomeService } from "../steward-home/steward-home.ts";
 import { retryIdempotentSdkRead } from "../loopback-retry.ts";
 import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
+import {
+  STEWARD_AGENT_SKILL_NAMES,
+  STEWARD_AGENT_TOOL_NAMES,
+} from "../tools.ts";
 
 export interface StewardSessionServiceDeps {
   readonly pluginId?: string;
+  readonly agentTools?: readonly string[];
+  readonly agentSkills?: readonly string[];
   readonly store: StewardStore;
   readonly homeService: StewardHomeService;
   readonly readdGuard?: MemoryReaddGuard;
@@ -695,8 +701,8 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       sections.push(renderFencedMemoryBlock(cachedMemory));
     }
     return {
-      tools: [],
-      skills: [],
+      tools: [...(deps.agentTools ?? STEWARD_AGENT_TOOL_NAMES)],
+      skills: [...(deps.agentSkills ?? STEWARD_AGENT_SKILL_NAMES)],
       ...(sections.length > 0 ? { instructions: sections.join("\n\n") } : {}),
     };
   };

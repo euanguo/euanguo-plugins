@@ -4,6 +4,31 @@ export const STEWARD_IDLE_SWEEP_INTERVAL_MS = 5 * 60_000;
 export const STEWARD_MAX_TURN_CONTEXT_BYTES = 300;
 export const STEWARD_MAX_HANDOFF_CHARS = 4_000;
 export const STEWARD_MAX_MEMORY_INDEX_LINES = 60;
+export const STEWARD_STALE_MS = 7 * 24 * 60 * 60 * 1_000;
+export const STEWARD_ASK_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1_000;
+
+export const STEWARD_ITEM_GROUPS = [
+  "needs_you",
+  "working",
+  "waiting",
+  "planned",
+  "snoozed",
+  "stale",
+  "closed",
+] as const;
+export type StewardItemGroup = (typeof STEWARD_ITEM_GROUPS)[number];
+
+export const STEWARD_ITEM_EVENT_KINDS = [
+  "created",
+  "state_changed",
+  "comment",
+  "asked",
+  "answered",
+  "snoozed",
+  "reassigned",
+  "linked",
+] as const;
+export type StewardItemEventKind = (typeof STEWARD_ITEM_EVENT_KINDS)[number];
 
 export const STEWARD_FOLLOW_UP_MODES = ["steer", "queue"] as const;
 export type StewardFollowUpMode = (typeof STEWARD_FOLLOW_UP_MODES)[number];
@@ -122,6 +147,8 @@ export interface StewardItemQuickOption {
   readonly id: string;
   readonly label: string;
   readonly value: string;
+  readonly description?: string;
+  readonly recommended?: boolean;
   readonly style?: "default" | "primary" | "destructive";
 }
 
@@ -131,7 +158,41 @@ export interface StewardItemDecision {
   readonly resolvedValue: string | null;
   readonly resolvedBy: string | null;
   readonly resolvedAt: number | null;
+  readonly allowFreeText?: boolean;
   readonly options: readonly StewardItemQuickOption[];
+}
+
+export interface StewardItemDecisionInput {
+  readonly id?: string;
+  readonly prompt: string;
+  readonly allowFreeText?: boolean;
+  readonly options?: ReadonlyArray<{
+    readonly id?: string;
+    readonly label: string;
+    readonly value?: string;
+    readonly description?: string;
+    readonly recommended?: boolean;
+    readonly style?: "default" | "primary" | "destructive";
+  }>;
+}
+
+export interface StewardItemAnswerInput {
+  readonly decisionId: string;
+  readonly value: string;
+}
+
+export interface StewardItemAskPayload {
+  readonly itemUid: string;
+  readonly stewardId: string;
+  readonly version: number;
+  readonly title: string;
+  readonly description: string;
+  readonly decisions: readonly StewardItemDecision[];
+}
+
+export interface StewardItemAskSubmission {
+  readonly answers: readonly StewardItemAnswerInput[];
+  readonly comment?: string;
 }
 
 export interface StewardItemLink {
