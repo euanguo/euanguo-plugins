@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ThreadChat,
+  experimental_lazy,
   experimental_showErrorToast,
-  experimental_useAppPanel,
-  useBbNavigate,
   type ExperimentalThreadChatMessageAction,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
@@ -19,19 +18,64 @@ import {
   invalidateStewardScopes,
   optimisticUpsertChat,
   optimisticUpsertItem,
+  useBbHosts,
+  useChannelsList,
   useStewardChats,
   useStewardRpcClient,
+  useStewardSettings,
   useStewardTemplates,
   useStewardsList,
 } from "../../hooks/use-steward-data.ts";
+import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
+import { useIsCompactViewport } from "../../hooks/use-steward-viewport.ts";
 import { STEWARD_TEMPLATES } from "../../lib/domain/templates.ts";
 import type { StewardChatRecord, StewardRecord } from "../../lib/domain/types.ts";
-import { HOME_OPEN_TAB_REF, createItemTarget } from "../../lib/ui/panel-tabs.ts";
-import { buildStewardSubPath, parseStewardSubPath } from "../../lib/ui/route.ts";
+import { useStewardI18n } from "../../lib/i18n/index.ts";
+import {
+  readLastVisitedRoute,
+  recordLastVisitedRoute,
+} from "../../lib/ui/nav-history.ts";
+import {
+  isStewardTopLevelRoute,
+  parseStewardRoute,
+  type StewardAppRoute,
+} from "../../lib/ui/route.ts";
 import { NewStewardDialog } from "../create/NewStewardDialog.tsx";
+import { MobileNavBar } from "../mobile/MobileNavBar.tsx";
 import { StewardAvatar, resolveAvatarStatus } from "../shared/StewardAvatar.tsx";
 import { StewardErrorBanner } from "../shared/StewardErrorBanner.tsx";
+import { ForwardToChannelDialog } from "../views/ForwardToChannelDialog.tsx";
 import { StewardChatTabStrip } from "./StewardChatTabStrip.tsx";
+
+const LazyChatsView = experimental_lazy(() =>
+  import("../mobile/ChatsView.tsx").then((mod) => ({
+    default: mod.ChatsView,
+  })),
+);
+
+const LazyInboxView = experimental_lazy(() =>
+  import("../views/InboxView.tsx").then((mod) => ({
+    default: mod.InboxView,
+  })),
+);
+
+const LazyRoutinesView = experimental_lazy(() =>
+  import("../views/RoutinesView.tsx").then((mod) => ({
+    default: mod.RoutinesView,
+  })),
+);
+
+const LazyConsoleView = experimental_lazy(() =>
+  import("../views/ConsoleView.tsx").then((mod) => ({
+    default: mod.ConsoleView,
+  })),
+);
+
+const LazyChannelBridgeView = experimental_lazy(() =>
+  import("../views/ChannelBridgeView.tsx").then((mod) => ({
+    default: mod.ChannelBridgeView,
+  })),
+);
 
 const STARTER_PROMPTS = [
   "Give me a concise status check and list what needs my input first.",
@@ -40,6 +84,7 @@ const STARTER_PROMPTS = [
 ] as const;
 
 function ColdStartTemplates() {
+  const { t } = useStewardI18n();
   const { templates: remoteTemplates } = useStewardTemplates(true);
   const templates = remoteTemplates.length > 0 ? remoteTemplates : STEWARD_TEMPLATES;
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -48,7 +93,7 @@ function ColdStartTemplates() {
   return (
     <ScrollArea
       className="h-full"
-      viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+      viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:!w-full" }}
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-10">
         <EmptyStatePanel className="space-y-3 py-8">
@@ -56,9 +101,11 @@ function ColdStartTemplates() {
             <Icon name="UserRound" className="size-5 text-foreground" aria-hidden="true" />
           </div>
           <div className="space-y-1">
-            <h1 className="text-base font-semibold text-foreground">Create your first Steward</h1>
+            <h1 className="text-base font-semibold text-foreground">
+              {t("chats.coldStartTitle")}
+            </h1>
             <p className="mx-auto max-w-md text-sm text-muted-foreground">
-              Persistent autonomous teammates backed by markdown memory, six-state work items, and hidden chat sessions.
+              {t("chats.coldStartHint")}
             </p>
           </div>
           <Button
@@ -70,12 +117,14 @@ function ColdStartTemplates() {
             }}
           >
             <Icon name="Plus" className="size-4" aria-hidden="true" />
-            <span>Create custom Steward</span>
+            <span>{t("chats.createCustom")}</span>
           </Button>
         </EmptyStatePanel>
 
         <div className="space-y-2">
-          <h2 className="text-xs font-medium text-muted-foreground">Or start from a template</h2>
+          <h2 className="text-xs font-medium text-muted-foreground">
+            {t("chats.startFromTemplate")}
+          </h2>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {templates.map((tpl) => (
               <Card
@@ -140,6 +189,7 @@ function ZeroThreadWelcomeHero({
   readonly activeChatCount: number;
   readonly onStarted: (updatedChat: StewardChatRecord) => void;
 }) {
+  const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -161,7 +211,7 @@ function ZeroThreadWelcomeHero({
     } catch (error) {
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not start chat",
+        fallbackMessage: t("chats.couldNotStart"),
       });
     } finally {
       setSending(false);
@@ -171,13 +221,15 @@ function ZeroThreadWelcomeHero({
   return (
     <ScrollArea
       className="h-full"
-      viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+      viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:!w-full" }}
     >
       <div className="mx-auto flex max-w-2xl flex-col gap-5 px-6 py-10">
         <div className="flex items-start gap-3.5">
           <StewardAvatar
             name={steward.name}
             avatar={steward.avatar}
+            symbol={steward.avatarSymbol ?? null}
+            color={steward.avatarColor ?? null}
             status={resolveAvatarStatus({
               needsYouCount,
               activeChatCount,
@@ -241,7 +293,7 @@ function ZeroThreadWelcomeHero({
                 onClick={() => void sendMessage(draft)}
               >
                 <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
-                <span>{sending ? "Starting..." : "Send"}</span>
+                <span>{sending ? t("common.sending") : t("common.send")}</span>
               </Button>
             </div>
           </CardContent>
@@ -251,17 +303,22 @@ function ZeroThreadWelcomeHero({
   );
 }
 
-export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
+function StewardChatWorkspace({
+  route,
+}: {
+  readonly route: Extract<StewardAppRoute, { readonly view: "steward" }>;
+}) {
+  const { t } = useStewardI18n();
   const { stewards, loading, error, refresh } = useStewardsList();
-  const navigate = useBbNavigate();
+  const navigate = useStewardNavigate();
+  const isCompact = useIsCompactViewport();
   const rpc = useStewardRpcClient();
-  const appPanel = experimental_useAppPanel();
-  const route = useMemo(() => parseStewardSubPath(subPath), [subPath]);
+  const [forwardQuote, setForwardQuote] = useState<string | null>(null);
 
   const activeSummary = useMemo(() => {
     if (stewards.length === 0) return null;
-    if (!route.slug) return stewards[0];
-    return stewards.find((entry) => entry.steward.slug === route.slug) ?? stewards[0];
+    if (!route.slug) return stewards[0] ?? null;
+    return stewards.find((entry) => entry.steward.slug === route.slug) ?? stewards[0] ?? null;
   }, [stewards, route.slug]);
 
   const {
@@ -274,9 +331,9 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
   useEffect(() => {
     if (!activeSummary) return;
     if (!route.slug || !stewards.some((entry) => entry.steward.slug === route.slug)) {
-      navigate.toPluginPanel("steward", {
-        subPath: buildStewardSubPath({ slug: activeSummary.steward.slug }),
+      navigate.toSteward(activeSummary.steward.slug, null, {
         replace: true,
+        recordSource: false,
       });
     }
   }, [activeSummary, route.slug, stewards, navigate]);
@@ -297,17 +354,18 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
     return [
       {
         id: "create-steward-item",
-        title: "Create Steward Item",
+        title: t("chats.convertToItem"),
         icon: "MessageSquarePlus",
         experimental_item: ({ message }) => {
           const rawText = message.text.trim();
           if (!rawText) return null;
           return {
-            label: "Create Steward Item",
+            label: t("chats.convertToItem"),
             icon: "MessageSquarePlus",
             run: async () => {
               const firstLine = rawText.split(/\r?\n/)[0]?.trim() || "Follow up";
-              const title = firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
+              const title =
+                firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;
               try {
                 const { item } = await rpc.call("createItem", {
                   stewardId,
@@ -318,24 +376,37 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
                 });
                 optimisticUpsertItem(item);
                 invalidateStewardScopes(stewardId, ["items", "stewards"]);
-                appPanel.openTab({
-                  tab: HOME_OPEN_TAB_REF,
-                  target: createItemTarget(item.uid),
-                });
+                navigate.toInbox("active");
               } catch (err) {
                 experimental_showErrorToast({
                   error: err,
-                  fallbackMessage: "Could not create Steward item",
+                  fallbackMessage: t("chats.couldNotCreateItem"),
                 });
               }
             },
           };
         },
       },
+      {
+        id: "forward-to-channel",
+        title: t("chats.forwardToChannel"),
+        icon: "ArrowRight",
+        experimental_item: ({ message }) => {
+          const rawText = message.text.trim();
+          if (!rawText) return null;
+          return {
+            label: t("chats.forwardToChannel"),
+            icon: "ArrowRight",
+            run: () => {
+              setForwardQuote(rawText);
+            },
+          };
+        },
+      },
     ];
-  }, [activeSummary, activeChat, rpc, appPanel]);
+  }, [activeSummary, activeChat, rpc, navigate, t]);
 
-  if (loading) {
+  if (loading && stewards.length === 0) {
     return (
       <div className="space-y-3 p-6">
         <Skeleton className="h-9 w-56" />
@@ -344,10 +415,14 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
     );
   }
 
-  if (error) {
+  if (error && stewards.length === 0) {
     return (
       <div className="p-6">
-        <StewardErrorBanner title="Steward unavailable" message={error} onRetry={refresh} />
+        <StewardErrorBanner
+          title={t("chats.loadError")}
+          message={error}
+          onRetry={refresh}
+        />
       </div>
     );
   }
@@ -360,6 +435,41 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
+      {isCompact ? (
+        <div className="flex shrink-0 items-center gap-1.5 border-b border-border bg-background/95 px-2 py-1.5 backdrop-blur-sm">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-9 shrink-0"
+            aria-label={t("chats.mobileBack")}
+            onClick={() => navigate.back({ view: "chats" })}
+          >
+            <Icon name="ArrowLeft" className="size-4" aria-hidden="true" />
+          </Button>
+          <StewardAvatar
+            name={steward.name}
+            avatar={steward.avatar}
+            symbol={steward.avatarSymbol ?? null}
+            color={steward.avatarColor ?? null}
+            status={resolveAvatarStatus({
+              needsYouCount: now.needsYouCount,
+              activeChatCount: now.activeChatCount,
+              paused: steward.paused,
+            })}
+            size="sm"
+          />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+            {steward.name}
+          </span>
+          {now.needsYouCount > 0 ? (
+            <Badge className="steward-status-pill steward-status-pill-needs_you h-5 px-1.5 text-[10px] tabular-nums">
+              {now.needsYouCount}
+            </Badge>
+          ) : null}
+        </div>
+      ) : null}
+
       <StewardChatTabStrip
         steward={steward}
         chats={chats}
@@ -375,7 +485,7 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
         ) : chatsError && !activeChat ? (
           <div className="p-6">
             <StewardErrorBanner
-              title="Could not load chats"
+              title={t("chats.couldNotLoad")}
               message={chatsError}
               onRetry={refreshChats}
             />
@@ -383,7 +493,7 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
         ) : !activeChat ? (
           <div className="p-6">
             <EmptyStatePanel>
-              Home chat is not ready yet for {steward.name}.
+              {t("chats.homeNotReady", { name: steward.name })}
             </EmptyStatePanel>
           </div>
         ) : activeChat.threadId ? (
@@ -405,6 +515,163 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
           />
         )}
       </div>
+
+      <ForwardToChannelDialog
+        open={forwardQuote !== null}
+        onOpenChange={(open) => {
+          if (!open) setForwardQuote(null);
+        }}
+        quoteText={forwardQuote ?? ""}
+        fromStewardId={steward.id}
+      />
+    </div>
+  );
+}
+
+function RootLanding({ compact }: { readonly compact: boolean }) {
+  const { t } = useStewardI18n();
+  const navigate = useStewardNavigate();
+  const { stewards, loading, error, refresh } = useStewardsList();
+  const { channels, loading: channelsLoading } = useChannelsList({
+    pauseWhenHidden: false,
+  });
+  const redirectedRef = useRef(false);
+
+  useEffect(() => {
+    if (loading || error || redirectedRef.current) return;
+    const lastTarget = readLastVisitedRoute();
+    if (
+      lastTarget?.view === "channel" &&
+      channelsLoading &&
+      channels.length === 0
+    ) {
+      return;
+    }
+    redirectedRef.current = true;
+    if (compact) {
+      navigate.toChats({ replace: true, recordSource: false });
+      return;
+    }
+    const needsYou = stewards.reduce(
+      (sum, entry) => sum + entry.now.needsYouCount,
+      0,
+    );
+    if (needsYou > 0) {
+      navigate.toInbox("needs_you", { replace: true, recordSource: false });
+      return;
+    }
+    if (
+      lastTarget?.view === "steward" &&
+      lastTarget.slug &&
+      stewards.some((entry) => entry.steward.slug === lastTarget.slug)
+    ) {
+      navigate.toSteward(lastTarget.slug, lastTarget.chatId ?? undefined, {
+        replace: true,
+        recordSource: false,
+      });
+      return;
+    }
+    if (
+      lastTarget?.view === "channel" &&
+      lastTarget.channelId &&
+      channels.some((channel) => channel.id === lastTarget.channelId)
+    ) {
+      navigate.toChannel(lastTarget.channelId, {
+        replace: true,
+        recordSource: false,
+      });
+      return;
+    }
+    navigate.toInbox("needs_you", { replace: true, recordSource: false });
+  }, [loading, error, stewards, compact, navigate, channels, channelsLoading]);
+
+  if (error) {
+    return (
+      <div className="p-6">
+        <StewardErrorBanner
+          title={t("common.error")}
+          message={error}
+          onRetry={refresh}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3 p-6">
+      <Skeleton className="h-9 w-56" />
+      <Skeleton className="h-48 w-full" />
+    </div>
+  );
+}
+
+export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
+  const route = useMemo(() => parseStewardRoute(subPath), [subPath]);
+  const navigate = useStewardNavigate();
+  const isCompact = useIsCompactViewport();
+  const { stewards } = useStewardsList();
+  const { settings } = useStewardSettings();
+  const { hosts } = useBbHosts();
+
+  useEffect(() => {
+    navigate.setActive(route);
+  }, [route, navigate]);
+
+  useEffect(() => {
+    if (route.view === "steward" && route.slug) {
+      recordLastVisitedRoute(route);
+    } else if (route.view === "channel" && route.channelId) {
+      recordLastVisitedRoute(route);
+    }
+  }, [route]);
+
+  const needsYouCount = useMemo(
+    () => stewards.reduce((sum, entry) => sum + entry.now.needsYouCount, 0),
+    [stewards],
+  );
+  const unseenTotal = useMemo(
+    () => stewards.reduce((sum, entry) => sum + entry.now.unseenCount, 0),
+    [stewards],
+  );
+  const consoleAlert =
+    Boolean(settings?.globalPaused) || hosts.some((host) => !host.connected);
+
+  const isRootRoute =
+    route.view === "root" || (route.view === "steward" && route.slug === null);
+
+  let content: React.ReactNode;
+  if (isRootRoute) {
+    content = <RootLanding compact={isCompact} />;
+  } else if (route.view === "chats") {
+    content = <LazyChatsView needsYouCount={needsYouCount} />;
+  } else if (route.view === "inbox") {
+    content = <LazyInboxView tab={route.tab} />;
+  } else if (route.view === "routines") {
+    content = <LazyRoutinesView mode={route.mode} />;
+  } else if (route.view === "console") {
+    content = <LazyConsoleView />;
+  } else if (route.view === "channel") {
+    content = <LazyChannelBridgeView channelId={route.channelId} />;
+  } else if (route.view === "steward") {
+    content = <StewardChatWorkspace route={route} />;
+  } else {
+    content = null;
+  }
+
+  return (
+    <div
+      data-bb-plugin="steward"
+      className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+    >
+      <div className="min-h-0 flex-1 overflow-hidden">{content}</div>
+      {isCompact && !isRootRoute && isStewardTopLevelRoute(route) ? (
+        <MobileNavBar
+          route={route}
+          needsYouCount={needsYouCount}
+          unseenChatsCount={unseenTotal}
+          consoleAlert={consoleAlert}
+        />
+      ) : null}
     </div>
   );
 }

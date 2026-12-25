@@ -3,6 +3,7 @@ import { Icon } from "@bb-ui/icon";
 import { Skeleton } from "@bb-ui/skeleton";
 import { useStewardItems } from "../../hooks/use-steward-data.ts";
 import type { StewardSummaryView } from "../../lib/domain/types.ts";
+import { useStewardI18n } from "../../lib/i18n/index.ts";
 
 const MAX_ASKS_SHOWN = 3;
 
@@ -15,6 +16,7 @@ export function StewardHoverNeedsYou({
   readonly enabled: boolean;
   readonly onReview: () => void;
 }) {
+  const { t } = useStewardI18n();
   const { items, loading } = useStewardItems(summary.steward.id, enabled);
   const needsYouItems = items.filter((item) => item.state === "needs_you");
   const visible = needsYouItems.slice(0, MAX_ASKS_SHOWN);
@@ -28,7 +30,7 @@ export function StewardHoverNeedsYou({
       <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
         <div className="min-w-0">
           <div className="truncate text-xs font-semibold text-foreground">
-            {total} {total === 1 ? "thing needs" : "things need"} you
+            {t("sidebar.hover.needsYou", { count: total })}
           </div>
           <div className="truncate text-[11px] text-muted-foreground">
             {summary.steward.name}
@@ -43,7 +45,7 @@ export function StewardHoverNeedsYou({
             onReview();
           }}
         >
-          <span>Review</span>
+          <span>{t("sidebar.hover.review")}</span>
           <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
         </Button>
       </div>
@@ -55,7 +57,7 @@ export function StewardHoverNeedsYou({
         </div>
       ) : visible.length === 0 ? (
         <p className="text-xs text-muted-foreground">
-          {summary.now.headline || "Waiting for your review."}
+          {summary.now.headline || t("sidebar.hover.fallback")}
         </p>
       ) : (
         <div className="space-y-1.5">
@@ -71,7 +73,9 @@ export function StewardHoverNeedsYou({
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium text-foreground">{item.title}</div>
                   <div className="text-[11px] text-muted-foreground">
-                    {hasDecision ? "Waiting for your answer" : "Flagged for you"}
+                    {hasDecision
+                      ? t("sidebar.hover.waitingAnswer")
+                      : t("sidebar.hover.flagged")}
                   </div>
                 </div>
               </div>
@@ -79,7 +83,7 @@ export function StewardHoverNeedsYou({
           })}
           {remaining > 0 ? (
             <div className="pl-5 text-[11px] text-muted-foreground">
-              +{remaining} more {remaining === 1 ? "ask" : "asks"}
+              {t("sidebar.hover.moreAsks", { count: remaining })}
             </div>
           ) : null}
         </div>

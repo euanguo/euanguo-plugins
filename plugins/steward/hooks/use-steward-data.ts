@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  experimental_useTabVisible,
   useRealtime,
   useRealtimeConnectionState,
   useRpc,
@@ -9,6 +10,11 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import {
   STEWARD_REALTIME_CHANNEL,
+  type ChannelDetail,
+  type ConsoleOverview,
+  type GlobalInboxFilter,
+  type GlobalInboxResponse,
+  type GlobalScheduleItem,
   type StewardChatRecord,
   type StewardHomeFilesSnapshot,
   type StewardItemEventRecord,
@@ -177,12 +183,48 @@ export function invalidateStewardScopes(
 ): void {
   const all = !scopes || scopes.length === 0;
   const scopeSet = new Set(scopes ?? []);
+  const hasScope = (scope: string) => all || scopeSet.has(scope);
+  const hasChannelScope = Array.from(scopeSet).some((scope) =>
+    scope.startsWith("channel:"),
+  );
 
   for (const [key, entry] of cache.entries()) {
-    const matchesStewards = key === "stewards" && (all || scopeSet.has("stewards") || scopeSet.has("items"));
-    const matchesTemplates = key === "templates" && (all || scopeSet.has("templates"));
-    const matchesSettings = key === "settings" && (all || scopeSet.has("settings"));
-    const matchesChannels = key === "channels" && (all || scopeSet.has("channels"));
+    if (key.startsWith("sdk:")) continue;
+    const matchesStewards =
+      key === "stewards" &&
+      (hasScope("stewards") ||
+        hasScope("items") ||
+        hasScope("channels") ||
+        hasScope("inbox"));
+    const matchesTemplates = key === "templates" && hasScope("templates");
+    const matchesSettings = key === "settings" && hasScope("settings");
+    const matchesChannelsList =
+      key === "channels" &&
+      (hasScope("channels") || hasScope("stewards") || hasScope("items"));
+    const matchesGlobalInbox =
+      key.startsWith("inbox:") &&
+      (hasScope("items") ||
+        hasScope("inbox") ||
+        hasScope("stewards") ||
+        hasScope("channels"));
+    const matchesAllSchedules =
+      key === "schedules:all" &&
+      (hasScope("schedules") || hasScope("stewards"));
+    const matchesConsole =
+      key.startsWith("console:") &&
+      (hasScope("console") ||
+        hasScope("settings") ||
+        hasScope("stewards") ||
+        hasScope("items") ||
+        hasScope("schedules") ||
+        hasScope("channels") ||
+        hasChannelScope);
+    const matchesChannelDetail =
+      key.startsWith("channel:") &&
+      (hasScope("channels") ||
+        hasScope("stewards") ||
+        hasScope("items") ||
+        scopeSet.has(key));
     const matchesScoped = stewardId
       ? (key === `chats:${stewardId}` && (all || scopeSet.has("chats"))) ||
         (key === `items:${stewardId}` && (all || scopeSet.has("items"))) ||
@@ -194,13 +236,17 @@ export function invalidateStewardScopes(
             const itemData = entry.snapshot.data as { item?: StewardItemRecord } | undefined;
             return !itemData?.item || itemData.item.stewardId === stewardId;
           })())
-      : key.includes(":") && !key.startsWith("sdk:");
+      : key.includes(":");
 
     if (
       !matchesStewards &&
       !matchesTemplates &&
       !matchesSettings &&
-      !matchesChannels &&
+      !matchesChannelsList &&
+      !matchesGlobalInbox &&
+      !matchesAllSchedules &&
+      !matchesConsole &&
+      !matchesChannelDetail &&
       !matchesScoped
     ) {
       continue;
@@ -228,6 +274,7 @@ export function reconcileAllActiveResources(): void {
 function parseRealtimePayload(payload: unknown): {
   readonly stewardId?: string;
   readonly scopes?: readonly string[];
+  readonly channelId?: string;
 } {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return {};
@@ -237,7 +284,9 @@ function parseRealtimePayload(payload: unknown): {
   const scopes = Array.isArray(obj.scopes)
     ? obj.scopes.filter((item): item is string => typeof item === "string")
     : undefined;
-  return { stewardId, scopes };
+  const channelId =
+    typeof obj.channelId === "string" && obj.channelId ? obj.channelId : undefined;
+  return { stewardId, scopes, channelId };
 }
 
 export function useStewardRealtimeBridge(): void {
@@ -274,6 +323,17 @@ export function useStewardRealtimeBridge(): void {
     if (!isPrimaryRealtimeOwner(owner)) return;
     const parsed = parseRealtimePayload(payload);
     invalidateStewardScopes(parsed.stewardId, parsed.scopes);
+  });
+
+  useRealtime("channels", (payload) => {
+    if (!isPrimaryRealtimeOwner(owner)) return;
+    const parsed = parseRealtimePayload(payload);
+    invalidateStewardScopes(
+      undefined,
+      parsed.channelId
+        ? ["channels", `channel:${parsed.channelId}`]
+        : ["channels"],
+    );
   });
 }
 
@@ -520,6 +580,216 @@ export function useBbProjects(enabled = true) {
     error: res.error,
     refresh: res.refresh,
   };
+}
+
+function useStewardTabVisible(): boolean {
+  try {
+    return experimental_useTabVisible();
+  } catch {
+    return true;
+  }
+}
+
+function usePausedAwareEnabled(
+  enabled: boolean,
+  pauseWhenHidden: boolean,
+): boolean {
+  const tabVisible = useStewardTabVisible();
+  // `experimental_useTabVisible()` defaults to false outside a tab host (for
+  // example a nav-panel main body or sidebar), so only honor a hidden signal
+  // after this hook has actually observed a visible tab. That keeps standalone
+  // surfaces live while still pausing background revalidation in real tabs.
+  const seenVisibleRef = useRef(tabVisible);
+  useEffect(() => {
+    if (tabVisible) seenVisibleRef.current = true;
+  }, [tabVisible]);
+  const shouldPause = pauseWhenHidden && seenVisibleRef.current;
+  return enabled && (!shouldPause || tabVisible);
+}
+
+const EMPTY_INBOX: GlobalInboxResponse = {
+  items: [],
+  needsYouCount: 0,
+  activeCount: 0,
+  closedCount: 0,
+  unseenTotal: 0,
+};
+
+export function useGlobalInbox(
+  params: {
+    readonly filter?: GlobalInboxFilter;
+    readonly stewardId?: string | null;
+    readonly query?: string;
+    readonly channelId?: string;
+    readonly limit?: number;
+    readonly enabled?: boolean;
+    readonly pauseWhenHidden?: boolean;
+  } = {},
+) {
+  const rpc = useStewardRpcClient();
+  const enabled = usePausedAwareEnabled(
+    params.enabled !== false,
+    params.pauseWhenHidden !== false,
+  );
+  const filter = params.filter;
+  const stewardId = params.stewardId?.trim() || undefined;
+  const query = params.query?.trim() ?? "";
+  const channelId = params.channelId?.trim() || undefined;
+  const limit = params.limit;
+  const key = `inbox:${filter ?? "all"}:${stewardId ?? "all"}:${query}:${channelId ?? "all"}:${limit ?? "all"}`;
+  const res = useStewardResource<GlobalInboxResponse>(
+    key,
+    () =>
+      rpc.call("getGlobalInbox", {
+        ...(filter ? { filter } : {}),
+        ...(stewardId ? { stewardId } : {}),
+        ...(query ? { query } : {}),
+        ...(channelId ? { channelId } : {}),
+        ...(limit ? { limit } : {}),
+      }),
+    { enabled, ttlMs: 1_000 },
+  );
+  const data = res.data ?? EMPTY_INBOX;
+  return {
+    inbox: data,
+    items: data.items,
+    needsYouCount: data.needsYouCount,
+    activeCount: data.activeCount,
+    closedCount: data.closedCount,
+    unseenTotal: data.unseenTotal,
+    loading: res.loading && res.data === undefined,
+    error: res.error,
+    refresh: res.refresh,
+  };
+}
+
+const EMPTY_SCHEDULES: readonly GlobalScheduleItem[] = [];
+
+export function useAllSchedules(
+  options: {
+    readonly enabled?: boolean;
+    readonly pauseWhenHidden?: boolean;
+  } = {},
+) {
+  const rpc = useStewardRpcClient();
+  const enabled = usePausedAwareEnabled(
+    options.enabled !== false,
+    options.pauseWhenHidden !== false,
+  );
+  const res = useStewardResource<readonly GlobalScheduleItem[]>(
+    "schedules:all",
+    () => rpc.call("listAllSchedules", {}).then((out) => out.schedules),
+    { enabled, ttlMs: 1_500 },
+  );
+  return {
+    schedules: res.data ?? EMPTY_SCHEDULES,
+    loading: res.loading && res.data === undefined,
+    error: res.error,
+    refresh: res.refresh,
+  };
+}
+
+export function useConsoleOverview(
+  rangeDays: 7 | 30,
+  options: {
+    readonly enabled?: boolean;
+    readonly pauseWhenHidden?: boolean;
+  } = {},
+) {
+  const rpc = useStewardRpcClient();
+  const enabled = usePausedAwareEnabled(
+    options.enabled !== false,
+    options.pauseWhenHidden !== false,
+  );
+  const res = useStewardResource<ConsoleOverview>(
+    `console:${rangeDays}`,
+    () => rpc.call("getConsoleOverview", { rangeDays }),
+    { enabled, ttlMs: 5_000 },
+  );
+  return {
+    overview: res.data ?? null,
+    loading: res.loading && res.data === undefined,
+    error: res.error,
+    refresh: res.refresh,
+  };
+}
+
+const EMPTY_CHANNELS: readonly ChannelDetail[] = [];
+
+export function useChannelsList(
+  options: {
+    readonly enabled?: boolean;
+    readonly pauseWhenHidden?: boolean;
+  } = {},
+) {
+  const rpc = useStewardRpcClient();
+  const enabled = usePausedAwareEnabled(
+    options.enabled !== false,
+    options.pauseWhenHidden !== false,
+  );
+  const res = useStewardResource<readonly ChannelDetail[]>(
+    "channels",
+    () => rpc.call("listChannels", {}).then((out) => out.channels),
+    { enabled, ttlMs: 1_500 },
+  );
+  return {
+    channels: res.data ?? EMPTY_CHANNELS,
+    loading: res.loading && res.data === undefined,
+    error: res.error,
+    refresh: res.refresh,
+  };
+}
+
+export function useChannelDetail(
+  channelId: string | null,
+  options: {
+    readonly enabled?: boolean;
+    readonly pauseWhenHidden?: boolean;
+  } = {},
+) {
+  const rpc = useStewardRpcClient();
+  const trimmedId = channelId?.trim() || null;
+  const enabled = usePausedAwareEnabled(
+    options.enabled !== false && Boolean(trimmedId),
+    options.pauseWhenHidden !== false,
+  );
+  const res = useStewardResource<ChannelDetail>(
+    trimmedId ? `channel:${trimmedId}` : null,
+    trimmedId
+      ? () => rpc.call("getChannel", { channelId: trimmedId }).then((out) => out.channel)
+      : null,
+    { enabled, ttlMs: 1_000 },
+  );
+  return {
+    channel: res.data ?? null,
+    loading: res.loading && res.data === undefined,
+    error: res.error,
+    refresh: res.refresh,
+  };
+}
+
+export function optimisticPatchSettings(
+  patch: Partial<StewardSettings>,
+): void {
+  setResourceData<StewardSettings>("settings", (prev) =>
+    prev ? { ...prev, ...patch } : prev,
+  );
+}
+
+export function optimisticUpdateInboxItem(item: StewardItemRecord): void {
+  for (const [key, entry] of cache.entries()) {
+    if (!key.startsWith("inbox:")) continue;
+    const data = entry.snapshot.data as GlobalInboxResponse | undefined;
+    if (!data?.items.some((existing) => existing.uid === item.uid)) continue;
+    const items = data.items.map((existing) =>
+      existing.uid === item.uid ? { ...existing, ...item } : existing,
+    );
+    emitEntry(entry, {
+      data: { ...data, items },
+      loading: false,
+      error: null,
+    });
+  }
 }
 
 export function optimisticPatchSteward(

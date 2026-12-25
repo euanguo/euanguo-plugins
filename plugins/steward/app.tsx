@@ -1,30 +1,27 @@
-import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
-import "./styles/semantic-tones.css";
-import { registerStewardIcons } from "./lib/ui/icons.ts";
+import { useMemo } from "react";
 import {
-  StewardHeaderContent,
-  StewardHeaderTitle,
-  useStewardBadge,
-} from "./components/chat/StewardHeader.tsx";
-import { StewardSidebar } from "./components/sidebar/StewardSidebar.tsx";
-import { useStewardSettings } from "./hooks/use-steward-data.ts";
-import { HOME_TAB_REF } from "./lib/ui/panel-tabs.ts";
+  definePluginApp,
+  experimental_lazy,
+  type ExperimentalBadge,
+  type ExperimentalPageTitle,
+  type PluginNavPanelProps,
+} from "@get-bb/plugin-sdk/app";
+import "./styles/semantic-tones.css";
+import { useStewardsList, useChannelsList } from "./hooks/use-steward-data.ts";
+import { useIsCompactViewport } from "./hooks/use-steward-viewport.ts";
+import { useStewardI18n } from "./lib/i18n/index.ts";
+import { registerStewardIcons } from "./lib/ui/icons.ts";
+import { parseStewardRoute } from "./lib/ui/route.ts";
+
+const LazyStewardSidebar = experimental_lazy(() =>
+  import("./components/sidebar/StewardSidebar.tsx").then((mod) => ({
+    default: mod.StewardSidebar,
+  })),
+);
 
 const LazyStewardWorkspacePage = experimental_lazy(() =>
   import("./components/chat/StewardWorkspacePage.tsx").then((mod) => ({
     default: mod.StewardWorkspacePage,
-  })),
-);
-
-const LazyStewardActivityPanel = experimental_lazy(() =>
-  import("./components/panel/StewardActivityPanel.tsx").then((mod) => ({
-    default: mod.StewardActivityPanel,
-  })),
-);
-
-const LazyStewardChatsPanel = experimental_lazy(() =>
-  import("./components/panel/StewardChatsPanel.tsx").then((mod) => ({
-    default: mod.StewardChatsPanel,
   })),
 );
 
@@ -52,19 +49,57 @@ const LazyStewardAskInteraction = experimental_lazy(() =>
   })),
 );
 
-// BB invokes navPanel header/title/badge hooks in host-level React roots above
-// any panel component. Sync settings.locale into the module-level i18n store
-// here so those roots (and every other slot) share one locale preference.
-function StewardHeaderTitleWithSettings(
-  props: Parameters<typeof StewardHeaderTitle>[0],
-) {
-  useStewardSettings();
-  return <StewardHeaderTitle {...props} />;
+// Evaluated in each pane's plugin scope. Reading steward/channel hooks keeps
+// the localized locale preference synced through Wave B's module-level store.
+function useStewardPageTitle({
+  subPath,
+}: PluginNavPanelProps): ExperimentalPageTitle | null {
+  const { t } = useStewardI18n();
+  const route = useMemo(() => parseStewardRoute(subPath), [subPath]);
+  const { stewards } = useStewardsList();
+  const { channels } = useChannelsList({ pauseWhenHidden: false });
+  const isCompact = useIsCompactViewport();
+
+  let label = t("nav.inbox");
+  if (route.view === "chats") {
+    label = t("nav.chats");
+  } else if (route.view === "inbox") {
+    label = t("nav.inbox");
+  } else if (route.view === "routines") {
+    label = t("nav.routines");
+  } else if (route.view === "console") {
+    label = t("nav.console");
+  } else if (route.view === "channel") {
+    const channel = channels.find((entry) => entry.id === route.channelId);
+    label = channel ? `#${channel.name}` : t("nav.channels");
+  } else if (route.view === "steward" && route.slug) {
+    const matched = stewards.find(
+      (entry) => entry.steward.slug === route.slug,
+    );
+    label = matched ? matched.steward.name : t("nav.stewards");
+  } else {
+    label = isCompact ? t("nav.chats") : t("nav.inbox");
+  }
+
+  return {
+    title: label,
+    windowTitle: `Steward · ${label}`,
+  };
 }
 
-function useStewardBadgeWithSettings() {
-  useStewardSettings();
-  return useStewardBadge();
+function useStewardBadge(): ExperimentalBadge | null {
+  const { t } = useStewardI18n();
+  const { stewards } = useStewardsList();
+  const needsYou = stewards.reduce(
+    (sum, entry) => sum + entry.now.needsYouCount,
+    0,
+  );
+  if (needsYou <= 0) return null;
+  return {
+    count: needsYou,
+    tone: "warning",
+    label: t("sidebar.hover.needsYou", { count: needsYou }),
+  };
 }
 
 export default definePluginApp((app) => {
@@ -76,31 +111,9 @@ export default definePluginApp((app) => {
     icon: "UserRound",
     path: "steward",
     component: LazyStewardWorkspacePage,
-    experimental_sidebar: StewardSidebar,
-    experimental_headerTitle: StewardHeaderTitleWithSettings,
-    headerContent: StewardHeaderContent,
-    experimental_useBadge: useStewardBadgeWithSettings,
-  });
-
-  app.slots.experimental_tab({
-    context: { kind: "nav-panel", panelId: "steward" },
-    availability: "fixed",
-    id: HOME_TAB_REF.id,
-    title: "Home",
-    icon: "ListTodo",
-    layout: "flush",
-    experimental_target: HOME_TAB_REF.experimental_target,
-    component: LazyStewardActivityPanel,
-  });
-
-  app.slots.experimental_tab({
-    context: { kind: "nav-panel", panelId: "steward" },
-    availability: "fixed",
-    id: "chats",
-    title: "Chats",
-    icon: "MessageSquare",
-    layout: "flush",
-    component: LazyStewardChatsPanel,
+    experimental_sidebar: LazyStewardSidebar,
+    experimental_usePageTitle: useStewardPageTitle,
+    experimental_useBadge: useStewardBadge,
   });
 
   app.slots.experimental_codeFenceRenderer({
