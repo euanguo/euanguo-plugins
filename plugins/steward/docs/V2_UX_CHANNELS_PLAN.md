@@ -1,6 +1,6 @@
 # Steward v2 重构计划：Concierge 6 波精磨 UI/UX + `#协同频道` × Orca 90+ 底层内核
 
-> 状态：**方案与开源头像库已拍板，正在执行 Wave A → E**（主头像：`@dotcraft/avatar` Apache-2.0；`#协同频道` 群头像：零额外库成员拼贴 / `#` 徽章；实施期间严格保持 `labs/concierge` 零改动、零停用，并遵守本地提交、禁止擅自 `git push` 红线）。
+> 状态：**Wave A–E 已全部实现并完成本地提交与门禁同步，现进入双端实机 QA 验收阶段**（主头像：`@dotcraft/avatar` Apache-2.0；`#协同频道` 群头像：零额外库成员拼贴 / `#` 徽章；实施期间严格保持 `labs/concierge` 零改动、零停用，并遵守本地提交、禁止擅自 `git push` 红线）。
 
 ---
 
@@ -30,7 +30,7 @@
 
 ## 2. 极简 11 表数据架构（`STEWARD_MIGRATIONS` 不可变追加 `v3`）
 
-`STEWARD_MIGRATIONS[0..14]`（`v1` + `v2`）**逐字节不可变**；Migration `v3` 仅追加 6 张高内聚表与 1 列：
+`STEWARD_MIGRATIONS[0..14]`（`v1` + `v2`）**逐字节不可变**；Migration `v3`（`15..31`）仅追加 6 张高内聚表与 4 列（`steward_schedules.quiet_when_ok`、`stewards.avatar_symbol`、`stewards.avatar_color`、`steward_items.channel_id`）：
 
 | 分组 | 表名 | 用途说明 |
 | :--- | :--- | :--- |
@@ -100,4 +100,6 @@
 | **Wave B** | 视觉基底、双语、新头像工坊与三模式新建 | `semantic-tones.css`、namespaced `steward-*` 图标、`zh/en` 双语引擎、选定开源库头像工坊 + `THIRD_PARTY_NOTICES.md`、`NewStewardDialog`（一句话/模板团队/自定义）与 `NewChannelDialog` |
 | **Wave C** | 4 域工作台壳层 + 全局三视图 + 移动端 4-Tab | 移除 BB `headerContent` & `appPanel.experimental_tab`，启用 `experimental_usePageTitle`；重构左栏、移动端底部 4-Tab + `ChatsView` + `QuickSwitchDrawer` + `InboxView` + `RoutinesView`（含月历）+ `ConsoleView` |
 | **Wave D** | 对话页合体 + 统一 4-Tab 检查器 + `#协同频道` UI | `StewardChatView`（运行胶囊 + 多 Topic 标签条 + 消息转发）、`StewardInspectorPane`（`>= 900px` 停靠 / 窄屏单层 Vaul 抽屉）、`ChannelView`（拓扑 Stepper + 交接卡）与 SWR 缓存预取 |
-| **Wave E** | 全量门禁、文档同步与双端实机验收 | 更新 `docs/ARCHITECTURE.md` & `PLUGIN_OVERVIEW.md`；0-Zod 浏览器包 + 图标白名单 + 全仓 `npm run check` + `bb plugin doctor .` 全绿；本地提交后重载 `steward`，用 Ego 浏览器在桌面（暗/亮双主题）与移动端（`390×844` / `375×667`）+ 免费模型实机闭环验收 |
+| **Wave E** | 全量门禁、文档同步与双端实机验收 | 已更新 `docs/ARCHITECTURE.md`、`PLUGIN_OVERVIEW.md`、`README.md` 与计划状态并完成本地提交；0-Zod 浏览器包 + 图标白名单 + 全仓 `npm run check` + `bb plugin doctor .` 全绿；下一步为双端实机 QA 验收（桌面暗/亮双主题 + 移动端 `390×844` / `375×667` + 免费模型闭环） |
+
+> 当前进度：Wave A–E 实现与文档同步均已完成，等待双端实机 QA 验收签收。
