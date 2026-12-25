@@ -14,11 +14,13 @@ import type {
   StewardItemLink,
   StewardItemRecord,
   StewardItemState,
+  StewardLocale,
   StewardNowSummary,
   StewardPermissionMode,
   StewardRecord,
   StewardScheduleKind,
   StewardScheduleRecord,
+  StewardSettings,
 } from "../lib/domain/types.ts";
 
 export interface SqlStatementLike {
@@ -156,6 +158,85 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
   // v2_bound_project_and_schedule_lease (append-only; indices 0..12 are immutable v1)
   `ALTER TABLE stewards ADD COLUMN bound_project_id TEXT`,
   `ALTER TABLE steward_schedules ADD COLUMN lease_until INTEGER`,
+  // v3_global_settings_and_channels (append-only; indices 0..14 are immutable v1+v2)
+  `ALTER TABLE steward_schedules ADD COLUMN quiet_when_ok INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE stewards ADD COLUMN avatar_symbol TEXT`,
+  `ALTER TABLE stewards ADD COLUMN avatar_color TEXT`,
+  `CREATE TABLE IF NOT EXISTS steward_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    locale TEXT NOT NULL DEFAULT 'auto',
+    global_paused INTEGER NOT NULL DEFAULT 0,
+    quiet_hours_start TEXT,
+    quiet_hours_end TEXT,
+    default_host_id TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `INSERT OR IGNORE INTO steward_settings (id, locale, global_paused, quiet_hours_start, quiet_hours_end, default_host_id, updated_at)
+    VALUES (1, 'auto', 0, NULL, NULL, NULL, '1970-01-01T00:00:00.000Z')`,
+  `CREATE TABLE IF NOT EXISTS steward_channels (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    topology TEXT NOT NULL DEFAULT 'free',
+    lead_steward_id TEXT REFERENCES stewards(id) ON DELETE SET NULL,
+    max_turns INTEGER NOT NULL DEFAULT 6,
+    paused INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS steward_channel_members (
+    channel_id TEXT NOT NULL REFERENCES steward_channels(id) ON DELETE CASCADE,
+    steward_id TEXT NOT NULL REFERENCES stewards(id) ON DELETE CASCADE,
+    role_label TEXT NOT NULL DEFAULT '',
+    position INTEGER NOT NULL DEFAULT 0,
+    added_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, steward_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS steward_channel_projections (
+    channel_id TEXT NOT NULL REFERENCES steward_channels(id) ON DELETE CASCADE,
+    steward_id TEXT NOT NULL REFERENCES stewards(id) ON DELETE CASCADE,
+    thread_id TEXT UNIQUE,
+    status TEXT NOT NULL DEFAULT 'idle',
+    last_synced_seq INTEGER NOT NULL DEFAULT 0,
+    last_activity_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, steward_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS steward_channel_messages (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES steward_channels(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    sender_kind TEXT NOT NULL,
+    sender_steward_id TEXT REFERENCES stewards(id) ON DELETE SET NULL,
+    body TEXT NOT NULL,
+    mentions_json TEXT NOT NULL DEFAULT '[]',
+    run_id TEXT,
+    step_index INTEGER,
+    handoff_item_uid TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (channel_id, seq)
+  )`,
+  `CREATE TABLE IF NOT EXISTS steward_channel_runs (
+    id TEXT PRIMARY KEY,
+    channel_id TEXT NOT NULL REFERENCES steward_channels(id) ON DELETE CASCADE,
+    topology TEXT NOT NULL,
+    status TEXT NOT NULL,
+    current_step INTEGER NOT NULL DEFAULT 0,
+    total_steps INTEGER NOT NULL DEFAULT 0,
+    active_steward_id TEXT REFERENCES stewards(id) ON DELETE SET NULL,
+    steps_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT,
+    error_message TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `ALTER TABLE steward_items ADD COLUMN channel_id TEXT REFERENCES steward_channels(id) ON DELETE SET NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_steward_items_channel_id ON steward_items (channel_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_steward_channel_members_channel_pos ON steward_channel_members (channel_id, position)`,
+  `CREATE INDEX IF NOT EXISTS idx_steward_channel_runs_channel_status ON steward_channel_runs (channel_id, status)`,
 ];
 
 export const STEWARD_V1_MIGRATION_COUNT = 13;
@@ -178,6 +259,22 @@ function asNullableNumber(value: unknown): number | null {
 }
 
 function mapStewardRow(row: Record<string, unknown>): StewardRecord {
+  const parsedAvatar = safeJsonParse<StewardAvatarSpec>(row.avatar_json, {});
+  const avatarSymbolCol = asNullableString(row.avatar_symbol);
+  const avatarColorCol = asNullableString(row.avatar_color);
+  const avatar: StewardAvatarSpec =
+    parsedAvatar && Object.keys(parsedAvatar).length > 0
+      ? parsedAvatar
+      : avatarSymbolCol
+        ? {
+            kind: "symbol",
+            glyph: avatarSymbolCol,
+            ...(avatarColorCol ? { color: avatarColorCol, tone: avatarColorCol } : {}),
+          }
+        : {};
+  const avatarSymbol = avatarSymbolCol ?? (avatar.glyph?.trim() || null);
+  const avatarColor =
+    avatarColorCol ?? (avatar.color?.trim() || avatar.tone?.trim() || null);
   return {
     id: String(row.id),
     slug: String(row.slug),
@@ -185,7 +282,10 @@ function mapStewardRow(row: Record<string, unknown>): StewardRecord {
     tagline: String(row.tagline ?? ""),
     folderName: asNullableString(row.folder_name),
     sortOrder: Number(row.sort_order ?? 0),
-    avatar: safeJsonParse<StewardAvatarSpec>(row.avatar_json, {}),
+    avatar,
+    avatarSpec: avatar,
+    avatarSymbol,
+    avatarColor,
     hostId: asNullableString(row.host_id),
     homeEnvironmentId: asNullableString(row.home_environment_id),
     homePath: asNullableString(row.home_path),
@@ -246,6 +346,7 @@ function mapItemRow(row: Record<string, unknown>): StewardItemRecord {
     assigneeStewardId: asNullableString(row.assignee_steward_id),
     snoozedUntil: asNullableNumber(row.snoozed_until),
     originChatId: asNullableString(row.origin_chat_id),
+    channelId: asNullableString(row.channel_id),
     links: safeJsonParse<StewardItemLink[]>(row.links_json, []),
     askedBy: asNullableString(row.asked_by),
     version: Number(row.version ?? 1),
@@ -287,6 +388,7 @@ function mapScheduleRow(row: Record<string, unknown>): StewardScheduleRecord {
       ? safeJsonParse<Record<string, unknown> | null>(row.event_spec_json, null)
       : null,
     enabled: Number(row.enabled ?? 1) !== 0,
+    quietWhenOk: Number(row.quiet_when_ok ?? 0) !== 0,
     lastRunAt: asNullableNumber(row.last_run_at),
     nextRunAt: asNullableNumber(row.next_run_at),
     lastStatus: asNullableString(row.last_status),
@@ -388,6 +490,7 @@ export interface CreateItemInput {
   readonly assigneeStewardId?: string | null;
   readonly snoozedUntil?: number | null;
   readonly originChatId?: string | null;
+  readonly channelId?: string | null;
   readonly links?: readonly StewardItemLink[];
   readonly askedBy?: string | null;
   readonly closedAt?: number | null;
@@ -407,6 +510,7 @@ export interface UpdateItemPatch {
   readonly assigneeStewardId?: string | null;
   readonly snoozedUntil?: number | null;
   readonly originChatId?: string | null;
+  readonly channelId?: string | null;
   readonly links?: readonly StewardItemLink[];
   readonly askedBy?: string | null;
   readonly seenEventId?: string | null;
@@ -436,6 +540,7 @@ export interface CreateScheduleInput {
   readonly runningChatId?: string | null;
   readonly eventSpec?: Record<string, unknown> | null;
   readonly enabled?: boolean;
+  readonly quietWhenOk?: boolean;
   readonly nextRunAt?: number | null;
   readonly state?: Record<string, unknown>;
 }
@@ -450,6 +555,7 @@ export interface UpdateSchedulePatch {
   readonly runningChatId?: string | null;
   readonly eventSpec?: Record<string, unknown> | null;
   readonly enabled?: boolean;
+  readonly quietWhenOk?: boolean;
   readonly lastRunAt?: number | null;
   readonly nextRunAt?: number | null;
   readonly lastStatus?: string | null;
@@ -462,7 +568,9 @@ export type ItemCasUpdateResult =
   | { readonly status: "not_found" }
   | { readonly status: "conflict"; readonly current: StewardItemRecord };
 
-export function createStewardId(prefix: "stw" | "cht" | "itm" | "evt" | "sch"): string {
+export function createStewardId(
+  prefix: "stw" | "cht" | "itm" | "evt" | "sch" | "chn" | "cmsg" | "crun",
+): string {
   return `${prefix}_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 }
 
@@ -505,11 +613,12 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     db.prepare(
       `INSERT INTO stewards (
         id, slug, name, tagline, folder_name, sort_order, avatar_json,
+        avatar_symbol, avatar_color,
         host_id, home_environment_id, home_path, project_id, bound_project_id,
         provider_id, model, reasoning_level, service_tier,
         permission_mode, follow_up_mode, first_run_state, forgotten_memories_json,
         paused, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       slug,
@@ -518,6 +627,8 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       input.folderName ?? null,
       input.sortOrder ?? ts,
       JSON.stringify(input.avatar ?? {}),
+      input.avatar?.glyph?.trim() || null,
+      input.avatar?.color?.trim() || input.avatar?.tone?.trim() || null,
       input.hostId ?? null,
       input.homeEnvironmentId ?? null,
       input.homePath ?? null,
@@ -544,9 +655,11 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     const current = getSteward(id);
     if (!current) return null;
     const ts = now();
+    const nextAvatar = patch.avatar ?? current.avatar;
     db.prepare(
       `UPDATE stewards SET
         name = ?, tagline = ?, folder_name = ?, sort_order = ?, avatar_json = ?,
+        avatar_symbol = ?, avatar_color = ?,
         host_id = ?, home_environment_id = ?, home_path = ?, project_id = ?, bound_project_id = ?,
         provider_id = ?, model = ?, reasoning_level = ?, service_tier = ?,
         permission_mode = ?, follow_up_mode = ?, first_run_state = ?, paused = ?,
@@ -557,7 +670,9 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       patch.tagline ?? current.tagline,
       patch.folderName !== undefined ? patch.folderName : current.folderName,
       patch.sortOrder ?? current.sortOrder,
-      JSON.stringify(patch.avatar ?? current.avatar),
+      JSON.stringify(nextAvatar),
+      nextAvatar.glyph?.trim() || null,
+      nextAvatar.color?.trim() || nextAvatar.tone?.trim() || null,
       patch.hostId !== undefined ? patch.hostId : current.hostId,
       patch.homeEnvironmentId !== undefined ? patch.homeEnvironmentId : current.homeEnvironmentId,
       patch.homePath !== undefined ? patch.homePath : current.homePath,
@@ -801,10 +916,10 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       `INSERT INTO steward_items (
         uid, steward_id, title, description, state, status_note,
         wait_reason, wait_target_json, decisions_json, pending_interaction_id,
-        assignee_kind, assignee_steward_id, snoozed_until, origin_chat_id,
+        assignee_kind, assignee_steward_id, snoozed_until, origin_chat_id, channel_id,
         links_json, asked_by, version, seen_event_id, closed_at,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?, ?)`,
     ).run(
       uid,
       input.stewardId,
@@ -822,6 +937,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       input.assigneeStewardId ?? null,
       input.snoozedUntil ?? null,
       input.originChatId ?? null,
+      input.channelId ?? null,
       JSON.stringify(input.links ?? []),
       input.askedBy ?? null,
       closedAt,
@@ -850,7 +966,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
         `UPDATE steward_items SET
           steward_id = ?, title = ?, description = ?, state = ?, status_note = ?,
           wait_reason = ?, wait_target_json = ?, decisions_json = ?, pending_interaction_id = ?,
-          assignee_kind = ?, assignee_steward_id = ?, snoozed_until = ?, origin_chat_id = ?,
+          assignee_kind = ?, assignee_steward_id = ?, snoozed_until = ?, origin_chat_id = ?, channel_id = ?,
           links_json = ?, asked_by = ?, seen_event_id = ?, closed_at = ?,
           version = version + 1, updated_at = ?
          WHERE uid = ? AND version = ?`,
@@ -879,6 +995,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
           : current.assigneeStewardId,
         patch.snoozedUntil !== undefined ? patch.snoozedUntil : current.snoozedUntil,
         patch.originChatId !== undefined ? patch.originChatId : current.originChatId,
+        patch.channelId !== undefined ? patch.channelId : (current.channelId ?? null),
         JSON.stringify(patch.links ?? current.links),
         patch.askedBy !== undefined ? patch.askedBy : current.askedBy,
         patch.seenEventId !== undefined ? patch.seenEventId : current.seenEventId,
@@ -993,10 +1110,10 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     db.prepare(
       `INSERT INTO steward_schedules (
         id, steward_id, kind, name, prompt, cron_expr, timezone, run_at,
-        item_uid, running_chat_id, event_spec_json, enabled,
+        item_uid, running_chat_id, event_spec_json, enabled, quiet_when_ok,
         last_run_at, next_run_at, last_status, last_error, state_json,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL, NULL, ?, ?, ?)`,
     ).run(
       id,
       input.stewardId,
@@ -1012,6 +1129,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
         ? JSON.stringify(input.eventSpec)
         : null,
       input.enabled === false ? 0 : 1,
+      input.quietWhenOk ? 1 : 0,
       input.nextRunAt ?? input.runAt ?? null,
       JSON.stringify(input.state ?? {}),
       ts,
@@ -1032,7 +1150,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     db.prepare(
       `UPDATE steward_schedules SET
         name = ?, prompt = ?, cron_expr = ?, timezone = ?, run_at = ?,
-        item_uid = ?, running_chat_id = ?, event_spec_json = ?, enabled = ?,
+        item_uid = ?, running_chat_id = ?, event_spec_json = ?, enabled = ?, quiet_when_ok = ?,
         last_run_at = ?, next_run_at = ?, last_status = ?, last_error = ?, state_json = ?,
         updated_at = ?
        WHERE id = ?`,
@@ -1056,6 +1174,13 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
           ? 1
           : 0
         : current.enabled
+          ? 1
+          : 0,
+      patch.quietWhenOk !== undefined
+        ? patch.quietWhenOk
+          ? 1
+          : 0
+        : current.quietWhenOk
           ? 1
           : 0,
       patch.lastRunAt !== undefined ? patch.lastRunAt : current.lastRunAt,
@@ -1115,6 +1240,196 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
             .run(id, expectedLeaseUntil)
         : db.prepare("UPDATE steward_schedules SET lease_until = NULL WHERE id = ?").run(id);
     return Number(result.changes) > 0;
+  };
+
+  const ensureSettingsRow = (): Record<string, unknown> => {
+    const existing = db
+      .prepare("SELECT * FROM steward_settings WHERE id = 1")
+      .get() as Record<string, unknown> | undefined;
+    if (existing) return existing;
+    const iso = new Date(now()).toISOString();
+    db.prepare(
+      `INSERT OR IGNORE INTO steward_settings (
+        id, locale, global_paused, quiet_hours_start, quiet_hours_end, default_host_id, updated_at
+      ) VALUES (1, 'auto', 0, NULL, NULL, NULL, ?)`,
+    ).run(iso);
+    const created = db
+      .prepare("SELECT * FROM steward_settings WHERE id = 1")
+      .get() as Record<string, unknown> | undefined;
+    if (!created) throw new Error("Failed to initialize steward_settings row.");
+    return created;
+  };
+
+  const mapSettingsRow = (row: Record<string, unknown>): StewardSettings => ({
+    locale: String(row.locale ?? "auto") as StewardLocale,
+    globalPaused: Number(row.global_paused ?? 0) !== 0,
+    quietHoursStart: asNullableString(row.quiet_hours_start),
+    quietHoursEnd: asNullableString(row.quiet_hours_end),
+    defaultHostId: asNullableString(row.default_host_id),
+    updatedAt: String(row.updated_at ?? ""),
+  });
+
+  const getSettings = (): StewardSettings => mapSettingsRow(ensureSettingsRow());
+
+  const updateSettings = (patch: {
+    readonly locale?: StewardLocale;
+    readonly globalPaused?: boolean;
+    readonly quietHoursStart?: string | null;
+    readonly quietHoursEnd?: string | null;
+    readonly defaultHostId?: string | null;
+  }): StewardSettings => {
+    const current = getSettings();
+    const updatedAt = new Date(now()).toISOString();
+    db.prepare(
+      `UPDATE steward_settings SET
+        locale = ?, global_paused = ?, quiet_hours_start = ?, quiet_hours_end = ?,
+        default_host_id = ?, updated_at = ?
+       WHERE id = 1`,
+    ).run(
+      patch.locale ?? current.locale,
+      patch.globalPaused !== undefined
+        ? patch.globalPaused
+          ? 1
+          : 0
+        : current.globalPaused
+          ? 1
+          : 0,
+      patch.quietHoursStart !== undefined ? patch.quietHoursStart : current.quietHoursStart,
+      patch.quietHoursEnd !== undefined ? patch.quietHoursEnd : current.quietHoursEnd,
+      patch.defaultHostId !== undefined ? patch.defaultHostId : current.defaultHostId,
+      updatedAt,
+    );
+    return getSettings();
+  };
+
+  const listAllItems = (options?: {
+    readonly stewardId?: string;
+    readonly states?: readonly StewardItemState[];
+    readonly query?: string;
+    readonly limit?: number;
+  }): StewardItemRecord[] => {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (options?.stewardId) {
+      clauses.push("i.steward_id = ?");
+      params.push(options.stewardId);
+    }
+    if (options?.states && options.states.length > 0) {
+      clauses.push(`i.state IN (${options.states.map(() => "?").join(", ")})`);
+      params.push(...options.states);
+    }
+    if (options?.query?.trim()) {
+      const pattern = `%${options.query.trim().toLowerCase()}%`;
+      clauses.push(
+        "(LOWER(i.title) LIKE ? OR LOWER(i.description) LIKE ? OR LOWER(i.status_note) LIKE ?)",
+      );
+      params.push(pattern, pattern, pattern);
+    }
+    let sql = `${ITEM_SELECT_WITH_LATEST_EVENT}${
+      clauses.length > 0 ? ` WHERE ${clauses.join(" AND ")}` : ""
+    } ORDER BY i.updated_at DESC`;
+    if (options?.limit !== undefined && options.limit > 0) {
+      sql += " LIMIT ?";
+      params.push(Math.floor(options.limit));
+    }
+    const rows = db.prepare(sql).all(...params) as Record<string, unknown>[];
+    return rows.map(mapItemRow);
+  };
+
+  const getGlobalInboxCounts = (): {
+    readonly needsYouCount: number;
+    readonly activeCount: number;
+    readonly closedCount: number;
+    readonly unseenTotal: number;
+  } => {
+    const row = db
+      .prepare(
+        `SELECT
+          SUM(CASE WHEN state = 'needs_you' THEN 1 ELSE 0 END) AS needs_you,
+          SUM(CASE WHEN state IN ('planned', 'working', 'waiting') THEN 1 ELSE 0 END) AS active,
+          SUM(CASE WHEN state IN ('done', 'canceled') THEN 1 ELSE 0 END) AS closed
+         FROM steward_items`,
+      )
+      .get() as Record<string, unknown> | undefined;
+    const unseenRow = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM steward_items i
+         WHERE (SELECT e.id FROM steward_item_events e
+                WHERE e.item_uid = i.uid
+                ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1) IS NOT NULL
+           AND (i.seen_event_id IS NULL OR i.seen_event_id != (
+                SELECT e.id FROM steward_item_events e
+                WHERE e.item_uid = i.uid
+                ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1))`,
+      )
+      .get() as { cnt?: number } | undefined;
+    return {
+      needsYouCount: Number(row?.needs_you ?? 0),
+      activeCount: Number(row?.active ?? 0),
+      closedCount: Number(row?.closed ?? 0),
+      unseenTotal: Number(unseenRow?.cnt ?? 0),
+    };
+  };
+
+  const listAllSchedules = (): StewardScheduleRecord[] => {
+    const rows = db
+      .prepare(
+        `SELECT * FROM steward_schedules
+         ORDER BY COALESCE(next_run_at, 9223372036854775807) ASC, created_at ASC`,
+      )
+      .all() as Record<string, unknown>[];
+    return rows.map(mapScheduleRow);
+  };
+
+  const countNeedsYouItems = (): number => {
+    const row = db
+      .prepare("SELECT COUNT(*) AS cnt FROM steward_items WHERE state = 'needs_you'")
+      .get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  };
+
+  const countActiveWorkers = (): number => {
+    const row = db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM steward_chats WHERE kind = 'worker' AND status = 'active'",
+      )
+      .get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  };
+
+  const countEnabledSchedules = (): number => {
+    const row = db
+      .prepare("SELECT COUNT(*) AS cnt FROM steward_schedules WHERE enabled = 1")
+      .get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  };
+
+  const getStewardItemStats = (
+    cutoffMs: number,
+  ): Array<{
+    readonly stewardId: string;
+    readonly itemsCreated: number;
+    readonly itemsDone: number;
+    readonly itemsNeedsYou: number;
+  }> => {
+    const rows = db
+      .prepare(
+        `SELECT
+          steward_id,
+          SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS items_created,
+          SUM(CASE WHEN state = 'done' AND COALESCE(closed_at, updated_at) >= ? THEN 1 ELSE 0 END) AS items_done,
+          SUM(CASE WHEN state = 'needs_you' THEN 1 ELSE 0 END) AS items_needs_you
+         FROM steward_items
+         GROUP BY steward_id`,
+      )
+      .all(cutoffMs, cutoffMs) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      stewardId: String(row.steward_id),
+      itemsCreated: Number(row.items_created ?? 0),
+      itemsDone: Number(row.items_done ?? 0),
+      itemsNeedsYou: Number(row.items_needs_you ?? 0),
+    }));
   };
 
   const summarizeNow = (stewardId: string): StewardNowSummary => {
@@ -1217,6 +1532,15 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     acquireScheduleLease,
     releaseScheduleLease,
     summarizeNow,
+    getSettings,
+    updateSettings,
+    listAllItems,
+    getGlobalInboxCounts,
+    listAllSchedules,
+    countNeedsYouItems,
+    countActiveWorkers,
+    countEnabledSchedules,
+    getStewardItemStats,
   };
 }
 

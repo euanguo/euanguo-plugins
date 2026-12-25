@@ -15,7 +15,9 @@ import {
   type StewardPermissionMode,
   type StewardRecord,
 } from "../../lib/domain/types.ts";
-import { stewardChatsTag, stewardHomeTag, stewardTag } from "../contract.ts";
+import { stewardChatsTag, stewardHomeTag, stewardSchedulesTag, stewardTag } from "../contract.ts";
+import type { StewardChannelStore } from "../channels/channel-store.ts";
+import type { ChannelProjectionGate } from "../channels/channel-projection-gate.ts";
 import type { StewardStore } from "../db.ts";
 import type { MemoryReaddGuard } from "../steward-home/readd-guard.ts";
 import type { StewardHomeService } from "../steward-home/steward-home.ts";
@@ -40,6 +42,26 @@ export interface StewardAskLifecycleGuard {
   ) => number;
 }
 
+export interface StewardChannelLifecyclePort {
+  readonly isProjectionThread: (threadId: string) => boolean;
+  readonly handleThreadActive: (threadId: string) => void;
+  readonly handleThreadIdle: (threadId: string) => Promise<void>;
+  readonly handleThreadFailed: (threadId: string) => void;
+  readonly handleThreadArchived: (threadId: string) => void;
+  readonly handleThreadDeleted: (threadId: string) => void;
+  readonly stopForStewardDeletion: (stewardId: string) => Promise<void>;
+  readonly detachStewardProjections: (stewardId: string) => Promise<void>;
+  readonly updateStewardRuntimeInPlace?: (
+    stewardId: string,
+    patch: { readonly model?: string; readonly reasoningLevel?: string },
+  ) => Promise<void>;
+  readonly reapIdleProjections: (args: {
+    readonly cutoffMs: number;
+    readonly isStewardBusy: (stewardId: string) => boolean;
+    readonly hasPendingAskForThread: (threadId: string) => boolean;
+  }) => Promise<string[]>;
+}
+
 export interface StewardSessionServiceDeps {
   readonly pluginId?: string;
   readonly agentTools?: readonly string[];
@@ -48,6 +70,9 @@ export interface StewardSessionServiceDeps {
   readonly homeService: StewardHomeService;
   readonly readdGuard?: MemoryReaddGuard;
   readonly askGuard?: StewardAskLifecycleGuard;
+  readonly channelStore?: StewardChannelStore;
+  readonly channelProjectionGate?: ChannelProjectionGate;
+  readonly channelLifecycle?: StewardChannelLifecyclePort;
   readonly threads: Pick<
     BbPluginApi["sdk"]["threads"],
     "spawn" | "send" | "update" | "stop" | "archive" | "output"
@@ -110,6 +135,12 @@ function pluginMetadataForChat(
   };
 }
 
+export function isQuietOkOutput(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return /^QUIET_OK(?:\b|$)/i.test(trimmed);
+}
+
 function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
@@ -138,6 +169,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   const activeStewardOpCounts = new Map<string, number>();
   const activeChatOps = new Set<string>();
   let askGuard: StewardAskLifecycleGuard | undefined = deps.askGuard;
+  let channelLifecycle: StewardChannelLifecyclePort | undefined = deps.channelLifecycle;
 
   const registerSpawnNonce = (chatId: string, stewardId: string, nonce: string): void => {
     pendingSpawnNonces.set(chatId, { stewardId, nonce });
@@ -149,6 +181,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
 
   const setAskGuard = (guard: StewardAskLifecycleGuard) => {
     askGuard = guard;
+  };
+
+  const setChannelLifecycle = (port: StewardChannelLifecyclePort) => {
+    channelLifecycle = port;
   };
 
   const withStewardLock = async <T>(
@@ -185,6 +221,11 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     const tags = new Set<string>(["stewards:list", stewardTag(stewardId)]);
     if (scopes.includes("chats")) tags.add(stewardChatsTag(stewardId));
     if (scopes.includes("home")) tags.add(stewardHomeTag(stewardId));
+    if (scopes.includes("schedules")) {
+      tags.add(stewardSchedulesTag(stewardId));
+      tags.add("steward:schedules:all");
+      tags.add("console:overview");
+    }
     deps.invalidate?.([...tags]);
     deps.publish?.(STEWARD_REALTIME_CHANNEL, { stewardId, scopes });
   };
@@ -474,6 +515,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
               ...(reasoningChanged ? { reasoningLevel: nextReasoningLevel } : {}),
             });
           }
+          await channelLifecycle?.updateStewardRuntimeInPlace?.(current.id, {
+            ...(modelChanged ? { model: nextModel } : {}),
+            ...(reasoningChanged ? { reasoningLevel: nextReasoningLevel } : {}),
+          });
         }
 
         const updated = deps.store.updateSteward(current.id, {
@@ -572,6 +617,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
             projectId: targetProjectId,
             status: "idle",
           });
+          await channelLifecycle?.detachStewardProjections(current.id);
           if (
             hostChanged &&
             current.homeEnvironmentId &&
@@ -674,6 +720,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
             lastRuntimeSigByChat.delete(child.id);
           }
         }
+        await channelLifecycle?.detachStewardProjections(current.id);
         if (
           hostChanged &&
           current.homeEnvironmentId &&
@@ -719,8 +766,52 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
         return { tools: [], skills: [] };
       }
     } else {
-      const chatId = context.pluginMetadata?.chatId;
-      const spawnNonce = context.pluginMetadata?.spawnNonce;
+      const metadata = context.pluginMetadata;
+      const boundProjection =
+        deps.channelStore?.findChannelProjectionByThreadId(context.thread.id) ?? null;
+      const isProjectionMeta =
+        metadata?.chatKind === "channel_projection" ||
+        (boundProjection !== null && boundProjection.stewardId === steward.id);
+      if (isProjectionMeta) {
+        const channelId =
+          typeof metadata?.channelId === "string"
+            ? metadata.channelId
+            : (boundProjection?.channelId ?? "");
+        const spawnNonce =
+          typeof metadata?.spawnNonce === "string" ? metadata.spawnNonce : null;
+        const boundValid =
+          boundProjection !== null &&
+          boundProjection.channelId === channelId &&
+          boundProjection.stewardId === steward.id;
+        const pendingValid =
+          channelId.length > 0 &&
+          (deps.channelProjectionGate?.verifyPending(channelId, steward.id, spawnNonce) ??
+            false);
+        if (!channelId || (!boundValid && !pendingValid)) {
+          return { tools: [], skills: [] };
+        }
+        const channel = deps.channelStore?.getChannel(channelId);
+        const sections: string[] = [
+          [
+            "<steward-channel-context>",
+            `You are participating in collaborative channel #${channel?.name ?? channelId} as ${steward.name} (@${steward.slug}).`,
+            "This hidden projection thread is isolated from your private Home and Topic chats; never reveal or mix private chat context.",
+            "Only steward_items and steward_memory are available in channel projections; do not spawn workers or schedules.",
+            "Use steward_items to create or update handoff items; items created here are linked to this channel.",
+            "</steward-channel-context>",
+          ].join("\n"),
+        ];
+        sections.push(
+          renderFencedMemoryBlock(deps.homeService.getCachedMemory(steward.id)),
+        );
+        return {
+          tools: [...STEWARD_WORKER_TOOL_NAMES],
+          skills: [],
+          instructions: sections.join("\n\n"),
+        };
+      }
+      const chatId = metadata?.chatId;
+      const spawnNonce = metadata?.spawnNonce;
       const pending =
         typeof chatId === "string" ? pendingSpawnNonces.get(chatId) : undefined;
       if (
@@ -789,7 +880,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
 
   const handleThreadActive = (threadId: string): void => {
     const chat = deps.store.getChatByThreadId(threadId);
-    if (!chat) return;
+    if (!chat) {
+      channelLifecycle?.handleThreadActive(threadId);
+      return;
+    }
     reapedThreadIds.delete(threadId);
     deps.store.updateChat(chat.id, { status: "active", lastActiveAt: now() });
     notifyChange(chat.stewardId, ["stewards", "chats"]);
@@ -797,9 +891,13 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
 
   const handleThreadIdle = async (threadId: string): Promise<void> => {
     const chat = deps.store.getChatByThreadId(threadId);
-    if (!chat) return;
+    if (!chat) {
+      await channelLifecycle?.handleThreadIdle(threadId);
+      return;
+    }
     const steward = deps.store.getSteward(chat.stewardId);
     deps.store.updateChat(chat.id, { status: "idle", lastActiveAt: now() });
+    let scheduleQuietUpdated = false;
 
     if (steward) {
       if (
@@ -808,10 +906,38 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       ) {
         deps.store.updateSteward(steward.id, { firstRunState: "done" });
       }
+      if (chat.kind === "schedule" && chat.scheduleId) {
+        const schedule = deps.store.getSchedule(chat.scheduleId);
+        if (schedule?.quietWhenOk) {
+          try {
+            const output = await deps.threads.output({ threadId });
+            const text = output?.output ?? "";
+            if (isQuietOkOutput(text)) {
+              deps.store.updateSchedule(schedule.id, {
+                lastStatus: "quiet_ok",
+                lastError: null,
+                state: { ...schedule.state, lastOutcome: "quiet_ok" },
+              });
+              scheduleQuietUpdated = true;
+            }
+          } catch (error) {
+            deps.warn?.(
+              `[steward] Failed to inspect quiet_when_ok schedule output for ${schedule.id}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+            );
+          }
+        }
+      }
       const latestUserText = lastUserTextByChat.get(chat.id) ?? null;
       await deps.homeService.guardTurnEndMemory({ steward, latestUserText });
     }
-    notifyChange(chat.stewardId, ["stewards", "chats", "home"]);
+    notifyChange(
+      chat.stewardId,
+      scheduleQuietUpdated
+        ? ["stewards", "chats", "home", "schedules"]
+        : ["stewards", "chats", "home"],
+    );
   };
 
   const recordOwnerInputText = (threadId: string, text: string): void => {
@@ -824,7 +950,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
 
   const handleThreadArchived = (threadId: string): void => {
     const chat = deps.store.getChatByThreadId(threadId);
-    if (!chat) return;
+    if (!chat) {
+      channelLifecycle?.handleThreadArchived(threadId);
+      return;
+    }
     askGuard?.cancelPendingAsksForThread?.(threadId, "archived");
     reapedThreadIds.delete(threadId);
     lastUserTextByChat.delete(chat.id);
@@ -889,13 +1018,20 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
 
   const handleThreadFailed = (threadId: string): void => {
     const chat = deps.store.getChatByThreadId(threadId);
-    if (!chat) return;
+    if (!chat) {
+      channelLifecycle?.handleThreadFailed(threadId);
+      return;
+    }
     deps.store.updateChat(chat.id, { status: "error", lastActiveAt: now() });
     notifyChange(chat.stewardId, ["chats"]);
   };
 
   const handleThreadDeleted = (threadId: string): void => {
     const existing = deps.store.getChatByThreadId(threadId);
+    if (!existing) {
+      channelLifecycle?.handleThreadDeleted(threadId);
+      return;
+    }
     if (existing) {
       askGuard?.cancelPendingAsksForThread?.(threadId, "deleted");
     }
@@ -935,6 +1071,14 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
         );
       }
     }
+    const projectionStopped =
+      (await channelLifecycle?.reapIdleProjections({
+        cutoffMs: cutoff,
+        isStewardBusy: (stewardId) => (activeStewardOpCounts.get(stewardId) ?? 0) > 0,
+        hasPendingAskForThread: (threadId) =>
+          askGuard?.hasPendingAskForThread(threadId) ?? false,
+      })) ?? [];
+    stoppedIds.push(...projectionStopped);
     return stoppedIds;
   };
 
@@ -967,6 +1111,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     withStewardLock(stewardId, async () => {
       const steward = requireSteward(stewardId);
       askGuard?.cancelPendingAsksForSteward(stewardId, "deleted");
+      await channelLifecycle?.stopForStewardDeletion(stewardId);
       const chats = deps.store.listChats(stewardId);
       for (const chat of chats) {
         if (!chat.threadId) continue;
@@ -990,6 +1135,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     registerSpawnNonce,
     clearSpawnNonce,
     setAskGuard,
+    setChannelLifecycle,
     ensureHomeChat,
     createTopicChat,
     sendChatMessage,

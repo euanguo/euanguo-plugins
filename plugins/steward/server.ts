@@ -2,9 +2,21 @@ import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import {
+  buildLegacyAvatarSpec,
+  validateStewardAvatarSpec,
+} from "./lib/domain/avatar.ts";
+import { synthesizeBlueprint } from "./lib/domain/blueprint.ts";
 import { slugifyStewardName } from "./lib/domain/memory.ts";
-import { findStewardTemplate, STEWARD_TEMPLATES } from "./lib/domain/templates.ts";
-import { STEWARD_REALTIME_CHANNEL } from "./lib/domain/types.ts";
+import {
+  findStewardTemplate,
+  STEWARD_STARTER_TEAMS,
+  STEWARD_TEMPLATES,
+} from "./lib/domain/templates.ts";
+import {
+  STEWARD_REALTIME_CHANNEL,
+  type StewardAvatarSpec,
+} from "./lib/domain/types.ts";
 import { createStewardCli } from "./server/cli.ts";
 import {
   stewardChatsTag,
@@ -13,11 +25,20 @@ import {
   stewardTag,
 } from "./server/contract.ts";
 import { createStewardStore, STEWARD_MIGRATIONS } from "./server/db.ts";
+import { createStewardChannelStore } from "./server/channels/channel-store.ts";
+import { createChannelProjectionGate } from "./server/channels/channel-projection-gate.ts";
+import { createStewardChannelService } from "./server/channels/channel-service.ts";
+import { createStewardConsoleService } from "./server/console-service.ts";
 import { createStewardItemService } from "./server/items/item-service.ts";
+import { createStewardSettingsService } from "./server/settings-service.ts";
 import { createSdkFilePort } from "./server/steward-home/file-port.ts";
 import { MemoryReaddGuard } from "./server/steward-home/readd-guard.ts";
 import { createStewardHomeService } from "./server/steward-home/steward-home.ts";
-import { stewardNotFound, withStewardRpcBoundary } from "./server/rpc-errors.ts";
+import {
+  stewardInvalid,
+  stewardNotFound,
+  withStewardRpcBoundary,
+} from "./server/rpc-errors.ts";
 import { createStewardSessionService } from "./server/sessions/session-service.ts";
 import { createSpillStore } from "./server/spills.ts";
 import {
@@ -41,6 +62,8 @@ export default function plugin(bb: BbPluginApi) {
   bb.storage.migrate(db, [...STEWARD_MIGRATIONS]);
 
   const store = createStewardStore(db);
+  const channelStore = createStewardChannelStore(db);
+  const projectionGate = createChannelProjectionGate();
   const readdGuard = new MemoryReaddGuard(() => Date.now(), {
     load: (stewardId) => store.getForgottenMemories(stewardId),
     save: (stewardId, entries) => store.setForgottenMemories(stewardId, entries),
@@ -65,6 +88,8 @@ export default function plugin(bb: BbPluginApi) {
     store,
     homeService,
     readdGuard,
+    channelStore,
+    channelProjectionGate: projectionGate,
     threads: bb.sdk.threads,
     invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
@@ -82,6 +107,20 @@ export default function plugin(bb: BbPluginApi) {
     warn: (message) => bb.log.warn(message),
     disposeSignal: disposeController.signal,
   });
+
+  const channelService = createStewardChannelService({
+    pluginId: bb.pluginId,
+    store,
+    channelStore,
+    itemService,
+    threads: bb.sdk.threads,
+    projectionGate,
+    invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
+    publish: (channel, payload) => bb.realtime.publish(channel, payload),
+    warn: (message) => bb.log.warn(message),
+    disposeSignal: disposeController.signal,
+  });
+  sessionService.setChannelLifecycle(channelService);
 
   const workerRunner = createStewardWorkerRunner({
     pluginId: bb.pluginId,
@@ -128,6 +167,30 @@ export default function plugin(bb: BbPluginApi) {
   });
 
   sessionService.setAskGuard(itemService);
+
+  const settingsService = createStewardSettingsService({ store });
+  const consoleService = createStewardConsoleService({
+    store,
+    channelStore,
+    hostsFetcher: () => bb.sdk.hosts.list(),
+    primaryHostFetcher: async () => {
+      try {
+        const config = await bb.sdk.system.config();
+        return config.primaryHostId ?? null;
+      } catch {
+        return null;
+      }
+    },
+    usageFetcher: async () => {
+      const system = bb.sdk.system as typeof bb.sdk.system & {
+        usageLimits?: () => Promise<unknown>;
+      };
+      if (typeof system.usageLimits !== "function") {
+        throw new Error("usage_unavailable");
+      }
+      return system.usageLimits();
+    },
+  });
 
   let createQueue: Promise<void> = Promise.resolve();
   const withCreateLock = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -194,7 +257,17 @@ export default function plugin(bb: BbPluginApi) {
               input.folderName !== undefined
                 ? input.folderName
                 : (template?.folderName ?? null);
-            const avatar = input.avatar ?? template?.avatar ?? {};
+            const rawAvatarInput =
+              input.avatarSpec ??
+              input.avatar ??
+              template?.avatar ??
+              buildLegacyAvatarSpec(input.avatarSymbol, input.avatarColor) ??
+              {};
+            const validatedAvatar = validateStewardAvatarSpec(rawAvatarInput);
+            if (!validatedAvatar.ok) {
+              throw stewardInvalid(validatedAvatar.message);
+            }
+            const avatar = validatedAvatar.spec;
 
             const validatedBoundProjectId = input.boundProjectId
               ? await validateStandardProjectId(bb.sdk.projects, input.boundProjectId, {
@@ -262,7 +335,29 @@ export default function plugin(bb: BbPluginApi) {
         (msg) => bb.log.warn(msg),
         "updateSteward",
         async () => {
-          requireSteward(input.stewardId);
+          const currentSteward = requireSteward(input.stewardId);
+          let validatedAvatar: StewardAvatarSpec | undefined;
+          const explicitAvatar = input.avatarSpec ?? input.avatar;
+          if (explicitAvatar !== undefined) {
+            const validated = validateStewardAvatarSpec(explicitAvatar);
+            if (!validated.ok) throw stewardInvalid(validated.message);
+            validatedAvatar = validated.spec;
+          } else if (input.avatarSymbol !== undefined || input.avatarColor !== undefined) {
+            const legacy = buildLegacyAvatarSpec(
+              input.avatarSymbol !== undefined
+                ? input.avatarSymbol
+                : (currentSteward.avatar.glyph ?? null),
+              input.avatarColor !== undefined
+                ? input.avatarColor
+                : (currentSteward.avatar.color ?? currentSteward.avatar.tone ?? null),
+            );
+            const validated = validateStewardAvatarSpec({
+              ...currentSteward.avatar,
+              ...(legacy ?? {}),
+            });
+            if (!validated.ok) throw stewardInvalid(validated.message);
+            validatedAvatar = validated.spec;
+          }
           const boundProjectPatch =
             input.boundProjectId !== undefined
               ? {
@@ -279,7 +374,7 @@ export default function plugin(bb: BbPluginApi) {
             ...(input.tagline !== undefined ? { tagline: input.tagline } : {}),
             ...(input.folderName !== undefined ? { folderName: input.folderName } : {}),
             ...(input.sortOrder !== undefined ? { sortOrder: input.sortOrder } : {}),
-            ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+            ...(validatedAvatar !== undefined ? { avatar: validatedAvatar } : {}),
             ...boundProjectPatch,
             ...(input.followUpMode !== undefined ? { followUpMode: input.followUpMode } : {}),
             ...(input.paused !== undefined ? { paused: input.paused } : {}),
@@ -460,6 +555,29 @@ export default function plugin(bb: BbPluginApi) {
           templates: STEWARD_TEMPLATES.map((tpl) => ({
             ...tpl,
             skills: [...tpl.skills],
+          })),
+          starterTeams: STEWARD_STARTER_TEAMS.map((team) => ({
+            ...team,
+            members: team.members.map((member) => ({
+              ...member,
+              skills: [...member.skills],
+            })),
+          })),
+        }),
+      ),
+
+    listStarterTeams: async (_input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "listStarterTeams",
+        async () => ({
+          starterTeams: STEWARD_STARTER_TEAMS.map((team) => ({
+            ...team,
+            members: team.members.map((member) => ({
+              ...member,
+              skills: [...member.skills],
+            })),
           })),
         }),
       ),
@@ -654,10 +772,136 @@ export default function plugin(bb: BbPluginApi) {
         async () =>
           schedulerService.triggerScheduleNow(input.scheduleId, ctx.experimental_signal),
       ),
+
+    getSettings: async (_input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "getSettings",
+        async () => ({ settings: settingsService.getSettings() }),
+      ),
+
+    updateSettings: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "updateSettings",
+        async () => {
+          const settings = settingsService.updateSettings(input);
+          bb.rpc.experimental_invalidate(["steward:settings", "console:overview"]);
+          bb.realtime.publish(STEWARD_REALTIME_CHANNEL, { scopes: ["settings"] });
+          return { settings };
+        },
+      ),
+
+    getGlobalInbox: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "getGlobalInbox",
+        async () => settingsService.getGlobalInbox(input),
+      ),
+
+    listAllSchedules: async (_input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "listAllSchedules",
+        async () => ({ schedules: settingsService.listAllSchedules() }),
+      ),
+
+    getConsoleOverview: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "getConsoleOverview",
+        async () => consoleService.getConsoleOverview(input),
+      ),
+
+    synthesizeBlueprint: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "synthesizeBlueprint",
+        async () => synthesizeBlueprint(input.prompt, store.getSettings().locale),
+      ),
+
+    listChannels: async (_input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "listChannels",
+        async () => ({ channels: channelService.listChannels() }),
+      ),
+
+    getChannel: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "getChannel",
+        async () => ({ channel: channelService.getChannel(input.channelId) }),
+      ),
+
+    createChannel: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "createChannel",
+        async () => ({ channel: channelService.createChannel(input) }),
+      ),
+
+    updateChannel: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "updateChannel",
+        async () => ({ channel: await channelService.updateChannel(input) }),
+      ),
+
+    deleteChannel: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "deleteChannel",
+        async () => ({ deleted: await channelService.deleteChannel(input.channelId) }),
+      ),
+
+    postChannelMessage: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "postChannelMessage",
+        async () => channelService.postChannelMessage(input),
+      ),
+
+    stopChannelRun: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "stopChannelRun",
+        async () => channelService.stopChannelRun(input),
+      ),
+
+    forwardMessageToChannel: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "forwardMessageToChannel",
+        async () => channelService.forwardMessageToChannel(input),
+      ),
+
+    createChannelHandoffItem: async (input, ctx) =>
+      withStewardRpcBoundary(
+        ctx.experimental_signal,
+        (msg) => bb.log.warn(msg),
+        "createChannelHandoffItem",
+        async () => channelService.createChannelHandoffItem(input),
+      ),
   });
 
   registerStewardTools(bb, {
     store,
+    channelStore,
     homeService,
     readdGuard,
     itemService,

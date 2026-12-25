@@ -93,7 +93,7 @@ describe("Wave 4 schema v2, Git worktree workers, and scheduler", () => {
       createHash("sha256").update(JSON.stringify(v1)).digest("hex"),
       V1_MIGRATIONS_SHA256,
     );
-    assert.equal(STEWARD_MIGRATIONS.length, 15);
+    assert.ok(STEWARD_MIGRATIONS.length > 15);
 
     const { raw, db } = createMigratedDb(STEWARD_V1_MIGRATION_COUNT);
     raw

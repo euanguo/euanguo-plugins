@@ -108,6 +108,8 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
   const notifyItemsChanged = (stewardId: string, includeHome = false) => {
     const tags = new Set<string>([
       "stewards:list",
+      "steward:inbox",
+      "console:overview",
       stewardTag(stewardId),
       stewardItemsTag(stewardId),
     ]);
@@ -120,7 +122,12 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
   };
 
   const notifySchedulesChanged = (stewardId: string) => {
-    deps.invalidate?.([stewardTag(stewardId), stewardSchedulesTag(stewardId)]);
+    deps.invalidate?.([
+      stewardTag(stewardId),
+      stewardSchedulesTag(stewardId),
+      "steward:schedules:all",
+      "console:overview",
+    ]);
     deps.publish?.(STEWARD_REALTIME_CHANNEL, {
       stewardId,
       scopes: ["schedules"],
@@ -234,6 +241,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly decisions?: readonly StewardItemDecisionInput[];
     readonly assigneeKind?: "owner" | "steward";
     readonly originChatId?: string | null;
+    readonly channelId?: string | null;
     readonly links?: readonly StewardItemLink[];
     readonly askedBy?: string | null;
     readonly actor?: string;
@@ -257,6 +265,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
           ? steward.id
           : null,
       originChatId: args.originChatId ?? null,
+      channelId: args.channelId ?? null,
       links: args.links ?? [],
       askedBy: args.askedBy ?? null,
       closedAt,
@@ -289,6 +298,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly waitTarget?: Record<string, unknown> | null;
     readonly assigneeKind?: "owner" | "steward";
     readonly assigneeStewardId?: string | null;
+    readonly channelId?: string | null;
     readonly appendLinks?: readonly StewardItemLink[];
     readonly links?: readonly StewardItemLink[];
     readonly actor?: string;
@@ -332,6 +342,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         ? { assigneeStewardId: args.assigneeStewardId }
         : {}),
       ...(exitingNeedsYou ? { pendingInteractionId: null } : {}),
+      ...(args.channelId !== undefined ? { channelId: args.channelId } : {}),
       links: mergedLinks,
       snoozedUntil: nextSnoozedUntil,
       closedAt: nextClosedAt,
@@ -991,6 +1002,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly itemUid?: string | null;
     readonly eventSpec?: Record<string, unknown> | null;
     readonly enabled?: boolean;
+    readonly quietWhenOk?: boolean;
   }): StewardScheduleRecord => {
     requireSteward(args.stewardId);
     const cronExpr = args.cronExpr?.trim() ?? null;
@@ -1038,6 +1050,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       itemUid: args.itemUid ?? null,
       eventSpec: args.eventSpec ?? null,
       enabled: args.enabled ?? true,
+      quietWhenOk: args.quietWhenOk ?? false,
       nextRunAt: args.enabled === false ? null : nextRunAt,
     });
     notifySchedulesChanged(args.stewardId);
@@ -1052,6 +1065,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly timezone?: string | null;
     readonly runAt?: number | null;
     readonly enabled?: boolean;
+    readonly quietWhenOk?: boolean;
     readonly eventSpec?: Record<string, unknown> | null;
   }): StewardScheduleRecord => {
     const existing = deps.store.getSchedule(args.scheduleId);
@@ -1103,6 +1117,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       ...(args.timezone !== undefined ? { timezone: nextTimezone } : {}),
       ...(args.runAt !== undefined ? { runAt: args.runAt } : {}),
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+      ...(args.quietWhenOk !== undefined ? { quietWhenOk: args.quietWhenOk } : {}),
       ...(normalizedEventSpec !== undefined ? { eventSpec: normalizedEventSpec } : {}),
       ...nextStatePatch,
       ...nextRunAtPatch,

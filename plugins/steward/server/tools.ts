@@ -21,6 +21,7 @@ import {
   type StewardScheduleRecord,
 } from "../lib/domain/types.ts";
 import { stewardHomeTag } from "./contract.ts";
+import type { StewardChannelStore } from "./channels/channel-store.ts";
 import type { StewardStore } from "./db.ts";
 import type { StewardItemService } from "./items/item-service.ts";
 import { stewardNotFound } from "./rpc-errors.ts";
@@ -117,7 +118,7 @@ export const stewardWorkToolSchema = z.strictObject({
 });
 
 export const stewardSchedulesToolSchema = z.strictObject({
-  action: z.enum(["list", "create", "pause", "resume", "delete"]),
+  action: z.enum(["list", "create", "update", "pause", "resume", "delete"]),
   scheduleId: z.string().min(1).max(80).optional(),
   kind: z.enum(STEWARD_SCHEDULE_KINDS).optional(),
   name: z.string().min(1).max(160).optional(),
@@ -126,12 +127,14 @@ export const stewardSchedulesToolSchema = z.strictObject({
   runAtIso: z.string().min(1).max(64).optional(),
   eventSpec: z.record(z.string(), z.unknown()).optional(),
   itemUid: z.string().min(1).max(80).optional(),
+  quietWhenOk: z.boolean().optional(),
   limit: z.number().int().min(1).max(50).optional(),
   format: z.enum(["concise", "detailed"]).optional(),
 });
 
 export interface StewardToolsDeps {
   readonly store: StewardStore;
+  readonly channelStore?: StewardChannelStore;
   readonly homeService: Pick<StewardHomeService, "getHomeFiles" | "saveHomeFile" | "forgetMemoryFact">;
   readonly readdGuard: Pick<MemoryReaddGuard, "filterContent">;
   readonly itemService: StewardItemService;
@@ -146,8 +149,9 @@ type ResolveCallerResult =
   | {
       readonly ok: true;
       readonly steward: StewardRecord;
-      readonly chatId: string;
-      readonly chatKind: StewardChatKind;
+      readonly chatId: string | null;
+      readonly chatKind: StewardChatKind | "channel_projection";
+      readonly channelId?: string | null;
     }
   | { readonly ok: false; readonly result: PluginAgentToolResult };
 
@@ -268,28 +272,49 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
 
   const resolveCaller = (ctx: PluginAgentToolContext): ResolveCallerResult => {
     const chat = deps.store.getChatByThreadId(ctx.threadId);
-    if (!chat) {
+    if (chat) {
+      const steward = deps.store.getSteward(chat.stewardId);
+      if (!steward) {
+        return {
+          ok: false,
+          result: formatPlainError(
+            "STEWARD_NOT_FOUND",
+            `Steward "${chat.stewardId}" bound to this thread no longer exists.`,
+            "Use `bb steward list` to verify configured stewards.",
+          ),
+        };
+      }
+      return { ok: true, steward, chatId: chat.id, chatKind: chat.kind };
+    }
+    const projection = deps.channelStore?.findChannelProjectionByThreadId(ctx.threadId);
+    if (projection) {
+      const steward = deps.store.getSteward(projection.stewardId);
+      if (!steward) {
+        return {
+          ok: false,
+          result: formatPlainError(
+            "STEWARD_NOT_FOUND",
+            `Steward "${projection.stewardId}" bound to this channel projection no longer exists.`,
+            "Use `bb steward list` to verify configured stewards.",
+          ),
+        };
+      }
       return {
-        ok: false,
-        result: formatPlainError(
-          "NOT_STEWARD_THREAD",
-          "steward_* tools can only run inside a Steward session.",
-          "Use `bb steward` from the terminal for cross-project inspection.",
-        ),
+        ok: true,
+        steward,
+        chatId: null,
+        chatKind: "channel_projection",
+        channelId: projection.channelId,
       };
     }
-    const steward = deps.store.getSteward(chat.stewardId);
-    if (!steward) {
-      return {
-        ok: false,
-        result: formatPlainError(
-          "STEWARD_NOT_FOUND",
-          `Steward "${chat.stewardId}" bound to this thread no longer exists.`,
-          "Use `bb steward list` to verify configured stewards.",
-        ),
-      };
-    }
-    return { ok: true, steward, chatId: chat.id, chatKind: chat.kind };
+    return {
+      ok: false,
+      result: formatPlainError(
+        "NOT_STEWARD_THREAD",
+        "steward_* tools can only run inside a Steward session.",
+        "Use `bb steward` from the terminal for cross-project inspection.",
+      ),
+    };
   };
 
   const itemsTool = {
@@ -304,7 +329,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
     ): Promise<PluginAgentToolResult> {
       const resolved = resolveCaller(ctx);
       if (!resolved.ok) return resolved.result;
-      const { steward, chatId } = resolved;
+      const { steward, chatId, channelId } = resolved;
       const format = params.format ?? "concise";
       const limit = params.limit ?? 15;
 
@@ -418,6 +443,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               waitReason: params.waitReason,
               decisions: params.decisions,
               originChatId: chatId,
+              ...(channelId ? { channelId } : {}),
               links: params.links,
               askedBy: steward.slug,
               actor: steward.slug,
@@ -870,10 +896,10 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
     ): Promise<PluginAgentToolResult> {
       const resolved = resolveCaller(ctx);
       if (!resolved.ok) return resolved.result;
-      if (resolved.chatKind === "worker") {
+      if (resolved.chatKind === "worker" || resolved.chatKind === "channel_projection") {
         return formatPlainError(
           "WORKER_TOOL_FORBIDDEN",
-          "Git worktree workers cannot spawn nested workers or modify Steward schedules.",
+          "Workers and channel projections cannot spawn nested workers or modify Steward schedules.",
           "Report progress or blockers via steward_items instead.",
         );
       }
@@ -1058,10 +1084,10 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
     ): Promise<PluginAgentToolResult> {
       const resolved = resolveCaller(ctx);
       if (!resolved.ok) return resolved.result;
-      if (resolved.chatKind === "worker") {
+      if (resolved.chatKind === "worker" || resolved.chatKind === "channel_projection") {
         return formatPlainError(
           "WORKER_TOOL_FORBIDDEN",
-          "Git worktree workers cannot spawn nested workers or modify Steward schedules.",
+          "Workers and channel projections cannot spawn nested workers or modify Steward schedules.",
           "Report progress or blockers via steward_items instead.",
         );
       }
@@ -1135,12 +1161,41 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               runAt,
               eventSpec: params.eventSpec,
               itemUid: params.itemUid,
+              quietWhenOk: params.quietWhenOk,
             });
             return okTextResult(
               formatKvHeader([
                 ["schedule_id", created.id],
                 ["kind", created.kind],
                 ["enabled", created.enabled],
+                ["quiet_when_ok", created.quietWhenOk],
+              ]).join("\n"),
+            );
+          }
+
+          case "update": {
+            if (!params.scheduleId) {
+              return formatPlainError(
+                "MISSING_SCHEDULE_ID",
+                'action="update" requires scheduleId.',
+                'Call steward_schedules(action="list") first to find the scheduleId.',
+              );
+            }
+            const existing = deps.store.getSchedule(params.scheduleId);
+            if (!existing || existing.stewardId !== steward.id) {
+              throw stewardNotFound(`Schedule "${params.scheduleId}" not found for this Steward.`);
+            }
+            const updated = deps.itemService.updateSchedule({
+              scheduleId: existing.id,
+              ...(params.name !== undefined ? { name: params.name } : {}),
+              ...(params.prompt !== undefined ? { prompt: params.prompt } : {}),
+              ...(params.quietWhenOk !== undefined ? { quietWhenOk: params.quietWhenOk } : {}),
+            });
+            return okTextResult(
+              formatKvHeader([
+                ["schedule_id", updated.id],
+                ["enabled", updated.enabled],
+                ["quiet_when_ok", updated.quietWhenOk],
               ]).join("\n"),
             );
           }

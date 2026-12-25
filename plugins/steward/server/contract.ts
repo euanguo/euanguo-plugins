@@ -2,20 +2,25 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import {
   STEWARD_ASSIGNEE_KINDS,
+  STEWARD_CHANNEL_TOPOLOGIES,
   STEWARD_CHAT_KINDS,
   STEWARD_CHAT_STATUSES,
   STEWARD_FIRST_RUN_STATES,
   STEWARD_FOLLOW_UP_MODES,
   STEWARD_ITEM_STATES,
+  STEWARD_LOCALES,
   STEWARD_PERMISSION_MODES,
   STEWARD_SCHEDULE_KINDS,
 } from "../lib/domain/types.ts";
 
 const avatarSchema = z.object({
-  kind: z.enum(["initials", "symbol", "preset"]).optional(),
+  kind: z.enum(["initials", "symbol", "preset", "dotcraft", "upload"]).optional(),
   glyph: z.string().max(8).optional(),
   tone: z.string().max(32).optional(),
-  seed: z.string().max(64).optional(),
+  seed: z.string().max(128).optional(),
+  color: z.string().max(32).optional(),
+  dataUrl: z.string().max(1_000_000).optional(),
+  appearance: z.record(z.string(), z.unknown()).optional(),
 });
 
 const stewardRecordSchema = z.object({
@@ -26,6 +31,9 @@ const stewardRecordSchema = z.object({
   folderName: z.string().nullable(),
   sortOrder: z.number(),
   avatar: avatarSchema,
+  avatarSpec: avatarSchema.optional(),
+  avatarSymbol: z.string().nullable().optional(),
+  avatarColor: z.string().nullable().optional(),
   hostId: z.string().nullable(),
   homeEnvironmentId: z.string().nullable(),
   homePath: z.string().nullable(),
@@ -169,6 +177,7 @@ const itemRecordSchema = z.object({
   assigneeStewardId: z.string().nullable(),
   snoozedUntil: z.number().nullable(),
   originChatId: z.string().nullable(),
+  channelId: z.string().nullable().optional(),
   links: z.array(itemLinkSchema).readonly(),
   askedBy: z.string().nullable(),
   version: z.number().int().positive(),
@@ -209,6 +218,7 @@ const scheduleRecordSchema = z.object({
   runningChatId: z.string().nullable(),
   eventSpec: z.record(z.string(), z.unknown()).nullable(),
   enabled: z.boolean(),
+  quietWhenOk: z.boolean(),
   lastRunAt: z.number().nullable(),
   nextRunAt: z.number().nullable(),
   lastStatus: z.string().nullable(),
@@ -238,6 +248,258 @@ export function stewardSchedulesTag(stewardId: string): string {
   return `steward:${stewardId}:schedules`;
 }
 
+
+const settingsSchema = z.object({
+  locale: z.enum(STEWARD_LOCALES),
+  globalPaused: z.boolean(),
+  quietHoursStart: z.string().nullable(),
+  quietHoursEnd: z.string().nullable(),
+  defaultHostId: z.string().nullable(),
+  updatedAt: z.string(),
+});
+
+const globalInboxItemSchema = itemRecordSchema.extend({
+  stewardName: z.string(),
+  stewardSlug: z.string(),
+  stewardAvatar: avatarSchema,
+  stewardAvatarSymbol: z.string().nullable(),
+  stewardAvatarColor: z.string().nullable(),
+});
+
+const globalInboxResponseSchema = z.object({
+  items: z.array(globalInboxItemSchema).readonly(),
+  needsYouCount: z.number().int().nonnegative(),
+  activeCount: z.number().int().nonnegative(),
+  closedCount: z.number().int().nonnegative(),
+  unseenTotal: z.number().int().nonnegative(),
+});
+
+const globalScheduleItemSchema = scheduleRecordSchema.extend({
+  stewardName: z.string(),
+  stewardSlug: z.string(),
+  stewardAvatar: avatarSchema,
+  stewardAvatarSymbol: z.string().nullable(),
+  stewardAvatarColor: z.string().nullable(),
+});
+
+const consoleHostHealthSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.enum(["connected", "disconnected"]),
+  connected: z.boolean(),
+  kind: z.string().nullable(),
+  lastSeenAt: z.number().nullable(),
+  isPrimary: z.boolean(),
+});
+
+const consoleProviderUsageWindowSchema = z.object({
+  label: z.string(),
+  usedPercent: z.number(),
+  resetsAt: z.string().nullable(),
+  cost: z
+    .object({
+      limitUsdCents: z.number(),
+      usedUsdCents: z.number(),
+    })
+    .optional(),
+});
+
+const consoleProviderUsageSchema = z.object({
+  providerId: z.string(),
+  status: z.enum(["ok", "not_installed", "unauthenticated", "expired", "error"]),
+  planLabel: z.string().nullable(),
+  windows: z.array(consoleProviderUsageWindowSchema).readonly(),
+  message: z.string().nullable(),
+});
+
+const consoleStewardActivitySchema = z.object({
+  stewardId: z.string(),
+  stewardName: z.string(),
+  stewardSlug: z.string(),
+  stewardAvatar: avatarSchema,
+  stewardAvatarSymbol: z.string().nullable(),
+  stewardAvatarColor: z.string().nullable(),
+  paused: z.boolean(),
+  itemsCreated: z.number().int().nonnegative(),
+  itemsDone: z.number().int().nonnegative(),
+  itemsNeedsYou: z.number().int().nonnegative(),
+  messages: z.number().int().nonnegative(),
+  runs: z.number().int().nonnegative(),
+});
+
+const consoleOverviewSchema = z.object({
+  rangeDays: z.union([z.literal(7), z.literal(30)]),
+  settings: settingsSchema,
+  hosts: z.array(consoleHostHealthSchema).readonly(),
+  hostsUnavailableReason: z.string().nullable(),
+  providerUsage: z.array(consoleProviderUsageSchema).readonly(),
+  quotaUnavailableReason: z.string().nullable(),
+  totals: z.object({
+    stewards: z.number().int().nonnegative(),
+    activeStewards: z.number().int().nonnegative(),
+    channels: z.number().int().nonnegative(),
+    activeWorkers: z.number().int().nonnegative(),
+    enabledSchedules: z.number().int().nonnegative(),
+    needsYouCount: z.number().int().nonnegative(),
+  }),
+  perSteward: z.array(consoleStewardActivitySchema).readonly(),
+  generatedAt: z.number(),
+});
+
+const blueprintStarterScheduleSchema = z.object({
+  name: z.string(),
+  kind: z.enum(STEWARD_SCHEDULE_KINDS),
+  prompt: z.string(),
+  cronExpr: z.string().nullable(),
+  runAt: z.number().nullable(),
+  timezone: z.string().nullable(),
+  quietWhenOk: z.boolean(),
+});
+
+const blueprintSynthesisSchema = z.object({
+  name: z.string(),
+  slug: z.string(),
+  role: z.string(),
+  description: z.string(),
+  avatarSpec: avatarSchema,
+  soulMarkdown: z.string(),
+  starterSchedules: z.array(blueprintStarterScheduleSchema).readonly(),
+  recommendedKind: z.enum(["steward", "team", "channel"]),
+});
+
+const starterTeamMemberSchema = z.object({
+  key: z.string(),
+  name: z.string(),
+  tagline: z.string(),
+  folderName: z.string(),
+  roleLabel: z.string(),
+  position: z.number(),
+  avatar: avatarSchema,
+  soul: z.string(),
+  memory: z.string(),
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      content: z.string(),
+    }),
+  ).readonly(),
+});
+
+const starterTeamSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  tagline: z.string(),
+  description: z.string(),
+  channelName: z.string(),
+  channelDescription: z.string(),
+  topology: z.enum(STEWARD_CHANNEL_TOPOLOGIES),
+  members: z.array(starterTeamMemberSchema).readonly(),
+});
+
+const channelRecordSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  description: z.string(),
+  topology: z.enum(STEWARD_CHANNEL_TOPOLOGIES),
+  leadStewardId: z.string().nullable(),
+  maxTurns: z.number().int().min(1).max(12),
+  paused: z.boolean(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+
+const channelMemberSchema = z.object({
+  stewardId: z.string(),
+  stewardName: z.string(),
+  stewardSlug: z.string(),
+  stewardAvatar: avatarSchema,
+  roleLabel: z.string(),
+  position: z.number(),
+  addedAt: z.number(),
+});
+
+const channelProjectionSchema = z.object({
+  channelId: z.string(),
+  stewardId: z.string(),
+  threadId: z.string().nullable(),
+  status: z.string(),
+  lastSyncedSeq: z.number().int().nonnegative(),
+  lastActivityAt: z.number().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+
+const channelMessageSchema = z.object({
+  id: z.string(),
+  channelId: z.string(),
+  seq: z.number().int().positive(),
+  senderKind: z.enum(["user", "steward", "system", "handoff"]),
+  senderStewardId: z.string().nullable(),
+  senderName: z.string().nullable(),
+  senderSlug: z.string().nullable(),
+  body: z.string(),
+  mentions: z.array(z.string()).readonly(),
+  runId: z.string().nullable(),
+  stepIndex: z.number().int().nullable(),
+  handoffItemUid: z.string().nullable(),
+  createdAt: z.number(),
+});
+
+const channelRunStepSchema = z.object({
+  stewardId: z.string(),
+  stewardName: z.string(),
+  stewardSlug: z.string(),
+  roleLabel: z.string(),
+  phase: z.enum([
+    "free",
+    "sequential",
+    "draft",
+    "review",
+    "revision",
+    "stance",
+    "synthesis",
+  ]),
+  instruction: z.string(),
+  status: z.enum(["pending", "running", "done", "failed", "stopped"]),
+  summary: z.string().nullable(),
+  threadId: z.string().nullable(),
+  startedAt: z.number().nullable(),
+  finishedAt: z.number().nullable(),
+  error: z.string().nullable(),
+});
+
+const channelRunSchema = z.object({
+  id: z.string(),
+  channelId: z.string(),
+  topology: z.enum(STEWARD_CHANNEL_TOPOLOGIES),
+  status: z.enum(["running", "done", "stopped", "failed"]),
+  currentStep: z.number().int().nonnegative(),
+  totalSteps: z.number().int().nonnegative(),
+  activeStewardId: z.string().nullable(),
+  steps: z.array(channelRunStepSchema).readonly(),
+  summary: z.string().nullable(),
+  errorMessage: z.string().nullable(),
+  startedAt: z.number(),
+  finishedAt: z.number().nullable(),
+  updatedAt: z.number(),
+});
+
+const channelDetailSchema = channelRecordSchema.extend({
+  members: z.array(channelMemberSchema).readonly(),
+  projections: z.array(channelProjectionSchema).readonly(),
+  messages: z.array(channelMessageSchema).readonly(),
+  activeRun: channelRunSchema.nullable(),
+  recentRuns: z.array(channelRunSchema).readonly(),
+  lastMessagePreview: z.string().nullable(),
+});
+
+const channelMemberInputSchema = z.object({
+  stewardId: z.string().min(1),
+  roleLabel: z.string().max(80).optional(),
+  position: z.number().int().optional(),
+});
+
 export const stewardRpcContract = defineRpcContract({
   listStewards: {
     input: z.object({}).default({}),
@@ -259,6 +521,9 @@ export const stewardRpcContract = defineRpcContract({
       tagline: z.string().max(240).optional(),
       folderName: z.string().trim().max(64).nullable().optional(),
       avatar: avatarSchema.optional(),
+      avatarSpec: avatarSchema.optional(),
+      avatarSymbol: z.string().max(8).nullable().optional(),
+      avatarColor: z.string().max(32).nullable().optional(),
       hostId: z.string().min(1).nullable().optional(),
       boundProjectId: z.string().min(1).nullable().optional(),
       providerId: z.string().min(1),
@@ -282,6 +547,9 @@ export const stewardRpcContract = defineRpcContract({
       folderName: z.string().trim().max(64).nullable().optional(),
       sortOrder: z.number().optional(),
       avatar: avatarSchema.optional(),
+      avatarSpec: avatarSchema.optional(),
+      avatarSymbol: z.string().max(8).nullable().optional(),
+      avatarColor: z.string().max(32).nullable().optional(),
       boundProjectId: z.string().min(1).nullable().optional(),
       followUpMode: z.enum(STEWARD_FOLLOW_UP_MODES).optional(),
       paused: z.boolean().optional(),
@@ -384,7 +652,15 @@ export const stewardRpcContract = defineRpcContract({
   },
   listTemplates: {
     input: z.object({}).default({}),
-    output: z.object({ templates: z.array(templateSchema) }),
+    output: z.object({
+      templates: z.array(templateSchema),
+      starterTeams: z.array(starterTeamSchema),
+    }),
+    tags: () => ["stewards:list"],
+  },
+  listStarterTeams: {
+    input: z.object({}).default({}),
+    output: z.object({ starterTeams: z.array(starterTeamSchema) }),
     tags: () => ["stewards:list"],
   },
   listItems: {
@@ -417,6 +693,7 @@ export const stewardRpcContract = defineRpcContract({
       decisions: z.array(itemDecisionInputSchema).max(8).optional(),
       assigneeKind: z.enum(STEWARD_ASSIGNEE_KINDS).optional(),
       originChatId: z.string().min(1).nullable().optional(),
+      channelId: z.string().min(1).nullable().optional(),
       links: z.array(itemLinkSchema).max(20).optional(),
       askedBy: z.string().max(120).nullable().optional(),
     }),
@@ -432,6 +709,7 @@ export const stewardRpcContract = defineRpcContract({
       statusNote: z.string().max(2_000).optional(),
       waitReason: z.string().max(500).nullable().optional(),
       waitTarget: z.record(z.string(), z.unknown()).nullable().optional(),
+      channelId: z.string().min(1).nullable().optional(),
       links: z.array(itemLinkSchema).max(40).optional(),
       appendLinks: z.array(itemLinkSchema).max(20).optional(),
     }),
@@ -508,6 +786,7 @@ export const stewardRpcContract = defineRpcContract({
       itemUid: z.string().min(1).nullable().optional(),
       eventSpec: z.record(z.string(), z.unknown()).nullable().optional(),
       enabled: z.boolean().optional(),
+      quietWhenOk: z.boolean().optional(),
     }),
     output: z.object({ schedule: scheduleRecordSchema }),
   },
@@ -520,6 +799,7 @@ export const stewardRpcContract = defineRpcContract({
       timezone: z.string().max(64).nullable().optional(),
       runAt: z.number().nullable().optional(),
       enabled: z.boolean().optional(),
+      quietWhenOk: z.boolean().optional(),
       eventSpec: z.record(z.string(), z.unknown()).nullable().optional(),
     }),
     output: z.object({ schedule: scheduleRecordSchema }),
@@ -554,6 +834,148 @@ export const stewardRpcContract = defineRpcContract({
       triggered: z.boolean(),
       skippedReason: z.string().nullable(),
     }),
+  },
+  getSettings: {
+    input: z.object({}).default({}),
+    output: z.object({ settings: settingsSchema }),
+    tags: () => ["steward:settings"],
+  },
+  updateSettings: {
+    input: z.object({
+      locale: z.enum(STEWARD_LOCALES).optional(),
+      globalPaused: z.boolean().optional(),
+      quietHoursStart: z.string().max(5).nullable().optional(),
+      quietHoursEnd: z.string().max(5).nullable().optional(),
+      defaultHostId: z.string().max(120).nullable().optional(),
+    }),
+    output: z.object({ settings: settingsSchema }),
+    tags: () => ["steward:settings", "console:overview"],
+  },
+  getGlobalInbox: {
+    input: z.object({
+      filter: z.enum(["needs_you", "active", "closed"]).optional(),
+      stewardId: z.string().min(1).optional(),
+      query: z.string().max(200).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
+    }),
+    output: globalInboxResponseSchema,
+    tags: () => ["steward:inbox"],
+  },
+  listAllSchedules: {
+    input: z.object({}).default({}),
+    output: z.object({ schedules: z.array(globalScheduleItemSchema).readonly() }),
+    tags: () => ["steward:schedules:all"],
+  },
+  getConsoleOverview: {
+    input: z.object({
+      rangeDays: z.union([z.literal(7), z.literal(30)]).optional(),
+    }),
+    output: consoleOverviewSchema,
+    tags: () => ["console:overview"],
+  },
+  synthesizeBlueprint: {
+    input: z.object({ prompt: z.string().trim().min(1).max(2_000) }),
+    output: blueprintSynthesisSchema,
+    tags: () => ["stewards:list"],
+  },
+  listChannels: {
+    input: z.object({}).default({}),
+    output: z.object({ channels: z.array(channelDetailSchema).readonly() }),
+    tags: () => ["channels:list"],
+  },
+  getChannel: {
+    input: z.object({ channelId: z.string().min(1) }),
+    output: z.object({ channel: channelDetailSchema }),
+    tags: (input) => [`channel:${input.channelId}`],
+  },
+  createChannel: {
+    input: z.object({
+      name: z.string().trim().min(1).max(120),
+      description: z.string().max(2_000).optional(),
+      topology: z.enum(STEWARD_CHANNEL_TOPOLOGIES).optional(),
+      leadStewardId: z.string().min(1).nullable().optional(),
+      maxTurns: z.number().int().min(1).max(12).optional(),
+      paused: z.boolean().optional(),
+      memberStewardIds: z.array(z.string().min(1)).max(24).optional(),
+      members: z.array(channelMemberInputSchema).max(24).optional(),
+    }),
+    output: z.object({ channel: channelDetailSchema }),
+    tags: () => ["channels:list"],
+  },
+  updateChannel: {
+    input: z.object({
+      channelId: z.string().min(1),
+      name: z.string().trim().min(1).max(120).optional(),
+      description: z.string().max(2_000).optional(),
+      topology: z.enum(STEWARD_CHANNEL_TOPOLOGIES).optional(),
+      leadStewardId: z.string().min(1).nullable().optional(),
+      maxTurns: z.number().int().min(1).max(12).optional(),
+      paused: z.boolean().optional(),
+      memberStewardIds: z.array(z.string().min(1)).max(24).optional(),
+      members: z.array(channelMemberInputSchema).max(24).optional(),
+    }),
+    output: z.object({ channel: channelDetailSchema }),
+    tags: (input) => ["channels:list", `channel:${input.channelId}`],
+  },
+  deleteChannel: {
+    input: z.object({ channelId: z.string().min(1) }),
+    output: z.object({ deleted: z.boolean() }),
+    tags: (input) => ["channels:list", `channel:${input.channelId}`],
+  },
+  postChannelMessage: {
+    input: z.object({
+      channelId: z.string().min(1),
+      text: z.string().trim().min(1).max(20_000),
+      askedBy: z.string().trim().max(120).nullable().optional(),
+    }),
+    output: z.object({
+      channel: channelDetailSchema,
+      message: channelMessageSchema,
+      run: channelRunSchema.nullable(),
+    }),
+    tags: (input) => ["channels:list", `channel:${input.channelId}`],
+  },
+  stopChannelRun: {
+    input: z.object({
+      channelId: z.string().min(1),
+      runId: z.string().min(1).nullable().optional(),
+    }),
+    output: z.object({
+      run: channelRunSchema.nullable(),
+      stopped: z.boolean(),
+    }),
+    tags: (input) => ["channels:list", `channel:${input.channelId}`],
+  },
+  forwardMessageToChannel: {
+    input: z.object({
+      channelId: z.string().min(1),
+      quoteText: z.string().trim().min(1).max(20_000),
+      note: z.string().max(2_000).nullable().optional(),
+      fromStewardId: z.string().min(1).nullable().optional(),
+    }),
+    output: z.object({
+      channel: channelDetailSchema,
+      message: channelMessageSchema,
+      run: channelRunSchema.nullable(),
+    }),
+    tags: (input) => ["channels:list", `channel:${input.channelId}`],
+  },
+  createChannelHandoffItem: {
+    input: z.object({
+      channelId: z.string().min(1),
+      stewardId: z.string().min(1).nullable().optional(),
+      title: z.string().trim().min(1).max(200),
+      description: z.string().max(20_000).optional(),
+      state: z.enum(STEWARD_ITEM_STATES).optional(),
+      links: z.array(itemLinkSchema).max(20).optional(),
+      messageId: z.string().min(1).nullable().optional(),
+    }),
+    output: z.object({
+      item: itemRecordSchema,
+      message: channelMessageSchema,
+      channel: channelDetailSchema,
+    }),
+    tags: (input) => ["channels:list", `channel:${input.channelId}`, "steward:inbox"],
   },
 });
 

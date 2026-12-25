@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isItemClosed } from "../../lib/domain/items.ts";
+import { isQuietHoursNow } from "../../lib/domain/settings.ts";
 import {
   parseStrictHttpUrl,
   STEWARD_REALTIME_CHANNEL,
@@ -19,6 +20,8 @@ import { computeNextCronRunAt } from "./cron.ts";
 const execFileAsync = promisify(execFile);
 
 export const MAX_AUTO_FIX_ATTEMPTS = 2;
+export const QUIET_OK_PROTOCOL_HINT =
+  "If nothing requires the owner's attention, reply solely with QUIET_OK";
 export const SCHEDULE_LEASE_MS = 120_000;
 export const DEFAULT_SWEEP_INTERVAL_MS = 30_000;
 export const SCHEDULE_POLL_INTERVAL_MS = 60_000;
@@ -251,8 +254,21 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
   const prInspector = deps.prInspector ?? createGhPrInspector();
 
   const notifySchedules = (stewardId: string) => {
-    deps.invalidate?.([stewardTag(stewardId), stewardSchedulesTag(stewardId)]);
+    deps.invalidate?.([
+      stewardTag(stewardId),
+      stewardSchedulesTag(stewardId),
+      "steward:schedules:all",
+      "console:overview",
+    ]);
     deps.publish?.(STEWARD_REALTIME_CHANNEL, { stewardId, scopes: ["schedules"] });
+  };
+
+  const buildSchedulePrompt = (
+    prefix: string,
+    schedule: StewardScheduleRecord,
+  ): string => {
+    const base = `${prefix}\n${schedule.prompt || schedule.name}`;
+    return schedule.quietWhenOk ? `${base}\n\n${QUIET_OK_PROTOCOL_HINT}` : base;
   };
 
   const notifyChats = (stewardId: string) => {
@@ -678,6 +694,23 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         skippedReason: "steward_paused",
       };
     }
+    if (!options?.force) {
+      const settings = deps.store.getSettings();
+      if (settings.globalPaused) {
+        return {
+          schedule: existing,
+          triggered: false,
+          skippedReason: "global_paused",
+        };
+      }
+      if (isQuietHoursNow(settings, now())) {
+        return {
+          schedule: existing,
+          triggered: false,
+          skippedReason: "quiet_hours",
+        };
+      }
+    }
 
     const ts = now();
     const expectedLeaseUntil = ts + Math.max(1_000, leaseMs);
@@ -715,7 +748,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         await deps.sessionService.sendChatMessage({
           stewardId: steward.id,
           chatId: chat.id,
-          text: `[Scheduled: ${fresh.name}]\n${fresh.prompt || fresh.name}`,
+          text: buildSchedulePrompt(`[Scheduled: ${fresh.name}]`, fresh),
           askedBy: "scheduler",
         });
         const nextRunAt = fresh.cronExpr
@@ -734,7 +767,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         await deps.sessionService.sendChatMessage({
           stewardId: steward.id,
           chatId: chat.id,
-          text: `[Scheduled: ${fresh.name}]\n${fresh.prompt || fresh.name}`,
+          text: buildSchedulePrompt(`[Scheduled: ${fresh.name}]`, fresh),
           askedBy: "scheduler",
         });
         updated =
@@ -757,7 +790,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           await deps.sessionService.sendChatMessage({
             stewardId: steward.id,
             chatId: chat.id,
-            text: `[Event triggered: ${fresh.name}]\n${fresh.prompt || fresh.name}`,
+            text: buildSchedulePrompt(`[Event triggered: ${fresh.name}]`, fresh),
             askedBy: "scheduler",
           });
           updated =
@@ -809,6 +842,9 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
   };
 
   const sweepOnce = async (signal?: AbortSignal): Promise<number> => {
+    const settings = deps.store.getSettings();
+    if (settings.globalPaused) return 0;
+    if (isQuietHoursNow(settings, now())) return 0;
     const due = deps.store.listDueSchedules(now());
     let ran = 0;
     for (const schedule of due) {
