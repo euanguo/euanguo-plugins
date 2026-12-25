@@ -270,7 +270,7 @@ export function ChatsView({
                             ) : null}
                           </span>
                           <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-                            {now.headline || steward.tagline}
+                            {now.headline === "All clear" ? t("items.allClear") : now.headline || steward.tagline}
                           </span>
                         </span>
                         {now.needsYouCount > 0 ? (

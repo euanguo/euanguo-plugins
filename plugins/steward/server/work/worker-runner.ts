@@ -2,6 +2,10 @@ import { randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { StewardStore } from "../db.ts";
 import { retryIdempotentSdkRead } from "../loopback-retry.ts";
+import {
+  createProviderPermissionResolver,
+  type StewardPermissionModeResolver,
+} from "../provider-permission.ts";
 import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 import type { StewardWorkerRunner } from "./work-port.ts";
 
@@ -24,6 +28,7 @@ export interface StewardWorkerRunnerDeps {
   readonly spawnGate: StewardSpawnNonceGate;
   readonly warn?: (message: string) => void;
   readonly disposeSignal?: AbortSignal;
+  readonly resolvePermissionMode?: StewardPermissionModeResolver;
 }
 
 const UNBOUND_REPO_MESSAGE =
@@ -80,6 +85,8 @@ export function createStewardWorkerRunner(
   deps: StewardWorkerRunnerDeps,
 ): StewardWorkerRunner {
   const pluginId = deps.pluginId ?? "steward";
+  const resolvePermissionMode =
+    deps.resolvePermissionMode ?? createProviderPermissionResolver();
 
   const stopAndArchiveBestEffort = async (threadId: string, label: string): Promise<void> => {
     try {
@@ -123,6 +130,10 @@ export function createStewardWorkerRunner(
       deps.spawnGate.registerSpawnNonce(workerChat.id, steward.id, spawnNonce);
 
       try {
+        const permissionMode = await resolvePermissionMode(
+          steward.providerId,
+          steward.permissionMode,
+        );
         const created = await deps.threads.spawn({
           projectId: targetProjectId,
           environment: {
@@ -140,7 +151,7 @@ export function createStewardWorkerRunner(
           providerId: steward.providerId,
           model: steward.model,
           reasoningLevel: steward.reasoningLevel,
-          permissionMode: steward.permissionMode,
+          permissionMode,
           ...(steward.serviceTier ? { serviceTier: steward.serviceTier } : {}),
           title: `[${steward.name}] ${workerChat.title}`,
           pluginMetadata: {
@@ -209,10 +220,13 @@ export function createStewardWorkerRunner(
         throw stewardInvalid(`Worker "${workerChat.id}" does not have a live thread to steer.`);
       }
       const owner = steward ?? deps.store.getSteward(workerChat.stewardId);
+      const sendPermissionMode = owner
+        ? await resolvePermissionMode(owner.providerId, owner.permissionMode)
+        : undefined;
       await deps.threads.send({
         threadId: workerChat.threadId,
         mode: "steer-if-active",
-        ...(owner ? { permissionMode: owner.permissionMode } : {}),
+        ...(sendPermissionMode ? { permissionMode: sendPermissionMode } : {}),
         ...(owner?.serviceTier ? { serviceTier: owner.serviceTier } : {}),
         input: [{ type: "text", text: prompt, mentions: [] }],
       });

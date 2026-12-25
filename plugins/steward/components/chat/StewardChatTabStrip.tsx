@@ -41,6 +41,7 @@ import {
 } from "../../hooks/use-steward-data.ts";
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import type { StewardChatRecord, StewardRecord } from "../../lib/domain/types.ts";
+import { useStewardI18n } from "../../lib/i18n/index.ts";
 import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 
 export interface StewardChatTabStripProps {
@@ -54,6 +55,7 @@ export function StewardChatTabStrip({
   chats,
   activeChatId,
 }: StewardChatTabStripProps) {
+  const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
   const navigate = useStewardNavigate();
 
@@ -100,7 +102,7 @@ export function StewardChatTabStrip({
   };
 
   const handleCreateTopic = async () => {
-    const title = newTitle.trim() || "New topic";
+    const title = newTitle.trim() || t("chatTab.newTopic");
     if (creating) return;
     setCreating(true);
     try {
@@ -116,7 +118,7 @@ export function StewardChatTabStrip({
     } catch (error) {
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not create topic chat",
+        fallbackMessage: t("chatTab.createFailed"),
       });
     } finally {
       setCreating(false);
@@ -142,7 +144,7 @@ export function StewardChatTabStrip({
     } catch (error) {
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not rename chat",
+        fallbackMessage: t("chatTab.renameFailed"),
       });
     } finally {
       setRenaming(false);
@@ -160,7 +162,7 @@ export function StewardChatTabStrip({
     } catch (error) {
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not archive chat",
+        fallbackMessage: t("chatTab.archiveFailed"),
       });
     }
   };
@@ -178,7 +180,7 @@ export function StewardChatTabStrip({
           onClick={() => openChat(homeChat)}
         >
           <Icon name="Home" className="size-3.5" aria-hidden="true" />
-          <span>Home</span>
+          <span>{t("chats.home")}</span>
         </Button>
 
         {tabs.map((chat) => {
@@ -216,7 +218,7 @@ export function StewardChatTabStrip({
                         type="button"
                         variant="ghost"
                         size="icon"
-                        aria-label={`Actions for ${chat.title}`}
+                        aria-label={t("chatTab.actionsFor", { title: chat.title })}
                         className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
                       >
                         <Icon name="MoreHorizontal" className="size-3.5" aria-hidden="true" />
@@ -230,7 +232,7 @@ export function StewardChatTabStrip({
                         }}
                       >
                         <Icon name="Edit" className="size-4" aria-hidden="true" />
-                        <span>Rename</span>
+                        <span>{t("sidebar.rename")}</span>
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
@@ -238,7 +240,7 @@ export function StewardChatTabStrip({
                         onSelect={() => void handleArchive(chat)}
                       >
                         <Icon name="Archive" className="size-4" aria-hidden="true" />
-                        <span>Archive</span>
+                        <span>{t("chatTab.archive")}</span>
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -252,7 +254,7 @@ export function StewardChatTabStrip({
                   }}
                 >
                   <Icon name="Edit" className="size-4" aria-hidden="true" />
-                  <span>Rename</span>
+                  <span>{t("sidebar.rename")}</span>
                 </ContextMenuItem>
                 <ContextMenuSeparator />
                 <ContextMenuItem
@@ -260,7 +262,7 @@ export function StewardChatTabStrip({
                   onSelect={() => void handleArchive(chat)}
                 >
                   <Icon name="Archive" className="size-4" aria-hidden="true" />
-                  <span>Archive</span>
+                  <span>{t("chatTab.archive")}</span>
                 </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenu>
@@ -277,14 +279,14 @@ export function StewardChatTabStrip({
             className={cn(COARSE_POINTER_TOOLBAR_ACTION_BUTTON_CLASS, "shrink-0 gap-1")}
           >
             <Icon name="Plus" className="size-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">New topic</span>
+            <span className="hidden sm:inline">{t("chatTab.newTopic")}</span>
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="w-64 space-y-2 p-3">
-          <div className="text-xs font-medium text-foreground">New topic chat</div>
+          <div className="text-xs font-medium text-foreground">{t("sidebar.newTopic")}</div>
           <Input
             value={newTitle}
-            placeholder="PR triage, release prep…"
+            placeholder={t("chatTab.titlePlaceholder")}
             maxLength={120}
             disabled={creating}
             onChange={(event) => setNewTitle(event.target.value)}
@@ -306,7 +308,7 @@ export function StewardChatTabStrip({
               size="sm"
               onClick={() => setNewOpen(false)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -315,7 +317,7 @@ export function StewardChatTabStrip({
               disabled={creating}
               onClick={() => void handleCreateTopic()}
             >
-              {creating ? "Creating..." : "Create"}
+              {creating ? t("common.creating") : t("common.create")}
             </Button>
           </div>
         </PopoverContent>
@@ -329,7 +331,7 @@ export function StewardChatTabStrip({
       >
         <DialogContent ref={renameDialogRef} className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Rename chat</DialogTitle>
+            <DialogTitle>{t("chatTab.renameTitle")}</DialogTitle>
           </DialogHeader>
           <Input
             value={renameDraft}
@@ -350,7 +352,7 @@ export function StewardChatTabStrip({
               disabled={renaming}
               onClick={() => setRenameTarget(null)}
             >
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               type="button"
@@ -358,7 +360,7 @@ export function StewardChatTabStrip({
               disabled={renaming || !renameDraft.trim()}
               onClick={() => void handleRenameSubmit()}
             >
-              {renaming ? "Saving..." : "Save"}
+              {renaming ? t("common.saving") : t("common.save")}
             </Button>
           </DialogFooter>
         </DialogContent>

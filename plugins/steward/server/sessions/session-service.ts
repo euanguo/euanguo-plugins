@@ -22,6 +22,10 @@ import type { StewardStore } from "../db.ts";
 import type { MemoryReaddGuard } from "../steward-home/readd-guard.ts";
 import type { StewardHomeService } from "../steward-home/steward-home.ts";
 import { retryIdempotentSdkRead } from "../loopback-retry.ts";
+import {
+  createProviderPermissionResolver,
+  type StewardPermissionModeResolver,
+} from "../provider-permission.ts";
 import { stewardConflict, stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 import {
   STEWARD_AGENT_SKILL_NAMES,
@@ -88,6 +92,7 @@ export interface StewardSessionServiceDeps {
   readonly disposeSignal?: AbortSignal;
   readonly now?: () => number;
   readonly sweepIntervalMs?: number;
+  readonly resolvePermissionMode?: StewardPermissionModeResolver;
 }
 
 export function buildFirstRunInstructions(steward: Pick<StewardRecord, "name" | "tagline">): string {
@@ -185,6 +190,8 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   const pluginId = deps.pluginId ?? "steward";
   const now = deps.now ?? (() => Date.now());
   const sweepIntervalMs = deps.sweepIntervalMs ?? STEWARD_IDLE_SWEEP_INTERVAL_MS;
+  const resolvePermissionMode =
+    deps.resolvePermissionMode ?? createProviderPermissionResolver();
   const lastRuntimeSigByChat = new Map<string, string>();
   const lastUserTextByChat = new Map<string, string>();
   const reapedThreadIds = new Set<string>();
@@ -302,6 +309,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     const spawnNonce = randomBytes(16).toString("hex");
     pendingSpawnNonces.set(chat.id, { stewardId: steward.id, nonce: spawnNonce });
     try {
+      const permissionMode = await resolvePermissionMode(
+        steward.providerId,
+        steward.permissionMode,
+      );
       const created = await deps.threads.spawn({
         projectId,
         environment: { type: "reuse", environmentId },
@@ -310,7 +321,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
         providerId: steward.providerId,
         model: steward.model,
         reasoningLevel: steward.reasoningLevel,
-        permissionMode: steward.permissionMode,
+        permissionMode,
         ...(steward.serviceTier ? { serviceTier: steward.serviceTier } : {}),
         title: chat.title,
         pluginMetadata: pluginMetadataForChat(steward, chat, spawnNonce),
@@ -402,10 +413,14 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           delivery = "spawned";
         } else {
           const mode = steward.followUpMode === "queue" ? "queue-if-active" : "steer-if-active";
+          const sendPermissionMode = await resolvePermissionMode(
+            steward.providerId,
+            steward.permissionMode,
+          );
           const result = await deps.threads.send({
             threadId,
             mode,
-            permissionMode: steward.permissionMode,
+            permissionMode: sendPermissionMode,
             ...(steward.serviceTier ? { serviceTier: steward.serviceTier } : {}),
             input: [{ type: "text", text: payloadText, mentions: [] }],
           });
@@ -510,7 +525,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       const nextReasoningLevel = args.reasoningLevel ?? current.reasoningLevel;
       const nextServiceTier =
         args.serviceTier !== undefined ? args.serviceTier : current.serviceTier;
-      const nextPermissionMode = args.permissionMode ?? current.permissionMode;
+      const nextPermissionMode = await resolvePermissionMode(
+        nextProviderId,
+        args.permissionMode ?? current.permissionMode,
+      );
 
       const hostChanged = nextHostId !== current.hostId;
       const providerChanged = nextProviderId !== current.providerId;

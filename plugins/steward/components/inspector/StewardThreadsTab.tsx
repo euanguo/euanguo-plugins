@@ -55,6 +55,17 @@ function chatKindLabel(
   return t("inspector.threads.workers");
 }
 
+function chatStatusLabel(
+  status: StewardChatRecord["status"],
+  t: ReturnType<typeof useStewardI18n>["t"],
+): string {
+  if (status === "idle") return t("inspector.threadStatus.idle");
+  if (status === "active") return t("inspector.threadStatus.active");
+  if (status === "stopping") return t("inspector.threadStatus.stopping");
+  if (status === "error") return t("inspector.threadStatus.error");
+  return t("inspector.threadStatus.archived");
+}
+
 function chatStatusDotClass(chat: StewardChatRecord): string {
   if (chat.status === "active") {
     return "steward-status-dot-working motion-safe:animate-pulse";
@@ -307,7 +318,7 @@ export function StewardThreadsTab({
                                 />
                                 <span>{chatKindLabel(chat, t)}</span>
                                 <span>·</span>
-                                <span>{chat.status}</span>
+                                <span>{chatStatusLabel(chat.status, t)}</span>
                                 <span>·</span>
                                 <span className="tabular-nums">
                                   {formatRelativeTime(chat.lastActiveAt)}

@@ -32,11 +32,26 @@ import {
 } from "../../lib/domain/types.ts";
 import { validateScheduleDraft } from "../../lib/ui/file-and-schedule.ts";
 import {
-  STEWARD_SCHEDULE_KIND_LABELS,
   describeScheduleTiming,
   formatFutureTime,
 } from "../../lib/ui/format.ts";
-import { useStewardI18n } from "../../lib/i18n/index.ts";
+import { useStewardI18n, type StewardMessageKey } from "../../lib/i18n/index.ts";
+
+const SCHEDULE_KIND_LABEL_KEYS: Record<StewardScheduleKind, StewardMessageKey> = {
+  cron: "routines.kinds.cron",
+  once: "routines.kinds.once",
+  event_wait: "routines.kinds.event_wait",
+  watch_pr: "routines.kinds.watch_pr",
+};
+
+const SCHEDULE_STATUS_LABEL_KEYS: Partial<Record<string, StewardMessageKey>> = {
+  quiet_ok: "routines.lastStatus.quiet_ok",
+  ok: "routines.lastStatus.ok",
+  error: "routines.lastStatus.error",
+  skipped: "routines.lastStatus.skipped",
+  running: "routines.lastStatus.running",
+  none: "routines.lastStatus.none",
+};
 
 function defaultRunAtLocalInput(): string {
   const target = new Date(Date.now() + 60 * 60 * 1_000);
@@ -89,18 +104,18 @@ export function StewardUpcomingSection({
         experimental_showErrorToast({
           error: new Error(
             result.skippedReason === "steward_paused"
-              ? "Resume this steward before running schedules."
+              ? t("inspector.upcoming.pausedSkip")
               : result.skippedReason === "already_running"
-                ? "This schedule is already running."
-                : result.schedule.lastError || `Skipped (${result.skippedReason})`,
+                ? t("inspector.upcoming.alreadyRunning")
+                : result.schedule.lastError || t("inspector.upcoming.skipped", { reason: result.skippedReason }),
           ),
-          fallbackMessage: "Schedule was not triggered",
+          fallbackMessage: t("inspector.upcoming.notTriggered"),
         });
       }
     } catch (error) {
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not run schedule",
+        fallbackMessage: t("inspector.upcoming.runFailed"),
       });
     } finally {
       setRunningScheduleId(null);
@@ -121,7 +136,7 @@ export function StewardUpcomingSection({
       optimisticUpsertSchedule(schedule);
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not update schedule",
+        fallbackMessage: t("inspector.upcoming.updateFailed"),
       });
     }
   };
@@ -135,7 +150,7 @@ export function StewardUpcomingSection({
       optimisticUpsertSchedule(schedule);
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not delete schedule",
+        fallbackMessage: t("inspector.upcoming.deleteFailed"),
       });
     }
   };
@@ -182,7 +197,7 @@ export function StewardUpcomingSection({
     } catch (error) {
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not add schedule",
+        fallbackMessage: t("inspector.upcoming.addFailed"),
       });
     } finally {
       setSaving(false);
@@ -212,15 +227,15 @@ export function StewardUpcomingSection({
             {boundProject
               ? boundProject.name
               : steward.boundProjectId
-                ? "Bound repository"
-                : "Bind repository"}
+                ? t("inspector.upcoming.boundRepo")
+                : t("inspector.upcoming.bindRepo")}
           </span>
         </Button>
       </div>
 
       <section className="space-y-2">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-medium text-muted-foreground">Upcoming</h3>
+          <h3 className="text-xs font-medium text-muted-foreground">{t("inspector.upcoming.title")}</h3>
           <Button
             type="button"
             variant="ghost"
@@ -231,7 +246,7 @@ export function StewardUpcomingSection({
             }}
           >
             <Icon name={adding ? "X" : "Plus"} className="size-3.5" aria-hidden="true" />
-            <span>{adding ? "Cancel" : "Add schedule"}</span>
+            <span>{adding ? t("common.cancel") : t("inspector.upcoming.addSchedule")}</span>
           </Button>
         </div>
 
@@ -239,12 +254,12 @@ export function StewardUpcomingSection({
           <div className="space-y-2 rounded-md border border-border bg-muted/25 p-2.5">
             <div className="space-y-1">
               <Label htmlFor="new-schedule-name" className="text-xs">
-                Name
+                {t("inspector.upcoming.nameLabel")}
               </Label>
               <Input
                 id="new-schedule-name"
                 value={name}
-                placeholder="Morning triage"
+                placeholder={t("inspector.upcoming.namePlaceholder")}
                 onChange={(event) => {
                   setName(event.target.value);
                   setFormError(null);
@@ -253,7 +268,7 @@ export function StewardUpcomingSection({
             </div>
             <div className="space-y-1">
               <Label htmlFor="new-schedule-kind" className="text-xs">
-                Type
+                {t("inspector.upcoming.typeLabel")}
               </Label>
               <Select
                 value={kind}
@@ -270,7 +285,7 @@ export function StewardUpcomingSection({
                 <SelectContent>
                   {STEWARD_SCHEDULE_KINDS.map((k) => (
                     <SelectItem key={k} value={k}>
-                      {STEWARD_SCHEDULE_KIND_LABELS[k]}
+                      {t(SCHEDULE_KIND_LABEL_KEYS[k])}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -280,7 +295,7 @@ export function StewardUpcomingSection({
             {kind === "cron" ? (
               <div className="space-y-1">
                 <Label htmlFor="new-schedule-cron" className="text-xs">
-                  Cron expression
+                  {t("inspector.upcoming.cronLabel")}
                 </Label>
                 <Input
                   id="new-schedule-cron"
@@ -295,7 +310,7 @@ export function StewardUpcomingSection({
             ) : kind === "once" ? (
               <div className="space-y-1">
                 <Label htmlFor="new-schedule-runat" className="text-xs">
-                  Run at
+                  {t("inspector.upcoming.runAtLabel")}
                 </Label>
                 <Input
                   id="new-schedule-runat"
@@ -310,7 +325,7 @@ export function StewardUpcomingSection({
             ) : kind === "watch_pr" ? (
               <div className="space-y-1">
                 <Label htmlFor="new-schedule-prurl" className="text-xs">
-                  Pull Request URL
+                  {t("inspector.upcoming.prUrlLabel")}
                 </Label>
                 <Input
                   id="new-schedule-prurl"
@@ -326,7 +341,7 @@ export function StewardUpcomingSection({
             ) : (
               <div className="space-y-1">
                 <Label htmlFor="new-schedule-event" className="text-xs">
-                  Event key / condition
+                  {t("inspector.upcoming.eventKeyLabel")}
                 </Label>
                 <Input
                   id="new-schedule-event"
@@ -342,12 +357,12 @@ export function StewardUpcomingSection({
 
             <div className="space-y-1">
               <Label htmlFor="new-schedule-prompt" className="text-xs">
-                Prompt
+                {t("inspector.upcoming.promptLabel")}
               </Label>
               <Input
                 id="new-schedule-prompt"
                 value={prompt}
-                placeholder="Summarize open PRs and blockers…"
+                placeholder={t("inspector.upcoming.promptPlaceholder")}
                 onChange={(event) => setPrompt(event.target.value)}
               />
             </div>
@@ -384,14 +399,14 @@ export function StewardUpcomingSection({
                 disabled={saving}
                 onClick={() => void handleCreate()}
               >
-                {saving ? "Adding..." : "Save schedule"}
+                {saving ? t("inspector.upcoming.adding") : t("inspector.upcoming.saveSchedule")}
               </Button>
             </div>
           </div>
         ) : null}
 
         {schedules.length === 0 ? (
-          <p className="text-xs text-muted-foreground">No schedules configured.</p>
+          <p className="text-xs text-muted-foreground">{t("inspector.upcoming.noSchedules")}</p>
         ) : (
           <div className="space-y-1.5">
             {schedules.map((schedule) => (
@@ -405,7 +420,7 @@ export function StewardUpcomingSection({
                       {schedule.name}
                     </span>
                     <Badge variant="outline">
-                      {STEWARD_SCHEDULE_KIND_LABELS[schedule.kind]}
+                      {t(SCHEDULE_KIND_LABEL_KEYS[schedule.kind])}
                     </Badge>
                     {schedule.lastStatus ? (
                       <Badge
@@ -416,7 +431,7 @@ export function StewardUpcomingSection({
                             : "secondary"
                         }
                       >
-                        {schedule.lastStatus}
+                        {SCHEDULE_STATUS_LABEL_KEYS[schedule.lastStatus] ? t(SCHEDULE_STATUS_LABEL_KEYS[schedule.lastStatus] as StewardMessageKey) : schedule.lastStatus}
                       </Badge>
                     ) : null}
                     {schedule.quietWhenOk && schedule.kind !== "watch_pr" ? (
@@ -424,7 +439,9 @@ export function StewardUpcomingSection({
                     ) : null}
                     {schedule.nextRunAt && schedule.enabled ? (
                       <Badge variant="outline">
-                        next {formatFutureTime(schedule.nextRunAt)}
+                        {t("inspector.upcoming.next", {
+                          time: formatFutureTime(schedule.nextRunAt),
+                        })}
                       </Badge>
                     ) : null}
                   </div>
@@ -442,7 +459,7 @@ export function StewardUpcomingSection({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    aria-label={`Run ${schedule.name} now`}
+                    aria-label={t("inspector.upcoming.runNowAria", { name: schedule.name })}
                     disabled={runningScheduleId !== null}
                     className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
                     onClick={() => void handleRunNow(schedule)}
@@ -451,14 +468,14 @@ export function StewardUpcomingSection({
                   </Button>
                   <Switch
                     checked={schedule.enabled}
-                    aria-label={`Toggle ${schedule.name}`}
+                    aria-label={t("inspector.upcoming.toggleAria", { name: schedule.name })}
                     onCheckedChange={() => void handleToggle(schedule)}
                   />
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    aria-label={`Delete ${schedule.name}`}
+                    aria-label={t("inspector.upcoming.deleteAria", { name: schedule.name })}
                     className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
                     onClick={() => void handleDelete(schedule)}
                   >

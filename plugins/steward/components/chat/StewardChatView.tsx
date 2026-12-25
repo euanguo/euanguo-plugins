@@ -41,7 +41,10 @@ import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import { useIsCompactViewport } from "../../hooks/use-steward-viewport.ts";
 import { STEWARD_TEMPLATES } from "../../lib/domain/templates.ts";
 import type { StewardChatRecord, StewardRecord } from "../../lib/domain/types.ts";
-import { useStewardI18n } from "../../lib/i18n/index.ts";
+import {
+  useStewardI18n,
+  type StewardMessageKey,
+} from "../../lib/i18n/index.ts";
 import {
   attachWindowEscapeGuard,
   cancelDeferredOverlayOpen,
@@ -69,11 +72,11 @@ const LazyQuickSwitchDrawer = experimental_lazy(() =>
   })),
 );
 
-const STARTER_PROMPTS = [
-  "Give me a concise status check and list what needs my input first.",
-  "Help me set up our core working rules and save durable preferences to memory.",
-  "Create a short plan for the top 3 items we should track this week.",
-] as const;
+const STARTER_PROMPT_KEYS: readonly StewardMessageKey[] = [
+  "chat.starterPrompt1",
+  "chat.starterPrompt2",
+  "chat.starterPrompt3",
+];
 
 function ColdStartTemplates() {
   const { t } = useStewardI18n();
@@ -238,23 +241,26 @@ function ZeroThreadWelcomeHero({
         </div>
 
         <div className="grid gap-2">
-          {STARTER_PROMPTS.map((prompt) => (
-            <Button
-              key={prompt}
-              type="button"
-              variant="outline"
-              disabled={sending}
-              className="h-auto justify-start whitespace-normal px-3 py-2.5 text-left"
-              onClick={() => void sendMessage(prompt)}
-            >
-              <Icon
-                name="Star"
-                className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <span>{prompt}</span>
-            </Button>
-          ))}
+          {STARTER_PROMPT_KEYS.map((key) => {
+            const prompt = t(key);
+            return (
+              <Button
+                key={key}
+                type="button"
+                variant="outline"
+                disabled={sending}
+                className="h-auto justify-start whitespace-normal px-3 py-2.5 text-left"
+                onClick={() => void sendMessage(prompt)}
+              >
+                <Icon
+                  name="Star"
+                  className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span>{prompt}</span>
+              </Button>
+            );
+          })}
         </div>
 
         <Card>
@@ -263,8 +269,8 @@ function ZeroThreadWelcomeHero({
               value={draft}
               rows={4}
               disabled={sending}
-              placeholder={`Message ${steward.name}…`}
-              aria-label={`Message ${steward.name}`}
+              placeholder={t("chat.messagePlaceholder", { name: steward.name })}
+              aria-label={t("chat.messageAria", { name: steward.name })}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -275,7 +281,7 @@ function ZeroThreadWelcomeHero({
             />
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">
-                Press Cmd/Ctrl + Enter to send
+                {t("chat.sendHint")}
               </span>
               <Button
                 type="button"

@@ -702,8 +702,12 @@ export function StewardConfigTab({
               </SelectContent>
             </Select>
             <div className="rounded-md border border-border/60 bg-muted/25 px-2.5 py-2 text-[11px] text-muted-foreground">
-              <span className="font-medium text-foreground">Home: </span>
-              {homeProject ? homeProject.name : steward.projectId ?? "Personal project"}
+              <span className="font-medium text-foreground">
+                {t("inspector.homePrefix")}
+              </span>
+              {homeProject
+                ? homeProject.name
+                : steward.projectId ?? t("inspector.personalProject")}
             </div>
           </section>
 
@@ -731,7 +735,7 @@ export function StewardConfigTab({
               {t("inspector.dangerZone")}
             </h3>
             <p className="text-[11px] leading-relaxed text-muted-foreground">
-              {t("inspector.deleteHint")} ({steward.homePath ?? "unassigned"})
+              {t("inspector.deleteHint")} ({steward.homePath ?? t("inspector.unassigned")})
             </p>
             <Button
               type="button"

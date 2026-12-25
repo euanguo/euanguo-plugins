@@ -19,6 +19,10 @@ import {
 import { stewardHomeTag } from "./contract.ts";
 import type { StewardStore } from "./db.ts";
 import type { StewardItemService } from "./items/item-service.ts";
+import {
+  createProviderPermissionResolver,
+  type StewardPermissionModeResolver,
+} from "./provider-permission.ts";
 import type { StewardHomeService } from "./steward-home/steward-home.ts";
 import { formatToonTable } from "./toon.ts";
 
@@ -34,6 +38,7 @@ export interface StewardCliDeps {
   readonly invalidate?: (tags: readonly string[]) => void;
   readonly publish?: (channel: string, payload: unknown) => void;
   readonly now?: () => number;
+  readonly resolvePermissionMode?: StewardPermissionModeResolver;
 }
 
 const SAFE_TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,64}$/i;
@@ -113,6 +118,8 @@ function resolveTopicPath(topic: string | undefined): string {
 
 export function createStewardCli(deps: StewardCliDeps): PluginCliRegistration {
   const now = deps.now ?? (() => Date.now());
+  const resolvePermissionMode =
+    deps.resolvePermissionMode ?? createProviderPermissionResolver();
 
   return defineCli({
     name: "steward",
@@ -213,6 +220,10 @@ export function createStewardCli(deps: StewardCliDeps): PluginCliRegistration {
             template,
           });
           try {
+            const permissionMode = await resolvePermissionMode(
+              options.provider,
+              "auto",
+            );
             const steward = deps.store.insertSteward({
               slug,
               name: options.name,
@@ -226,6 +237,7 @@ export function createStewardCli(deps: StewardCliDeps): PluginCliRegistration {
               providerId: options.provider,
               model: options.model,
               reasoningLevel: options.reasoning ?? "high",
+              permissionMode,
               firstRunState: "pending",
             });
             deps.homeService.setCachedMemory(steward.id, provisioned.initialMemory);

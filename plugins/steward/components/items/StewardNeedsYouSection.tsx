@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import type { StewardItemRecord } from "../../lib/domain/types.ts";
+import { useStewardI18n } from "../../lib/i18n/index.ts";
 
 const NEEDS_YOU_VISIBLE_CAP = 5;
 
@@ -15,6 +16,7 @@ export function StewardNeedsYouSection({
   readonly sectionRef?: React.RefObject<HTMLDivElement | null>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { t } = useStewardI18n();
 
   if (items.length === 0) return null;
 
@@ -26,13 +28,13 @@ export function StewardNeedsYouSection({
       ref={sectionRef}
       tabIndex={-1}
       data-steward-needs-you-section=""
-      aria-label="Needs you"
+      aria-label={t("items.needsYou")}
       className="space-y-1.5 rounded-lg border border-border bg-card p-2.5 outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="flex items-center gap-1.5">
           <span className="size-2 rounded-full bg-amber-500" aria-hidden="true" />
-          <h3 className="text-xs font-semibold text-foreground">Needs you</h3>
+          <h3 className="text-xs font-semibold text-foreground">{t("items.needsYou")}</h3>
         </div>
         <Badge variant="default" className="tabular-nums">
           {items.length}
@@ -49,7 +51,7 @@ export function StewardNeedsYouSection({
           className="w-full justify-start text-muted-foreground"
           onClick={() => setExpanded(true)}
         >
-          Show {hiddenCount} more
+          {t("items.showMore", { count: hiddenCount })}
         </Button>
       ) : expanded && items.length > NEEDS_YOU_VISIBLE_CAP ? (
         <Button
@@ -59,7 +61,7 @@ export function StewardNeedsYouSection({
           className="w-full justify-start text-muted-foreground"
           onClick={() => setExpanded(false)}
         >
-          Show less
+          {t("items.showLess")}
         </Button>
       ) : null}
     </section>

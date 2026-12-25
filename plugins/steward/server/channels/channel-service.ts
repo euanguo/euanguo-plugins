@@ -20,6 +20,10 @@ import {
 } from "../../lib/domain/types.ts";
 import type { StewardStore } from "../db.ts";
 import type { StewardItemService } from "../items/item-service.ts";
+import {
+  createProviderPermissionResolver,
+  type StewardPermissionModeResolver,
+} from "../provider-permission.ts";
 import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 import type { ChannelMemberInput, StewardChannelStore } from "./channel-store.ts";
 import type { ChannelProjectionGate } from "./channel-projection-gate.ts";
@@ -48,6 +52,7 @@ export interface StewardChannelServiceDeps {
   readonly warn?: (message: string) => void;
   readonly disposeSignal?: AbortSignal;
   readonly now?: () => number;
+  readonly resolvePermissionMode?: StewardPermissionModeResolver;
 }
 
 export interface ChannelMessageResult {
@@ -200,6 +205,8 @@ function stewardRuntimeSignature(steward: StewardRecord): string {
 
 export function createStewardChannelService(deps: StewardChannelServiceDeps) {
   const now = deps.now ?? (() => Date.now());
+  const resolvePermissionMode =
+    deps.resolvePermissionMode ?? createProviderPermissionResolver();
   const channelLocks = new Map<string, Promise<void>>();
   const channelPostLocks = new Map<string, Promise<void>>();
   const projectionLocks = new Map<string, Promise<void>>();
@@ -472,6 +479,10 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     const spawnNonce = randomBytes(16).toString("hex");
     deps.projectionGate.register(channel.id, steward.id, spawnNonce);
     try {
+      const permissionMode = await resolvePermissionMode(
+        freshSteward.providerId,
+        freshSteward.permissionMode,
+      );
       const created = await deps.threads.spawn({
         projectId: freshSteward.projectId,
         environment: { type: "reuse", environmentId: freshSteward.homeEnvironmentId },
@@ -480,7 +491,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
         providerId: freshSteward.providerId,
         model: freshSteward.model,
         reasoningLevel: freshSteward.reasoningLevel,
-        permissionMode: freshSteward.permissionMode,
+        permissionMode,
         ...(freshSteward.serviceTier ? { serviceTier: freshSteward.serviceTier } : {}),
         title: `Channel #${freshChannel.name} · ${member.stewardName}`,
         pluginMetadata: {
@@ -566,10 +577,14 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
           try {
             const mode =
               steward.followUpMode === "queue" ? "queue-if-active" : "steer-if-active";
+            const sendPermissionMode = await resolvePermissionMode(
+              steward.providerId,
+              steward.permissionMode,
+            );
             await deps.threads.send({
               threadId: existing.threadId,
               mode,
-              permissionMode: steward.permissionMode,
+              permissionMode: sendPermissionMode,
               ...(steward.serviceTier ? { serviceTier: steward.serviceTier } : {}),
               input: [{ type: "text", text: packet, mentions: [] }],
             });

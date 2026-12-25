@@ -272,7 +272,7 @@ export function StewardSidebarRow({
             ) : null}
           </div>
           <div className="truncate text-xs leading-tight text-muted-foreground">
-            {now.headline || steward.tagline}
+            {now.headline === "All clear" ? t("items.allClear") : now.headline || steward.tagline}
           </div>
         </div>
       </Button>

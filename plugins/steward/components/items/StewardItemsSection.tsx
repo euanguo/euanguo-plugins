@@ -10,15 +10,38 @@ import {
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { cn } from "../../bb-ui/lib/utils.ts";
-import type { StewardItemRecord } from "../../lib/domain/types.ts";
-import { STEWARD_STATE_LABELS, formatRelativeTime } from "../../lib/ui/format.ts";
+import type {
+  StewardItemGroup,
+  StewardItemRecord,
+  StewardItemState,
+} from "../../lib/domain/types.ts";
+import { useStewardI18n, type StewardMessageKey } from "../../lib/i18n/index.ts";
+import { formatRelativeTime } from "../../lib/ui/format.ts";
 import {
-  STEWARD_GROUP_LABELS,
   buildVisibleItemBuckets,
   type StewardItemFilter,
 } from "../../lib/ui/item-filters.ts";
 import { StewardItemHoverCard } from "./StewardItemHoverCard.tsx";
 import { StewardNeedsYouSection } from "./StewardNeedsYouSection.tsx";
+
+const ITEM_STATE_LABEL_KEYS: Record<StewardItemState, StewardMessageKey> = {
+  needs_you: "state.needs_you",
+  working: "state.working",
+  waiting: "state.waiting",
+  planned: "state.planned",
+  done: "state.done",
+  canceled: "state.canceled",
+};
+
+const ITEM_GROUP_LABEL_KEYS: Record<StewardItemGroup, StewardMessageKey> = {
+  needs_you: "state.needs_you",
+  working: "state.working",
+  waiting: "state.waiting",
+  planned: "state.planned",
+  snoozed: "state.snoozed",
+  stale: "state.stale",
+  closed: "state.closed",
+};
 
 function ItemRow({
   item,
@@ -30,6 +53,7 @@ function ItemRow({
   readonly registerRef: (uid: string, node: HTMLElement | null) => void;
 }) {
   const [hoverOpen, setHoverOpen] = useState(false);
+  const { t } = useStewardI18n();
 
   return (
     <HoverCard
@@ -54,7 +78,7 @@ function ItemRow({
             {item.hasUnseen ? (
               <span
                 role="img"
-                aria-label="Unseen update"
+                aria-label={t("items.unseenUpdate")}
                 className="size-2 rounded-full bg-primary"
               />
             ) : item.state === "needs_you" ? (
@@ -89,12 +113,14 @@ function ItemRow({
                 ) : null}
                 {item.snoozedUntil && item.snoozedUntil > Date.now() ? (
                   <Pill variant="outline" size="sm">
-                    Snoozed
+                    {t("items.snoozed")}
                   </Pill>
                 ) : null}
                 {item.links.length > 0 ? (
                   <Badge variant="outline" className="text-[10px]">
-                    {item.links.length} link{item.links.length === 1 ? "" : "s"}
+                    {item.links.length === 1
+                      ? t("items.linkCountOne")
+                      : t("items.linkCountMany", { count: item.links.length })}
                   </Badge>
                 ) : null}
               </div>
@@ -142,6 +168,7 @@ export function StewardItemsSection({
   readonly needsYouRef?: React.RefObject<HTMLDivElement | null>;
   readonly registerRowRef: (uid: string, node: HTMLElement | null) => void;
 }) {
+  const { t } = useStewardI18n();
   const { buckets, needsYouItems } = buildVisibleItemBuckets(items, {
     filter,
     query,
@@ -161,14 +188,14 @@ export function StewardItemsSection({
       if (done.length > 0) {
         displaySections.push({
           key: "done",
-          label: STEWARD_STATE_LABELS.done,
+          label: t(ITEM_STATE_LABEL_KEYS.done),
           items: done,
         });
       }
       if (canceled.length > 0) {
         displaySections.push({
           key: "canceled",
-          label: STEWARD_STATE_LABELS.canceled,
+          label: t(ITEM_STATE_LABEL_KEYS.canceled),
           items: canceled,
         });
       }
@@ -176,12 +203,7 @@ export function StewardItemsSection({
     }
     displaySections.push({
       key: bucket.group,
-      label:
-        bucket.group === "working" ||
-        bucket.group === "waiting" ||
-        bucket.group === "planned"
-          ? STEWARD_STATE_LABELS[bucket.group]
-          : STEWARD_GROUP_LABELS[bucket.group],
+      label: t(ITEM_GROUP_LABEL_KEYS[bucket.group]),
       items: bucket.items,
     });
   }
@@ -194,9 +216,9 @@ export function StewardItemsSection({
     if (query.trim()) {
       return (
         <EmptyStatePanel className="space-y-2 py-5">
-          <p className="text-xs">No items match “{query.trim()}”.</p>
+          <p className="text-xs">{t("items.noMatch", { query: query.trim() })}</p>
           <Button type="button" variant="outline" size="sm" onClick={onClearSearch}>
-            Clear search
+            {t("sidebar.clearSearch")}
           </Button>
         </EmptyStatePanel>
       );
@@ -207,14 +229,14 @@ export function StewardItemsSection({
           <Icon name="Check" className="size-4 text-muted-foreground" aria-hidden="true" />
         </div>
         <div className="space-y-0.5">
-          <p className="text-xs font-medium text-foreground">All clear</p>
+          <p className="text-xs font-medium text-foreground">{t("items.allClear")}</p>
           <p className="text-xs text-muted-foreground">
-            Nothing needs you or is actively running right now.
+            {t("items.allClearDesc")}
           </p>
         </div>
         <Button type="button" variant="outline" size="sm" onClick={onNewItem}>
           <Icon name="Plus" className="size-3.5" aria-hidden="true" />
-          <span>New item</span>
+          <span>{t("inspector.items.new")}</span>
         </Button>
       </EmptyStatePanel>
     );
@@ -238,7 +260,7 @@ export function StewardItemsSection({
       {needsYouItems.length === 0 && !hasWorking && filter === "all" && !query.trim() ? (
         <div className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
           <Icon name="Check" className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>All clear — no open asks or active work.</span>
+          <span>{t("items.allClearInline")}</span>
         </div>
       ) : null}
 

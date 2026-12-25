@@ -34,6 +34,7 @@ import { createStewardItemService } from "./server/items/item-service.ts";
 import { createStewardSettingsService } from "./server/settings-service.ts";
 import { createSdkFilePort } from "./server/steward-home/file-port.ts";
 import { MemoryReaddGuard } from "./server/steward-home/readd-guard.ts";
+import { createProviderPermissionResolver } from "./server/provider-permission.ts";
 import { createStewardHomeService } from "./server/steward-home/steward-home.ts";
 import {
   stewardInvalid,
@@ -63,6 +64,9 @@ export default function plugin(bb: BbPluginApi) {
   bb.storage.migrate(db, [...STEWARD_MIGRATIONS]);
 
   const store = createStewardStore(db);
+  const resolvePermissionMode = createProviderPermissionResolver(
+    bb.sdk?.providers,
+  );
   const channelStore = createStewardChannelStore(db);
   const projectionGate = createChannelProjectionGate();
   const readdGuard = new MemoryReaddGuard(() => Date.now(), {
@@ -96,6 +100,7 @@ export default function plugin(bb: BbPluginApi) {
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
     warn: (message) => bb.log.warn(message),
     disposeSignal: disposeController.signal,
+    resolvePermissionMode,
   });
 
   const itemService = createStewardItemService({
@@ -120,6 +125,7 @@ export default function plugin(bb: BbPluginApi) {
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
     warn: (message) => bb.log.warn(message),
     disposeSignal: disposeController.signal,
+    resolvePermissionMode,
   });
   sessionService.setChannelLifecycle(channelService);
 
@@ -132,6 +138,7 @@ export default function plugin(bb: BbPluginApi) {
     spawnGate: sessionService,
     warn: (message) => bb.log.warn(message),
     disposeSignal: disposeController.signal,
+    resolvePermissionMode,
   });
 
   const workPort = createStewardWorkPort({
@@ -290,6 +297,10 @@ export default function plugin(bb: BbPluginApi) {
             });
 
             try {
+              const permissionMode = await resolvePermissionMode(
+                input.providerId,
+                input.permissionMode ?? "auto",
+              );
               const steward = store.insertSteward({
                 slug,
                 name: input.name,
@@ -305,7 +316,7 @@ export default function plugin(bb: BbPluginApi) {
                 model: input.model,
                 reasoningLevel: input.reasoningLevel ?? "high",
                 serviceTier: input.serviceTier ?? null,
-                permissionMode: input.permissionMode ?? "auto",
+                permissionMode,
                 followUpMode: input.followUpMode ?? "steer",
                 firstRunState: "pending",
               });
@@ -368,6 +379,10 @@ export default function plugin(bb: BbPluginApi) {
                     : null,
                 }
               : {};
+          const compatiblePermissionMode = await resolvePermissionMode(
+            currentSteward.providerId,
+            currentSteward.permissionMode,
+          );
           const updated = store.updateSteward(input.stewardId, {
             ...(input.name !== undefined ? { name: input.name } : {}),
             ...(input.tagline !== undefined ? { tagline: input.tagline } : {}),
@@ -377,6 +392,7 @@ export default function plugin(bb: BbPluginApi) {
             ...boundProjectPatch,
             ...(input.followUpMode !== undefined ? { followUpMode: input.followUpMode } : {}),
             ...(input.paused !== undefined ? { paused: input.paused } : {}),
+            permissionMode: compatiblePermissionMode,
           });
           if (!updated) throw stewardNotFound(`Steward "${input.stewardId}" not found.`);
           bb.rpc.experimental_invalidate(["stewards:list", stewardTag(updated.id)]);
@@ -956,6 +972,7 @@ export default function plugin(bb: BbPluginApi) {
       itemService,
       homeService,
       ensureHomeChat: (steward) => sessionService.ensureHomeChat(steward),
+      resolvePermissionMode,
       invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
       publish: (channel, payload) => bb.realtime.publish(channel, payload),
       onStewardCreated: (steward) => {

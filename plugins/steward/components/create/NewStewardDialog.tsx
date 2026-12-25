@@ -863,24 +863,26 @@ export function NewStewardDialog({
                   placeholder={t("newSteward.quick.promptPlaceholder")}
                   onChange={(event) => setQuickPrompt(event.target.value)}
                 />
-                <div className="flex flex-wrap gap-1.5">
-                  {QUICK_EXAMPLE_KEYS.map((key) => {
-                    const sample = t(key);
-                    return (
-                      <Button
-                        key={key}
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={busy || synthesizing}
-                        className="h-auto max-w-full py-1 text-left text-[11px] text-muted-foreground whitespace-normal"
-                        onClick={() => void handleSynthesize(sample)}
-                      >
-                        {sample}
-                      </Button>
-                    );
-                  })}
-                </div>
+                {!blueprint ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_EXAMPLE_KEYS.map((key) => {
+                      const sample = t(key);
+                      return (
+                        <Button
+                          key={key}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busy || synthesizing}
+                          className="h-auto max-w-full py-1 text-left text-[11px] text-muted-foreground whitespace-normal"
+                          onClick={() => void handleSynthesize(sample)}
+                        >
+                          {sample}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
 
               {blueprint ? (

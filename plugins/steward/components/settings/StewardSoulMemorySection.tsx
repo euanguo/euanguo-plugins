@@ -19,6 +19,7 @@ import {
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
 import type { StewardHomeFileEntry, StewardRecord } from "../../lib/domain/types.ts";
+import { useStewardI18n } from "../../lib/i18n/index.ts";
 import { resolveStewardFileLinkTarget } from "../../lib/ui/file-and-schedule.ts";
 import { StewardErrorBanner } from "../shared/StewardErrorBanner.tsx";
 
@@ -29,6 +30,7 @@ export function StewardSoulMemorySection({
   readonly steward: StewardRecord;
   readonly enabled: boolean;
 }) {
+  const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
   const { hosts } = useBbHosts(enabled);
   const { homeFiles, loading, error, refresh } = useStewardHomeFiles(steward.id, enabled);
@@ -153,13 +155,13 @@ export function StewardSoulMemorySection({
       if (/conflict|sha|stale|changed/i.test(message)) {
         setConflictBanner({
           file: fileName,
-          message: `${fileName} changed on disk since you opened it. Reload latest to review before saving.`,
+          message: t("settings.conflictMessage", { file: fileName }),
         });
         refresh();
       } else {
         experimental_showErrorToast({
           error: err,
-          fallbackMessage: `Could not save ${fileName}`,
+          fallbackMessage: t("settings.saveFileFailed", { file: fileName }),
         });
       }
     } finally {
@@ -179,14 +181,17 @@ export function StewardSoulMemorySection({
       });
       setForgetQuery("");
       setForgetResult(
-        `Removed ${res.removedCount} matching line${res.removedCount === 1 ? "" : "s"} across ${res.touchedFiles.length} file${res.touchedFiles.length === 1 ? "" : "s"}.`,
+        t("settings.forgetResult", {
+          removed: res.removedCount,
+          files: res.touchedFiles.length,
+        }),
       );
       invalidateStewardScopes(steward.id, ["home"]);
       refresh();
     } catch (err) {
       experimental_showErrorToast({
         error: err,
-        fallbackMessage: "Could not forget memory fact",
+        fallbackMessage: t("settings.forgetFailed"),
       });
     } finally {
       setForgetting(false);
@@ -206,7 +211,7 @@ export function StewardSoulMemorySection({
       setViewerEntry(null);
       experimental_showErrorToast({
         error: err,
-        fallbackMessage: `Could not read ${relativePath}`,
+        fallbackMessage: t("settings.readFileFailed", { path: relativePath }),
       });
     } finally {
       setViewerLoading(false);
@@ -225,7 +230,7 @@ export function StewardSoulMemorySection({
   if (error && !homeFiles) {
     return (
       <StewardErrorBanner
-        title="Could not load Steward Home"
+        title={t("settings.homeLoadFailed")}
         message={error}
         onRetry={refresh}
       />
@@ -233,7 +238,7 @@ export function StewardSoulMemorySection({
   }
 
   if (!homeFiles) {
-    return <p className="text-xs text-muted-foreground">Home files unavailable.</p>;
+    return <p className="text-xs text-muted-foreground">{t("settings.homeUnavailable")}</p>;
   }
 
   const soulDirty = lastSoulRef.current ? soulDraft !== lastSoulRef.current.content : soulDraft !== homeFiles.soul.content;
@@ -263,7 +268,7 @@ export function StewardSoulMemorySection({
     <div className="space-y-3">
       {conflictBanner ? (
         <Alert variant="destructive">
-          <AlertTitle>{conflictBanner.file} changed on disk</AlertTitle>
+          <AlertTitle>{t("settings.conflictTitle", { file: conflictBanner.file })}</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{conflictBanner.message}</span>
             <Button
@@ -272,7 +277,7 @@ export function StewardSoulMemorySection({
               size="sm"
               onClick={() => reloadFileFromDisk(conflictBanner.file)}
             >
-              Reload {conflictBanner.file}
+              {t("settings.reloadFile", { file: conflictBanner.file })}
             </Button>
           </AlertDescription>
         </Alert>
@@ -282,16 +287,16 @@ export function StewardSoulMemorySection({
         <TabsList className="w-full justify-start">
           <TabsTrigger value="soul">SOUL.md</TabsTrigger>
           <TabsTrigger value="memory">MEMORY.md</TabsTrigger>
-          <TabsTrigger value="topics">Topics &amp; Journal</TabsTrigger>
+          <TabsTrigger value="topics">{t("settings.topicsJournal")}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="soul" className="space-y-2.5 pt-2">
           {soulStaleOnDisk ? (
             <Alert>
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span>Updated on disk — your unsaved edits were preserved.</span>
+                <span>{t("settings.staleDisk")}</span>
                 <Button type="button" variant="outline" size="sm" onClick={() => reloadFileFromDisk("SOUL.md")}>
-                  Reload latest
+                  {t("settings.reloadLatest")}
                 </Button>
               </AlertDescription>
             </Alert>
@@ -303,7 +308,7 @@ export function StewardSoulMemorySection({
                 className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               >
                 <Icon name="ExternalLink" className="size-3" aria-hidden="true" />
-                <span>Open in BB Preview</span>
+                <span>{t("settings.openPreview")}</span>
               </FileLink>
             ) : <span />}
             <Button
@@ -313,13 +318,13 @@ export function StewardSoulMemorySection({
               disabled={!soulDirty || savingFile !== null}
               onClick={() => void handleSave("SOUL.md")}
             >
-              {savingFile === "SOUL.md" ? "Saving..." : "Save SOUL.md"}
+              {savingFile === "SOUL.md" ? t("common.saving") : t("settings.saveSoul")}
             </Button>
           </div>
           <Textarea
             value={soulDraft}
             rows={14}
-            aria-label="SOUL.md editor"
+            aria-label={t("settings.soulEditorAria")}
             className="font-mono text-xs"
             onChange={(event) => setSoulDraft(event.target.value)}
           />
@@ -329,9 +334,9 @@ export function StewardSoulMemorySection({
           {memoryStaleOnDisk ? (
             <Alert>
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span>Updated on disk — your unsaved edits were preserved.</span>
+                <span>{t("settings.staleDisk")}</span>
                 <Button type="button" variant="outline" size="sm" onClick={() => reloadFileFromDisk("MEMORY.md")}>
-                  Reload latest
+                  {t("settings.reloadLatest")}
                 </Button>
               </AlertDescription>
             </Alert>
@@ -343,7 +348,7 @@ export function StewardSoulMemorySection({
                 className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               >
                 <Icon name="ExternalLink" className="size-3" aria-hidden="true" />
-                <span>Open in BB Preview</span>
+                <span>{t("settings.openPreview")}</span>
               </FileLink>
             ) : <span />}
             <Button
@@ -353,26 +358,26 @@ export function StewardSoulMemorySection({
               disabled={!memoryDirty || savingFile !== null}
               onClick={() => void handleSave("MEMORY.md")}
             >
-              {savingFile === "MEMORY.md" ? "Saving..." : "Save MEMORY.md"}
+              {savingFile === "MEMORY.md" ? t("common.saving") : t("settings.saveMemory")}
             </Button>
           </div>
           <Textarea
             value={memoryDraft}
             rows={12}
-            aria-label="MEMORY.md editor"
+            aria-label={t("settings.memoryEditorAria")}
             className="font-mono text-xs"
             onChange={(event) => setMemoryDraft(event.target.value)}
           />
 
           <div className="space-y-2 rounded-md border border-border bg-muted/25 p-2.5">
             <Label htmlFor="forget-memory-input" className="text-xs font-medium">
-              Forget a fact
+              {t("settings.forgetFact")}
             </Label>
             <div className="flex gap-1.5">
               <Input
                 id="forget-memory-input"
                 value={forgetQuery}
-                placeholder="Phrase to remove & suppress…"
+                placeholder={t("settings.forgetPlaceholder")}
                 disabled={forgetting}
                 onChange={(event) => setForgetQuery(event.target.value)}
               />
@@ -383,7 +388,7 @@ export function StewardSoulMemorySection({
                 disabled={forgetting || forgetQuery.trim().length < 3}
                 onClick={() => void handleForget()}
               >
-                {forgetting ? "Removing..." : "Forget"}
+                {forgetting ? t("settings.forgetting") : t("settings.forgetAction")}
               </Button>
             </div>
             {forgetResult ? (
@@ -394,9 +399,9 @@ export function StewardSoulMemorySection({
 
         <TabsContent value="topics" className="space-y-3 pt-2">
           <div className="space-y-1.5">
-            <div className="text-xs font-medium text-muted-foreground">Topics</div>
+            <div className="text-xs font-medium text-muted-foreground">{t("settings.topicsHeading")}</div>
             {homeFiles.topics.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No topic notes yet.</p>
+              <p className="text-xs text-muted-foreground">{t("settings.topicsEmpty")}</p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {homeFiles.topics.map((topic) => (
@@ -415,9 +420,9 @@ export function StewardSoulMemorySection({
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-xs font-medium text-muted-foreground">Monthly journal</div>
+            <div className="text-xs font-medium text-muted-foreground">{t("settings.journalHeading")}</div>
             {homeFiles.journalMonths.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No journal entries yet.</p>
+              <p className="text-xs text-muted-foreground">{t("settings.journalEmpty")}</p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {homeFiles.journalMonths.map((month) => {
@@ -451,7 +456,7 @@ export function StewardSoulMemorySection({
                     target={viewerTarget}
                     className="shrink-0 text-xs text-muted-foreground hover:text-foreground"
                   >
-                    Preview
+                    {t("settings.preview")}
                   </FileLink>
                 ) : null}
               </div>
@@ -459,10 +464,10 @@ export function StewardSoulMemorySection({
                 <Skeleton className="h-24 w-full" />
               ) : viewerEntry ? (
                 <div className="prose prose-sm max-w-none dark:prose-invert">
-                  <Markdown content={viewerEntry.content || "(empty)"} />
+                  <Markdown content={viewerEntry.content || t("settings.emptyFile")} />
                 </div>
               ) : (
-                <p className="text-xs text-muted-foreground">Unable to read file.</p>
+                <p className="text-xs text-muted-foreground">{t("settings.readFileUnavailable")}</p>
               )}
             </div>
           ) : null}
