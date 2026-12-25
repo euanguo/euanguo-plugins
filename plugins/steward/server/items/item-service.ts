@@ -8,6 +8,7 @@ import {
   validateAndApplyDecisionAnswers,
 } from "../../lib/domain/items.ts";
 import {
+  parseStrictHttpUrl,
   STEWARD_ASK_TIMEOUT_MS,
   STEWARD_REALTIME_CHANNEL,
   type StewardItemAnswerInput,
@@ -77,7 +78,7 @@ interface PendingAskHandle {
   settledByOwnerUpdate?: {
     readonly nextState: StewardItemState;
   };
-  settledByLifecycle?: "deleted" | "runtime-switch";
+  settledByLifecycle?: "deleted" | "runtime-switch" | "archived";
 }
 
 export interface AskOwnerResult {
@@ -179,7 +180,10 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     if (!deps.sessionService || steward.paused) return false;
     const preferred = preferredChatId ? deps.store.getChat(preferredChatId) : null;
     const targetChat =
-      preferred && preferred.stewardId === steward.id && preferred.status !== "archived"
+      preferred &&
+      preferred.stewardId === steward.id &&
+      preferred.status !== "archived" &&
+      (preferred.kind !== "worker" || Boolean(preferred.threadId))
         ? preferred
         : deps.sessionService.ensureHomeChat(steward);
     try {
@@ -826,7 +830,15 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
           item,
           outcome: "interrupted",
           source: "system",
-          summary: `Steward was deleted while waiting on item "${item.uid}".`,
+          summary: `Thread or Steward was deleted while waiting on item "${item.uid}".`,
+        };
+      }
+      if (currentHandle.settledByLifecycle === "archived") {
+        return {
+          item: deps.store.getItem(item.uid) ?? item,
+          outcome: "interrupted",
+          source: "system",
+          summary: `Thread was archived while waiting on item "${item.uid}".`,
         };
       }
       if (currentHandle.settledByLifecycle === "runtime-switch") {
@@ -993,9 +1005,12 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       }
       nextRunAt = now();
     } else if (args.kind === "watch_pr") {
-      const prUrl = typeof args.eventSpec?.prUrl === "string" ? args.eventSpec.prUrl.trim() : "";
-      if (!prUrl || !/^https?:\/\//i.test(prUrl)) {
-        throw stewardInvalid("A watch_pr schedule requires eventSpec.prUrl as an http(s) URL.");
+      const rawPrUrl = typeof args.eventSpec?.prUrl === "string" ? args.eventSpec.prUrl : "";
+      const prUrl = parseStrictHttpUrl(rawPrUrl);
+      if (!prUrl) {
+        throw stewardInvalid(
+          "A watch_pr schedule requires eventSpec.prUrl as a valid http(s) URL without whitespace.",
+        );
       }
       nextRunAt = now();
     }
@@ -1060,6 +1075,20 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       nextRunAtPatch.nextRunAt = null;
     }
 
+    let nextStatePatch: { state?: Record<string, unknown> } = {};
+    let normalizedEventSpec = args.eventSpec;
+    if (existing.kind === "watch_pr" && args.eventSpec !== undefined && args.eventSpec !== null) {
+      const rawPrUrl = typeof args.eventSpec.prUrl === "string" ? args.eventSpec.prUrl : "";
+      const prUrl = parseStrictHttpUrl(rawPrUrl);
+      if (!prUrl) {
+        throw stewardInvalid(
+          "A watch_pr schedule requires eventSpec.prUrl as a valid http(s) URL without whitespace.",
+        );
+      }
+      normalizedEventSpec = { ...args.eventSpec, prUrl };
+      nextStatePatch = { state: { ...existing.state, prUrl } };
+    }
+
     const updated = deps.store.updateSchedule(args.scheduleId, {
       ...(args.name !== undefined ? { name: args.name.trim() } : {}),
       ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
@@ -1067,7 +1096,8 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       ...(args.timezone !== undefined ? { timezone: nextTimezone } : {}),
       ...(args.runAt !== undefined ? { runAt: args.runAt } : {}),
       ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
-      ...(args.eventSpec !== undefined ? { eventSpec: args.eventSpec } : {}),
+      ...(normalizedEventSpec !== undefined ? { eventSpec: normalizedEventSpec } : {}),
+      ...nextStatePatch,
       ...nextRunAtPatch,
     });
     if (!updated) throw stewardNotFound(`Schedule "${args.scheduleId}" not found.`);
@@ -1106,6 +1136,30 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         if (handle.stewardId === stewardId) return true;
       }
       return false;
+    },
+    cancelPendingAsksForThread: (
+      threadId: string,
+      reason: "deleted" | "archived",
+    ): number => {
+      let cancelled = 0;
+      const touchedStewards = new Set<string>();
+      for (const [uid, handle] of pendingAsks.entries()) {
+        if (handle.threadId !== threadId) continue;
+        handle.settledByLifecycle = reason;
+        const latest = deps.store.getItem(uid);
+        if (latest && latest.pendingInteractionId !== null) {
+          deps.store.updateItemCas(uid, undefined, { pendingInteractionId: null });
+          touchedStewards.add(latest.stewardId);
+        }
+        if (!handle.abortController.signal.aborted) {
+          handle.abortController.abort(new Error(`thread_${reason}`));
+        }
+        cancelled += 1;
+      }
+      for (const stewardId of touchedStewards) {
+        notifyItemsChanged(stewardId);
+      }
+      return cancelled;
     },
     cancelPendingAsksForSteward: (
       stewardId: string,

@@ -1,4 +1,5 @@
 import {
+  parseStrictHttpUrl,
   STEWARD_REALTIME_CHANNEL,
   type StewardChatRecord,
   type StewardRecord,
@@ -191,9 +192,9 @@ export function createStewardWorkPort(deps: {
     },
 
     watchPr: (args) => {
-      const prUrl = args.prUrl.trim();
-      if (!/^https?:\/\//i.test(prUrl)) {
-        throw stewardInvalid("prUrl must be an http(s) URL.");
+      const prUrl = parseStrictHttpUrl(args.prUrl);
+      if (!prUrl) {
+        throw stewardInvalid("prUrl must be a valid http(s) URL without whitespace.");
       }
       // Validate ownership of both itemUid and workerChatId BEFORE mutating anything.
       const worker = args.workerChatId
@@ -240,7 +241,23 @@ export function createStewardWorkPort(deps: {
         const matchesWorkerChat =
           schedule.runningChatId === worker.id ||
           schedule.state.workerChatId === worker.id;
-        const matchesPr = Boolean(worker.prUrl && schedulePrUrl === worker.prUrl);
+        const explicitOwnerWorkerId =
+          typeof schedule.state.workerChatId === "string" && schedule.state.workerChatId.trim()
+            ? schedule.state.workerChatId.trim()
+            : schedule.runningChatId;
+        const explicitOwnerWorker =
+          explicitOwnerWorkerId && explicitOwnerWorkerId !== worker.id
+            ? deps.store.getChat(explicitOwnerWorkerId)
+            : null;
+        const ownedByAnotherLiveWorker = Boolean(
+          explicitOwnerWorker &&
+            explicitOwnerWorker.stewardId === args.stewardId &&
+            explicitOwnerWorker.kind === "worker" &&
+            explicitOwnerWorker.status !== "archived",
+        );
+        const matchesPr =
+          !ownedByAnotherLiveWorker &&
+          Boolean(worker.prUrl && schedulePrUrl === worker.prUrl);
         if (!matchesWorkerChat && !matchesPr) continue;
         deps.store.updateSchedule(schedule.id, {
           enabled: false,

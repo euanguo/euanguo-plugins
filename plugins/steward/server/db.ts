@@ -662,7 +662,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     const rows = db
       .prepare(
         `SELECT * FROM steward_chats
-         WHERE kind IN ('home', 'topic')
+         WHERE kind IN ('home', 'topic', 'schedule')
            AND thread_id IS NOT NULL
            AND status = 'idle'
            AND last_active_at <= ?
@@ -740,7 +740,10 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
   const clearThreadId = (threadId: string): StewardChatRecord | null => {
     const current = getChatByThreadId(threadId);
     if (!current) return null;
-    return updateChat(current.id, { threadId: null, status: "idle" });
+    return updateChat(current.id, {
+      threadId: null,
+      status: current.kind === "worker" ? "archived" : "idle",
+    });
   };
 
   const ITEM_SELECT_WITH_LATEST_EVENT = `SELECT i.*,
@@ -1102,8 +1105,16 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     return Number(result.changes) > 0;
   };
 
-  const releaseScheduleLease = (id: string): void => {
-    db.prepare("UPDATE steward_schedules SET lease_until = NULL WHERE id = ?").run(id);
+  const releaseScheduleLease = (id: string, expectedLeaseUntil?: number): boolean => {
+    const result =
+      expectedLeaseUntil !== undefined
+        ? db
+            .prepare(
+              "UPDATE steward_schedules SET lease_until = NULL WHERE id = ? AND lease_until = ?",
+            )
+            .run(id, expectedLeaseUntil)
+        : db.prepare("UPDATE steward_schedules SET lease_until = NULL WHERE id = ?").run(id);
+    return Number(result.changes) > 0;
   };
 
   const summarizeNow = (stewardId: string): StewardNowSummary => {

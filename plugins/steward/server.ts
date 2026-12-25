@@ -110,6 +110,7 @@ export default function plugin(bb: BbPluginApi) {
     invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
     warn: (message) => bb.log.warn(message),
+    disposeSignal: disposeController.signal,
   });
 
   let fallbackSpillsDir: string | null = null;

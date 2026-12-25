@@ -319,6 +319,19 @@ export const STEWARD_DEFAULT_MEMORY_HEADER = [
   "",
 ].join("\n");
 
+export function parseStrictHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!parsed.hostname) return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
 export function createDefaultSoulMarkdown(name: string, tagline: string): string {
   const subtitle = tagline.trim() || "Persistent file-backed steward for BB.";
   return [

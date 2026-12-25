@@ -65,11 +65,15 @@ export function describeScheduleTiming(schedule: {
   readonly cronExpr: string | null;
   readonly runAt: number | null;
   readonly nextRunAt: number | null;
+  readonly enabled?: boolean;
   readonly eventSpec: Record<string, unknown> | null;
 }): string {
   if (schedule.kind === "cron") {
     const expr = schedule.cronExpr?.trim() || "cron";
-    const next = schedule.nextRunAt ? ` · next ${formatFutureTime(schedule.nextRunAt)}` : "";
+    const next =
+      schedule.enabled !== false && schedule.nextRunAt
+        ? ` · next ${formatFutureTime(schedule.nextRunAt)}`
+        : "";
     return `${expr}${next}`;
   }
   if (schedule.kind === "once") {

@@ -34,6 +34,10 @@ export interface StewardAskLifecycleGuard {
     stewardId: string,
     reason: "deleted" | "runtime-switch",
   ) => number;
+  readonly cancelPendingAsksForThread?: (
+    threadId: string,
+    reason: "deleted" | "archived",
+  ) => number;
 }
 
 export interface StewardSessionServiceDeps {
@@ -309,6 +313,11 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
         let boundChat: StewardChatRecord | null = null;
 
         if (!threadId) {
+          if (chat.kind === "worker") {
+            throw stewardInvalid(
+              "Cannot spawn a hidden personal-home thread for a repository worker chat.",
+            );
+          }
           threadId = await spawnHiddenChatThread(
             steward,
             chat,
@@ -445,17 +454,18 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
 
       const homeChat = ensureHomeChat(current);
       const previousThreadId = homeChat.threadId;
-      const topicChats = deps.store
-        .listChats(current.id, "topic")
-        .filter((chat) => chat.status !== "archived" && chat.threadId !== null);
+      const hiddenChildChats = [
+        ...deps.store.listChats(current.id, "topic"),
+        ...deps.store.listChats(current.id, "schedule"),
+      ].filter((chat) => chat.status !== "archived" && chat.threadId !== null);
 
-      // Same host & same provider: update model/reasoningLevel in place on home + topic chats.
+      // Same host & same provider: update model/reasoningLevel in place on home + topic + schedule chats.
       // SDK invariant: never pass permissionMode or serviceTier to threads.update.
       if (!hostChanged && !providerChanged) {
         if (modelChanged || reasoningChanged) {
           const updateTargets = [
             ...(previousThreadId ? [previousThreadId] : []),
-            ...topicChats.map((chat) => chat.threadId as string),
+            ...hiddenChildChats.map((chat) => chat.threadId as string),
           ];
           for (const threadId of updateTargets) {
             await deps.threads.update({
@@ -495,9 +505,9 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       if (previousThreadId) {
         await stopBestEffort(previousThreadId, "runtime switch home");
       }
-      for (const topic of topicChats) {
-        if (topic.threadId) {
-          await stopBestEffort(topic.threadId, "runtime switch topic");
+      for (const child of hiddenChildChats) {
+        if (child.threadId) {
+          await stopBestEffort(child.threadId, `runtime switch ${child.kind}`);
         }
       }
 
@@ -547,15 +557,15 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           });
           if (!updated) throw stewardNotFound(`Steward "${current.id}" not found.`);
 
-          for (const topic of topicChats) {
-            if (topic.threadId) {
-              await archiveBestEffort(topic.threadId, "runtime switch topic");
-              deps.store.updateChat(topic.id, {
+          for (const child of hiddenChildChats) {
+            if (child.threadId) {
+              await archiveBestEffort(child.threadId, `runtime switch ${child.kind}`);
+              deps.store.updateChat(child.id, {
                 threadId: null,
                 projectId: targetProjectId,
                 status: "idle",
               });
-              reapedThreadIds.delete(topic.threadId);
+              reapedThreadIds.delete(child.threadId);
             }
           }
           const updatedHomeChat = deps.store.updateChat(homeChat.id, {
@@ -651,17 +661,17 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           await archiveBestEffort(previousThreadId, "runtime switch home");
           reapedThreadIds.delete(previousThreadId);
         }
-        for (const topic of topicChats) {
-          if (topic.threadId) {
-            await archiveBestEffort(topic.threadId, "runtime switch topic");
-            deps.store.updateChat(topic.id, {
+        for (const child of hiddenChildChats) {
+          if (child.threadId) {
+            await archiveBestEffort(child.threadId, `runtime switch ${child.kind}`);
+            deps.store.updateChat(child.id, {
               threadId: null,
               projectId: targetProjectId,
               status: "idle",
             });
-            reapedThreadIds.delete(topic.threadId);
-            lastUserTextByChat.delete(topic.id);
-            lastRuntimeSigByChat.delete(topic.id);
+            reapedThreadIds.delete(child.threadId);
+            lastUserTextByChat.delete(child.id);
+            lastRuntimeSigByChat.delete(child.id);
           }
         }
         if (
@@ -754,8 +764,16 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       };
     }
 
+    const effectiveKind =
+      boundChat?.kind ??
+      (typeof context.pluginMetadata?.chatKind === "string"
+        ? context.pluginMetadata.chatKind
+        : null);
     const sections: string[] = [];
-    if (steward.firstRunState === "pending") {
+    if (
+      steward.firstRunState === "pending" &&
+      (effectiveKind === "home" || effectiveKind === "topic")
+    ) {
       sections.push(buildFirstRunInstructions(steward));
     }
     const cachedMemory = deps.homeService.getCachedMemory(steward.id);
@@ -807,6 +825,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   const handleThreadArchived = (threadId: string): void => {
     const chat = deps.store.getChatByThreadId(threadId);
     if (!chat) return;
+    askGuard?.cancelPendingAsksForThread?.(threadId, "archived");
     reapedThreadIds.delete(threadId);
     lastUserTextByChat.delete(chat.id);
     lastRuntimeSigByChat.delete(chat.id);
@@ -876,12 +895,16 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   };
 
   const handleThreadDeleted = (threadId: string): void => {
+    const existing = deps.store.getChatByThreadId(threadId);
+    if (existing) {
+      askGuard?.cancelPendingAsksForThread?.(threadId, "deleted");
+    }
     const chat = deps.store.clearThreadId(threadId);
     reapedThreadIds.delete(threadId);
     if (chat) {
       lastUserTextByChat.delete(chat.id);
       lastRuntimeSigByChat.delete(chat.id);
-      notifyChange(chat.stewardId, ["chats"]);
+      notifyChange(chat.stewardId, ["stewards", "chats"]);
     }
   };
 

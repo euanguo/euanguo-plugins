@@ -15,6 +15,7 @@ import {
   STEWARD_ITEM_STATES,
   STEWARD_REALTIME_CHANNEL,
   STEWARD_SCHEDULE_KINDS,
+  type StewardChatKind,
   type StewardItemRecord,
   type StewardRecord,
   type StewardScheduleRecord,
@@ -142,7 +143,12 @@ export interface StewardToolsDeps {
 }
 
 type ResolveCallerResult =
-  | { readonly ok: true; readonly steward: StewardRecord; readonly chatId: string }
+  | {
+      readonly ok: true;
+      readonly steward: StewardRecord;
+      readonly chatId: string;
+      readonly chatKind: StewardChatKind;
+    }
   | { readonly ok: false; readonly result: PluginAgentToolResult };
 
 function fitConciseToonList(
@@ -283,7 +289,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
         ),
       };
     }
-    return { ok: true, steward, chatId: chat.id };
+    return { ok: true, steward, chatId: chat.id, chatKind: chat.kind };
   };
 
   const itemsTool = {
@@ -864,6 +870,13 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
     ): Promise<PluginAgentToolResult> {
       const resolved = resolveCaller(ctx);
       if (!resolved.ok) return resolved.result;
+      if (resolved.chatKind === "worker") {
+        return formatPlainError(
+          "WORKER_TOOL_FORBIDDEN",
+          "Git worktree workers cannot spawn nested workers or modify Steward schedules.",
+          "Report progress or blockers via steward_items instead.",
+        );
+      }
       const { steward, chatId } = resolved;
       const format = params.format ?? "concise";
       const limit = params.limit ?? 15;
@@ -1045,6 +1058,13 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
     ): Promise<PluginAgentToolResult> {
       const resolved = resolveCaller(ctx);
       if (!resolved.ok) return resolved.result;
+      if (resolved.chatKind === "worker") {
+        return formatPlainError(
+          "WORKER_TOOL_FORBIDDEN",
+          "Git worktree workers cannot spawn nested workers or modify Steward schedules.",
+          "Report progress or blockers via steward_items instead.",
+        );
+      }
       const { steward } = resolved;
       const format = params.format ?? "concise";
       const limit = params.limit ?? 15;

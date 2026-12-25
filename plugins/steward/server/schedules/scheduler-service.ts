@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { isItemClosed } from "../../lib/domain/items.ts";
 import {
+  parseStrictHttpUrl,
   STEWARD_REALTIME_CHANNEL,
   type StewardChatRecord,
   type StewardRecord,
@@ -48,6 +49,7 @@ export type PrInspectionSnapshot =
       readonly hasPendingChecks: boolean;
       readonly url: string;
       readonly headRefName: string | null;
+      readonly headRefOid?: string | null;
     }
   | {
       readonly ok: false;
@@ -95,9 +97,9 @@ function parseStatusCheckRollup(raw: unknown): {
 export function createGhPrInspector(): GhPrInspectorPort {
   return {
     async inspectPr(prUrl, options) {
-      const trimmed = prUrl.trim();
-      if (!/^https?:\/\//i.test(trimmed)) {
-        return { ok: false, error: `Invalid PR URL: "${trimmed}".` };
+      const trimmed = parseStrictHttpUrl(prUrl);
+      if (!trimmed) {
+        return { ok: false, error: `Invalid PR URL: "${prUrl.trim()}".` };
       }
       try {
         const { stdout } = await execFileAsync(
@@ -107,7 +109,7 @@ export function createGhPrInspector(): GhPrInspectorPort {
             "view",
             trimmed,
             "--json",
-            "state,mergeStateStatus,reviewDecision,statusCheckRollup,url,headRefName",
+            "state,mergeStateStatus,reviewDecision,statusCheckRollup,url,headRefName,headRefOid",
           ],
           {
             timeout: 15_000,
@@ -136,6 +138,10 @@ export function createGhPrInspector(): GhPrInspectorPort {
           headRefName:
             typeof parsed.headRefName === "string" && parsed.headRefName.trim()
               ? parsed.headRefName.trim()
+              : null,
+          headRefOid:
+            typeof parsed.headRefOid === "string" && parsed.headRefOid.trim()
+              ? parsed.headRefOid.trim()
               : null,
         };
       } catch (error) {
@@ -183,6 +189,7 @@ function buildFailureSummary(snapshot: Extract<PrInspectionSnapshot, { ok: true 
   }
   const hasIssue = issues.length > 0;
   const failureSig = JSON.stringify({
+    headRefOid: snapshot.headRefOid ?? "",
     checks: [...snapshot.failingChecks].sort(),
     review: snapshot.reviewDecision ?? "",
     merge: snapshot.mergeStateStatus ?? "",
@@ -223,6 +230,7 @@ export interface StewardSchedulerServiceDeps {
   readonly invalidate?: (tags: readonly string[]) => void;
   readonly publish?: (channel: string, payload: unknown) => void;
   readonly warn?: (message: string) => void;
+  readonly disposeSignal?: AbortSignal;
   readonly now?: () => number;
   readonly sweepIntervalMs?: number;
   readonly leaseMs?: number;
@@ -299,14 +307,22 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         candidate &&
         candidate.stewardId === steward.id &&
         candidate.kind === "worker" &&
-        candidate.status !== "archived"
+        candidate.threadId &&
+        candidate.status !== "archived" &&
+        candidate.status !== "error"
       ) {
         return candidate;
       }
     }
     const matchingWorker = deps.store
       .listChats(steward.id, "worker")
-      .find((chat) => chat.status !== "archived" && chat.prUrl === prUrl);
+      .find(
+        (chat) =>
+          Boolean(chat.threadId) &&
+          chat.status !== "archived" &&
+          chat.status !== "error" &&
+          chat.prUrl === prUrl,
+      );
     if (matchingWorker) return matchingWorker;
     return deps.sessionService.ensureHomeChat(steward);
   };
@@ -450,13 +466,22 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
 
     const { failureSig, summary, hasIssue } = buildFailureSummary(snapshot);
     if (!hasIssue) {
+      const nextState =
+        !snapshot.hasPendingChecks && schedule.state.lastHandledFailureSig !== null
+          ? {
+              ...schedule.state,
+              prUrl: snapshot.url,
+              phase: "watching",
+              lastHandledFailureSig: null,
+            }
+          : { ...schedule.state, prUrl: snapshot.url, phase: "watching" };
       return (
         deps.store.updateSchedule(schedule.id, {
           lastRunAt: ts,
           nextRunAt: ts + pollIntervalMs,
           lastStatus: snapshot.hasPendingChecks ? "checks_pending" : "checks_passing",
           lastError: null,
-          state: { ...schedule.state, prUrl: snapshot.url, phase: "watching" },
+          state: nextState,
         }) ?? schedule
       );
     }
@@ -468,102 +493,122 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         : null;
     const targetChat = resolveWatchPrTargetChat(steward, schedule, snapshot.url);
 
-    if (targetChat.status === "active" || failureSig === lastHandledFailureSig) {
+    if (targetChat.status === "active") {
       return (
         deps.store.updateSchedule(schedule.id, {
           lastRunAt: ts,
           nextRunAt: ts + pollIntervalMs,
-          lastStatus:
-            targetChat.status === "active" ? "waiting_worker" : "auto_fix_pending",
+          lastStatus: "waiting_worker",
+          lastError: null,
+        }) ?? schedule
+      );
+    }
+    if (snapshot.hasPendingChecks && fixAttempts > 0 && failureSig === lastHandledFailureSig) {
+      return (
+        deps.store.updateSchedule(schedule.id, {
+          lastRunAt: ts,
+          nextRunAt: ts + pollIntervalMs,
+          lastStatus: "checks_pending",
           lastError: null,
         }) ?? schedule
       );
     }
 
-    if (fixAttempts < MAX_AUTO_FIX_ATTEMPTS) {
-      const nextAttempt = fixAttempts + 1;
-      if (schedule.itemUid) {
-        const linked = deps.store.getItem(schedule.itemUid);
-        if (
-          linked &&
-          linked.stewardId === steward.id &&
-          !isItemClosed(linked.state) &&
-          linked.state !== "needs_you"
-        ) {
-          await deps.itemService.updateItem({
-            uid: linked.uid,
-            state: "working",
-            statusNote: `Auto-fixing PR (${nextAttempt}/${MAX_AUTO_FIX_ATTEMPTS}): ${summary}`,
-            appendLinks: [{ kind: "pr", label: "PR", target: snapshot.url }],
-            actor: "scheduler",
-          });
-        }
-      }
-
-      const brief = [
-        `[PR auto-fix attempt ${nextAttempt}/${MAX_AUTO_FIX_ATTEMPTS}]`,
-        `PR: ${snapshot.url}`,
-        ...(snapshot.headRefName ? [`Branch: ${snapshot.headRefName}`] : []),
-        `Issues: ${summary}`,
-        "Fix the root cause, push an update to the branch, and keep changes minimal.",
-      ].join("\n");
-
-      if (targetChat.kind === "worker") {
-        await deps.workPort.steerWorker({
-          stewardId: steward.id,
-          workerChatId: targetChat.id,
-          prompt: brief,
-        });
-      } else {
-        await deps.sessionService.sendChatMessage({
-          stewardId: steward.id,
-          chatId: targetChat.id,
-          text: brief,
-          askedBy: "scheduler",
-        });
-      }
-
+    if (fixAttempts >= MAX_AUTO_FIX_ATTEMPTS) {
+      const escalationNote = `PR still failing after ${MAX_AUTO_FIX_ATTEMPTS} auto-fix attempts: ${summary}`;
+      await escalatePrToNeedsYou({
+        steward,
+        schedule,
+        prUrl: snapshot.url,
+        note: escalationNote,
+      });
       return (
         deps.store.updateSchedule(schedule.id, {
+          enabled: false,
+          nextRunAt: null,
           lastRunAt: ts,
-          nextRunAt: ts + pollIntervalMs,
-          lastStatus: `auto_fixing (${nextAttempt}/${MAX_AUTO_FIX_ATTEMPTS})`,
-          lastError: null,
+          lastStatus: "escalated_needs_you",
+          lastError: summary,
           state: {
             ...schedule.state,
             prUrl: snapshot.url,
-            phase: "auto_fixing",
-            fixAttempts: nextAttempt,
+            phase: "escalated",
+            fixAttempts,
             lastHandledFailureSig: failureSig,
-            workerChatId:
-              targetChat.kind === "worker"
-                ? targetChat.id
-                : (schedule.state.workerChatId ?? null),
           },
         }) ?? schedule
       );
     }
 
-    const escalationNote = `PR still failing after ${MAX_AUTO_FIX_ATTEMPTS} auto-fix attempts: ${summary}`;
-    await escalatePrToNeedsYou({
-      steward,
-      schedule,
-      prUrl: snapshot.url,
-      note: escalationNote,
-    });
+    if (failureSig === lastHandledFailureSig) {
+      return (
+        deps.store.updateSchedule(schedule.id, {
+          lastRunAt: ts,
+          nextRunAt: ts + pollIntervalMs,
+          lastStatus: "auto_fix_pending",
+          lastError: null,
+        }) ?? schedule
+      );
+    }
+
+    const nextAttempt = fixAttempts + 1;
+    if (schedule.itemUid) {
+      const linked = deps.store.getItem(schedule.itemUid);
+      if (
+        linked &&
+        linked.stewardId === steward.id &&
+        !isItemClosed(linked.state) &&
+        linked.state !== "needs_you"
+      ) {
+        await deps.itemService.updateItem({
+          uid: linked.uid,
+          state: "working",
+          statusNote: `Auto-fixing PR (${nextAttempt}/${MAX_AUTO_FIX_ATTEMPTS}): ${summary}`,
+          appendLinks: [{ kind: "pr", label: "PR", target: snapshot.url }],
+          actor: "scheduler",
+        });
+      }
+    }
+
+    const brief = [
+      `[PR auto-fix attempt ${nextAttempt}/${MAX_AUTO_FIX_ATTEMPTS}]`,
+      `PR: ${snapshot.url}`,
+      ...(snapshot.headRefName ? [`Branch: ${snapshot.headRefName}`] : []),
+      `Issues: ${summary}`,
+      "Fix the root cause, push an update to the branch, and keep changes minimal.",
+    ].join("\n");
+
+    if (targetChat.kind === "worker") {
+      await deps.workPort.steerWorker({
+        stewardId: steward.id,
+        workerChatId: targetChat.id,
+        prompt: brief,
+      });
+    } else {
+      await deps.sessionService.sendChatMessage({
+        stewardId: steward.id,
+        chatId: targetChat.id,
+        text: brief,
+        askedBy: "scheduler",
+      });
+    }
+
     return (
       deps.store.updateSchedule(schedule.id, {
-        enabled: false,
-        nextRunAt: null,
         lastRunAt: ts,
-        lastStatus: "escalated_needs_you",
-        lastError: summary,
+        nextRunAt: ts + pollIntervalMs,
+        lastStatus: `auto_fixing (${nextAttempt}/${MAX_AUTO_FIX_ATTEMPTS})`,
+        lastError: null,
         state: {
           ...schedule.state,
           prUrl: snapshot.url,
-          phase: "escalated",
-          fixAttempts,
+          phase: "auto_fixing",
+          fixAttempts: nextAttempt,
           lastHandledFailureSig: failureSig,
+          workerChatId:
+            targetChat.kind === "worker"
+              ? targetChat.id
+              : (schedule.state.workerChatId ?? null),
         },
       }) ?? schedule
     );
@@ -635,6 +680,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
     }
 
     const ts = now();
+    const expectedLeaseUntil = ts + Math.max(1_000, leaseMs);
     const acquired = deps.store.acquireScheduleLease(existing.id, ts, leaseMs);
     if (!acquired) {
       return {
@@ -643,6 +689,16 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         skippedReason: "already_running",
       };
     }
+
+    const signalList: AbortSignal[] = [];
+    if (options?.signal) signalList.push(options.signal);
+    if (deps.disposeSignal) signalList.push(deps.disposeSignal);
+    const mergedSignal =
+      signalList.length === 0
+        ? undefined
+        : signalList.length === 1
+          ? signalList[0]
+          : AbortSignal.any(signalList);
 
     try {
       const fresh = deps.store.getSchedule(existing.id);
@@ -691,11 +747,11 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
             lastError: null,
           }) ?? fresh;
       } else if (fresh.kind === "watch_pr") {
-        updated = await executeWatchPr(steward, fresh, ts, options?.signal);
+        updated = await executeWatchPr(steward, fresh, ts, mergedSignal);
       } else {
         const matched = options?.force
           ? true
-          : await evaluateEventWait(steward, fresh, options?.signal);
+          : await evaluateEventWait(steward, fresh, mergedSignal);
         if (matched) {
           const chat = ensureScheduleChat(steward, fresh);
           await deps.sessionService.sendChatMessage({
@@ -727,6 +783,9 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
       notifySchedules(steward.id);
       return { schedule: updated, triggered: true, skippedReason: null };
     } catch (error) {
+      if (mergedSignal?.aborted) {
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       deps.warn?.(
         `[steward] Schedule "${existing.id}" (${existing.name}) failed: ${message}`,
@@ -745,7 +804,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
       notifySchedules(steward.id);
       return { schedule: errored, triggered: false, skippedReason: "error" };
     } finally {
-      deps.store.releaseScheduleLease(existing.id);
+      deps.store.releaseScheduleLease(existing.id, expectedLeaseUntil);
     }
   };
 

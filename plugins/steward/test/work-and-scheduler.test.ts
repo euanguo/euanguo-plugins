@@ -6,8 +6,11 @@ import {
   experimental_PluginRpcRefusal,
   type PluginAgentConfiguration,
   type PluginAgentConfigurationContext,
+  type PluginAgentToolContext,
 } from "@get-bb/plugin-sdk";
 import { journalMonthPath } from "../lib/domain/memory.ts";
+import { STEWARD_IDLE_REAP_MS } from "../lib/domain/types.ts";
+import { describeScheduleTiming } from "../lib/ui/format.ts";
 import {
   createStewardStore,
   type SqlDatabaseLike,
@@ -21,9 +24,11 @@ import {
   type PrInspectionSnapshot,
 } from "../server/schedules/scheduler-service.ts";
 import { createStewardSessionService } from "../server/sessions/session-service.ts";
+import { createSpillStore } from "../server/spills.ts";
 import { createInMemoryFilePort } from "../server/steward-home/file-port.ts";
 import { MemoryReaddGuard } from "../server/steward-home/readd-guard.ts";
 import { createStewardHomeService } from "../server/steward-home/steward-home.ts";
+import { createStewardToolDefinitions } from "../server/tools.ts";
 import { createStewardWorkPort } from "../server/work/work-port.ts";
 import { createStewardWorkerRunner } from "../server/work/worker-runner.ts";
 
@@ -752,5 +757,467 @@ describe("Wave 4 schema v2, Git worktree workers, and scheduler", () => {
     assert.equal(afterErrWatch.lastStatus, "escalated_needs_you");
     assert.ok(afterErrWatch.itemUid);
     assert.equal(store.getItem(afterErrWatch.itemUid)?.state, "needs_you");
+  });
+
+  it("W4-R2 P1/P2: enforces WORKER_TOOL_FORBIDDEN defense-in-depth, watch_pr same-check escalation with headRefOid & reset, schedule idle reap/switch, worker deletion cascade, fenced lease release, strict URL & dispose safety", async () => {
+    let clock = Date.parse("2026-12-25T12:00:00Z");
+    const { db } = createMigratedDb();
+    const store = createStewardStore(db, () => clock);
+    const filePort = createInMemoryFilePort();
+    const readdGuard = new MemoryReaddGuard(() => clock);
+    const homeService = createStewardHomeService({
+      projects: {
+        list: async () => [
+          { id: "proj_personal_01", name: "Personal", kind: "personal" },
+          { id: "proj_repo_01", name: "acme-app", kind: "standard" },
+        ] as never,
+      },
+      environments: {
+        experimental_create: async () => ({
+          id: "env_primary",
+          projectId: "proj_personal_01",
+          hostId: "host_local",
+          path: "/Users/example/stewards/r2",
+          status: "ready",
+        }) as never,
+      },
+      filePort,
+      readdGuard,
+    });
+
+    const stopCalls: string[] = [];
+    const archiveCalls: string[] = [];
+    const spawnCalls: Array<Record<string, unknown>> = [];
+    const sendMessages: Array<{ threadId: string; text: string }> = [];
+    let spawnCounter = 0;
+
+    const sessionService = createStewardSessionService({
+      store,
+      homeService,
+      readdGuard,
+      threads: {
+        spawn: async (args) => {
+          spawnCalls.push(args as unknown as Record<string, unknown>);
+          spawnCounter += 1;
+          return { id: `thr_spawn_${spawnCounter}`, environmentId: "env_primary" } as never;
+        },
+        send: async (args) => {
+          const text =
+            args.input?.[0] && "text" in args.input[0] ? args.input[0].text : "";
+          sendMessages.push({ threadId: args.threadId, text });
+          return { delivery: "sent" } as never;
+        },
+        update: async () => ({}) as never,
+        stop: async ({ threadId }) => {
+          stopCalls.push(threadId);
+          return {} as never;
+        },
+        archive: async ({ threadId }) => {
+          archiveCalls.push(threadId);
+          return {} as never;
+        },
+        output: async () => ({ output: "summary" }) as never,
+      },
+      now: () => clock,
+    });
+
+    const itemService = createStewardItemService({
+      store,
+      homeService,
+      sessionService,
+      now: () => clock,
+    });
+    sessionService.setAskGuard(itemService);
+
+    const workPort = createStewardWorkPort({
+      store,
+      runner: {
+        steerWorker: async ({ workerChat, prompt }) => {
+          if (!workerChat.threadId) throw new Error("missing threadId");
+          sendMessages.push({ threadId: workerChat.threadId, text: prompt });
+        },
+      },
+      now: () => clock,
+    });
+
+    const spillStore = createSpillStore({ resolveDir: () => "/tmp/steward-r2-spills-unused" });
+    const tools = createStewardToolDefinitions({
+      store,
+      homeService,
+      readdGuard,
+      itemService,
+      workPort,
+      spillStore,
+      now: () => clock,
+    });
+    const workTool = tools[2];
+    const schedulesTool = tools[3];
+
+    const steward = store.insertSteward({
+      slug: "r2",
+      name: "R2 Steward",
+      hostId: "host_local",
+      homeEnvironmentId: "env_primary",
+      homePath: "/Users/example/stewards/r2",
+      projectId: "proj_personal_01",
+      boundProjectId: "proj_repo_01",
+      providerId: "pi",
+      model: "model-alpha",
+      firstRunState: "pending",
+    });
+    const homeChat = sessionService.ensureHomeChat(steward);
+    store.updateChat(homeChat.id, { threadId: "thr_home_r2", status: "idle", lastActiveAt: clock });
+    const workerChat = store.insertChat({
+      stewardId: steward.id,
+      kind: "worker",
+      title: "Worker R2",
+      threadId: "thr_worker_r2",
+      prUrl: "https://github.com/example-org/acme-app/pull/200",
+      status: "idle",
+      lastActiveAt: clock,
+    });
+    const scheduleChat = store.insertChat({
+      stewardId: steward.id,
+      kind: "schedule",
+      title: "Schedule R2",
+      threadId: "thr_sched_r2",
+      status: "idle",
+      lastActiveAt: clock,
+    });
+
+    // P1 #1: Defense-in-depth WORKER_TOOL_FORBIDDEN in steward_work & steward_schedules.
+    const workerToolCtx = {
+      threadId: "thr_worker_r2",
+      projectId: "proj_repo_01",
+      callId: "call_w1",
+      signal: new AbortController().signal,
+    } as PluginAgentToolContext;
+    const workDenied = await workTool.execute({ action: "list" }, workerToolCtx);
+    assert.equal(typeof workDenied, "object");
+    if (typeof workDenied === "object" && workDenied !== null) {
+      assert.equal(workDenied.isError, true);
+      const first = workDenied.content[0];
+      assert.match(first && "text" in first ? first.text : "", /WORKER_TOOL_FORBIDDEN/);
+    }
+    const schedDenied = await schedulesTool.execute({ action: "list" }, workerToolCtx);
+    assert.equal(typeof schedDenied, "object");
+    if (typeof schedDenied === "object" && schedDenied !== null) {
+      assert.equal(schedDenied.isError, true);
+      const first = schedDenied.content[0];
+      assert.match(first && "text" in first ? first.text : "", /WORKER_TOOL_FORBIDDEN/);
+    }
+
+    // P1 #3: <first-run> omitted on schedule chat, injected on home chat.
+    const schedCfg = sessionService.configureAgent(
+      makeAgentContext({
+        threadId: "thr_sched_r2",
+        pluginMetadata: { stewardId: steward.id, chatId: scheduleChat.id, chatKind: "schedule" },
+      }),
+    );
+    assert.equal((schedCfg.instructions ?? "").includes("<first-run>"), false);
+    const homeCfg = sessionService.configureAgent(
+      makeAgentContext({
+        threadId: "thr_home_r2",
+        pluginMetadata: { stewardId: steward.id, chatId: homeChat.id, chatKind: "home" },
+      }),
+    );
+    assert.equal((homeCfg.instructions ?? "").includes("<first-run>"), true);
+
+    // P1 #3: idle reaper stops 30m-old idle 'schedule' chat but excludes 'worker' chat.
+    const reaped = await sessionService.reapIdleHiddenThreads(clock + STEWARD_IDLE_REAP_MS + 5 * 60_000);
+    assert.ok(reaped.includes("thr_sched_r2"));
+    assert.equal(reaped.includes("thr_worker_r2"), false);
+    assert.ok(stopCalls.includes("thr_sched_r2"));
+    assert.equal(stopCalls.includes("thr_worker_r2"), false);
+
+    // P1 #3: cross-provider switchStewardRuntime detaches 'schedule' chat threadId.
+    const switched = await sessionService.switchStewardRuntime({
+      stewardId: steward.id,
+      providerId: "codex",
+      model: "model-beta",
+    });
+    assert.equal(switched.handoffMode, "recreated");
+    const afterSwitchSched = store.getChat(scheduleChat.id);
+    assert.equal(afterSwitchSched?.threadId, null);
+    assert.equal(afterSwitchSched?.status, "idle");
+    assert.ok(archiveCalls.includes("thr_sched_r2"));
+
+    // P1 #2: watch_pr same check name escalates after attempt 2, headRefOid forces fresh sig, clean pass resets sig.
+    const prUrl = "https://github.com/example-org/acme-app/pull/200";
+    let prSnap: PrInspectionSnapshot = {
+      ok: true,
+      state: "OPEN",
+      mergeStateStatus: "UNSTABLE",
+      reviewDecision: null,
+      failingChecks: ["ci-test"],
+      hasPendingChecks: false,
+      url: prUrl,
+      headRefName: "feat/r2",
+      headRefOid: "oid_aaa",
+    };
+    const disposeCtrl = new AbortController();
+    const scheduler = createStewardSchedulerService({
+      store,
+      itemService,
+      homeService,
+      sessionService,
+      workPort,
+      prInspector: { inspectPr: async () => prSnap },
+      disposeSignal: disposeCtrl.signal,
+      now: () => clock,
+    });
+
+    const watchedItem = await itemService.createItem({
+      stewardId: steward.id,
+      title: "Fix PR 200",
+      state: "waiting",
+    });
+    const watch = workPort.watchPr({
+      steward,
+      prUrl,
+      workerChatId: workerChat.id,
+      itemUid: watchedItem.uid,
+    });
+    sendMessages.length = 0;
+
+    // Attempt 1/2 on oid_aaa + ci-test.
+    await scheduler.sweepOnce();
+    assert.equal(sendMessages.length, 1);
+    assert.match(sendMessages[0]?.text ?? "", /attempt 1\/2/);
+
+    // Same un-pushed oid_aaa + ci-test poll (worker now idle) -> deduplicated (no spam before push).
+    clock += 65_000;
+    store.updateChat(workerChat.id, { status: "idle" });
+    await scheduler.sweepOnce();
+    assert.equal(sendMessages.length, 1);
+    assert.equal(store.getSchedule(watch.id)?.lastStatus, "auto_fix_pending");
+
+    // New commit oid_bbb failing the SAME ci-test -> attempt 2/2.
+    prSnap = { ...prSnap, headRefOid: "oid_bbb" };
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    assert.equal(sendMessages.length, 2);
+    assert.match(sendMessages[1]?.text ?? "", /attempt 2\/2/);
+
+    // Attempt 2 finished (worker idle), SAME oid_bbb + ci-test still fails -> must escalate immediately!
+    clock += 65_000;
+    store.updateChat(workerChat.id, { status: "idle" });
+    await scheduler.sweepOnce();
+    assert.equal(sendMessages.length, 2);
+    const escalatedSched = store.getSchedule(watch.id);
+    assert.equal(escalatedSched?.enabled, false);
+    assert.equal(escalatedSched?.lastStatus, "escalated_needs_you");
+    const escalatedItem = store.getItem(watchedItem.uid);
+    assert.equal(escalatedItem?.state, "needs_you");
+    assert.equal(escalatedItem?.assigneeKind, "owner");
+
+    // Clean pass resets lastHandledFailureSig to null.
+    const cleanWatch = workPort.watchPr({
+      steward,
+      prUrl: "https://github.com/example-org/acme-app/pull/201",
+    });
+    store.updateSchedule(cleanWatch.id, {
+      state: { prUrl: "https://github.com/example-org/acme-app/pull/201", lastHandledFailureSig: "stale-sig" },
+    });
+    prSnap = {
+      ok: true,
+      state: "OPEN",
+      mergeStateStatus: "CLEAN",
+      reviewDecision: null,
+      failingChecks: [],
+      hasPendingChecks: false,
+      url: "https://github.com/example-org/acme-app/pull/201",
+      headRefName: "feat/clean",
+      headRefOid: "oid_ccc",
+    };
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    assert.equal(store.getSchedule(cleanWatch.id)?.state.lastHandledFailureSig, null);
+
+    // P1 #4: handleThreadDeleted archives worker, sendChatMessage refuses hidden spawn, watch_pr & answerItem fall back to Home Chat.
+    const linkedWorkerItem = await itemService.createItem({
+      stewardId: steward.id,
+      title: "Worker origin item",
+      state: "needs_you",
+      originChatId: workerChat.id,
+      decisions: [{ prompt: "Proceed?", options: [{ label: "Yes", value: "yes" }] }],
+    });
+    const fallbackWatch = workPort.watchPr({
+      steward,
+      prUrl: "https://github.com/example-org/acme-app/pull/202",
+      workerChatId: workerChat.id,
+      itemUid: linkedWorkerItem.uid,
+    });
+    sessionService.handleThreadDeleted("thr_worker_r2");
+    const deletedWorker = store.getChat(workerChat.id);
+    assert.equal(deletedWorker?.threadId, null);
+    assert.equal(deletedWorker?.status, "archived");
+    await assert.rejects(
+      () =>
+        sessionService.sendChatMessage({
+          stewardId: steward.id,
+          chatId: workerChat.id,
+          text: "Should refuse",
+        }),
+      (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "invalid",
+    );
+
+    const homeThreadBefore = store.getChat(homeChat.id)?.threadId;
+    assert.ok(homeThreadBefore);
+    sendMessages.length = 0;
+    prSnap = {
+      ok: true,
+      state: "OPEN",
+      mergeStateStatus: "UNSTABLE",
+      reviewDecision: null,
+      failingChecks: ["build"],
+      hasPendingChecks: false,
+      url: "https://github.com/example-org/acme-app/pull/202",
+      headRefName: "feat/fallback",
+      headRefOid: "oid_ddd",
+    };
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    assert.equal(store.getSchedule(fallbackWatch.id)?.lastStatus, "auto_fixing (1/2)");
+    assert.equal(sendMessages[0]?.threadId, homeThreadBefore);
+
+    sendMessages.length = 0;
+    const answerRes = await itemService.answerItem({
+      uid: linkedWorkerItem.uid,
+      expectedVersion: linkedWorkerItem.version,
+      answers: [{ decisionId: linkedWorkerItem.decisions[0]?.id ?? "", value: "yes" }],
+    });
+    assert.equal(answerRes.wokeSteward, true);
+    assert.equal(sendMessages[0]?.threadId, homeThreadBefore);
+
+    // P2: fenced releaseScheduleLease does not release a newer lease.
+    const leaseSched = itemService.createSchedule({
+      stewardId: steward.id,
+      kind: "cron",
+      name: "Fence test",
+      cronExpr: "0 9 * * *",
+    });
+    assert.equal(store.acquireScheduleLease(leaseSched.id, 10_000, 5_000), true);
+    assert.equal(store.releaseScheduleLease(leaseSched.id, 12_345), false);
+    assert.equal(store.releaseScheduleLease(leaseSched.id, 15_000), true);
+
+    // P2: strict prUrl rejects whitespace/non-http URLs and updateSchedule syncs state.prUrl.
+    assert.throws(
+      () =>
+        itemService.createSchedule({
+          stewardId: steward.id,
+          kind: "watch_pr",
+          name: "Bad PR",
+          eventSpec: { prUrl: "https://example.com/pull/1 extra" },
+        }),
+      (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "invalid",
+    );
+    const updatedWatch = itemService.updateSchedule({
+      scheduleId: cleanWatch.id,
+      eventSpec: { prUrl: "https://github.com/example-org/acme-app/pull/299" },
+    });
+    assert.equal(updatedWatch.state.prUrl, "https://github.com/example-org/acme-app/pull/299");
+
+    // P2: closeWorker does not disable watch_pr explicitly owned by another live worker on same PR URL.
+    const sharedPrUrl = "https://github.com/example-org/acme-app/pull/300";
+    const wA = store.insertChat({
+      stewardId: steward.id,
+      kind: "worker",
+      title: "Worker A",
+      threadId: "thr_wa",
+      prUrl: sharedPrUrl,
+      status: "idle",
+    });
+    const wB = store.insertChat({
+      stewardId: steward.id,
+      kind: "worker",
+      title: "Worker B",
+      threadId: "thr_wb",
+      prUrl: sharedPrUrl,
+      status: "idle",
+    });
+    const sharedWatch = workPort.watchPr({
+      steward,
+      prUrl: sharedPrUrl,
+      workerChatId: wB.id,
+    });
+    await workPort.closeWorker({ stewardId: steward.id, workerChatId: wA.id });
+    assert.equal(store.getSchedule(sharedWatch.id)?.enabled, true);
+
+    // P2: disposeSignal abort during triggerScheduleNow releases lease and rethrows without writing error status.
+    const abortCtrl = new AbortController();
+    const abortScheduler = createStewardSchedulerService({
+      store,
+      itemService,
+      homeService,
+      sessionService,
+      workPort,
+      prInspector: {
+        inspectPr: async (_url, opts) => {
+          abortCtrl.abort(new Error("caller aborted"));
+          throw opts?.signal?.reason ?? new Error("aborted");
+        },
+      },
+      now: () => clock,
+    });
+    await assert.rejects(() => abortScheduler.triggerScheduleNow(sharedWatch.id, abortCtrl.signal));
+    assert.notEqual(store.getSchedule(sharedWatch.id)?.lastStatus, "error");
+    assert.equal(store.acquireScheduleLease(sharedWatch.id, clock, 5_000), true);
+    store.releaseScheduleLease(sharedWatch.id, clock + 5_000);
+
+    // P2: worker-runner stops & archives immediately if chat was deleted mid-spawn.
+    const orphanStops: string[] = [];
+    const orphanArchives: string[] = [];
+    const ephemeralWorker = store.insertChat({
+      stewardId: steward.id,
+      kind: "worker",
+      title: "Deleted mid-spawn",
+      status: "idle",
+    });
+    const runner = createStewardWorkerRunner({
+      store,
+      projects: {
+        get: async ({ projectId }) => ({ id: projectId, kind: "standard", name: "acme-app" }) as never,
+      },
+      threads: {
+        spawn: async () => {
+          store.deleteSteward(steward.id);
+          return { id: "thr_orphan_mid_spawn", environmentId: "env_x" } as never;
+        },
+        send: async () => ({ delivery: "sent" }) as never,
+        stop: async ({ threadId }) => {
+          orphanStops.push(threadId);
+          return {} as never;
+        },
+        archive: async ({ threadId }) => {
+          orphanArchives.push(threadId);
+          return {} as never;
+        },
+      },
+      spawnGate: sessionService,
+    });
+    await assert.rejects(
+      () =>
+        runner.spawnWorker?.({
+          steward,
+          workerChat: ephemeralWorker,
+          prompt: "Do work",
+          projectId: "proj_repo_01",
+        }) ?? Promise.resolve(),
+      (err: unknown) => err instanceof experimental_PluginRpcRefusal && err.code === "not_found",
+    );
+    assert.deepEqual(orphanStops, ["thr_orphan_mid_spawn"]);
+    assert.deepEqual(orphanArchives, ["thr_orphan_mid_spawn"]);
+
+    // P2: describeScheduleTiming omits "· next ..." when disabled.
+    const disabledLabel = describeScheduleTiming({
+      kind: "cron",
+      cronExpr: "0 9 * * *",
+      runAt: null,
+      nextRunAt: clock + 600_000,
+      enabled: false,
+      eventSpec: null,
+    });
+    assert.equal(disabledLabel, "0 9 * * *");
   });
 });

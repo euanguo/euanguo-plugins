@@ -248,7 +248,7 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
         baseBranch: workerBaseBranch.trim() || undefined,
       });
       optimisticUpsertChat(worker);
-      invalidateStewardScopes(steward.id, ["chats"]);
+      invalidateStewardScopes(steward.id, ["stewards", "chats"]);
       setWorkerTitle("");
       setWorkerPrompt("");
       setWorkerBaseBranch("");
@@ -280,7 +280,7 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
         workerChatId: worker.id,
       });
       optimisticUpsertChat(closed);
-      invalidateStewardScopes(steward.id, ["chats", "schedules"]);
+      invalidateStewardScopes(steward.id, ["stewards", "chats", "schedules"]);
     } catch (err) {
       optimisticUpsertChat(worker);
       experimental_showErrorToast({

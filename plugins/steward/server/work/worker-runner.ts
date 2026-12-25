@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { StewardStore } from "../db.ts";
 import { retryIdempotentSdkRead } from "../loopback-retry.ts";
-import { stewardInvalid } from "../rpc-errors.ts";
+import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 import type { StewardWorkerRunner } from "./work-port.ts";
 
 export interface StewardSpawnNonceGate {
@@ -153,6 +153,12 @@ export function createStewardWorkerRunner(
           },
           input: [{ type: "text", text: prompt, mentions: [] }],
         });
+
+        // If the Steward/worker chat was deleted while spawn was in flight, tear down immediately.
+        if (!deps.store.getChat(workerChat.id)) {
+          await stopAndArchiveBestEffort(created.id, "worker deleted mid-spawn");
+          throw stewardNotFound(`Worker chat "${workerChat.id}" was deleted while spawning.`);
+        }
 
         // ZERO await before binding threadId so threadEventGate sees the worker chat synchronously.
         const worktreeEnvId = created.environmentId ?? null;
