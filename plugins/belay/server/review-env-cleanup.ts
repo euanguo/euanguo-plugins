@@ -416,7 +416,6 @@ function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<boolean>
       signal?.removeEventListener("abort", onAbort);
       resolve(true);
     }, delayMs);
-    (timer as { readonly unref?: () => void }).unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }

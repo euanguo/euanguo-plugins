@@ -232,7 +232,6 @@ function waitWithSignals(
       cleanup();
       resolve();
     }, delayMs);
-    timer.unref?.();
     callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
     disposeSignal?.addEventListener("abort", onDisposeAbort, { once: true });
   });

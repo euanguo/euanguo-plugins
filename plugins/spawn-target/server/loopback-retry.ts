@@ -263,7 +263,6 @@ function sleepWithSignals(
       cleanup();
       resolve();
     }, delayMs);
-    if (typeof timer.unref === "function") timer.unref();
 
     for (const sig of signals) {
       sig.addEventListener("abort", onAbort, { once: true });
