@@ -64,7 +64,7 @@ export function StewardHoverNeedsYou({
             return (
               <div key={item.uid} className="flex items-start gap-2 text-xs">
                 <Icon
-                  name={hasDecision ? "CircleHelp" : "Inbox"}
+                  name={hasDecision ? "CircleQuestion" : "AlertCircle"}
                   className="mt-0.5 size-3.5 shrink-0 text-amber-500"
                   aria-hidden="true"
                 />

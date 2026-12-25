@@ -11,12 +11,10 @@ import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { COARSE_POINTER_TOOLBAR_ACTION_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import { Icon } from "@bb-ui/icon";
-import { Pill } from "@bb-ui/pill";
 import {
   invalidateStewardScopes,
   optimisticPatchSteward,
   toPickerValue,
-  useBbHosts,
   useStewardRpcClient,
   useStewardsList,
 } from "../../hooks/use-steward-data.ts";
@@ -55,10 +53,10 @@ export function StewardHeaderTitle({ subPath }: PluginNavPanelProps) {
         type="button"
         variant="ghost"
         size="sm"
-        className="max-w-60 gap-2 px-1.5"
+        className="max-w-44 gap-2 px-1.5 sm:max-w-52"
         onClick={() => navigate.toPluginPanel("steward")}
       >
-        <Icon name="Bot" className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <Icon name="UserRound" className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="truncate font-semibold text-foreground">Steward</span>
       </Button>
     );
@@ -69,7 +67,7 @@ export function StewardHeaderTitle({ subPath }: PluginNavPanelProps) {
       type="button"
       variant="ghost"
       size="sm"
-      className="max-w-60 gap-2 px-1.5"
+      className="max-w-44 gap-2 px-1.5 sm:max-w-52"
       onClick={() =>
         navigate.toPluginPanel("steward", {
           subPath: buildStewardSubPath({ slug: active.steward.slug }),
@@ -95,7 +93,6 @@ export function StewardHeaderTitle({ subPath }: PluginNavPanelProps) {
 
 export function StewardHeaderContent({ subPath }: PluginNavPanelProps) {
   const { stewards } = useStewardsList();
-  const { hosts } = useBbHosts(true);
   const rpc = useStewardRpcClient();
   const appPanel = experimental_useAppPanel();
   const [switching, setSwitching] = useState(false);
@@ -109,9 +106,6 @@ export function StewardHeaderContent({ subPath }: PluginNavPanelProps) {
   if (!active) return null;
 
   const { steward, now } = active;
-  const hostName = steward.hostId
-    ? hosts.find((host) => host.id === steward.hostId)?.name ?? "Remote machine"
-    : "Primary";
 
   const handleModelChange = async (next: ExperimentalProviderModelPickerValue) => {
     if (switching) return;
@@ -173,35 +167,33 @@ export function StewardHeaderContent({ subPath }: PluginNavPanelProps) {
   };
 
   return (
-    <div className="flex items-center gap-1.5">
-      <Pill variant="outline" size="sm" className="hidden gap-1 sm:inline-flex">
-        <span className="inline-flex items-center gap-1">
-          <Icon name="Server" className="size-3" aria-hidden="true" />
-          <span>{hostName}</span>
-        </span>
-      </Pill>
-
-      <StewardRuntimePickers
-        hostId={steward.hostId}
-        value={toPickerValue(steward)}
-        permissionMode={steward.permissionMode}
-        onModelChange={(next) => void handleModelChange(next)}
-        onPermissionChange={(next) => void handlePermissionChange(next)}
-        disabled={switching}
-        align="end"
-      />
+    <div className="flex min-w-0 items-center justify-end gap-1.5">
+      <div className="hidden min-w-0 max-w-56 items-center overflow-hidden xl:flex [&_button]:max-w-full [&_button]:truncate">
+        <StewardRuntimePickers
+          hostId={steward.hostId}
+          value={toPickerValue(steward)}
+          permissionMode={steward.permissionMode}
+          onModelChange={(next) => void handleModelChange(next)}
+          onPermissionChange={(next) => void handlePermissionChange(next)}
+          showPermissionPicker={false}
+          disabled={switching}
+          align="end"
+          className="flex min-w-0 items-center"
+        />
+      </div>
 
       <Button
         type="button"
         variant="outline"
         size="sm"
-        className={COARSE_POINTER_TOOLBAR_ACTION_BUTTON_CLASS}
+        aria-label="Toggle Steward Home panel"
+        className={`shrink-0 ${COARSE_POINTER_TOOLBAR_ACTION_BUTTON_CLASS}`}
         onClick={() => {
           appPanel.toggleTab({ tab: HOME_OPEN_TAB_REF });
         }}
       >
-        <Icon name="ListChecks" className="size-3.5" aria-hidden="true" />
-        <span className="hidden md:inline">Home</span>
+        <Icon name="ListTodo" className="size-3.5" aria-hidden="true" />
+        <span className="hidden lg:inline">Home</span>
         {now.needsYouCount > 0 ? (
           <Badge variant="default" className="ml-0.5 tabular-nums">
             {now.needsYouCount}

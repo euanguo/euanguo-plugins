@@ -481,11 +481,11 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
           }
 
           case "ask": {
-            if (!params.title?.trim()) {
+            if (!params.itemUid && !params.title?.trim()) {
               return formatPlainError(
                 "MISSING_TITLE",
-                'action="ask" requires title.',
-                "Provide a concise title and 1-8 decisions with options.",
+                'action="ask" requires title when creating a new item (omit title only when passing an existing itemUid).',
+                "Provide a concise title (or an existing itemUid) and 1-8 decisions with options.",
               );
             }
             if (!params.decisions || params.decisions.length === 0) {
@@ -501,7 +501,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               callId: ctx.callId,
               originChatId: chatId,
               uid: params.itemUid,
-              title: params.title,
+              ...(params.title?.trim() ? { title: params.title.trim() } : {}),
               description: params.description,
               decisions: params.decisions,
               signal: ctx.signal,

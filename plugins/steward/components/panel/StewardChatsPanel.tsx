@@ -320,7 +320,10 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
         </Button>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea
+        className="min-h-0 flex-1"
+        viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+      >
         <div className="space-y-2 p-2.5">
           {loading && chats.length === 0 ? (
             <div className="space-y-2">

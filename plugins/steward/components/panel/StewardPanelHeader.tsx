@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   experimental_copyToClipboard,
   experimental_showErrorToast,
@@ -33,7 +33,7 @@ import {
   STEWARD_AVATAR_GLYPHS,
   STEWARD_TONE_PRESETS,
 } from "../../lib/ui/avatar.ts";
-import { interceptPanelEscape } from "../../lib/ui/escape-guard.ts";
+import { attachWindowEscapeGuard, interceptPanelEscape } from "../../lib/ui/escape-guard.ts";
 import {
   STEWARD_FILTER_LABELS,
   type StewardItemFilter,
@@ -76,6 +76,21 @@ export function StewardPanelHeader({
   const { steward, now } = summary;
   const rpc = useStewardRpcClient();
   const [avatarOpen, setAvatarOpen] = useState(false);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    return attachWindowEscapeGuard(
+      searchInputRef.current,
+      () => {
+        if (searchQuery) {
+          onSearchChange("");
+        } else {
+          onToggleSearch();
+        }
+      },
+      { requireFocusInside: true },
+    );
+  }, [searchOpen, searchQuery, searchInputRef, onSearchChange, onToggleSearch]);
 
   const handleAvatarPatch = async (patch: { glyph?: string; tone?: string }) => {
     const nextAvatar = { ...steward.avatar, kind: "symbol" as const, ...patch };
@@ -217,7 +232,7 @@ export function StewardPanelHeader({
                 aria-label="Filter items"
                 className={COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS}
               >
-                <Icon name="ListFilter" aria-hidden="true" />
+                <Icon name="SlidersHorizontal" aria-hidden="true" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-40">
@@ -281,7 +296,7 @@ export function StewardPanelHeader({
                 <span>{steward.paused ? "Resume" : "Pause"}</span>
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void handleMarkAllSeen()}>
-                <Icon name="CheckCheck" className="size-4" aria-hidden="true" />
+                <Icon name="Check" className="size-4" aria-hidden="true" />
                 <span>Mark all seen</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />

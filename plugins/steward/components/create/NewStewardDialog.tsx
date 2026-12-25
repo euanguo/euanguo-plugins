@@ -50,11 +50,11 @@ import {
   STEWARD_TONE_PRESETS,
   resolveTonePreset,
 } from "../../lib/ui/avatar.ts";
+import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
+import { buildCandidateProviderOrder } from "../../lib/ui/provider-order.ts";
 import { buildStewardSubPath } from "../../lib/ui/route.ts";
 import { StewardAvatar } from "../shared/StewardAvatar.tsx";
 import { StewardHostSelect, StewardRuntimePickers } from "../shared/StewardPickers.tsx";
-
-const PREFERRED_PROVIDER_ORDER = ["claude-code", "codex", "pi", "antigravity-pro"] as const;
 
 export interface NewStewardDialogProps {
   readonly open: boolean;
@@ -100,17 +100,20 @@ export function NewStewardDialog({
   const [boundProjectId, setBoundProjectId] = useState<string | null>(null);
   const [modelValue, setModelValue] = useState<ExperimentalProviderModelPickerValue | null>(null);
   const [resolvingModel, setResolvingModel] = useState(false);
+  const [modelRetryNonce, setModelRetryNonce] = useState(0);
   const [permissionMode, setPermissionMode] = useState<StewardPermissionMode>("auto");
   const [submitting, setSubmitting] = useState(false);
+  const dialogContentRef = useRef<HTMLDivElement | null>(null);
 
-  const preferredProviderId = useMemo(() => {
-    const available = providerState.providers.filter((provider) => provider.available);
-    for (const preferred of PREFERRED_PROVIDER_ORDER) {
-      const matched = available.find((provider) => provider.id === preferred);
-      if (matched) return matched.id;
-    }
-    return available[0]?.id ?? null;
-  }, [providerState.providers]);
+  const primaryHostId = useMemo(
+    () => hosts.find((host) => host.isPrimary)?.id ?? hosts[0]?.id ?? null,
+    [hosts],
+  );
+
+  const candidateProviderIds = useMemo(
+    () => buildCandidateProviderOrder(providerState.providers),
+    [providerState.providers],
+  );
 
   const selectedTemplate = useMemo(
     () => (templateId ? templates.find((tpl) => tpl.id === templateId) ?? null : null),
@@ -121,7 +124,7 @@ export function NewStewardDialog({
   useEffect(() => {
     if (!open) return;
     setTemplatesOpen(initialExpandTemplates || Boolean(initialTemplateId));
-    setHostId(null);
+    setHostId(primaryHostId);
     setBoundProjectId(null);
     setPermissionMode("auto");
     setModelValue(null);
@@ -141,52 +144,123 @@ export function NewStewardDialog({
     setTagline("");
     setFolderName("");
     setAvatar({ kind: "symbol", glyph: "ST", tone: "blue" });
-  }, [open, initialTemplateId, initialExpandTemplates]);
+  }, [open, initialTemplateId, initialExpandTemplates, primaryHostId]);
 
-  // Seed provider/model/reasoningLevel strictly from the live catalog.
+  // Default to the real primary host once hosts load (avoids duplicate "Primary machine" option).
   useEffect(() => {
-    if (!open || modelValue !== null || !preferredProviderId) return;
+    if (!open || hostId !== null || !primaryHostId) return;
+    setHostId(primaryHostId);
+  }, [open, hostId, primaryHostId]);
+
+  // Intercept Escape before BB's global "Back to app" handler when this dialog is open.
+  useEffect(() => {
+    if (!open) return;
+    return attachWindowEscapeGuard(dialogContentRef.current, () => {
+      if (!submitting) {
+        onOpenChange(false);
+      }
+    });
+  }, [open, submitting, onOpenChange]);
+
+  // Seed provider/model/reasoningLevel from the live catalog, falling back across all available providers.
+  useEffect(() => {
+    if (!open || modelValue !== null || modelRetryNonce < 0) return;
+    if (providerState.status === "loading" && candidateProviderIds.length === 0) return;
+
     let cancelled = false;
     const controller = new AbortController();
     setResolvingModel(true);
-    const args = hostId
-      ? { hostId, providerId: preferredProviderId, preferCached: true, signal: controller.signal }
-      : { providerId: preferredProviderId, preferCached: true, signal: controller.signal };
 
-    void sdk.providers
-      .models(args)
-      .then((res) => {
-        if (cancelled) return;
-        const picked =
-          res.models.find((entry) => entry.isDefault) ?? res.models[0] ?? null;
-        if (!picked) {
-          setResolvingModel(false);
-          return;
+    const resolveFromCatalog = async () => {
+      const tried = new Set<string>();
+      const queue = [...candidateProviderIds];
+      if (queue.length === 0) {
+        queue.push("");
+      }
+
+      let fallbackProviderId: string | null = candidateProviderIds[0] ?? null;
+
+      while (queue.length > 0 && !cancelled) {
+        const currentProviderId = queue.shift() ?? "";
+        if (tried.has(currentProviderId)) continue;
+        tried.add(currentProviderId);
+
+        const baseArgs = hostId
+          ? { hostId, preferCached: true, signal: controller.signal }
+          : { preferCached: true, signal: controller.signal };
+        const args = currentProviderId
+          ? { ...baseArgs, providerId: currentProviderId }
+          : baseArgs;
+
+        try {
+          const res = await sdk.providers.models(args);
+          if (cancelled) return;
+
+          // Enqueue any host-available providers reported by execution-options.
+          if (Array.isArray(res.providers)) {
+            const hostOrder = buildCandidateProviderOrder(res.providers);
+            if (!fallbackProviderId && hostOrder[0]) {
+              fallbackProviderId = hostOrder[0];
+            }
+            for (const id of hostOrder) {
+              if (!tried.has(id) && !queue.includes(id)) {
+                queue.push(id);
+              }
+            }
+          }
+
+          const picked =
+            res.models.find((entry) => entry.isDefault) ?? res.models[0] ?? null;
+          if (picked) {
+            const resolvedProviderId =
+              picked.routeProviderId || currentProviderId || fallbackProviderId || "pi";
+            const reasoningLevel =
+              picked.defaultReasoningEffort ||
+              picked.supportedReasoningEfforts[0]?.reasoningEffort ||
+              "high";
+            const defaultTier = picked.supportedServiceTiers?.[0]?.id;
+            setModelValue({
+              providerId: resolvedProviderId,
+              model: picked.model || picked.id,
+              reasoningLevel,
+              ...(defaultTier ? { serviceTier: defaultTier } : {}),
+            });
+            setResolvingModel(false);
+            return;
+          }
+        } catch {
+          // Try next available provider in queue.
         }
-        const reasoningLevel =
-          picked.defaultReasoningEffort ||
-          picked.supportedReasoningEfforts[0]?.reasoningEffort ||
-          "high";
-        const defaultTier = picked.supportedServiceTiers?.[0]?.id;
-        setModelValue({
-          providerId: picked.routeProviderId || preferredProviderId,
-          model: picked.model || picked.id,
-          reasoningLevel,
-          ...(defaultTier ? { serviceTier: defaultTier } : {}),
-        });
+      }
+
+      if (!cancelled) {
+        // Never hide the picker if any provider exists; let the user pick manually.
+        if (fallbackProviderId) {
+          setModelValue({
+            providerId: fallbackProviderId,
+            model: "",
+            reasoningLevel: "high",
+          });
+        }
         setResolvingModel(false);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setResolvingModel(false);
-        }
-      });
+      }
+    };
+
+    void resolveFromCatalog();
 
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [open, modelValue, preferredProviderId, hostId, sdk]);
+  }, [
+    open,
+    modelValue,
+    candidateProviderIds,
+    providerState.status,
+    hostId,
+    sdk,
+    modelRetryNonce,
+  ]);
 
   const applyTemplate = (tpl: StewardTemplateSeed | null) => {
     if (!tpl) {
@@ -202,7 +276,7 @@ export function NewStewardDialog({
 
   const handleSubmit = async () => {
     const trimmedName = name.trim();
-    if (!trimmedName || !modelValue || submitting) return;
+    if (!trimmedName || !modelValue?.model.trim() || submitting) return;
     setSubmitting(true);
     try {
       const created = await rpc.call("createSteward", {
@@ -236,13 +310,20 @@ export function NewStewardDialog({
   };
 
   const tone = resolveTonePreset(avatar.tone);
-  const canSubmit = Boolean(name.trim()) && modelValue !== null && !submitting;
+  const canSubmit =
+    Boolean(name.trim()) &&
+    modelValue !== null &&
+    Boolean(modelValue.model.trim()) &&
+    !submitting;
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!submitting) onOpenChange(next); }}>
-      <DialogContent className="max-w-lg overflow-hidden p-0">
-        <div className={cn("h-2 w-full bg-gradient-to-r", tone.bandClass)} />
-        <div className="space-y-4 px-5 pt-3 pb-5">
+      <DialogContent
+        ref={dialogContentRef}
+        className="flex max-h-[90dvh] max-w-lg flex-col overflow-hidden p-0"
+      >
+        <div className={cn("h-2 w-full shrink-0 bg-gradient-to-r", tone.bandClass)} />
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pt-3 pb-4">
           <DialogHeader>
             <DialogTitle>New steward</DialogTitle>
             <DialogDescription>
@@ -342,7 +423,7 @@ export function NewStewardDialog({
                     setHostId(nextHostId);
                     setModelValue(null);
                   }}
-                  allowDefaultNull
+                  allowDefaultNull={hosts.length === 0}
                   disabled={submitting}
                   className="w-40"
                 />
@@ -357,11 +438,23 @@ export function NewStewardDialog({
                     align="start"
                   />
                 ) : (
-                  <span className="text-xs text-muted-foreground">
-                    {resolvingModel || providerState.status === "loading"
-                      ? "Loading live models…"
-                      : "No available provider model found"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted-foreground">
+                      {resolvingModel || providerState.status === "loading"
+                        ? "Loading live models…"
+                        : "No available provider model found"}
+                    </span>
+                    {!resolvingModel && providerState.status !== "loading" ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setModelRetryNonce((n) => n + 1)}
+                      >
+                        Retry
+                      </Button>
+                    ) : null}
+                  </div>
                 )}
               </div>
               <div className="space-y-1.5">
@@ -449,26 +542,26 @@ export function NewStewardDialog({
               </CollapsibleContent>
             </Collapsible>
           </div>
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={submitting}
-              onClick={() => onOpenChange(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="default"
-              disabled={!canSubmit}
-              onClick={() => void handleSubmit()}
-            >
-              {submitting ? "Creating..." : "Create steward"}
-            </Button>
-          </DialogFooter>
         </div>
+
+        <DialogFooter className="shrink-0 border-t border-border bg-background px-5 py-3">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={submitting}
+            onClick={() => onOpenChange(false)}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            disabled={!canSubmit}
+            onClick={() => void handleSubmit()}
+          >
+            {submitting ? "Creating..." : "Create steward"}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

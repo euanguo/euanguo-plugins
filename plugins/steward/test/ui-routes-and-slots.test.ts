@@ -33,6 +33,7 @@ import {
   buildStewardSubPath,
   parseStewardSubPath,
 } from "../lib/ui/route.ts";
+import { buildCandidateProviderOrder } from "../lib/ui/provider-order.ts";
 
 function makeDecision(overrides: Partial<StewardItemDecision> & { id: string; prompt: string }): StewardItemDecision {
   return {
@@ -465,5 +466,25 @@ describe("Steward item filtering and grouping", () => {
       closedView.needsYouItems.map((i) => i.uid),
       ["i_ask"],
     );
+  });
+});
+
+describe("Steward candidate provider fallback ordering", () => {
+  it("prioritizes known providers and preserves all remaining available providers as fallback", () => {
+    const order = buildCandidateProviderOrder([
+      { id: "bb-harness", available: true },
+      { id: "pi", available: true },
+      { id: "claude-code", available: false },
+      { id: "acp-hermes-agent", available: true },
+      { id: "codex", available: true },
+      { id: "custom-local", available: true },
+    ]);
+    assert.deepEqual(order, [
+      "codex",
+      "pi",
+      "acp-hermes-agent",
+      "bb-harness",
+      "custom-local",
+    ]);
   });
 });

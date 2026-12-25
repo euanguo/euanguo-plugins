@@ -148,7 +148,7 @@ function StewardCardView({
         className="my-1 gap-1.5"
         onClick={() => openPanelDeepLink({ itemUid: targetUid })}
       >
-        <Icon name="ListChecks" className="size-3.5" aria-hidden="true" />
+        <Icon name="ListTodo" className="size-3.5" aria-hidden="true" />
         <span className="max-w-64 truncate">{card.title}</span>
         {card.status ? <Badge variant="secondary">{card.status}</Badge> : null}
       </Button>
@@ -195,8 +195,8 @@ function StewardCardView({
                 kind === "schedule-offer"
                   ? "Clock"
                   : kind === "memory-updated"
-                    ? "Brain"
-                    : "Sparkles"
+                    ? "FileText"
+                    : "Star"
               }
               className="size-3.5 shrink-0 text-muted-foreground"
               aria-hidden="true"
@@ -247,7 +247,7 @@ function StewardCardView({
               size="sm"
               onClick={() => openPanelDeepLink({ openSettings: "soul-memory" })}
             >
-              <Icon name="BookOpen" className="size-3.5" aria-hidden="true" />
+              <Icon name="FileText" className="size-3.5" aria-hidden="true" />
               <span>Open Memory</span>
             </Button>
           ) : null}

@@ -46,11 +46,14 @@ function ColdStartTemplates() {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
 
   return (
-    <ScrollArea className="h-full">
+    <ScrollArea
+      className="h-full"
+      viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+    >
       <div className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-10">
         <EmptyStatePanel className="space-y-3 py-8">
           <div className="mx-auto flex size-10 items-center justify-center rounded-xl border border-border bg-card">
-            <Icon name="Bot" className="size-5 text-foreground" aria-hidden="true" />
+            <Icon name="UserRound" className="size-5 text-foreground" aria-hidden="true" />
           </div>
           <div className="space-y-1">
             <h1 className="text-base font-semibold text-foreground">Create your first Steward</h1>
@@ -166,7 +169,10 @@ function ZeroThreadWelcomeHero({
   };
 
   return (
-    <ScrollArea className="h-full">
+    <ScrollArea
+      className="h-full"
+      viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+    >
       <div className="mx-auto flex max-w-2xl flex-col gap-5 px-6 py-10">
         <div className="flex items-start gap-3.5">
           <StewardAvatar
@@ -198,7 +204,7 @@ function ZeroThreadWelcomeHero({
               onClick={() => void sendMessage(prompt)}
             >
               <Icon
-                name="Sparkles"
+                name="Star"
                 className="mt-0.5 size-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
               />
@@ -234,7 +240,7 @@ function ZeroThreadWelcomeHero({
                 disabled={sending || !draft.trim()}
                 onClick={() => void sendMessage(draft)}
               >
-                <Icon name="Send" className="size-3.5" aria-hidden="true" />
+                <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
                 <span>{sending ? "Starting..." : "Send"}</span>
               </Button>
             </div>
@@ -292,13 +298,13 @@ export function StewardWorkspacePage({ subPath }: PluginNavPanelProps) {
       {
         id: "create-steward-item",
         title: "Create Steward Item",
-        icon: "ListPlus",
+        icon: "MessageSquarePlus",
         experimental_item: ({ message }) => {
           const rawText = message.text.trim();
           if (!rawText) return null;
           return {
             label: "Create Steward Item",
-            icon: "ListPlus",
+            icon: "MessageSquarePlus",
             run: async () => {
               const firstLine = rawText.split(/\r?\n/)[0]?.trim() || "Follow up";
               const title = firstLine.length > 120 ? `${firstLine.slice(0, 117)}…` : firstLine;

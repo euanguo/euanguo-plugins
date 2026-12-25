@@ -260,7 +260,10 @@ export function StewardActivityPanel({ subPath }: PluginNavPanelProps) {
         onNewItem={() => setNewItemOpen(true)}
       />
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea
+        className="min-h-0 flex-1"
+        viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+      >
         <div className="space-y-4 p-3">
           {itemsLoading && items.length === 0 ? (
             <div className="space-y-2">

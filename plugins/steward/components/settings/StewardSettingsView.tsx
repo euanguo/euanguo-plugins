@@ -28,7 +28,7 @@ import {
   useStewardsList,
 } from "../../hooks/use-steward-data.ts";
 import type { StewardRecord } from "../../lib/domain/types.ts";
-import { interceptPanelEscape } from "../../lib/ui/escape-guard.ts";
+import { attachWindowEscapeGuard, interceptPanelEscape } from "../../lib/ui/escape-guard.ts";
 import type { StewardSettingsSubpage } from "../../lib/ui/panel-tabs.ts";
 import { buildStewardSubPath } from "../../lib/ui/route.ts";
 import { StewardRuntimeProjectSection } from "./StewardRuntimeProjectSection.tsx";
@@ -80,6 +80,19 @@ export function StewardSettingsView({
     }
     onExit();
   };
+
+  // Intercept Escape at window capture phase before BB's global "Back to app" handler.
+  useEffect(() => {
+    return attachWindowEscapeGuard(rootRef.current, () => {
+      if (deleteOpen) return;
+      if (subpage) {
+        setSubpage(null);
+        requestAnimationFrame(() => rootRef.current?.focus({ preventScroll: true }));
+      } else {
+        onExit();
+      }
+    });
+  }, [subpage, deleteOpen, onExit]);
 
   const handleDelete = async () => {
     if (deleting) return;
@@ -154,14 +167,17 @@ export function StewardSettingsView({
         </Breadcrumb>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea
+        className="min-h-0 flex-1"
+        viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+      >
         <div className="space-y-4 p-3.5">
           {subpage === null ? (
             <SettingsList label="Steward settings">
               <SettingsListItem
                 title="Soul & Memory"
                 description="Edit SOUL.md and MEMORY.md with CAS protection, inspect topics and monthly journals, or forget a fact."
-                leading={<Icon name="Brain" className="size-4 text-muted-foreground" aria-hidden="true" />}
+                leading={<Icon name="FileText" className="size-4 text-muted-foreground" aria-hidden="true" />}
                 control={
                   <Button
                     type="button"
@@ -176,7 +192,7 @@ export function StewardSettingsView({
               <SettingsListItem
                 title="Runtime & Project"
                 description={`${steward.providerId}/${steward.model} · ${steward.permissionMode} · follow-up: ${steward.followUpMode}`}
-                leading={<Icon name="Cpu" className="size-4 text-muted-foreground" aria-hidden="true" />}
+                leading={<Icon name="Monitor" className="size-4 text-muted-foreground" aria-hidden="true" />}
                 control={
                   <Button
                     type="button"

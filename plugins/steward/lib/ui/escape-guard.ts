@@ -21,10 +21,14 @@ export interface EscapeEventLike {
   readonly currentTarget?: EventTarget | KeyContainerLike | null;
   preventDefault(): void;
   stopPropagation(): void;
+  stopImmediatePropagation?: () => void;
 }
 
 const PORTALED_OVERLAY_SELECTOR =
   '[data-bb-portaled-overlay], [data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
+const FLOATING_POPUP_SELECTOR =
+  '[data-bb-portaled-overlay], [data-radix-popper-content-wrapper], [role="menu"], [role="listbox"], [role="alertdialog"]';
 
 const COMMENT_REDIRECT_EXCLUDE_SELECTOR =
   'button, a, [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], [data-bb-portaled-overlay], [data-radix-popper-content-wrapper]';
@@ -83,8 +87,73 @@ export function interceptPanelEscape(
   if (matchesSelector(event.target, PORTALED_OVERLAY_SELECTOR)) return false;
   event.preventDefault();
   event.stopPropagation();
+  event.stopImmediatePropagation?.();
   onBack();
   return true;
+}
+
+/**
+ * Checks whether a portaled dropdown/listbox/dialog sits *above* `container`
+ * (ignoring any ancestor mobile drawer `[role="dialog"]` that wraps `container`).
+ */
+export function hasPortaledOverlayAbove(
+  container: Element | null,
+  doc: Document = document,
+): boolean {
+  if (!container) return false;
+  const popups = doc.querySelectorAll(FLOATING_POPUP_SELECTOR);
+  for (const el of popups) {
+    if (el === container || el.contains(container)) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+  }
+  const dialogs = doc.querySelectorAll('[role="dialog"]');
+  for (const dlg of dialogs) {
+    if (dlg === container || dlg.contains(container)) continue;
+    if (container.contains(dlg)) continue;
+    const rect = dlg.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && (dlg.textContent ?? "").trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Registers a native `window` capture-phase `Escape` interceptor so right-panel
+ * drill-in views and Steward modals intercept `Escape` *before* BB's global
+ * `"Back to app"` window listener navigates away from `/plugins/steward`.
+ */
+export function attachWindowEscapeGuard(
+  container: Element | null,
+  onBack: () => void,
+  options?: { readonly requireFocusInside?: boolean },
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const requireFocusInside = options?.requireFocusInside ?? false;
+
+  const handler = (event: KeyboardEvent) => {
+    if (event.key !== "Escape") return;
+    if (event.defaultPrevented || isImeEvent(event)) return;
+    if (container && !container.isConnected) return;
+    if (container && hasPortaledOverlayAbove(container)) return;
+    if (requireFocusInside && container) {
+      const targetNode = event.target instanceof Node ? event.target : null;
+      const activeNode = document.activeElement;
+      const insideTarget = targetNode ? container.contains(targetNode) : false;
+      const insideActive = activeNode ? container.contains(activeNode) : false;
+      if (!insideTarget && !insideActive) return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+    onBack();
+  };
+
+  window.addEventListener("keydown", handler, true);
+  return () => {
+    window.removeEventListener("keydown", handler, true);
+  };
 }
 
 /**

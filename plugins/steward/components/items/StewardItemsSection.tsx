@@ -201,7 +201,7 @@ export function StewardItemsSection({
 
       {needsYouItems.length === 0 && !hasWorking && filter === "all" && !query.trim() ? (
         <div className="flex items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2 text-xs text-muted-foreground">
-          <Icon name="CheckCircle2" className="size-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="Check" className="size-3.5 shrink-0" aria-hidden="true" />
           <span>All clear — no open asks or active work.</span>
         </div>
       ) : null}

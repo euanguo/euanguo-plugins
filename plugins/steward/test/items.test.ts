@@ -910,6 +910,40 @@ describe("Steward 6-state item engine & dual-surface blocking ask", () => {
     assert.equal(after.seenEventId, after.latestEventId);
     assert.equal(after.updatedAt, oldTs, "markItemsSeen MUST NOT modify updated_at");
 
+    // QA P2-1 & P2-2: askOwner with existing uid preserves original title when omitted,
+    // and answerItem hands assigneeKind back from owner -> steward.
+    const origItem = await h.itemService.createItem({
+      stewardId: h.stewardA.id,
+      title: "Preserve original title",
+      state: "working",
+    });
+    const askRes = await h.itemService.askOwner({
+      steward: h.stewardA,
+      threadId: "thr_sample0009",
+      callId: "call_preserve_title",
+      originChatId: h.homeChatA.id,
+      uid: origItem.uid,
+      decisions: [
+        {
+          id: "d1",
+          prompt: "Ship now?",
+          options: [{ label: "Yes", value: "yes", recommended: true }],
+        },
+      ],
+    });
+    assert.equal(askRes.item.title, "Preserve original title");
+    assert.equal(askRes.item.assigneeKind, "owner");
+
+    const answered = await h.itemService.answerItem({
+      uid: origItem.uid,
+      answers: [{ decisionId: "d1", value: "yes" }],
+      actor: "owner",
+      wakeTarget: false,
+    });
+    assert.equal(answered.item.state, "working");
+    assert.equal(answered.item.assigneeKind, "steward");
+    assert.equal(answered.item.assigneeStewardId, h.stewardA.id);
+
     h.raw.close();
   });
 });

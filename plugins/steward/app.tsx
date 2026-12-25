@@ -53,7 +53,7 @@ export default definePluginApp((app) => {
   app.slots.navPanel({
     id: "steward",
     title: "Steward",
-    icon: "Bot",
+    icon: "UserRound",
     path: "steward",
     component: LazyStewardWorkspacePage,
     experimental_sidebar: StewardSidebar,
@@ -67,7 +67,7 @@ export default definePluginApp((app) => {
     availability: "fixed",
     id: HOME_TAB_REF.id,
     title: "Home",
-    icon: "ListChecks",
+    icon: "ListTodo",
     layout: "flush",
     experimental_target: HOME_TAB_REF.experimental_target,
     component: LazyStewardActivityPanel,
@@ -78,7 +78,7 @@ export default definePluginApp((app) => {
     availability: "fixed",
     id: "chats",
     title: "Chats",
-    icon: "MessagesSquare",
+    icon: "MessageSquare",
     layout: "flush",
     component: LazyStewardChatsPanel,
   });

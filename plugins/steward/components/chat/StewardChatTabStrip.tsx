@@ -222,7 +222,7 @@ export function StewardChatTabStrip({
                           setRenameDraft(chat.title);
                         }}
                       >
-                        <Icon name="Pencil" className="size-4" aria-hidden="true" />
+                        <Icon name="Edit" className="size-4" aria-hidden="true" />
                         <span>Rename</span>
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
@@ -244,7 +244,7 @@ export function StewardChatTabStrip({
                     setRenameDraft(chat.title);
                   }}
                 >
-                  <Icon name="Pencil" className="size-4" aria-hidden="true" />
+                  <Icon name="Edit" className="size-4" aria-hidden="true" />
                   <span>Rename</span>
                 </ContextMenuItem>
                 <ContextMenuSeparator />

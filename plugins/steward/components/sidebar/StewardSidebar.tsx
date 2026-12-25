@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_useAppPanel,
   useBbNavigate,
@@ -51,6 +51,27 @@ export function StewardSidebar({ subPath }: PluginNavPanelProps) {
   );
   const [createOpen, setCreateOpen] = useState(false);
   const [expandTemplates, setExpandTemplates] = useState(false);
+  const openTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (openTimerRef.current !== null) {
+        window.clearTimeout(openTimerRef.current);
+      }
+    };
+  }, []);
+
+  const openCreateDialogFromMenu = (withTemplates: boolean) => {
+    setExpandTemplates(withTemplates);
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+    }
+    // Defer past mobile DropdownMenu bottom-sheet close transition so dialog isn't dismissed.
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      setCreateOpen(true);
+    }, 60);
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -145,21 +166,15 @@ export function StewardSidebar({ subPath }: PluginNavPanelProps) {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-48">
             <DropdownMenuItem
-              onSelect={() => {
-                setExpandTemplates(false);
-                setCreateOpen(true);
-              }}
+              onSelect={() => openCreateDialogFromMenu(false)}
             >
               <Icon name="Plus" className="size-4" aria-hidden="true" />
               <span>New steward…</span>
             </DropdownMenuItem>
             <DropdownMenuItem
-              onSelect={() => {
-                setExpandTemplates(true);
-                setCreateOpen(true);
-              }}
+              onSelect={() => openCreateDialogFromMenu(true)}
             >
-              <Icon name="LayoutTemplate" className="size-4" aria-hidden="true" />
+              <Icon name="Layers" className="size-4" aria-hidden="true" />
               <span>Browse 5 templates…</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -210,7 +225,10 @@ export function StewardSidebar({ subPath }: PluginNavPanelProps) {
 
       <Separator />
 
-      <ScrollArea className="min-h-0 flex-1 px-2 py-2">
+      <ScrollArea
+        className="min-h-0 flex-1 px-2 py-2"
+        viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+      >
         {loading ? (
           <div className="space-y-2 px-0.5">
             <Skeleton className="h-12 w-full" />
@@ -273,15 +291,15 @@ export function StewardSidebar({ subPath }: PluginNavPanelProps) {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      className="w-full justify-start gap-1.5 px-1.5 text-muted-foreground"
+                      className="w-full min-w-0 max-w-full justify-start gap-1.5 overflow-hidden px-1.5 text-muted-foreground"
                     >
                       <Icon
                         name={isOpen ? "ChevronDown" : "ChevronRight"}
                         className="size-3.5 shrink-0"
                         aria-hidden="true"
                       />
-                      <span className="truncate font-medium">{folder}</span>
-                      <span className="ml-auto text-xs tabular-nums">{entries.length}</span>
+                      <span className="min-w-0 flex-1 truncate text-left font-medium">{folder}</span>
+                      <span className="shrink-0 text-xs tabular-nums">{entries.length}</span>
                     </Button>
                   </CollapsibleTrigger>
                   <CollapsibleContent className="space-y-0.5 pt-0.5">

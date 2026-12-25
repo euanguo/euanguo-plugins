@@ -485,6 +485,9 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     const result = deps.store.updateItemCas(args.uid, args.expectedVersion, {
       decisions: applied.decisions,
       state: nextState,
+      ...(nextState === "working"
+        ? { assigneeKind: "steward" as const, assigneeStewardId: current.stewardId }
+        : {}),
       pendingInteractionId: null,
       snoozedUntil: null,
     });
@@ -694,7 +697,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly callId: string;
     readonly originChatId?: string | null;
     readonly uid?: string;
-    readonly title: string;
+    readonly title?: string;
     readonly description?: string;
     readonly decisions: readonly StewardItemDecisionInput[];
     readonly signal?: AbortSignal;
@@ -720,7 +723,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         );
       }
       const res = deps.store.updateItemCas(existing.uid, undefined, {
-        title: args.title.trim() || existing.title,
+        title: args.title?.trim() || existing.title,
         ...(args.description !== undefined ? { description: args.description } : {}),
         state: "needs_you",
         assigneeKind: "owner",
@@ -736,9 +739,13 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       }
       item = res.item;
     } else {
+      const trimmedTitle = args.title?.trim() ?? "";
+      if (!trimmedTitle) {
+        throw stewardInvalid("askOwner requires title when creating a new item.");
+      }
       item = deps.store.insertItem({
         stewardId: args.steward.id,
-        title: args.title.trim(),
+        title: trimmedTitle,
         description: args.description ?? "",
         state: "needs_you",
         assigneeKind: "owner",

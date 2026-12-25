@@ -6,6 +6,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
+import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
@@ -17,6 +18,13 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@bb-ui/context-menu";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@bb-ui/dropdown-menu";
 import {
   HoverCard,
   HoverCardContent,
@@ -235,49 +243,110 @@ export function StewardSidebarRow({
       </div>
     </div>
   ) : (
-    <Button
-      type="button"
-      variant="ghost"
+    <div
       data-steward-row={steward.slug}
-      aria-current={active ? "page" : undefined}
-      onClick={openHome}
-      onContextMenu={() => setHoverOpen(false)}
       className={cn(
-        "h-auto min-h-12 w-full justify-start gap-2.5 rounded-md border px-2 py-1.5 text-left font-normal whitespace-normal",
+        "group/steward-row flex min-h-12 w-full min-w-0 max-w-full items-center gap-0.5 overflow-hidden rounded-md border pr-1 transition-colors",
         active
           ? "border-border bg-accent text-accent-foreground"
           : "border-transparent bg-transparent hover:bg-accent/55",
         steward.paused && !active && "opacity-70",
       )}
     >
-      <StewardAvatar
-        name={steward.name}
-        avatar={steward.avatar}
-        status={avatarStatus}
-        size="md"
-      />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight text-foreground">
-            {steward.name}
-          </span>
-          {now.needsYouCount > 0 ? (
-            <Badge variant="default" className="shrink-0 tabular-nums">
-              {now.needsYouCount}
-            </Badge>
-          ) : now.unseenCount > 0 ? (
-            <span
-              role="img"
-              aria-label={`${now.unseenCount} unseen updates`}
-              className="size-2 shrink-0 rounded-full bg-primary"
+      <Button
+        type="button"
+        variant="ghost"
+        aria-current={active ? "page" : undefined}
+        onClick={openHome}
+        onContextMenu={() => setHoverOpen(false)}
+        className="h-auto min-h-12 min-w-0 flex-1 justify-start gap-2.5 overflow-hidden border-0 bg-transparent px-2 py-1.5 text-left font-normal whitespace-normal hover:bg-transparent"
+      >
+        <StewardAvatar
+          name={steward.name}
+          avatar={steward.avatar}
+          status={avatarStatus}
+          size="md"
+        />
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight text-foreground">
+              {steward.name}
+            </span>
+            {now.needsYouCount > 0 ? (
+              <Badge variant="default" className="shrink-0 tabular-nums">
+                {now.needsYouCount}
+              </Badge>
+            ) : now.unseenCount > 0 ? (
+              <span
+                role="img"
+                aria-label={`${now.unseenCount} unseen updates`}
+                className="size-2 shrink-0 rounded-full bg-primary"
+              />
+            ) : null}
+          </div>
+          <div className="truncate text-xs leading-tight text-muted-foreground">
+            {now.headline}
+          </div>
+        </div>
+      </Button>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={`Actions for ${steward.name}`}
+            className={cn(
+              "shrink-0 opacity-100 md:opacity-0 md:group-hover/steward-row:opacity-100 md:focus-visible:opacity-100",
+              COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS,
+            )}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <Icon name="MoreHorizontal" className="size-4" aria-hidden="true" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuItem onSelect={openHome}>
+            <Icon name="MessageSquare" className="size-4" aria-hidden="true" />
+            <span>Open Home Chat</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void handleNewTopicChat()}>
+            <Icon name="Plus" className="size-4" aria-hidden="true" />
+            <span>New topic chat</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              setDraftName(steward.name);
+              setRenaming(true);
+            }}
+          >
+            <Icon name="Edit" className="size-4" aria-hidden="true" />
+            <span>Rename</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void handleTogglePause()}>
+            <Icon
+              name={steward.paused ? "Play" : "Pause"}
+              className="size-4"
+              aria-hidden="true"
             />
-          ) : null}
-        </div>
-        <div className="truncate text-xs leading-tight text-muted-foreground">
-          {now.headline}
-        </div>
-      </div>
-    </Button>
+            <span>{steward.paused ? "Resume" : "Pause"}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={handleOpenSettings}>
+            <Icon name="Settings" className="size-4" aria-hidden="true" />
+            <span>Open Settings</span>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="text-destructive focus:text-destructive"
+            onSelect={() => setDeleteOpen(true)}
+          >
+            <Icon name="Trash2" className="size-4" aria-hidden="true" />
+            <span>Delete…</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 
   return (
@@ -327,7 +396,7 @@ export function StewardSidebarRow({
               setRenaming(true);
             }}
           >
-            <Icon name="Pencil" className="size-4" aria-hidden="true" />
+            <Icon name="Edit" className="size-4" aria-hidden="true" />
             <span>Rename</span>
           </ContextMenuItem>
           <ContextMenuItem onSelect={() => void handleTogglePause()}>

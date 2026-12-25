@@ -202,7 +202,7 @@ export function StewardUpcomingSection({
             }
           }}
         >
-          <Icon name="FolderGit2" className="size-3.5 shrink-0" aria-hidden="true" />
+          <Icon name="FolderGit" className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">
             {boundProject
               ? boundProject.name

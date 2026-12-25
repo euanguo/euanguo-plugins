@@ -27,6 +27,90 @@ const FORBIDDEN_LEGACY_NAMES = [
 
 const RAW_HTML_CONTROL_RE = /<(?:button|input|select|textarea)(?=[\s/>])/g;
 
+const PROVEN_BB_ICONS = new Set([
+  "Activity",
+  "AlertCircle",
+  "AlertTriangle",
+  "Archive",
+  "ArchiveRestore",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowTurnBackward",
+  "ArrowUp",
+  "Briefcase",
+  "Bug",
+  "Calendar",
+  "Check",
+  "ChevronDown",
+  "ChevronLeft",
+  "ChevronRight",
+  "ChevronUp",
+  "Circle",
+  "CircleQuestion",
+  "CircleX",
+  "Clock",
+  "Cloud",
+  "Code",
+  "Columns2",
+  "Copy",
+  "CornerUpLeft",
+  "Download",
+  "Edit",
+  "ExternalLink",
+  "Eye",
+  "File",
+  "FileText",
+  "Folder",
+  "FolderGit",
+  "FolderSync",
+  "GitBranch",
+  "GitMerge",
+  "GitPullRequest",
+  "GitPullRequestClosed",
+  "GitPullRequestDraft",
+  "GridView",
+  "GripVertical",
+  "Home",
+  "Info",
+  "Laptop",
+  "Layers",
+  "Link",
+  "ListTodo",
+  "Loading",
+  "Lock",
+  "Maximize2",
+  "MessageSquare",
+  "MessageSquarePlus",
+  "Monitor",
+  "MoreHorizontal",
+  "Palette",
+  "PanelRight",
+  "Paperclip",
+  "Pause",
+  "Pin",
+  "Play",
+  "Plus",
+  "Puzzle",
+  "Repeat",
+  "RotateCcw",
+  "Search",
+  "Settings",
+  "ShieldCheck",
+  "SlidersHorizontal",
+  "Star",
+  "Target",
+  "Terminal",
+  "Trash2",
+  "Upload",
+  "UserRound",
+  "UserRoundPlus",
+  "Users",
+  "Workflow",
+  "X",
+  "Zap",
+]);
+
 function collectJsFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   const results: string[] = [];
@@ -140,5 +224,37 @@ describe("Steward frontend bundle & repository hygiene", () => {
         );
       }
     }
+  });
+
+  it("uses only proven built-in BB icon names so icons never silently fall back to Zap", () => {
+    const files = collectFrontendTsxFiles();
+    const invalid: string[] = [];
+    for (const file of files) {
+      const rel = path.relative(PLUGIN_ROOT, file);
+      const content = readFileSync(file, "utf8");
+      for (const match of content.matchAll(/<Icon\b[^>]*\bname="([A-Za-z0-9]+)"/g)) {
+        const iconName = match[1];
+        if (iconName && !PROVEN_BB_ICONS.has(iconName)) {
+          invalid.push(`${rel}:<Icon name="${iconName}">`);
+        }
+      }
+      for (const match of content.matchAll(/\bicon:\s*"([A-Za-z0-9]+)"/g)) {
+        const iconName = match[1];
+        if (iconName && !PROVEN_BB_ICONS.has(iconName)) {
+          invalid.push(`${rel}:icon:"${iconName}"`);
+        }
+      }
+      for (const match of content.matchAll(
+        /<Icon\b[^>]*\bname=\{[^}]*\}/g,
+      )) {
+        for (const str of match[0].matchAll(/[?:]\s*"([A-Za-z0-9]+)"/g)) {
+          const iconName = str[1];
+          if (iconName && !PROVEN_BB_ICONS.has(iconName)) {
+            invalid.push(`${rel}:<Icon name={... "${iconName}"}>`);
+          }
+        }
+      }
+    }
+    assert.deepEqual(invalid, [], `Unrecognized BB icon names found: ${invalid.join(", ")}`);
   });
 });

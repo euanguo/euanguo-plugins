@@ -15,10 +15,11 @@ Use these four tools inside your Steward session (your Steward context is bound 
 ## Minimal Recipes
 
 - **Track work**: create items as `planned`, move to `working` when active, `waiting` with `waitReason` when blocked externally, and `done` or `canceled` when closed (auto-journals to `memory/journal/YYYY-MM.md`).
-- **Ask the owner**: call `steward_items(action="ask", title="...", decisions=[...])` with concise options and mark one `recommended: true` when you have a clear default.
+- **Ask the owner**: call `steward_items(action="ask", itemUid="...", decisions=[...])` (or pass `title="..."` for a new item) with concise options and mark one `recommended: true` when you have a clear default.
 - **Hand off across stewards**: call `steward_items(action="reassign", itemUid="...", targetStewardSlug="...")`; omit `targetStewardSlug` to escalate back to the owner.
 - **Remember durable facts**: keep `MEMORY.md` concise (`<= 60` lines); store deeper notes via `steward_memory(action="remember", topic="<slug>", fact="...")`.
 - **Inspect large outputs**: leave `format: "concise"` by default; when `format: "detailed"` spills to a file path, read only the needed line range.
+- **CLI fallback**: if the `steward_*` tools are unavailable in your session, run `bb steward item ...`, `bb steward memory ...`, or `bb steward schedule list` directly instead of searching plugin files.
 
 ## Safety Boundaries
 

@@ -39,6 +39,7 @@ import {
   type StewardRecord,
 } from "../../lib/domain/types.ts";
 import {
+  attachWindowEscapeGuard,
   interceptPanelEscape,
   parseItemStepChord,
   shouldRedirectTypingToComment,
@@ -131,6 +132,11 @@ export function StewardItemPane({
     () => stewards.filter((entry) => entry.steward.id !== steward.id),
     [stewards, steward.id],
   );
+
+  // Intercept Escape at window capture phase before BB's global "Back to app" handler.
+  useEffect(() => {
+    return attachWindowEscapeGuard(rootRef.current, onBack);
+  }, [onBack]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (interceptPanelEscape(event, onBack)) return;
@@ -302,7 +308,10 @@ export function StewardItemPane({
         ) : null}
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
+      <ScrollArea
+        className="min-h-0 flex-1"
+        viewportProps={{ className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full" }}
+      >
         <div className="space-y-4 p-3.5">
           {loading && !item ? (
             <div className="space-y-2">
@@ -348,7 +357,7 @@ export function StewardItemPane({
                 ) : (
                   <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                      <Icon name="Inbox" className="size-3.5 text-amber-500" aria-hidden="true" />
+                      <Icon name="AlertCircle" className="size-3.5 text-amber-500" aria-hidden="true" />
                       <span>Needs your review</span>
                     </div>
                     <p className="text-xs text-muted-foreground">
@@ -390,7 +399,7 @@ export function StewardItemPane({
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button type="button" variant="outline" size="sm">
-                          <Icon name="UserCheck" className="size-3.5" aria-hidden="true" />
+                          <Icon name="UserRound" className="size-3.5" aria-hidden="true" />
                           <span>{item.assigneeKind === "owner" ? "Owner" : steward.name}</span>
                         </Button>
                       </DropdownMenuTrigger>

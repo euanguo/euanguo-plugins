@@ -35,7 +35,9 @@ export function StewardHostSelect({
   readonly disabled?: boolean;
   readonly className?: string;
 }) {
-  const showDefaultOption = allowDefaultNull || value === null;
+  const hasPrimaryHost = hosts.some((host) => host.isPrimary);
+  const showDefaultOption =
+    (allowDefaultNull && !hasPrimaryHost) || value === null;
   const hasCurrentInList =
     value === null ? showDefaultOption : hosts.some((host) => host.id === value);
   const current = value ?? LOCAL_HOST_SENTINEL;
@@ -74,20 +76,24 @@ export function StewardRuntimePickers({
   permissionMode,
   onModelChange,
   onPermissionChange,
+  showPermissionPicker = true,
   disabled = false,
   align = "end",
+  className,
 }: {
   readonly hostId: string | null;
   readonly value: ExperimentalProviderModelPickerValue;
   readonly permissionMode: StewardPermissionMode;
   readonly onModelChange: (next: ExperimentalProviderModelPickerValue) => void;
   readonly onPermissionChange: (next: StewardPermissionMode) => void;
+  readonly showPermissionPicker?: boolean;
   readonly disabled?: boolean;
   readonly align?: "start" | "center" | "end";
+  readonly className?: string;
 }) {
   const routing = buildPickerRouting(hostId);
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className={className ?? "flex flex-wrap items-center gap-1.5"}>
       <ProviderModelPicker
         value={value}
         onChange={onModelChange}
@@ -95,18 +101,20 @@ export function StewardRuntimePickers({
         align={align}
         disabled={disabled}
       />
-      <PermissionModePicker
-        providerId={value.providerId}
-        value={permissionMode}
-        onChange={(next) => {
-          if (next === "accept-edits" || next === "auto" || next === "full") {
-            onPermissionChange(next);
-          }
-        }}
-        routing={routing}
-        align={align}
-        disabled={disabled}
-      />
+      {showPermissionPicker ? (
+        <PermissionModePicker
+          providerId={value.providerId}
+          value={permissionMode}
+          onChange={(next) => {
+            if (next === "accept-edits" || next === "auto" || next === "full") {
+              onPermissionChange(next);
+            }
+          }}
+          routing={routing}
+          align={align}
+          disabled={disabled}
+        />
+      ) : null}
     </div>
   );
 }
