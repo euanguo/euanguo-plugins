@@ -79,6 +79,7 @@ function createHarness(initialNow = 1_760_000_000_000) {
   const removedMetaCalls: Array<{ threadId: string; remove: string[] }> = [];
   let failNextSpawn = false;
   let spawnHook: ((args: Record<string, unknown>) => Promise<void>) | null = null;
+  let metadataHook: ((threadId: string) => Promise<void>) | null = null;
   let threadCounter = 0;
   let envCounter = 1;
 
@@ -135,6 +136,7 @@ function createHarness(initialNow = 1_760_000_000_000) {
       },
       updatePluginMetadata: async ({ threadId, remove }) => {
         removedMetaCalls.push({ threadId, remove: remove ?? [] });
+        if (metadataHook) await metadataHook(threadId);
         return {} as never;
       },
       stop: async ({ threadId }) => {
@@ -202,6 +204,9 @@ function createHarness(initialNow = 1_760_000_000_000) {
     },
     setSpawnHook: (fn: ((args: Record<string, unknown>) => Promise<void>) | null) => {
       spawnHook = fn;
+    },
+    setMetadataHook: (fn: ((threadId: string) => Promise<void>) | null) => {
+      metadataHook = fn;
     },
     advanceClock: (ms: number) => {
       clock += ms;
@@ -485,6 +490,30 @@ describe("Steward sessions, auth hardening, locks, runtime switching, schema con
     assert.equal(h.store.getSteward(steward.id), null);
     assert.ok(h.envDeleteCalls.includes("env_primary"));
     assert.equal(h.homeService.getCachedMemory(steward.id), "");
+
+    h.raw.close();
+  });
+
+  it("commits threadId synchronously before awaiting updatePluginMetadata so early thread.idle is never dropped", async () => {
+    const h = createHarness();
+    const { steward, homeChat } = await h.seedSteward();
+
+    // Simulate SDK threadEventGate releasing thread.idle immediately before updatePluginMetadata resolves.
+    h.setMetadataHook(async (threadId) => {
+      await h.sessionService.handleThreadIdle(threadId);
+    });
+
+    const sent = await h.sessionService.sendChatMessage({
+      stewardId: steward.id,
+      chatId: homeChat.id,
+      text: "Quick first turn",
+    });
+
+    assert.equal(sent.delivery, "spawned");
+    assert.equal(sent.chat.threadId, sent.threadId);
+    assert.equal(sent.chat.status, "idle");
+    assert.equal(h.store.getChat(homeChat.id)?.status, "idle");
+    assert.equal(h.store.getSteward(steward.id)?.firstRunState, "done");
 
     h.raw.close();
   });

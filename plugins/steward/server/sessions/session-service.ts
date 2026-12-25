@@ -23,6 +23,7 @@ import { retryIdempotentSdkRead } from "../loopback-retry.ts";
 import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
 
 export interface StewardSessionServiceDeps {
+  readonly pluginId?: string;
   readonly store: StewardStore;
   readonly homeService: StewardHomeService;
   readonly readdGuard?: MemoryReaddGuard;
@@ -105,12 +106,13 @@ function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 export function createStewardSessionService(deps: StewardSessionServiceDeps) {
+  const pluginId = deps.pluginId ?? "steward";
   const now = deps.now ?? (() => Date.now());
   const sweepIntervalMs = deps.sweepIntervalMs ?? STEWARD_IDLE_SWEEP_INTERVAL_MS;
   const lastRuntimeSigByChat = new Map<string, string>();
   const lastUserTextByChat = new Map<string, string>();
   const reapedThreadIds = new Set<string>();
-  const pendingSpawnNonces = new Map<string, string>();
+  const pendingSpawnNonces = new Map<string, { readonly stewardId: string; readonly nonce: string }>();
   const stewardLocks = new Map<string, Promise<void>>();
   const activeStewardOpCounts = new Map<string, number>();
   const activeChatOps = new Set<string>();
@@ -195,16 +197,17 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     steward: StewardRecord,
     chat: StewardChatRecord,
     payloadText: string,
+    onSpawned: (threadId: string) => void,
   ): Promise<string> => {
     const { projectId, environmentId } = requireHomeEnvironment(steward);
     const spawnNonce = randomBytes(16).toString("hex");
-    pendingSpawnNonces.set(chat.id, spawnNonce);
+    pendingSpawnNonces.set(chat.id, { stewardId: steward.id, nonce: spawnNonce });
     try {
       const created = await deps.threads.spawn({
         projectId,
         environment: { type: "reuse", environmentId },
         visibility: "hidden",
-        originPluginId: "steward",
+        originPluginId: pluginId,
         providerId: steward.providerId,
         model: steward.model,
         reasoningLevel: steward.reasoningLevel,
@@ -214,11 +217,14 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
         pluginMetadata: pluginMetadataForChat(steward, chat, spawnNonce),
         input: [{ type: "text", text: payloadText, mentions: [] }],
       });
+      // SDK threadEventGate releases thread.idle/failed at the next await after spawn returns,
+      // so commit threadId synchronously BEFORE awaiting updatePluginMetadata.
+      onSpawned(created.id);
       if (deps.threads.updatePluginMetadata) {
         await deps.threads
           .updatePluginMetadata({
             threadId: created.id,
-            pluginId: "steward",
+            pluginId,
             remove: ["spawnNonce"],
           })
           .catch(() => {});
@@ -270,9 +276,25 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
 
         let threadId = chat.threadId;
         let delivery: "sent" | "queued" | "spawned";
+        let boundChat: StewardChatRecord | null = null;
 
         if (!threadId) {
-          threadId = await spawnHiddenChatThread(steward, chat, payloadText);
+          threadId = await spawnHiddenChatThread(
+            steward,
+            chat,
+            payloadText,
+            (spawnedId) => {
+              lastUserTextByChat.set(chat.id, args.text);
+              lastRuntimeSigByChat.set(chat.id, currentSig);
+              reapedThreadIds.delete(spawnedId);
+              boundChat = deps.store.updateChat(chat.id, {
+                threadId: spawnedId,
+                status: "active",
+                lastActiveAt: ts,
+                ...(externalAskedBy ? { isOwnerOnly: false } : {}),
+              });
+            },
+          );
           delivery = "spawned";
         } else {
           const mode = steward.followUpMode === "queue" ? "queue-if-active" : "steer-if-active";
@@ -284,17 +306,18 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
             input: [{ type: "text", text: payloadText, mentions: [] }],
           });
           delivery = result.delivery;
+          lastUserTextByChat.set(chat.id, args.text);
+          lastRuntimeSigByChat.set(chat.id, currentSig);
+          reapedThreadIds.delete(threadId);
+          boundChat = deps.store.updateChat(chat.id, {
+            threadId,
+            status: "active",
+            lastActiveAt: ts,
+            ...(externalAskedBy ? { isOwnerOnly: false } : {}),
+          });
         }
 
-        lastUserTextByChat.set(chat.id, args.text);
-        lastRuntimeSigByChat.set(chat.id, currentSig);
-        reapedThreadIds.delete(threadId);
-        const updatedChat = deps.store.updateChat(chat.id, {
-          threadId,
-          status: "active",
-          lastActiveAt: ts,
-          ...(externalAskedBy ? { isOwnerOnly: false } : {}),
-        });
+        const updatedChat = deps.store.getChat(chat.id) ?? boundChat;
         if (!updatedChat) {
           throw new Error(`Failed to update chat ${chat.id}`);
         }
@@ -553,29 +576,38 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
         };
 
         const handoffPrompt = buildContinuityHandoffPrompt(draftSteward, previousSummary);
-        const newThreadId = await spawnHiddenChatThread(draftSteward, homeChat, handoffPrompt);
+        let updated: StewardRecord | null = null;
+        let updatedHomeChat: StewardChatRecord | null = null;
+        const newThreadId = await spawnHiddenChatThread(
+          draftSteward,
+          homeChat,
+          handoffPrompt,
+          (spawnedId) => {
+            updated = deps.store.updateSteward(current.id, {
+              hostId: targetHostId,
+              projectId: targetProjectId,
+              homeEnvironmentId: targetHomeEnvironmentId,
+              homePath: targetHomePath,
+              providerId: nextProviderId,
+              model: nextModel,
+              reasoningLevel: nextReasoningLevel,
+              serviceTier: nextServiceTier,
+              permissionMode: nextPermissionMode,
+            });
+            if (!updated) throw stewardNotFound(`Steward "${current.id}" not found.`);
 
-        const updated = deps.store.updateSteward(current.id, {
-          hostId: targetHostId,
-          projectId: targetProjectId,
-          homeEnvironmentId: targetHomeEnvironmentId,
-          homePath: targetHomePath,
-          providerId: nextProviderId,
-          model: nextModel,
-          reasoningLevel: nextReasoningLevel,
-          serviceTier: nextServiceTier,
-          permissionMode: nextPermissionMode,
-        });
+            updatedHomeChat = deps.store.updateChat(homeChat.id, {
+              threadId: spawnedId,
+              projectId: targetProjectId,
+              status: "idle",
+              lastActiveAt: now(),
+            });
+            lastRuntimeSigByChat.set(homeChat.id, runtimeSignature(updated));
+            reapedThreadIds.delete(spawnedId);
+          },
+        );
         if (!updated) throw stewardNotFound(`Steward "${current.id}" not found.`);
-
-        const updatedHomeChat = deps.store.updateChat(homeChat.id, {
-          threadId: newThreadId,
-          projectId: targetProjectId,
-          status: "idle",
-          lastActiveAt: now(),
-        });
-        lastRuntimeSigByChat.set(homeChat.id, runtimeSignature(updated));
-        reapedThreadIds.delete(newThreadId);
+        const committedSteward: StewardRecord = updated;
 
         // Success path ONLY: archive old Home thread and detach/archive old Topic threads.
         if (previousThreadId !== newThreadId) {
@@ -603,10 +635,10 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           await deps.homeService.bestEffortDeleteEnvironment(current.homeEnvironmentId);
         }
 
-        notifyChange(updated.id, ["steward", "chats", "home"]);
+        notifyChange(committedSteward.id, ["steward", "chats", "home"]);
         return {
-          steward: updated,
-          homeChat: updatedHomeChat,
+          steward: committedSteward,
+          homeChat: deps.store.getChat(homeChat.id) ?? updatedHomeChat,
           handoffMode: "recreated",
           previousThreadId,
           newThreadId,
@@ -622,7 +654,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   const configureAgent = (
     context: PluginAgentConfigurationContext,
   ): PluginAgentConfiguration => {
-    if (context.origin?.pluginId !== "steward" || context.origin?.kind === "fork") {
+    if (context.origin?.pluginId !== pluginId || context.origin?.kind === "fork") {
       return { tools: [], skills: [] };
     }
     const rawStewardId = context.pluginMetadata?.stewardId;
@@ -642,10 +674,13 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     } else {
       const chatId = context.pluginMetadata?.chatId;
       const spawnNonce = context.pluginMetadata?.spawnNonce;
+      const pending =
+        typeof chatId === "string" ? pendingSpawnNonces.get(chatId) : undefined;
       if (
-        typeof chatId !== "string" ||
+        !pending ||
+        pending.stewardId !== steward.id ||
         typeof spawnNonce !== "string" ||
-        pendingSpawnNonces.get(chatId) !== spawnNonce
+        pending.nonce !== spawnNonce
       ) {
         return { tools: [], skills: [] };
       }
@@ -720,6 +755,7 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       if (!threadId || reapedThreadIds.has(threadId)) continue;
       try {
         await deps.threads.stop({ threadId });
+        if (deps.store.getChat(chat.id)?.status !== "idle") continue;
         reapedThreadIds.add(threadId);
         deps.store.updateChat(chat.id, { status: "idle" });
         stoppedIds.push(threadId);

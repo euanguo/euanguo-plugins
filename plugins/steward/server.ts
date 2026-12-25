@@ -42,6 +42,7 @@ export default function plugin(bb: BbPluginApi) {
   });
 
   const sessionService = createStewardSessionService({
+    pluginId: bb.pluginId,
     store,
     homeService,
     readdGuard,
