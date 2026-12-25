@@ -24,11 +24,7 @@ export function StewardHoverNeedsYou({
   if (total === 0) return null;
 
   return (
-    <div
-      className="space-y-2"
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
-    >
+    <div className="space-y-2">
       <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
         <div className="min-w-0">
           <div className="truncate text-xs font-semibold text-foreground">

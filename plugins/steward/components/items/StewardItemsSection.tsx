@@ -27,7 +27,7 @@ function ItemRow({
 }: {
   readonly item: StewardItemRecord;
   readonly onOpen: (uid: string) => void;
-  readonly registerRef: (uid: string, node: HTMLDivElement | null) => void;
+  readonly registerRef: (uid: string, node: HTMLElement | null) => void;
 }) {
   const [hoverOpen, setHoverOpen] = useState(false);
 
@@ -39,20 +39,14 @@ function ItemRow({
       closeDelay={120}
     >
       <HoverCardTrigger asChild>
-        <div
+        <Button
           ref={(node) => registerRef(item.uid, node)}
-          role="button"
-          tabIndex={0}
+          type="button"
+          variant="ghost"
           data-steward-item-row={item.uid}
           onClick={() => onOpen(item.uid)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.preventDefault();
-              onOpen(item.uid);
-            }
-          }}
           className={cn(
-            "group flex w-full cursor-pointer items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-left transition-colors outline-none hover:bg-accent/60 focus-visible:ring-1 focus-visible:ring-ring",
+            "group h-auto w-full items-start justify-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-left font-normal whitespace-normal hover:bg-accent/60",
             item.state === "done" || item.state === "canceled" ? "opacity-75" : "",
           )}
         >
@@ -106,7 +100,7 @@ function ItemRow({
               </div>
             ) : null}
           </div>
-        </div>
+        </Button>
       </HoverCardTrigger>
       <HoverCardContent
         side="left"
@@ -146,7 +140,7 @@ export function StewardItemsSection({
   readonly onNewItem: () => void;
   readonly onClearSearch: () => void;
   readonly needsYouRef?: React.RefObject<HTMLDivElement | null>;
-  readonly registerRowRef: (uid: string, node: HTMLDivElement | null) => void;
+  readonly registerRowRef: (uid: string, node: HTMLElement | null) => void;
 }) {
   const { buckets, needsYouItems } = buildVisibleItemBuckets(items, {
     filter,

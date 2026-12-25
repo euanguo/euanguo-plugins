@@ -38,53 +38,48 @@ function WorkerRow({
 }) {
   return (
     <div
-      role="button"
-      tabIndex={worker.threadId ? 0 : -1}
-      onClick={() => {
-        if (worker.threadId) onOpen();
-      }}
-      onKeyDown={(event) => {
-        if (!worker.threadId) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          onOpen();
-        }
-      }}
       className={cn(
-        "flex items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring",
-        worker.threadId ? "cursor-pointer hover:bg-accent/60" : "opacity-70",
+        "flex items-start gap-2 rounded-md border border-transparent px-2 py-1.5 text-left",
+        worker.threadId ? "hover:bg-accent/60" : "opacity-70",
       )}
     >
-      <Icon
-        name="GitBranch"
-        className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden="true"
-      />
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-xs font-medium text-foreground">
-            {worker.title}
+      <Button
+        type="button"
+        variant="ghost"
+        disabled={!worker.threadId}
+        onClick={onOpen}
+        className="h-auto min-w-0 flex-1 items-start justify-start gap-2 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
+      >
+        <Icon
+          name="GitBranch"
+          className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <span className="min-w-0 flex-1 space-y-0.5">
+          <span className="flex items-center justify-between gap-2">
+            <span className="truncate text-xs font-medium text-foreground">
+              {worker.title}
+            </span>
+            <Badge variant="outline" className="shrink-0">
+              {worker.status}
+            </Badge>
           </span>
-          <Badge variant="outline" className="shrink-0">
-            {worker.status}
-          </Badge>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
           {worker.branchName ? (
-            <span className="truncate font-mono">{worker.branchName}</span>
+            <span className="block truncate font-mono text-[11px] text-muted-foreground">
+              {worker.branchName}
+            </span>
           ) : null}
-          {worker.prUrl ? (
-            <UrlLink
-              href={worker.prUrl}
-              onClick={(event) => event.stopPropagation()}
-              className="inline-flex items-center gap-0.5 text-foreground hover:underline"
-            >
-              <Icon name="ExternalLink" className="size-3" aria-hidden="true" />
-              <span>PR</span>
-            </UrlLink>
-          ) : null}
-        </div>
-      </div>
+        </span>
+      </Button>
+      {worker.prUrl ? (
+        <UrlLink
+          href={worker.prUrl}
+          className="mt-0.5 inline-flex shrink-0 items-center gap-0.5 text-[11px] text-foreground hover:underline"
+        >
+          <Icon name="ExternalLink" className="size-3" aria-hidden="true" />
+          <span>PR</span>
+        </UrlLink>
+      ) : null}
     </div>
   );
 }
@@ -295,27 +290,21 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
                           </span>
                         )}
 
-                        <div
-                          role="button"
-                          tabIndex={0}
+                        <Button
+                          type="button"
+                          variant="ghost"
                           onClick={() => openChatInStage(chat)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              openChatInStage(chat);
-                            }
-                          }}
-                          className="min-w-0 flex-1 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                          className="h-auto min-w-0 flex-1 flex-col items-stretch justify-start gap-0.5 p-0 text-left font-normal whitespace-normal hover:bg-transparent"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center justify-between gap-2">
                             <span className="truncate text-xs font-medium text-foreground">
                               {chat.title}
                             </span>
                             <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
                               {formatRelativeTime(chat.lastActiveAt)}
                             </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          </span>
+                          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                             <span>{chat.kind}</span>
                             <span>·</span>
                             <span>{chat.status}</span>
@@ -327,8 +316,8 @@ export function StewardChatsPanel({ subPath }: PluginNavPanelProps) {
                                 </span>
                               </>
                             ) : null}
-                          </div>
-                        </div>
+                          </span>
+                        </Button>
                       </div>
 
                       {hasWorkers ? (

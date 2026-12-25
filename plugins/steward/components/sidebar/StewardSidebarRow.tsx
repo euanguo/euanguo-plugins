@@ -5,6 +5,7 @@ import {
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
+import { Button } from "@bb-ui/button";
 import {
   ConfirmDeleteDialog,
   ConfirmDeleteDialogContent,
@@ -34,6 +35,7 @@ import {
   HOME_OPEN_TAB_REF,
   createNeedsYouTarget,
   createSettingsTarget,
+  setPendingPanelDeepLink,
 } from "../../lib/ui/panel-tabs.ts";
 import { buildStewardSubPath } from "../../lib/ui/route.ts";
 import { StewardAvatar, resolveAvatarStatus } from "../shared/StewardAvatar.tsx";
@@ -88,6 +90,13 @@ export function StewardSidebarRow({
 
   const handleReviewNeedsYou = () => {
     setHoverOpen(false);
+    setPendingPanelDeepLink({
+      stewardId: steward.id,
+      stewardSlug: steward.slug,
+      focusSection: "needs-you",
+      itemUid: null,
+      openSettings: null,
+    });
     openHome();
     appPanel.openTab({
       tab: HOME_OPEN_TAB_REF,
@@ -96,6 +105,13 @@ export function StewardSidebarRow({
   };
 
   const handleOpenSettings = () => {
+    setPendingPanelDeepLink({
+      stewardId: steward.id,
+      stewardSlug: steward.slug,
+      focusSection: null,
+      itemUid: null,
+      openSettings: "runtime",
+    });
     openHome();
     appPanel.openTab({
       tab: HOME_OPEN_TAB_REF,
@@ -182,25 +198,52 @@ export function StewardSidebarRow({
     }
   };
 
-  const rowInner = (
+  const rowInner = renaming ? (
     <div
-      role="button"
-      tabIndex={renaming ? -1 : 0}
+      data-steward-row={steward.slug}
+      className={cn(
+        "flex min-h-12 w-full items-center gap-2.5 rounded-md border border-border bg-accent px-2 py-1.5 text-left",
+      )}
+    >
+      <StewardAvatar
+        name={steward.name}
+        avatar={steward.avatar}
+        status={avatarStatus}
+        size="md"
+      />
+      <div className="min-w-0 flex-1">
+        <Input
+          ref={renameInputRef}
+          value={draftName}
+          maxLength={80}
+          aria-label="Rename steward"
+          onClick={(event) => event.stopPropagation()}
+          onChange={(event) => setDraftName(event.target.value)}
+          onBlur={() => void commitRename()}
+          onKeyDown={(event) => {
+            event.stopPropagation();
+            if (event.key === "Enter") {
+              event.preventDefault();
+              void commitRename();
+            } else if (event.key === "Escape") {
+              event.preventDefault();
+              setDraftName(steward.name);
+              setRenaming(false);
+            }
+          }}
+        />
+      </div>
+    </div>
+  ) : (
+    <Button
+      type="button"
+      variant="ghost"
       data-steward-row={steward.slug}
       aria-current={active ? "page" : undefined}
-      onClick={() => {
-        if (!renaming) openHome();
-      }}
+      onClick={openHome}
       onContextMenu={() => setHoverOpen(false)}
-      onKeyDown={(event) => {
-        if (renaming) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          openHome();
-        }
-      }}
       className={cn(
-        "flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-md border px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        "h-auto min-h-12 w-full justify-start gap-2.5 rounded-md border px-2 py-1.5 text-left font-normal whitespace-normal",
         active
           ? "border-border bg-accent text-accent-foreground"
           : "border-transparent bg-transparent hover:bg-accent/55",
@@ -215,37 +258,14 @@ export function StewardSidebarRow({
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          {renaming ? (
-            <Input
-              ref={renameInputRef}
-              value={draftName}
-              maxLength={80}
-              aria-label="Rename steward"
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) => setDraftName(event.target.value)}
-              onBlur={() => void commitRename()}
-              onKeyDown={(event) => {
-                event.stopPropagation();
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  void commitRename();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  setDraftName(steward.name);
-                  setRenaming(false);
-                }
-              }}
-            />
-          ) : (
-            <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight text-foreground">
-              {steward.name}
-            </span>
-          )}
-          {!renaming && now.needsYouCount > 0 ? (
+          <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight text-foreground">
+            {steward.name}
+          </span>
+          {now.needsYouCount > 0 ? (
             <Badge variant="default" className="shrink-0 tabular-nums">
               {now.needsYouCount}
             </Badge>
-          ) : !renaming && now.unseenCount > 0 ? (
+          ) : now.unseenCount > 0 ? (
             <span
               role="img"
               aria-label={`${now.unseenCount} unseen updates`}
@@ -253,13 +273,11 @@ export function StewardSidebarRow({
             />
           ) : null}
         </div>
-        {!renaming ? (
-          <div className="truncate text-xs leading-tight text-muted-foreground">
-            {now.headline}
-          </div>
-        ) : null}
+        <div className="truncate text-xs leading-tight text-muted-foreground">
+          {now.headline}
+        </div>
       </div>
-    </div>
+    </Button>
   );
 
   return (

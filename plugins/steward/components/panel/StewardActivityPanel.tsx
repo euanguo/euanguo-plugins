@@ -8,6 +8,7 @@ import { EmptyStatePanel } from "@bb-ui/empty-state";
 import { ScrollArea } from "@bb-ui/scroll-area";
 import { Skeleton } from "@bb-ui/skeleton";
 import {
+  invalidateStewardScopes,
   optimisticMarkItemsSeen,
   useStewardItems,
   useStewardRpcClient,
@@ -16,6 +17,7 @@ import {
 import { buildVisibleItemBuckets, type StewardItemFilter } from "../../lib/ui/item-filters.ts";
 import {
   HOME_TAB_REF,
+  consumePendingPanelDeepLinkForSteward,
   type StewardSettingsSubpage,
 } from "../../lib/ui/panel-tabs.ts";
 import { parseStewardSubPath } from "../../lib/ui/route.ts";
@@ -60,7 +62,7 @@ export function StewardActivityPanel({ subPath }: PluginNavPanelProps) {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const gearRef = useRef<HTMLButtonElement | null>(null);
   const needsYouRef = useRef<HTMLDivElement | null>(null);
-  const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const rowRefs = useRef(new Map<string, HTMLElement>());
   const lastReturnUidRef = useRef<string | null>(null);
   const markedStewardRef = useRef<string | null>(null);
   const prevStewardIdRef = useRef<string | null>(stewardId);
@@ -83,29 +85,46 @@ export function StewardActivityPanel({ subPath }: PluginNavPanelProps) {
     markedStewardRef.current = null;
   }, [stewardId]);
 
-  // Consume deep-link target from Sidebar HoverCard, chat item-chip, or memory-updated card.
+  // Consume deep-link targets from both SDK fixed-tab target and cross-route pending queue.
   useEffect(() => {
-    if (!targetState) return;
-    const { target, clear } = targetState;
-    if (target.itemUid) {
-      setSettingsOpen(false);
-      setActiveItemUid(target.itemUid);
-    } else if (target.openSettings) {
-      setActiveItemUid(null);
-      setSettingsSubpage(target.openSettings);
-      setSettingsOpen(true);
-    } else if (target.focusSection === "needs-you") {
-      setActiveItemUid(null);
-      setSettingsOpen(false);
-      requestAnimationFrame(() => needsYouRef.current?.focus({ preventScroll: false }));
-    }
-    clear();
-  }, [targetState]);
+    const applyDeepLink = (link: {
+      readonly focusSection?: "needs-you" | null;
+      readonly itemUid?: string | null;
+      readonly openSettings?: StewardSettingsSubpage | null;
+    }) => {
+      if (link.itemUid) {
+        setSettingsOpen(false);
+        setActiveItemUid(link.itemUid);
+      } else if (link.openSettings) {
+        setActiveItemUid(null);
+        setSettingsSubpage(link.openSettings);
+        setSettingsOpen(true);
+      } else if (link.focusSection === "needs-you") {
+        setActiveItemUid(null);
+        setSettingsOpen(false);
+        requestAnimationFrame(() => needsYouRef.current?.focus({ preventScroll: false }));
+      }
+    };
 
-  // Auto-mark unseen items when viewing the panel root without mutating sort order.
+    if (activeSummary) {
+      const queued = consumePendingPanelDeepLinkForSteward(activeSummary.steward);
+      if (queued) {
+        applyDeepLink(queued);
+      }
+    }
+    if (targetState) {
+      applyDeepLink(targetState.target);
+      targetState.clear();
+    }
+  }, [activeSummary, targetState]);
+
+  // Auto-mark unseen items (bounded to server's max 200 per request) without scrambling order.
   useEffect(() => {
     if (!visible || !stewardId || activeItemUid || settingsOpen) return;
-    const unseenUids = items.filter((item) => item.hasUnseen).map((item) => item.uid);
+    const unseenUids = items
+      .filter((item) => item.hasUnseen)
+      .slice(0, 200)
+      .map((item) => item.uid);
     if (unseenUids.length === 0) return;
     const signature = `${stewardId}:${unseenUids.join(",")}`;
     if (markedStewardRef.current === signature) return;
@@ -116,12 +135,13 @@ export function StewardActivityPanel({ subPath }: PluginNavPanelProps) {
         .call("markItemsSeen", { stewardId, itemUids: unseenUids })
         .catch(() => {
           markedStewardRef.current = null;
+          invalidateStewardScopes(stewardId, ["items", "stewards"]);
         });
     }, 600);
     return () => window.clearTimeout(timer);
   }, [visible, stewardId, activeItemUid, settingsOpen, items, rpc]);
 
-  const registerRowRef = useCallback((uid: string, node: HTMLDivElement | null) => {
+  const registerRowRef = useCallback((uid: string, node: HTMLElement | null) => {
     if (node) rowRefs.current.set(uid, node);
     else rowRefs.current.delete(uid);
   }, []);
@@ -207,7 +227,8 @@ export function StewardActivityPanel({ subPath }: PluginNavPanelProps) {
   }
 
   return (
-    <div
+    <section
+      aria-label="Steward activity panel"
       data-steward-home-panel=""
       onKeyDown={handlePanelKeyDown}
       className="flex h-full min-h-0 flex-col bg-background"
@@ -289,6 +310,6 @@ export function StewardActivityPanel({ subPath }: PluginNavPanelProps) {
           setActiveItemUid(uid);
         }}
       />
-    </div>
+    </section>
   );
 }

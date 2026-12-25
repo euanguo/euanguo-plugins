@@ -29,7 +29,11 @@ import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
 import { useStewardsList } from "../../hooks/use-steward-data.ts";
 import type { StewardSummaryView } from "../../lib/domain/types.ts";
-import { HOME_OPEN_TAB_REF, createNeedsYouTarget } from "../../lib/ui/panel-tabs.ts";
+import {
+  HOME_OPEN_TAB_REF,
+  createNeedsYouTarget,
+  setPendingPanelDeepLink,
+} from "../../lib/ui/panel-tabs.ts";
 import { buildStewardSubPath, parseStewardSubPath } from "../../lib/ui/route.ts";
 import { NewStewardDialog } from "../create/NewStewardDialog.tsx";
 import { StewardErrorBanner } from "../shared/StewardErrorBanner.tsx";
@@ -178,6 +182,13 @@ export function StewardSidebar({ subPath }: PluginNavPanelProps) {
                 variant="outline"
                 size="sm"
                 onClick={() => {
+                  setPendingPanelDeepLink({
+                    stewardId: steward.id,
+                    stewardSlug: steward.slug,
+                    focusSection: "needs-you",
+                    itemUid: null,
+                    openSettings: null,
+                  });
                   navigate.toPluginPanel("steward", {
                     subPath: buildStewardSubPath({ slug: steward.slug }),
                   });

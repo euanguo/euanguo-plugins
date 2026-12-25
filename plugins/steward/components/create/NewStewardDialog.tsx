@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   experimental_showErrorToast,
+  experimental_useProviders,
   useBbNavigate,
+  useSdk,
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
@@ -44,11 +46,7 @@ import { buildStewardSubPath } from "../../lib/ui/route.ts";
 import { StewardAvatar } from "../shared/StewardAvatar.tsx";
 import { StewardHostSelect, StewardRuntimePickers } from "../shared/StewardPickers.tsx";
 
-const DEFAULT_MODEL_VALUE: ExperimentalProviderModelPickerValue = {
-  providerId: "pi",
-  model: "default",
-  reasoningLevel: "high",
-};
+const PREFERRED_PROVIDER_ORDER = ["claude-code", "codex", "pi", "antigravity-pro"] as const;
 
 export interface NewStewardDialogProps {
   readonly open: boolean;
@@ -64,13 +62,17 @@ export function NewStewardDialog({
   initialExpandTemplates = false,
 }: NewStewardDialogProps) {
   const rpc = useStewardRpcClient();
+  const sdk = useSdk();
   const navigate = useBbNavigate();
+  const providerState = experimental_useProviders();
   const { hosts } = useBbHosts(open);
   const { templates: remoteTemplates } = useStewardTemplates(open);
   const templates = remoteTemplates.length > 0 ? remoteTemplates : STEWARD_TEMPLATES;
 
   const [templateId, setTemplateId] = useState<string | null>(initialTemplateId);
-  const [templatesOpen, setTemplatesOpen] = useState(initialExpandTemplates || Boolean(initialTemplateId));
+  const [templatesOpen, setTemplatesOpen] = useState(
+    initialExpandTemplates || Boolean(initialTemplateId),
+  );
   const [name, setName] = useState("");
   const [tagline, setTagline] = useState("");
   const [folderName, setFolderName] = useState("");
@@ -80,18 +82,32 @@ export function NewStewardDialog({
     tone: "blue",
   });
   const [hostId, setHostId] = useState<string | null>(null);
-  const [modelValue, setModelValue] = useState<ExperimentalProviderModelPickerValue>(DEFAULT_MODEL_VALUE);
+  const [modelValue, setModelValue] = useState<ExperimentalProviderModelPickerValue | null>(null);
+  const [resolvingModel, setResolvingModel] = useState(false);
   const [permissionMode, setPermissionMode] = useState<StewardPermissionMode>("auto");
   const [submitting, setSubmitting] = useState(false);
+
+  const preferredProviderId = useMemo(() => {
+    const available = providerState.providers.filter((provider) => provider.available);
+    for (const preferred of PREFERRED_PROVIDER_ORDER) {
+      const matched = available.find((provider) => provider.id === preferred);
+      if (matched) return matched.id;
+    }
+    return available[0]?.id ?? null;
+  }, [providerState.providers]);
 
   const selectedTemplate = useMemo(
     () => (templateId ? templates.find((tpl) => tpl.id === templateId) ?? null : null),
     [templateId, templates],
   );
 
+  // Reset form fields cleanly on every open.
   useEffect(() => {
     if (!open) return;
     setTemplatesOpen(initialExpandTemplates || Boolean(initialTemplateId));
+    setHostId(null);
+    setPermissionMode("auto");
+    setModelValue(null);
     if (initialTemplateId) {
       const tpl = templates.find((entry) => entry.id === initialTemplateId);
       if (tpl) {
@@ -108,9 +124,52 @@ export function NewStewardDialog({
     setTagline("");
     setFolderName("");
     setAvatar({ kind: "symbol", glyph: "ST", tone: "blue" });
-    setHostId(null);
-    setPermissionMode("auto");
   }, [open, initialTemplateId, initialExpandTemplates, templates]);
+
+  // Seed provider/model/reasoningLevel strictly from the live catalog.
+  useEffect(() => {
+    if (!open || modelValue !== null || !preferredProviderId) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    setResolvingModel(true);
+    const args = hostId
+      ? { hostId, providerId: preferredProviderId, preferCached: true, signal: controller.signal }
+      : { providerId: preferredProviderId, preferCached: true, signal: controller.signal };
+
+    void sdk.providers
+      .models(args)
+      .then((res) => {
+        if (cancelled) return;
+        const picked =
+          res.models.find((entry) => entry.isDefault) ?? res.models[0] ?? null;
+        if (!picked) {
+          setResolvingModel(false);
+          return;
+        }
+        const reasoningLevel =
+          picked.defaultReasoningEffort ||
+          picked.supportedReasoningEfforts[0]?.reasoningEffort ||
+          "high";
+        const defaultTier = picked.supportedServiceTiers?.[0]?.id;
+        setModelValue({
+          providerId: picked.routeProviderId || preferredProviderId,
+          model: picked.model || picked.id,
+          reasoningLevel,
+          ...(defaultTier ? { serviceTier: defaultTier } : {}),
+        });
+        setResolvingModel(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResolvingModel(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [open, modelValue, preferredProviderId, hostId, sdk]);
 
   const applyTemplate = (tpl: StewardTemplateSeed | null) => {
     if (!tpl) {
@@ -126,7 +185,7 @@ export function NewStewardDialog({
 
   const handleSubmit = async () => {
     const trimmedName = name.trim();
-    if (!trimmedName || submitting) return;
+    if (!trimmedName || !modelValue || submitting) return;
     setSubmitting(true);
     try {
       const created = await rpc.call("createSteward", {
@@ -159,6 +218,7 @@ export function NewStewardDialog({
   };
 
   const tone = resolveTonePreset(avatar.tone);
+  const canSubmit = Boolean(name.trim()) && modelValue !== null && !submitting;
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!submitting) onOpenChange(next); }}>
@@ -260,19 +320,31 @@ export function NewStewardDialog({
                 <StewardHostSelect
                   hosts={hosts}
                   value={hostId}
-                  onChange={setHostId}
+                  onChange={(nextHostId) => {
+                    setHostId(nextHostId);
+                    setModelValue(null);
+                  }}
+                  allowDefaultNull
                   disabled={submitting}
                   className="w-40"
                 />
-                <StewardRuntimePickers
-                  hostId={hostId}
-                  value={modelValue}
-                  permissionMode={permissionMode}
-                  onModelChange={setModelValue}
-                  onPermissionChange={setPermissionMode}
-                  disabled={submitting}
-                  align="start"
-                />
+                {modelValue ? (
+                  <StewardRuntimePickers
+                    hostId={hostId}
+                    value={modelValue}
+                    permissionMode={permissionMode}
+                    onModelChange={setModelValue}
+                    onPermissionChange={setPermissionMode}
+                    disabled={submitting}
+                    align="start"
+                  />
+                ) : (
+                  <span className="text-xs text-muted-foreground">
+                    {resolvingModel || providerState.status === "loading"
+                      ? "Loading live models…"
+                      : "No available provider model found"}
+                  </span>
+                )}
               </div>
             </div>
 
@@ -304,19 +376,13 @@ export function NewStewardDialog({
                   {templates.map((tpl) => {
                     const active = selectedTemplate?.id === tpl.id;
                     return (
-                      <div
+                      <Button
                         key={tpl.id}
-                        role="button"
-                        tabIndex={0}
+                        type="button"
+                        variant="ghost"
                         onClick={() => applyTemplate(tpl)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            applyTemplate(tpl);
-                          }
-                        }}
                         className={cn(
-                          "flex cursor-pointer items-start gap-2 rounded-md border p-2 text-left transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                          "h-auto w-full items-start justify-start gap-2 rounded-md border p-2 text-left font-normal whitespace-normal",
                           active
                             ? "border-foreground bg-accent"
                             : "border-border bg-card hover:bg-accent/50",
@@ -334,7 +400,7 @@ export function NewStewardDialog({
                             {tpl.tagline}
                           </p>
                         </div>
-                      </div>
+                      </Button>
                     );
                   })}
                 </div>
@@ -354,7 +420,7 @@ export function NewStewardDialog({
             <Button
               type="button"
               variant="default"
-              disabled={submitting || !name.trim()}
+              disabled={!canSubmit}
               onClick={() => void handleSubmit()}
             >
               {submitting ? "Creating..." : "Create steward"}

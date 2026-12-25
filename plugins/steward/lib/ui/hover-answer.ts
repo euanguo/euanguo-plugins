@@ -53,7 +53,7 @@ export function createInitialHoverAnswerState(
   }
   const firstOpen = decisions.findIndex((decision) => !decision.resolvedValue?.trim());
   return {
-    stepIndex: firstOpen >= 0 ? firstOpen : 0,
+    stepIndex: Math.max(firstOpen, 0),
     answers: prefilled,
   };
 }

@@ -14,10 +14,20 @@ import {
 } from "../lib/ui/hover-answer.ts";
 import { buildVisibleItemBuckets } from "../lib/ui/item-filters.ts";
 import {
+  isValidScheduleOffer,
+  parseScheduleOfferFromObject,
+  resolveStewardFileLinkTarget,
+  validateScheduleDraft,
+} from "../lib/ui/file-and-schedule.ts";
+import {
+  clearPendingPanelDeepLink,
+  consumePendingPanelDeepLinkForSteward,
   createItemTarget,
   createNeedsYouTarget,
   createSettingsTarget,
   isStewardHomeTabTarget,
+  peekPendingPanelDeepLink,
+  setPendingPanelDeepLink,
 } from "../lib/ui/panel-tabs.ts";
 import {
   buildStewardSubPath,
@@ -242,6 +252,194 @@ describe("Steward panel Escape and keyboard guards", () => {
         { tagName: "TEXTAREA" },
       ),
       false,
+    );
+    assert.equal(
+      shouldRedirectTypingToComment(
+        { key: " ", preventDefault: noop, stopPropagation: noop },
+        { tagName: "DIV" },
+      ),
+      false,
+    );
+    assert.equal(
+      shouldRedirectTypingToComment(
+        { key: "a", keyCode: 229, preventDefault: noop, stopPropagation: noop },
+        { tagName: "DIV" },
+      ),
+      false,
+    );
+    assert.equal(
+      shouldRedirectTypingToComment(
+        {
+          key: "a",
+          currentTarget: { contains: () => false },
+          preventDefault: noop,
+          stopPropagation: noop,
+        },
+        { tagName: "DIV" },
+      ),
+      false,
+    );
+    assert.equal(
+      shouldRedirectTypingToComment(
+        { key: "a", preventDefault: noop, stopPropagation: noop },
+        { tagName: "DIV", closest: (sel) => (sel.includes("button") ? {} : null) },
+      ),
+      false,
+    );
+  });
+
+  it("ignores Escape from IME 229 or portaled overlays outside currentTarget", () => {
+    const ignoredIme229 = interceptPanelEscape(
+      {
+        key: "Escape",
+        keyCode: 229,
+        preventDefault: () => assert.fail("should ignore keyCode 229"),
+        stopPropagation: () => assert.fail("should ignore keyCode 229"),
+      },
+      () => assert.fail("should not navigate back on keyCode 229"),
+    );
+    assert.equal(ignoredIme229, false);
+
+    const ignoredOutside = interceptPanelEscape(
+      {
+        key: "Escape",
+        target: { tagName: "DIV" },
+        currentTarget: { contains: () => false },
+        preventDefault: () => assert.fail("should ignore portaled event"),
+        stopPropagation: () => assert.fail("should ignore portaled event"),
+      },
+      () => assert.fail("should not close pane on portaled overlay Escape"),
+    );
+    assert.equal(ignoredOutside, false);
+
+    const ignoredDialog = interceptPanelEscape(
+      {
+        key: "Escape",
+        target: {
+          tagName: "DIV",
+          closest: (sel) => (sel.includes('[role="dialog"]') ? {} : null),
+        },
+        currentTarget: { contains: () => true },
+        preventDefault: () => assert.fail("should ignore dialog Escape"),
+        stopPropagation: () => assert.fail("should ignore dialog Escape"),
+      },
+      () => assert.fail("should not close pane when dialog handles Escape"),
+    );
+    assert.equal(ignoredDialog, false);
+  });
+});
+
+describe("Steward pending deep-link queue", () => {
+  it("keeps deep links queued until the matching steward mounts", () => {
+    clearPendingPanelDeepLink();
+    setPendingPanelDeepLink({
+      stewardId: "stw_b",
+      stewardSlug: "beta",
+      itemUid: "item_99",
+    });
+    assert.equal(
+      consumePendingPanelDeepLinkForSteward({ id: "stw_a", slug: "alpha" }),
+      null,
+    );
+    assert.ok(peekPendingPanelDeepLink() !== null);
+    assert.deepEqual(
+      consumePendingPanelDeepLinkForSteward({ id: "stw_b", slug: "beta" }),
+      {
+        stewardId: "stw_b",
+        stewardSlug: "beta",
+        itemUid: "item_99",
+      },
+    );
+    assert.equal(peekPendingPanelDeepLink(), null);
+  });
+});
+
+describe("Steward file links and schedule validation", () => {
+  it("resolves relative files to workspace targets even when hostId is null", () => {
+    assert.deepEqual(
+      resolveStewardFileLinkTarget({
+        path: "./memory/journal/2026-12.md",
+        stewardHostId: null,
+        homeEnvironmentId: "env_checkout",
+      }),
+      {
+        kind: "workspace",
+        environmentId: "env_checkout",
+        path: "memory/journal/2026-12.md",
+      },
+    );
+    assert.equal(
+      resolveStewardFileLinkTarget({
+        path: "../secret.md",
+        stewardHostId: null,
+        homeEnvironmentId: "env_checkout",
+      }),
+      null,
+    );
+    assert.deepEqual(
+      resolveStewardFileLinkTarget({
+        path: "/work/acme-app/README.md",
+        stewardHostId: null,
+        homeEnvironmentId: "env_checkout",
+        fallbackHostId: "host_primary",
+      }),
+      {
+        kind: "host",
+        hostId: "host_primary",
+        path: "/work/acme-app/README.md",
+      },
+    );
+  });
+
+  it("parses and validates all four schedule kinds strictly", () => {
+    assert.equal(
+      isValidScheduleOffer(parseScheduleOfferFromObject({ scheduleKind: "cron", cron: "0 9 * * *" })),
+      true,
+    );
+    assert.equal(
+      isValidScheduleOffer(parseScheduleOfferFromObject({ scheduleKind: "watch_pr", prUrl: "ftp://bad" })),
+      false,
+    );
+    assert.equal(
+      isValidScheduleOffer(parseScheduleOfferFromObject({ scheduleKind: "watch_pr", prUrl: "https://github.com/example-org/acme-app/pull/1" })),
+      true,
+    );
+    assert.equal(
+      isValidScheduleOffer(parseScheduleOfferFromObject({ scheduleKind: "once", runAt: "not-a-date" })),
+      false,
+    );
+    assert.equal(
+      validateScheduleDraft({
+        kind: "once",
+        name: "Reminder",
+        cronExpr: "",
+        runAtInput: "invalid",
+        prUrl: "",
+        eventKey: "",
+      }).ok,
+      false,
+    );
+    assert.equal(
+      validateScheduleDraft({
+        kind: "watch_pr",
+        name: "Watch PR",
+        cronExpr: "",
+        runAtInput: "",
+        prUrl: "https://github.com/example-org/acme-app/pull/42",
+        eventKey: "",
+      }).ok,
+      true,
+    );
+    assert.equal(
+      validateScheduleDraft({
+        kind: "event_wait",
+        name: "Wait CI",
+        cronExpr: "",
+        runAtInput: "",
+        prUrl: "",
+        eventKey: "ci.green",
+      }).ok,
+      true,
     );
   });
 });

@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   experimental_showErrorToast,
   experimental_useAppPanel,
+  useBbNavigate,
   type ExperimentalBadge,
   type ExperimentalProviderModelPickerValue,
   type PluginNavPanelProps,
@@ -21,7 +22,7 @@ import {
 } from "../../hooks/use-steward-data.ts";
 import type { StewardPermissionMode } from "../../lib/domain/types.ts";
 import { HOME_OPEN_TAB_REF } from "../../lib/ui/panel-tabs.ts";
-import { parseStewardSubPath } from "../../lib/ui/route.ts";
+import { buildStewardSubPath, parseStewardSubPath } from "../../lib/ui/route.ts";
 import { StewardAvatar, resolveAvatarStatus } from "../shared/StewardAvatar.tsx";
 import { StewardRuntimePickers } from "../shared/StewardPickers.tsx";
 
@@ -41,6 +42,7 @@ export function useStewardBadge(): ExperimentalBadge | null {
 
 export function StewardHeaderTitle({ subPath }: PluginNavPanelProps) {
   const { stewards } = useStewardsList();
+  const navigate = useBbNavigate();
   const route = useMemo(() => parseStewardSubPath(subPath), [subPath]);
   const active = useMemo(() => {
     if (!route.slug) return stewards[0] ?? null;
@@ -49,15 +51,31 @@ export function StewardHeaderTitle({ subPath }: PluginNavPanelProps) {
 
   if (!active) {
     return (
-      <div className="flex min-w-0 items-center gap-2">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="max-w-60 gap-2 px-1.5"
+        onClick={() => navigate.toPluginPanel("steward")}
+      >
         <Icon name="Bot" className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <span className="truncate text-sm font-semibold text-foreground">Steward</span>
-      </div>
+        <span className="truncate font-semibold text-foreground">Steward</span>
+      </Button>
     );
   }
 
   return (
-    <div className="flex max-w-60 min-w-0 items-center gap-2">
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="max-w-60 gap-2 px-1.5"
+      onClick={() =>
+        navigate.toPluginPanel("steward", {
+          subPath: buildStewardSubPath({ slug: active.steward.slug }),
+        })
+      }
+    >
       <StewardAvatar
         name={active.steward.name}
         avatar={active.steward.avatar}
@@ -68,10 +86,10 @@ export function StewardHeaderTitle({ subPath }: PluginNavPanelProps) {
         })}
         size="sm"
       />
-      <span className="truncate text-sm font-semibold text-foreground">
+      <span className="truncate font-semibold text-foreground">
         {active.steward.name}
       </span>
-    </div>
+    </Button>
   );
 }
 

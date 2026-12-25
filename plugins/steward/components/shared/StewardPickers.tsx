@@ -19,16 +19,27 @@ export function StewardHostSelect({
   hosts,
   value,
   onChange,
+  allowDefaultNull = true,
   disabled = false,
   className,
 }: {
   readonly hosts: readonly StewardHostOption[];
   readonly value: string | null;
   readonly onChange: (nextHostId: string | null) => void;
+  /**
+   * When `false` (existing stewards with a bound `hostId`), avoid offering a
+   * synthetic `"Primary machine" -> null` entry that would differ from the real
+   * primary `hostId` and trigger an unintended Home teardown/recreate.
+   */
+  readonly allowDefaultNull?: boolean;
   readonly disabled?: boolean;
   readonly className?: string;
 }) {
+  const showDefaultOption = allowDefaultNull || value === null;
+  const hasCurrentInList =
+    value === null ? showDefaultOption : hosts.some((host) => host.id === value);
   const current = value ?? LOCAL_HOST_SENTINEL;
+
   return (
     <Select
       value={current}
@@ -36,16 +47,22 @@ export function StewardHostSelect({
       onValueChange={(next) => onChange(next === LOCAL_HOST_SENTINEL ? null : next)}
     >
       <SelectTrigger className={className} aria-label="Machine">
-        <SelectValue placeholder="Primary machine" />
+        <SelectValue placeholder="Select machine" />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={LOCAL_HOST_SENTINEL}>Primary machine</SelectItem>
+        {showDefaultOption ? (
+          <SelectItem value={LOCAL_HOST_SENTINEL}>Primary machine</SelectItem>
+        ) : null}
         {hosts.map((host) => (
           <SelectItem key={host.id} value={host.id}>
             {host.name}
+            {host.isPrimary ? " (Primary)" : ""}
             {host.connected ? "" : " (offline)"}
           </SelectItem>
         ))}
+        {value !== null && !hasCurrentInList ? (
+          <SelectItem value={value}>{value} (offline)</SelectItem>
+        ) : null}
       </SelectContent>
     </Select>
   );

@@ -30,7 +30,8 @@ interface CacheEntry<T> {
   snapshot: ResourceSnapshot<T>;
   inFlight: Promise<void> | null;
   lastLoadedAt: number;
-  lastForceStartedAt: number;
+  fetchSeq: number;
+  lastInvalidatedSeq: number;
   dirty: boolean;
   ttlMs: number;
   fetcher: (() => Promise<T>) | null;
@@ -41,6 +42,7 @@ export interface StewardHostOption {
   readonly id: string;
   readonly name: string;
   readonly connected: boolean;
+  readonly isPrimary: boolean;
 }
 
 export interface StewardProjectOption {
@@ -49,9 +51,21 @@ export interface StewardProjectOption {
   readonly kind: "personal" | "standard";
 }
 
+const EMPTY_SNAPSHOT: ResourceSnapshot<never> = {
+  data: undefined,
+  loading: false,
+  error: null,
+};
+
 const cache = new Map<string, CacheEntry<unknown>>();
+const realtimeOwners = new Set<symbol>();
 let hasConnectedOnce = false;
 let lastRealtimeState: "connected" | "connecting" | "reconnecting" | null = null;
+
+function isPrimaryRealtimeOwner(owner: symbol): boolean {
+  const first = realtimeOwners.values().next().value;
+  return first === owner;
+}
 
 function getEntry<T>(key: string, ttlMs = 1_500): CacheEntry<T> {
   const existing = cache.get(key) as CacheEntry<T> | undefined;
@@ -63,7 +77,8 @@ function getEntry<T>(key: string, ttlMs = 1_500): CacheEntry<T> {
     snapshot: { data: undefined, loading: true, error: null },
     inFlight: null,
     lastLoadedAt: 0,
-    lastForceStartedAt: 0,
+    fetchSeq: 0,
+    lastInvalidatedSeq: 0,
     dirty: false,
     ttlMs,
     fetcher: null,
@@ -90,37 +105,46 @@ function runFetch<T>(
   const force = options?.force === true;
   const now = Date.now();
   if (entry.inFlight) {
-    if (force) entry.dirty = true;
+    if (force) {
+      entry.dirty = true;
+      entry.lastInvalidatedSeq += 1;
+    }
     return entry.inFlight;
   }
   if (!force && entry.snapshot.data !== undefined && now - entry.lastLoadedAt < entry.ttlMs) {
     return Promise.resolve();
   }
-  if (force && now - entry.lastForceStartedAt < 80 && entry.snapshot.data !== undefined) {
-    return Promise.resolve();
-  }
-  if (force) {
-    entry.lastForceStartedAt = now;
-  }
   if (options?.showLoading) {
     emitEntry(entry, { ...entry.snapshot, loading: true, error: null });
   }
+  entry.fetchSeq += 1;
+  const startedSeq = entry.fetchSeq;
+  const invalidatedAtStart = entry.lastInvalidatedSeq;
   entry.dirty = false;
   entry.inFlight = fetcher()
     .then((data) => {
-      entry.lastLoadedAt = Date.now();
-      emitEntry(entry, { data, loading: false, error: null });
+      if (entry.lastInvalidatedSeq === invalidatedAtStart) {
+        entry.lastLoadedAt = Date.now();
+      } else {
+        entry.dirty = true;
+      }
+      if (entry.fetchSeq === startedSeq) {
+        emitEntry(entry, { data, loading: false, error: null });
+      }
     })
     .catch((err) => {
-      emitEntry(entry, {
-        ...entry.snapshot,
-        loading: false,
-        error: err instanceof Error ? err.message : String(err),
-      });
+      if (entry.fetchSeq === startedSeq) {
+        emitEntry(entry, {
+          ...entry.snapshot,
+          loading: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     })
     .finally(() => {
       entry.inFlight = null;
-      if (entry.dirty && entry.listeners.size > 0 && entry.fetcher) {
+      const staleAfterInvalidation = entry.lastInvalidatedSeq > invalidatedAtStart;
+      if ((entry.dirty || staleAfterInvalidation) && entry.listeners.size > 0 && entry.fetcher) {
         void runFetch(key, entry.fetcher, { force: true });
       }
     });
@@ -153,36 +177,28 @@ export function invalidateStewardScopes(
   const scopeSet = new Set(scopes ?? []);
 
   for (const [key, entry] of cache.entries()) {
-    if (entry.listeners.size === 0 || !entry.fetcher) {
-      if (key !== "stewards" && key !== "templates") {
-        entry.lastLoadedAt = 0;
-      }
+    const matchesStewards = key === "stewards" && (all || scopeSet.has("stewards") || scopeSet.has("items"));
+    const matchesTemplates = key === "templates" && all;
+    const matchesScoped = stewardId
+      ? (key === `chats:${stewardId}` && (all || scopeSet.has("chats"))) ||
+        (key === `items:${stewardId}` && (all || scopeSet.has("items"))) ||
+        (key === `home:${stewardId}` && (all || scopeSet.has("home"))) ||
+        (key === `schedules:${stewardId}` && (all || scopeSet.has("schedules"))) ||
+        (key.startsWith("item:") &&
+          (all || scopeSet.has("items")) &&
+          (() => {
+            const itemData = entry.snapshot.data as { item?: StewardItemRecord } | undefined;
+            return !itemData?.item || itemData.item.stewardId === stewardId;
+          })())
+      : key.includes(":") && !key.startsWith("sdk:");
+
+    if (!matchesStewards && !matchesTemplates && !matchesScoped) {
       continue;
     }
-    if (key === "stewards" && (all || scopeSet.has("stewards") || scopeSet.has("items"))) {
-      void runFetch(key, entry.fetcher, { force: true });
-      continue;
-    }
-    if (key === "templates" && all) {
-      void runFetch(key, entry.fetcher, { force: true });
-      continue;
-    }
-    if (stewardId) {
-      if (key === `chats:${stewardId}` && (all || scopeSet.has("chats"))) {
-        void runFetch(key, entry.fetcher, { force: true });
-      } else if (key === `items:${stewardId}` && (all || scopeSet.has("items"))) {
-        void runFetch(key, entry.fetcher, { force: true });
-      } else if (key === `home:${stewardId}` && (all || scopeSet.has("home"))) {
-        void runFetch(key, entry.fetcher, { force: true });
-      } else if (key === `schedules:${stewardId}` && (all || scopeSet.has("schedules"))) {
-        void runFetch(key, entry.fetcher, { force: true });
-      } else if (key.startsWith("item:") && (all || scopeSet.has("items"))) {
-        const itemData = entry.snapshot.data as { item?: StewardItemRecord } | undefined;
-        if (!itemData?.item || itemData.item.stewardId === stewardId) {
-          void runFetch(key, entry.fetcher, { force: true });
-        }
-      }
-    } else if (key.includes(":") && !key.startsWith("sdk:")) {
+
+    entry.lastLoadedAt = 0;
+    entry.lastInvalidatedSeq += 1;
+    if (entry.listeners.size > 0 && entry.fetcher) {
       void runFetch(key, entry.fetcher, { force: true });
     }
   }
@@ -191,6 +207,8 @@ export function invalidateStewardScopes(
 export function reconcileAllActiveResources(): void {
   for (const [key, entry] of cache.entries()) {
     if (key.startsWith("sdk:")) continue;
+    entry.lastLoadedAt = 0;
+    entry.lastInvalidatedSeq += 1;
     if (entry.listeners.size > 0 && entry.fetcher) {
       void runFetch(key, entry.fetcher, { force: true });
     }
@@ -213,9 +231,22 @@ function parseRealtimePayload(payload: unknown): {
 }
 
 export function useStewardRealtimeBridge(): void {
+  const ownerRef = useRef<symbol | null>(null);
+  if (ownerRef.current === null) {
+    ownerRef.current = Symbol("steward-realtime-owner");
+  }
+  const owner = ownerRef.current;
   const connectionState = useRealtimeConnectionState();
 
   useEffect(() => {
+    realtimeOwners.add(owner);
+    return () => {
+      realtimeOwners.delete(owner);
+    };
+  }, [owner]);
+
+  useEffect(() => {
+    if (!isPrimaryRealtimeOwner(owner)) return;
     const prev = lastRealtimeState;
     lastRealtimeState = connectionState;
     if (connectionState === "connected") {
@@ -227,9 +258,10 @@ export function useStewardRealtimeBridge(): void {
         reconcileAllActiveResources();
       }
     }
-  }, [connectionState]);
+  }, [connectionState, owner]);
 
   useRealtime(STEWARD_REALTIME_CHANNEL, (payload) => {
+    if (!isPrimaryRealtimeOwner(owner)) return;
     const parsed = parseRealtimePayload(payload);
     invalidateStewardScopes(parsed.stewardId, parsed.scopes);
   });
@@ -249,16 +281,17 @@ function useStewardResource<T>(
   const fetcherRef = useRef(fetcher);
   fetcherRef.current = fetcher;
 
-  const [snapshot, setSnapshot] = useState<ResourceSnapshot<T>>(() => {
-    if (!key) return { data: undefined, loading: false, error: null };
-    return getEntry<T>(key, ttlMs).snapshot;
-  });
+  const [state, setState] = useState<{
+    readonly key: string | null;
+    readonly snapshot: ResourceSnapshot<T>;
+  }>(() => ({
+    key,
+    snapshot: key && enabled ? getEntry<T>(key, ttlMs).snapshot : EMPTY_SNAPSHOT,
+  }));
 
   useEffect(() => {
     if (!key || !enabled || !fetcherRef.current) {
-      if (!key) {
-        setSnapshot({ data: undefined, loading: false, error: null });
-      }
+      setState({ key, snapshot: EMPTY_SNAPSHOT });
       return;
     }
     const entry = getEntry<T>(key, ttlMs);
@@ -267,11 +300,14 @@ function useStewardResource<T>(
       if (!fn) return Promise.reject(new Error("Missing fetcher"));
       return fn();
     };
-    entry.listeners.add(setSnapshot);
-    setSnapshot(entry.snapshot);
+    const handleUpdate = (next: ResourceSnapshot<T>) => {
+      setState({ key, snapshot: next });
+    };
+    entry.listeners.add(handleUpdate);
+    setState({ key, snapshot: entry.snapshot });
     void runFetch(key, wrapped, { force: entry.snapshot.data === undefined, ttlMs });
     return () => {
-      entry.listeners.delete(setSnapshot);
+      entry.listeners.delete(handleUpdate);
     };
   }, [key, enabled, ttlMs]);
 
@@ -280,7 +316,15 @@ function useStewardResource<T>(
     void runFetch(key, fetcherRef.current, { force: true, ttlMs, showLoading: true });
   }, [key, ttlMs]);
 
-  return { ...snapshot, refresh };
+  // Prevent 1-frame cross-steward state bleed when `key` changes before useEffect runs.
+  const currentSnapshot =
+    state.key === key
+      ? state.snapshot
+      : key && enabled
+        ? getEntry<T>(key, ttlMs).snapshot
+        : EMPTY_SNAPSHOT;
+
+  return { ...currentSnapshot, refresh };
 }
 
 export function useStewardsList() {
@@ -397,14 +441,19 @@ export function useBbHosts(enabled = true) {
   const sdk = useSdk();
   const res = useStewardResource<readonly StewardHostOption[]>(
     "sdk:hosts",
-    () =>
-      sdk.hosts.list().then((hosts) =>
-        hosts.map((host) => ({
-          id: host.id,
-          name: host.name,
-          connected: host.status === "connected",
-        })),
-      ),
+    async () => {
+      const [hosts, config] = await Promise.all([
+        sdk.hosts.list(),
+        sdk.system.config().catch(() => null),
+      ]);
+      const primaryHostId = config?.primaryHostId ?? null;
+      return hosts.map((host) => ({
+        id: host.id,
+        name: host.name,
+        connected: host.status === "connected",
+        isPrimary: primaryHostId !== null && host.id === primaryHostId,
+      }));
+    },
     { enabled, ttlMs: 15_000 },
   );
   return {
@@ -540,7 +589,9 @@ export function buildPickerRouting(
   return hostId ? { kind: "host", hostId } : undefined;
 }
 
-export function toPickerValue(steward: Pick<StewardRecord, "providerId" | "model" | "reasoningLevel" | "serviceTier">): ExperimentalProviderModelPickerValue {
+export function toPickerValue(
+  steward: Pick<StewardRecord, "providerId" | "model" | "reasoningLevel" | "serviceTier">,
+): ExperimentalProviderModelPickerValue {
   return {
     providerId: steward.providerId,
     model: steward.model,

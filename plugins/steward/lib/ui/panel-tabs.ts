@@ -12,6 +12,46 @@ export type StewardHomeTabTarget = {
   openSettings: StewardSettingsSubpage | null;
 } & { [key: string]: JsonValue };
 
+export interface PendingStewardPanelDeepLink {
+  readonly stewardId?: string;
+  readonly stewardSlug?: string;
+  readonly focusSection?: "needs-you" | null;
+  readonly itemUid?: string | null;
+  readonly openSettings?: StewardSettingsSubpage | null;
+}
+
+let pendingDeepLink: PendingStewardPanelDeepLink | null = null;
+
+export function setPendingPanelDeepLink(link: PendingStewardPanelDeepLink): void {
+  pendingDeepLink = { ...link };
+}
+
+export function clearPendingPanelDeepLink(): void {
+  pendingDeepLink = null;
+}
+
+export function peekPendingPanelDeepLink(): PendingStewardPanelDeepLink | null {
+  return pendingDeepLink;
+}
+
+/**
+ * Consume a queued deep link only when it targets this steward (or has no
+ * explicit steward filter). Leaving mismatched links queued prevents lost
+ * cross-route/startTransition navigations between stewards.
+ */
+export function consumePendingPanelDeepLinkForSteward(steward: {
+  readonly id: string;
+  readonly slug: string;
+}): PendingStewardPanelDeepLink | null {
+  if (!pendingDeepLink) return null;
+  const matchesId = !pendingDeepLink.stewardId || pendingDeepLink.stewardId === steward.id;
+  const matchesSlug = !pendingDeepLink.stewardSlug || pendingDeepLink.stewardSlug === steward.slug;
+  if (!matchesId || !matchesSlug) return null;
+  const consumed = pendingDeepLink;
+  pendingDeepLink = null;
+  return consumed;
+}
+
 export function isStewardSettingsSubpage(value: unknown): value is StewardSettingsSubpage {
   return value === "soul-memory" || value === "runtime" || value === "danger";
 }

@@ -14,10 +14,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { Textarea } from "@bb-ui/textarea";
 import {
   invalidateStewardScopes,
+  useBbHosts,
   useStewardHomeFiles,
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
 import type { StewardHomeFileEntry, StewardRecord } from "../../lib/domain/types.ts";
+import { resolveStewardFileLinkTarget } from "../../lib/ui/file-and-schedule.ts";
 import { StewardErrorBanner } from "../shared/StewardErrorBanner.tsx";
 
 export function StewardSoulMemorySection({
@@ -28,11 +30,16 @@ export function StewardSoulMemorySection({
   readonly enabled: boolean;
 }) {
   const rpc = useStewardRpcClient();
+  const { hosts } = useBbHosts(enabled);
   const { homeFiles, loading, error, refresh } = useStewardHomeFiles(steward.id, enabled);
 
   const [tab, setTab] = useState("soul");
   const [soulDraft, setSoulDraft] = useState("");
   const [memoryDraft, setMemoryDraft] = useState("");
+  const [loadedSoulSha, setLoadedSoulSha] = useState<string | null | undefined>(undefined);
+  const [loadedMemorySha, setLoadedMemorySha] = useState<string | null | undefined>(undefined);
+  const [soulStaleOnDisk, setSoulStaleOnDisk] = useState(false);
+  const [memoryStaleOnDisk, setMemoryStaleOnDisk] = useState(false);
   const [savingFile, setSavingFile] = useState<"SOUL.md" | "MEMORY.md" | null>(null);
   const [conflictBanner, setConflictBanner] = useState<string | null>(null);
 
@@ -43,39 +50,108 @@ export function StewardSoulMemorySection({
   const [selectedViewerPath, setSelectedViewerPath] = useState<string | null>(null);
   const [viewerEntry, setViewerEntry] = useState<StewardHomeFileEntry | null>(null);
   const [viewerLoading, setViewerLoading] = useState(false);
-  const lastHomeSigRef = useRef<string | null>(null);
 
+  const lastSoulRef = useRef<{ sha: string | null; content: string } | null>(null);
+  const lastMemoryRef = useRef<{ sha: string | null; content: string } | null>(null);
+  const soulDraftRef = useRef(soulDraft);
+  const memoryDraftRef = useRef(memoryDraft);
+  soulDraftRef.current = soulDraft;
+  memoryDraftRef.current = memoryDraft;
+
+  // Sync SOUL.md and MEMORY.md independently so saving or updating one never clobbers the other.
   useEffect(() => {
     if (!homeFiles) return;
-    const sig = `${steward.id}:${homeFiles.soul.sha256 ?? "none"}:${homeFiles.memory.sha256 ?? "none"}`;
-    if (lastHomeSigRef.current === sig) return;
-    lastHomeSigRef.current = sig;
-    setSoulDraft(homeFiles.soul.content);
-    setMemoryDraft(homeFiles.memory.content);
+
+    const nextSoulSha = homeFiles.soul.sha256;
+    const prevSoul = lastSoulRef.current;
+    if (!prevSoul) {
+      lastSoulRef.current = { sha: nextSoulSha, content: homeFiles.soul.content };
+      setLoadedSoulSha(nextSoulSha);
+      setSoulDraft(homeFiles.soul.content);
+      setSoulStaleOnDisk(false);
+    } else if (prevSoul.sha !== nextSoulSha) {
+      const dirty = soulDraftRef.current !== prevSoul.content;
+      if (dirty) {
+        setSoulStaleOnDisk(true);
+      } else {
+        lastSoulRef.current = { sha: nextSoulSha, content: homeFiles.soul.content };
+        setLoadedSoulSha(nextSoulSha);
+        setSoulDraft(homeFiles.soul.content);
+        setSoulStaleOnDisk(false);
+      }
+    }
+
+    const nextMemSha = homeFiles.memory.sha256;
+    const prevMem = lastMemoryRef.current;
+    if (!prevMem) {
+      lastMemoryRef.current = { sha: nextMemSha, content: homeFiles.memory.content };
+      setLoadedMemorySha(nextMemSha);
+      setMemoryDraft(homeFiles.memory.content);
+      setMemoryStaleOnDisk(false);
+    } else if (prevMem.sha !== nextMemSha) {
+      const dirty = memoryDraftRef.current !== prevMem.content;
+      if (dirty) {
+        setMemoryStaleOnDisk(true);
+      } else {
+        lastMemoryRef.current = { sha: nextMemSha, content: homeFiles.memory.content };
+        setLoadedMemorySha(nextMemSha);
+        setMemoryDraft(homeFiles.memory.content);
+        setMemoryStaleOnDisk(false);
+      }
+    }
+  }, [homeFiles]);
+
+  const reloadFileFromDisk = (fileName: "SOUL.md" | "MEMORY.md") => {
+    if (!homeFiles) return;
+    if (fileName === "SOUL.md") {
+      lastSoulRef.current = { sha: homeFiles.soul.sha256, content: homeFiles.soul.content };
+      setLoadedSoulSha(homeFiles.soul.sha256);
+      setSoulDraft(homeFiles.soul.content);
+      setSoulStaleOnDisk(false);
+    } else {
+      lastMemoryRef.current = { sha: homeFiles.memory.sha256, content: homeFiles.memory.content };
+      setLoadedMemorySha(homeFiles.memory.sha256);
+      setMemoryDraft(homeFiles.memory.content);
+      setMemoryStaleOnDisk(false);
+    }
     setConflictBanner(null);
-  }, [homeFiles, steward.id]);
+  };
 
   const handleSave = async (fileName: "SOUL.md" | "MEMORY.md") => {
     if (!homeFiles || savingFile) return;
-    const target = fileName === "SOUL.md" ? homeFiles.soul : homeFiles.memory;
+    const expectedSha256 =
+      fileName === "SOUL.md"
+        ? (loadedSoulSha !== undefined ? loadedSoulSha : homeFiles.soul.sha256)
+        : (loadedMemorySha !== undefined ? loadedMemorySha : homeFiles.memory.sha256);
     const content = fileName === "SOUL.md" ? soulDraft : memoryDraft;
     setSavingFile(fileName);
     setConflictBanner(null);
     try {
-      await rpc.call("saveHomeFile", {
+      const saved = await rpc.call("saveHomeFile", {
         stewardId: steward.id,
         path: fileName,
         content,
-        expectedSha256: target.sha256,
+        expectedSha256,
       });
+      if (fileName === "SOUL.md") {
+        lastSoulRef.current = { sha: saved.sha256, content: saved.content };
+        setLoadedSoulSha(saved.sha256);
+        setSoulDraft(saved.content);
+        setSoulStaleOnDisk(false);
+      } else {
+        lastMemoryRef.current = { sha: saved.sha256, content: saved.content };
+        setLoadedMemorySha(saved.sha256);
+        setMemoryDraft(saved.content);
+        setMemoryStaleOnDisk(false);
+      }
       invalidateStewardScopes(steward.id, ["home"]);
-      refresh();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (/conflict|sha|stale|changed/i.test(message)) {
         setConflictBanner(
-          `${fileName} changed on disk since you opened it. Reload to review the latest version before saving.`,
+          `${fileName} changed on disk since you opened it. Reload latest to review before saving.`,
         );
+        refresh();
       } else {
         experimental_showErrorToast({
           error: err,
@@ -156,10 +232,28 @@ export function StewardSoulMemorySection({
     return <p className="text-xs text-muted-foreground">Home files unavailable.</p>;
   }
 
-  const soulDirty = soulDraft !== homeFiles.soul.content;
-  const memoryDirty = memoryDraft !== homeFiles.memory.content;
-  const previewPath = (fileName: string) =>
-    homeFiles.homePath.replace(/\/+$/, "") + "/" + fileName.replace(/^\/+/, "");
+  const soulDirty = lastSoulRef.current ? soulDraft !== lastSoulRef.current.content : soulDraft !== homeFiles.soul.content;
+  const memoryDirty = lastMemoryRef.current ? memoryDraft !== lastMemoryRef.current.content : memoryDraft !== homeFiles.memory.content;
+  const fallbackHostId = hosts.find((h) => h.isPrimary)?.id ?? hosts[0]?.id ?? null;
+
+  const targetForHomeFile = (fileName: string) => {
+    const cleanRel = fileName.replace(/^\/+/, "");
+    return resolveStewardFileLinkTarget({
+      path: cleanRel,
+      stewardHostId: steward.hostId,
+      homeEnvironmentId: steward.homeEnvironmentId,
+      fallbackHostId,
+    }) ?? resolveStewardFileLinkTarget({
+      path: `${homeFiles.homePath.replace(/\/+$/, "")}/${cleanRel}`,
+      stewardHostId: steward.hostId,
+      homeEnvironmentId: steward.homeEnvironmentId,
+      fallbackHostId,
+    });
+  };
+
+  const soulTarget = targetForHomeFile("SOUL.md");
+  const memoryTarget = targetForHomeFile("MEMORY.md");
+  const viewerTarget = selectedViewerPath ? targetForHomeFile(selectedViewerPath) : null;
 
   return (
     <div className="space-y-3">
@@ -168,8 +262,13 @@ export function StewardSoulMemorySection({
           <AlertTitle>File changed on disk</AlertTitle>
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
             <span>{conflictBanner}</span>
-            <Button type="button" variant="outline" size="sm" onClick={refresh}>
-              Reload
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => reloadFileFromDisk(tab === "memory" ? "MEMORY.md" : "SOUL.md")}
+            >
+              Reload latest
             </Button>
           </AlertDescription>
         </Alert>
@@ -183,14 +282,20 @@ export function StewardSoulMemorySection({
         </TabsList>
 
         <TabsContent value="soul" className="space-y-2.5 pt-2">
+          {soulStaleOnDisk ? (
+            <Alert>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>Updated on disk — your unsaved edits were preserved.</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => reloadFileFromDisk("SOUL.md")}>
+                  Reload latest
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
-            {steward.hostId ? (
+            {soulTarget ? (
               <FileLink
-                target={{
-                  kind: "host",
-                  hostId: steward.hostId,
-                  path: previewPath("SOUL.md"),
-                }}
+                target={soulTarget}
                 className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               >
                 <Icon name="ExternalLink" className="size-3" aria-hidden="true" />
@@ -217,14 +322,20 @@ export function StewardSoulMemorySection({
         </TabsContent>
 
         <TabsContent value="memory" className="space-y-3 pt-2">
+          {memoryStaleOnDisk ? (
+            <Alert>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>Updated on disk — your unsaved edits were preserved.</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => reloadFileFromDisk("MEMORY.md")}>
+                  Reload latest
+                </Button>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="flex items-center justify-between gap-2">
-            {steward.hostId ? (
+            {memoryTarget ? (
               <FileLink
-                target={{
-                  kind: "host",
-                  hostId: steward.hostId,
-                  path: previewPath("MEMORY.md"),
-                }}
+                target={memoryTarget}
                 className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
               >
                 <Icon name="ExternalLink" className="size-3" aria-hidden="true" />
@@ -331,13 +442,9 @@ export function StewardSoulMemorySection({
                 <span className="truncate font-mono text-xs text-muted-foreground">
                   {selectedViewerPath}
                 </span>
-                {steward.hostId ? (
+                {viewerTarget ? (
                   <FileLink
-                    target={{
-                      kind: "host",
-                      hostId: steward.hostId,
-                      path: previewPath(selectedViewerPath),
-                    }}
+                    target={viewerTarget}
                     className="shrink-0 text-xs text-muted-foreground hover:text-foreground"
                   >
                     Preview

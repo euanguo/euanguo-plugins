@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   experimental_showErrorToast,
   experimental_useAppPanel,
+  experimental_usePluginId,
   useBbContext,
+  useBbNavigate,
   type ExperimentalCodeFenceRendererProps,
   type PluginMessageDirectiveProps,
 } from "@get-bb/plugin-sdk/app";
@@ -20,61 +22,121 @@ import {
   parseStewardCardDirective,
   parseStewardCardFence,
 } from "../../lib/domain/card.ts";
-import { STEWARD_SCHEDULE_KINDS, type StewardCardPayload, type StewardScheduleKind } from "../../lib/domain/types.ts";
+import type { StewardCardPayload } from "../../lib/domain/types.ts";
+import {
+  isValidScheduleOffer,
+  parseScheduleOfferFromObject,
+  type ParsedScheduleOffer,
+} from "../../lib/ui/file-and-schedule.ts";
 import {
   HOME_OPEN_TAB_REF,
   createItemTarget,
   createSettingsTarget,
+  setPendingPanelDeepLink,
+  type StewardSettingsSubpage,
 } from "../../lib/ui/panel-tabs.ts";
-import { parseStewardSubPath } from "../../lib/ui/route.ts";
+import { buildStewardSubPath, parseStewardSubPath } from "../../lib/ui/route.ts";
 
-function parseScheduleOffer(code: string): {
-  readonly kind: StewardScheduleKind;
-  readonly cronExpr?: string;
-  readonly prompt?: string;
-  readonly runAt?: number;
-} | null {
-  try {
-    const parsed: unknown = JSON.parse(code);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const obj = parsed as Record<string, unknown>;
-    const rawKind = typeof obj.scheduleKind === "string" ? obj.scheduleKind : "cron";
-    const kind = STEWARD_SCHEDULE_KINDS.includes(rawKind as StewardScheduleKind)
-      ? (rawKind as StewardScheduleKind)
-      : "cron";
-    return {
-      kind,
-      cronExpr: typeof obj.cronExpr === "string" ? obj.cronExpr : undefined,
-      prompt: typeof obj.prompt === "string" ? obj.prompt : undefined,
-      runAt: typeof obj.runAt === "number" ? obj.runAt : undefined,
-    };
-  } catch {
-    return null;
+interface CardTargetMeta {
+  readonly stewardId?: string;
+  readonly stewardSlug?: string;
+  readonly scheduleOffer: ParsedScheduleOffer | null;
+}
+
+function parseCardTargetMeta(
+  rawCode?: string,
+  attributes?: Readonly<Record<string, string>>,
+): CardTargetMeta {
+  if (rawCode) {
+    try {
+      const parsed: unknown = JSON.parse(rawCode);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const obj = parsed as Record<string, unknown>;
+        return {
+          stewardId: typeof obj.stewardId === "string" && obj.stewardId.trim() ? obj.stewardId.trim() : undefined,
+          stewardSlug: typeof obj.stewardSlug === "string" && obj.stewardSlug.trim() ? obj.stewardSlug.trim() : undefined,
+          scheduleOffer: parseScheduleOfferFromObject(obj),
+        };
+      }
+    } catch {
+      return { scheduleOffer: null };
+    }
   }
+  if (attributes) {
+    return {
+      stewardId: attributes.stewardId?.trim() || undefined,
+      stewardSlug: attributes.stewardSlug?.trim() || undefined,
+      scheduleOffer: parseScheduleOfferFromObject(attributes),
+    };
+  }
+  return { scheduleOffer: null };
 }
 
 function StewardCardView({
   card,
-  rawCode,
+  meta,
 }: {
   readonly card: StewardCardPayload;
-  readonly rawCode?: string;
+  readonly meta: CardTargetMeta;
 }) {
   const appPanel = experimental_useAppPanel();
   const bbContext = useBbContext();
+  const pluginId = experimental_usePluginId();
+  const navigate = useBbNavigate();
   const rpc = useStewardRpcClient();
   const { stewards } = useStewardsList();
   const [enabling, setEnabling] = useState(false);
   const [enabled, setEnabled] = useState(false);
 
   const kind = (card.kind ?? "").toLowerCase();
-  const activeRoute = parseStewardSubPath(bbContext.experimental_pluginPanel?.subPath);
-  const activeStewardId =
-    (activeRoute.slug
-      ? stewards.find((entry) => entry.steward.slug === activeRoute.slug)?.steward.id
-      : undefined) ??
-    stewards[0]?.steward.id ??
-    null;
+  const insideStewardPanel =
+    bbContext.experimental_pluginPanel?.pluginId === pluginId &&
+    bbContext.experimental_pluginPanel?.path === "steward";
+
+  const resolvedSteward = useMemo(() => {
+    if (meta.stewardId) {
+      return stewards.find((entry) => entry.steward.id === meta.stewardId)?.steward ?? null;
+    }
+    if (meta.stewardSlug) {
+      return stewards.find((entry) => entry.steward.slug === meta.stewardSlug)?.steward ?? null;
+    }
+    if (insideStewardPanel) {
+      const route = parseStewardSubPath(bbContext.experimental_pluginPanel?.subPath);
+      if (route.slug) {
+        return stewards.find((entry) => entry.steward.slug === route.slug)?.steward ?? null;
+      }
+    }
+    return null;
+  }, [meta.stewardId, meta.stewardSlug, insideStewardPanel, bbContext.experimental_pluginPanel?.subPath, stewards]);
+
+  const openPanelDeepLink = (input: {
+    readonly itemUid?: string | null;
+    readonly openSettings?: StewardSettingsSubpage | null;
+  }) => {
+    setPendingPanelDeepLink({
+      stewardId: resolvedSteward?.id ?? meta.stewardId,
+      stewardSlug: resolvedSteward?.slug ?? meta.stewardSlug,
+      itemUid: input.itemUid ?? null,
+      openSettings: input.openSettings ?? null,
+      focusSection: null,
+    });
+    if (!insideStewardPanel && resolvedSteward) {
+      navigate.toPluginPanel("steward", {
+        subPath: buildStewardSubPath({ slug: resolvedSteward.slug }),
+      });
+    } else if (!insideStewardPanel && meta.stewardSlug) {
+      navigate.toPluginPanel("steward", {
+        subPath: buildStewardSubPath({ slug: meta.stewardSlug }),
+      });
+    }
+    const target = input.itemUid
+      ? createItemTarget(input.itemUid)
+      : createSettingsTarget(input.openSettings ?? null);
+    appPanel.openTab({
+      tab: HOME_OPEN_TAB_REF,
+      target,
+    });
+  };
 
   if (kind === "item-chip" && card.itemUid) {
     const targetUid = card.itemUid;
@@ -84,12 +146,7 @@ function StewardCardView({
         variant="outline"
         size="sm"
         className="my-1 gap-1.5"
-        onClick={() => {
-          appPanel.openTab({
-            tab: HOME_OPEN_TAB_REF,
-            target: createItemTarget(targetUid),
-          });
-        }}
+        onClick={() => openPanelDeepLink({ itemUid: targetUid })}
       >
         <Icon name="ListChecks" className="size-3.5" aria-hidden="true" />
         <span className="max-w-64 truncate">{card.title}</span>
@@ -98,22 +155,26 @@ function StewardCardView({
     );
   }
 
+  const offer = meta.scheduleOffer;
+  const offerValid = isValidScheduleOffer(offer);
+  const canEnableSchedule = Boolean(resolvedSteward) && offerValid;
+
   const handleEnableSchedule = async () => {
-    if (!activeStewardId || enabling || enabled) return;
-    const offer = rawCode ? parseScheduleOffer(rawCode) : null;
+    if (!resolvedSteward || !offer || !offerValid || enabling || enabled) return;
     setEnabling(true);
     try {
       await rpc.call("createSchedule", {
-        stewardId: activeStewardId,
-        kind: offer?.kind ?? "cron",
+        stewardId: resolvedSteward.id,
+        kind: offer.kind,
         name: card.title,
-        prompt: offer?.prompt ?? card.summary ?? card.title,
-        cronExpr: offer?.cronExpr ?? null,
-        runAt: offer?.runAt ?? null,
+        prompt: offer.prompt ?? card.summary ?? card.title,
+        cronExpr: offer.cronExpr ?? null,
+        runAt: offer.runAt ?? null,
+        eventSpec: offer.eventSpec ?? null,
         enabled: true,
       });
       setEnabled(true);
-      invalidateStewardScopes(activeStewardId, ["schedules"]);
+      invalidateStewardScopes(resolvedSteward.id, ["schedules"]);
     } catch (error) {
       experimental_showErrorToast({
         error,
@@ -157,7 +218,7 @@ function StewardCardView({
               type="button"
               variant={enabled ? "secondary" : "default"}
               size="sm"
-              disabled={enabling || enabled || !activeStewardId}
+              disabled={enabling || enabled || !canEnableSchedule}
               onClick={() => void handleEnableSchedule()}
             >
               <Icon
@@ -165,7 +226,17 @@ function StewardCardView({
                 className="size-3.5"
                 aria-hidden="true"
               />
-              <span>{enabled ? "Enabled ✓" : enabling ? "Enabling..." : "Enable schedule"}</span>
+              <span>
+                {enabled
+                  ? "Enabled ✓"
+                  : enabling
+                    ? "Enabling..."
+                    : !resolvedSteward
+                      ? "Open in Steward to enable"
+                      : !offerValid
+                        ? "Incomplete schedule offer"
+                        : "Enable schedule"}
+              </span>
             </Button>
           ) : null}
 
@@ -174,12 +245,7 @@ function StewardCardView({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => {
-                appPanel.openTab({
-                  tab: HOME_OPEN_TAB_REF,
-                  target: createSettingsTarget("soul-memory"),
-                });
-              }}
+              onClick={() => openPanelDeepLink({ openSettings: "soul-memory" })}
             >
               <Icon name="BookOpen" className="size-3.5" aria-hidden="true" />
               <span>Open Memory</span>
@@ -191,12 +257,7 @@ function StewardCardView({
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => {
-                appPanel.openTab({
-                  tab: HOME_OPEN_TAB_REF,
-                  target: createItemTarget(card.itemUid as string),
-                });
-              }}
+              onClick={() => openPanelDeepLink({ itemUid: card.itemUid })}
             >
               <span>Open item</span>
             </Button>
@@ -229,7 +290,7 @@ export function StewardCardFenceShell({
   if (!parsed) {
     return <Original />;
   }
-  return <StewardCardView card={parsed} rawCode={code} />;
+  return <StewardCardView card={parsed} meta={parseCardTargetMeta(code)} />;
 }
 
 export function StewardCardDirectiveShell({
@@ -240,5 +301,5 @@ export function StewardCardDirectiveShell({
   if (!parsed) {
     return <span className="text-xs text-muted-foreground">{source}</span>;
   }
-  return <StewardCardView card={parsed} />;
+  return <StewardCardView card={parsed} meta={parseCardTargetMeta(undefined, attributes)} />;
 }

@@ -107,8 +107,9 @@ export function StewardSettingsView({
   };
 
   return (
-    <div
+    <section
       ref={rootRef}
+      aria-label="Steward settings"
       tabIndex={-1}
       data-steward-settings-view=""
       onKeyDown={(event) => {
@@ -238,6 +239,6 @@ export function StewardSettingsView({
           onConfirm={() => void handleDelete()}
         />
       </ConfirmDeleteDialog>
-    </div>
+    </section>
   );
 }

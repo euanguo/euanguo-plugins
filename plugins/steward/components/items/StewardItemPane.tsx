@@ -82,16 +82,46 @@ export function StewardItemPane({
   const [commenting, setCommenting] = useState(false);
   const [statusNote, setStatusNote] = useState("");
   const [waitReason, setWaitReason] = useState("");
+  const [notesStale, setNotesStale] = useState(false);
   const [savingMeta, setSavingMeta] = useState(false);
+  const lastNotesRef = useRef<{ statusNote: string; waitReason: string } | null>(null);
+  const statusNoteRef = useRef(statusNote);
+  const waitReasonRef = useRef(waitReason);
+  statusNoteRef.current = statusNote;
+  waitReasonRef.current = waitReason;
 
   useEffect(() => {
     rootRef.current?.focus({ preventScroll: true });
   }, []);
 
+  // Preserve unsaved statusNote/waitReason drafts across background realtime refreshes.
   useEffect(() => {
-    setStatusNote(item?.statusNote ?? "");
-    setWaitReason(item?.waitReason ?? "");
-  }, [item?.statusNote, item?.waitReason]);
+    if (!item) return;
+    const nextNote = item.statusNote ?? "";
+    const nextWait = item.waitReason ?? "";
+    const prev = lastNotesRef.current;
+    if (!prev) {
+      lastNotesRef.current = { statusNote: nextNote, waitReason: nextWait };
+      setStatusNote(nextNote);
+      setWaitReason(nextWait);
+      setNotesStale(false);
+      return;
+    }
+    if (prev.statusNote === nextNote && prev.waitReason === nextWait) {
+      return;
+    }
+    const dirty =
+      statusNoteRef.current !== prev.statusNote ||
+      waitReasonRef.current !== prev.waitReason;
+    if (dirty) {
+      setNotesStale(true);
+    } else {
+      lastNotesRef.current = { statusNote: nextNote, waitReason: nextWait };
+      setStatusNote(nextNote);
+      setWaitReason(nextWait);
+      setNotesStale(false);
+    }
+  }, [item]);
 
   const index = orderedUids.indexOf(uid);
   const prevUid = index > 0 ? orderedUids[index - 1] : null;
@@ -150,6 +180,13 @@ export function StewardItemPane({
         waitReason: waitReason.trim() ? waitReason.trim() : null,
       });
       optimisticUpsertItem(updated);
+      lastNotesRef.current = {
+        statusNote: updated.statusNote ?? "",
+        waitReason: updated.waitReason ?? "",
+      };
+      setStatusNote(updated.statusNote ?? "");
+      setWaitReason(updated.waitReason ?? "");
+      setNotesStale(false);
       invalidateStewardScopes(steward.id, ["items"]);
       refresh();
     } catch (err) {
@@ -221,8 +258,9 @@ export function StewardItemPane({
   };
 
   return (
-    <div
+    <section
       ref={rootRef}
+      aria-label="Steward item details"
       tabIndex={-1}
       data-steward-item-pane=""
       onKeyDown={handleKeyDown}
@@ -297,15 +335,36 @@ export function StewardItemPane({
               </div>
 
               {item.state === "needs_you" ? (
-                <StewardItemDecisionCard
-                  stewardId={steward.id}
-                  item={item}
-                  comment={comment}
-                  onAnswered={() => {
-                    setComment("");
-                    refresh();
-                  }}
-                />
+                item.decisions.length > 0 ? (
+                  <StewardItemDecisionCard
+                    stewardId={steward.id}
+                    item={item}
+                    comment={comment}
+                    onAnswered={() => {
+                      setComment("");
+                      refresh();
+                    }}
+                  />
+                ) : (
+                  <div className="space-y-2 rounded-md border border-border bg-muted/40 p-3">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Icon name="Inbox" className="size-3.5 text-amber-500" aria-hidden="true" />
+                      <span>Needs your review</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      No structured choices are attached. Add a comment below or resume the steward directly.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      disabled={savingMeta}
+                      onClick={() => void handleStateChange("working")}
+                    >
+                      Resume Steward (Mark Working)
+                    </Button>
+                  </div>
+                )
               ) : null}
 
               <div className="grid gap-2 sm:grid-cols-2">
@@ -395,6 +454,26 @@ export function StewardItemPane({
               </div>
 
               <div className="space-y-2 rounded-md border border-border bg-muted/25 p-2.5">
+                {notesStale ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground">
+                    <span>Updated on disk — unsaved edits preserved.</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        const nextNote = item.statusNote ?? "";
+                        const nextWait = item.waitReason ?? "";
+                        lastNotesRef.current = { statusNote: nextNote, waitReason: nextWait };
+                        setStatusNote(nextNote);
+                        setWaitReason(nextWait);
+                        setNotesStale(false);
+                      }}
+                    >
+                      Reload
+                    </Button>
+                  </div>
+                ) : null}
                 <div className="space-y-1">
                   <Label htmlFor="item-pane-note" className="text-xs">Status note</Label>
                   <Input
@@ -453,6 +532,7 @@ export function StewardItemPane({
             ref={commentRef}
             value={comment}
             rows={2}
+            maxLength={4000}
             disabled={commenting}
             placeholder="Add a comment… (start typing anywhere)"
             aria-label="Comment on item"
@@ -472,6 +552,6 @@ export function StewardItemPane({
           </div>
         </div>
       ) : null}
-    </div>
+    </section>
   );
 }

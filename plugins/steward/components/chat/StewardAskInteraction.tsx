@@ -281,7 +281,7 @@ function StewardAskForm({
                 type="button"
                 variant="default"
                 size="sm"
-                disabled={busy}
+                disabled={busy || (decisions.length === 0 && !comment.trim())}
                 onClick={() => void handleSubmit()}
               >
                 {pendingAction === "submit" ? "Submitting..." : "Submit"}

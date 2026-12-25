@@ -135,6 +135,7 @@ export function StewardRuntimeProjectSection({
         <StewardHostSelect
           hosts={hosts}
           value={steward.hostId}
+          allowDefaultNull={false}
           disabled={switching}
           onChange={(nextHostId) => void switchRuntime({ hostId: nextHostId })}
         />

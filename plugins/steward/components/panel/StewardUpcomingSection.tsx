@@ -1,10 +1,9 @@
 import { useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
-import {
-  COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS,
-} from "@bb-ui/coarse-pointer-sizing";
+import { COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS } from "@bb-ui/coarse-pointer-sizing";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
@@ -31,10 +30,17 @@ import {
   type StewardScheduleKind,
   type StewardScheduleRecord,
 } from "../../lib/domain/types.ts";
+import { validateScheduleDraft } from "../../lib/ui/file-and-schedule.ts";
 import {
   STEWARD_SCHEDULE_KIND_LABELS,
   describeScheduleTiming,
 } from "../../lib/ui/format.ts";
+
+function defaultRunAtLocalInput(): string {
+  const target = new Date(Date.now() + 60 * 60 * 1_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
+}
 
 export function StewardUpcomingSection({
   steward,
@@ -53,7 +59,11 @@ export function StewardUpcomingSection({
   const [kind, setKind] = useState<StewardScheduleKind>("cron");
   const [name, setName] = useState("");
   const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
+  const [runAtInput, setRunAtInput] = useState(defaultRunAtLocalInput);
+  const [prUrl, setPrUrl] = useState("");
+  const [eventKey, setEventKey] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const project = steward.projectId
@@ -94,22 +104,41 @@ export function StewardUpcomingSection({
   };
 
   const handleCreate = async () => {
-    const trimmedName = name.trim();
-    if (!trimmedName || saving) return;
+    if (saving) return;
+    const validated = validateScheduleDraft({
+      kind,
+      name,
+      cronExpr,
+      runAtInput,
+      prUrl,
+      eventKey,
+    });
+    if (!validated.ok) {
+      setFormError(validated.message);
+      return;
+    }
+    setFormError(null);
     setSaving(true);
     try {
+      const trimmedName = name.trim();
       const { schedule } = await rpc.call("createSchedule", {
         stewardId: steward.id,
         kind,
         name: trimmedName,
         prompt: prompt.trim() || trimmedName,
-        cronExpr: kind === "cron" ? cronExpr.trim() || null : null,
+        cronExpr: validated.cronExpr,
+        runAt: validated.runAt,
+        eventSpec: validated.eventSpec,
         enabled: true,
       });
       optimisticUpsertSchedule(schedule);
       invalidateStewardScopes(steward.id, ["schedules"]);
       setName("");
       setPrompt("");
+      setPrUrl("");
+      setEventKey("");
+      setRunAtInput(defaultRunAtLocalInput());
+      setFormError(null);
       setAdding(false);
     } catch (error) {
       experimental_showErrorToast({
@@ -153,7 +182,10 @@ export function StewardUpcomingSection({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => setAdding((prev) => !prev)}
+            onClick={() => {
+              setAdding((prev) => !prev);
+              setFormError(null);
+            }}
           >
             <Icon name={adding ? "X" : "Plus"} className="size-3.5" aria-hidden="true" />
             <span>{adding ? "Cancel" : "Add schedule"}</span>
@@ -170,7 +202,10 @@ export function StewardUpcomingSection({
                 id="new-schedule-name"
                 value={name}
                 placeholder="Morning triage"
-                onChange={(event) => setName(event.target.value)}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setFormError(null);
+                }}
               />
             </div>
             <div className="space-y-1">
@@ -179,7 +214,10 @@ export function StewardUpcomingSection({
               </Label>
               <Select
                 value={kind}
-                onValueChange={(value) => setKind(value as StewardScheduleKind)}
+                onValueChange={(value) => {
+                  setKind(value as StewardScheduleKind);
+                  setFormError(null);
+                }}
               >
                 <SelectTrigger id="new-schedule-kind">
                   <SelectValue />
@@ -193,6 +231,7 @@ export function StewardUpcomingSection({
                 </SelectContent>
               </Select>
             </div>
+
             {kind === "cron" ? (
               <div className="space-y-1">
                 <Label htmlFor="new-schedule-cron" className="text-xs">
@@ -202,10 +241,60 @@ export function StewardUpcomingSection({
                   id="new-schedule-cron"
                   value={cronExpr}
                   placeholder="0 9 * * 1-5"
-                  onChange={(event) => setCronExpr(event.target.value)}
+                  onChange={(event) => {
+                    setCronExpr(event.target.value);
+                    setFormError(null);
+                  }}
                 />
               </div>
-            ) : null}
+            ) : kind === "once" ? (
+              <div className="space-y-1">
+                <Label htmlFor="new-schedule-runat" className="text-xs">
+                  Run at
+                </Label>
+                <Input
+                  id="new-schedule-runat"
+                  type="datetime-local"
+                  value={runAtInput}
+                  onChange={(event) => {
+                    setRunAtInput(event.target.value);
+                    setFormError(null);
+                  }}
+                />
+              </div>
+            ) : kind === "watch_pr" ? (
+              <div className="space-y-1">
+                <Label htmlFor="new-schedule-prurl" className="text-xs">
+                  Pull Request URL
+                </Label>
+                <Input
+                  id="new-schedule-prurl"
+                  type="url"
+                  value={prUrl}
+                  placeholder="https://github.com/example-org/acme-app/pull/123"
+                  onChange={(event) => {
+                    setPrUrl(event.target.value);
+                    setFormError(null);
+                  }}
+                />
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <Label htmlFor="new-schedule-event" className="text-xs">
+                  Event key / condition
+                </Label>
+                <Input
+                  id="new-schedule-event"
+                  value={eventKey}
+                  placeholder="ci.green"
+                  onChange={(event) => {
+                    setEventKey(event.target.value);
+                    setFormError(null);
+                  }}
+                />
+              </div>
+            )}
+
             <div className="space-y-1">
               <Label htmlFor="new-schedule-prompt" className="text-xs">
                 Prompt
@@ -217,12 +306,19 @@ export function StewardUpcomingSection({
                 onChange={(event) => setPrompt(event.target.value)}
               />
             </div>
+
+            {formError ? (
+              <Alert variant="destructive">
+                <AlertDescription>{formError}</AlertDescription>
+              </Alert>
+            ) : null}
+
             <div className="flex justify-end">
               <Button
                 type="button"
                 variant="default"
                 size="sm"
-                disabled={saving || !name.trim()}
+                disabled={saving}
                 onClick={() => void handleCreate()}
               >
                 {saving ? "Adding..." : "Save schedule"}

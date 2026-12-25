@@ -11,8 +11,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@bb-ui/dropdown-menu";
@@ -222,16 +220,18 @@ export function StewardPanelHeader({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-40">
-              <DropdownMenuRadioGroup
-                value={filter}
-                onValueChange={(value) => onFilterChange(value as StewardItemFilter)}
-              >
-                {FILTER_OPTIONS.map((opt) => (
-                  <DropdownMenuRadioItem key={opt} value={opt}>
-                    {STEWARD_FILTER_LABELS[opt]}
-                  </DropdownMenuRadioItem>
-                ))}
-              </DropdownMenuRadioGroup>
+              {FILTER_OPTIONS.map((opt) => (
+                <DropdownMenuItem
+                  key={opt}
+                  className="justify-between"
+                  onSelect={() => onFilterChange(opt)}
+                >
+                  <span>{STEWARD_FILTER_LABELS[opt]}</span>
+                  {filter === opt ? (
+                    <Icon name="Check" className="size-3.5 shrink-0" aria-hidden="true" />
+                  ) : null}
+                </DropdownMenuItem>
+              ))}
             </DropdownMenuContent>
           </DropdownMenu>
 

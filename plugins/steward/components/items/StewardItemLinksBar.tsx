@@ -19,6 +19,7 @@ import {
 } from "@bb-ui/select";
 import {
   optimisticUpsertItem,
+  useBbHosts,
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
 import type {
@@ -26,6 +27,7 @@ import type {
   StewardItemRecord,
   StewardRecord,
 } from "../../lib/domain/types.ts";
+import { resolveStewardFileLinkTarget } from "../../lib/ui/file-and-schedule.ts";
 
 export function StewardItemLinksBar({
   steward,
@@ -38,6 +40,8 @@ export function StewardItemLinksBar({
 }) {
   const rpc = useStewardRpcClient();
   const navigate = useBbNavigate();
+  const { hosts } = useBbHosts(true);
+  const fallbackHostId = hosts.find((h) => h.isPrimary)?.id ?? hosts[0]?.id ?? null;
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkKind, setLinkKind] = useState<StewardItemLink["kind"]>("url");
   const [linkLabel, setLinkLabel] = useState("");
@@ -145,21 +149,25 @@ export function StewardItemLinksBar({
                 </Button>
               );
             }
-            if (link.kind === "file" && steward.hostId) {
-              return (
-                <FileLink
-                  key={`${link.kind}:${link.target}`}
-                  target={{
-                    kind: "host",
-                    hostId: steward.hostId,
-                    path: link.target,
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
-                >
-                  <Icon name="FileText" className="size-3" aria-hidden="true" />
-                  <span>{link.label}</span>
-                </FileLink>
-              );
+            if (link.kind === "file") {
+              const fileTarget = resolveStewardFileLinkTarget({
+                path: link.target,
+                stewardHostId: steward.hostId,
+                homeEnvironmentId: steward.homeEnvironmentId,
+                fallbackHostId,
+              });
+              if (fileTarget) {
+                return (
+                  <FileLink
+                    key={`${link.kind}:${link.target}`}
+                    target={fileTarget}
+                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
+                  >
+                    <Icon name="FileText" className="size-3" aria-hidden="true" />
+                    <span>{link.label}</span>
+                  </FileLink>
+                );
+              }
             }
             if (link.kind === "pr" || link.kind === "issue" || link.kind === "url") {
               return (
