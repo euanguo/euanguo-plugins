@@ -26,6 +26,7 @@ Personal multi-harness collection of plugins, themes, guards, and shared UI prim
 | Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout, and sandboxed CodeGraph across Git worktrees without touching repo files. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, 3-tab Feature Hub (`Threads` / `Delivery` / `Brief`), decoupled projects/workspaces, and agent access control. |
 | Spec Harness | [`plugins/spec-harness`](plugins/spec-harness) | Deterministic OpenSpec delivery gate for BB: adaptive `lite`/`standard`/`strict` tracks, ordered per-stage model cascades with same-provider thread reuse and cross-provider handoff, host-run Fast/Milestone/Holdout gates, Anti-Goodhart diff guards, and Fail-Closed heterogeneous review. |
+| Steward | [`plugins/steward`](plugins/steward) | Autonomous file-backed stewards for BB with persistent `hold: "user"` Steward Home folders, three-tier markdown memory with CAS writes, six-state work items, hidden Home/Topic sessions, git worktree workers, PR watch loops, and a native 3-pane chat-first workspace. |
 | Workflow Harness | [`plugins/workflow-harness`](plugins/workflow-harness) | Routing Playbook + 4+1 deterministic primitives for BB: 4-tier soft Playbooks (`< 1.4 KB` Routing Skill) and atomic Skill Packs, host-verified gates, heterogeneous blind review, guarded local-only commits, honest git audits, Composer cascading picker, 360px Thread Cockpit sidebar, and 3-space Workbench & Studio with live Routing Skill preview. |
 
 ### Agent & Composer Workflows
@@ -88,6 +89,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin in
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin model-picker-pro
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spawn-target
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin spec-harness
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin steward
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin workflow-harness
 ```
 

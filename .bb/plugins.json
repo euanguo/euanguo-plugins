@@ -15,6 +15,7 @@
     { "name": "model-picker-pro", "source": "./plugins/model-picker-pro" },
     { "name": "spawn-target", "source": "./plugins/spawn-target" },
     { "name": "spec-harness", "source": "./plugins/spec-harness" },
+    { "name": "steward", "source": "./plugins/steward" },
     { "name": "workflow-harness", "source": "./plugins/workflow-harness" }
   ]
 }
