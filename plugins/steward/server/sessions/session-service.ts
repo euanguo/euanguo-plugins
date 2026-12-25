@@ -45,11 +45,15 @@ export interface StewardAskLifecycleGuard {
 export interface StewardChannelLifecyclePort {
   readonly isProjectionThread: (threadId: string) => boolean;
   readonly handleThreadActive: (threadId: string) => void;
-  readonly handleThreadIdle: (threadId: string) => Promise<void>;
+  readonly handleThreadIdle: (
+    threadId: string,
+    lastAssistantText?: string | null,
+  ) => Promise<void>;
   readonly handleThreadFailed: (threadId: string) => void;
   readonly handleThreadArchived: (threadId: string) => void;
   readonly handleThreadDeleted: (threadId: string) => void;
   readonly stopForStewardDeletion: (stewardId: string) => Promise<void>;
+  readonly stopStewardProjectionsForMove?: (stewardId: string) => Promise<void>;
   readonly detachStewardProjections: (stewardId: string) => Promise<void>;
   readonly updateStewardRuntimeInPlace?: (
     stewardId: string,
@@ -136,9 +140,29 @@ function pluginMetadataForChat(
 }
 
 export function isQuietOkOutput(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed) return false;
-  return /^QUIET_OK(?:\b|$)/i.test(trimmed);
+  let cleaned = text.trim();
+  if (!cleaned) return false;
+  const fenced = /^```[A-Za-z0-9_-]*\s*\n?([\s\S]*?)\n?```$/.exec(cleaned);
+  if (fenced) {
+    cleaned = (fenced[1] ?? "").trim();
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const wrapper of ["**", "__", "`"] as const) {
+      if (
+        cleaned.startsWith(wrapper) &&
+        cleaned.endsWith(wrapper) &&
+        cleaned.length >= wrapper.length * 2
+      ) {
+        cleaned = cleaned
+          .slice(wrapper.length, cleaned.length - wrapper.length)
+          .trim();
+        changed = true;
+      }
+    }
+  }
+  return /^QUIET_OK[.!]?$/i.test(cleaned);
 }
 
 function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
@@ -555,6 +579,9 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
           await stopBestEffort(child.threadId, `runtime switch ${child.kind}`);
         }
       }
+      if (hostChanged) {
+        await channelLifecycle?.stopStewardProjectionsForMove?.(current.id);
+      }
 
       let targetProjectId = current.projectId;
       let targetHostId = current.hostId;
@@ -889,10 +916,13 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
     notifyChange(chat.stewardId, ["stewards", "chats"]);
   };
 
-  const handleThreadIdle = async (threadId: string): Promise<void> => {
+  const handleThreadIdle = async (
+    threadId: string,
+    lastAssistantText?: string | null,
+  ): Promise<void> => {
     const chat = deps.store.getChatByThreadId(threadId);
     if (!chat) {
-      await channelLifecycle?.handleThreadIdle(threadId);
+      await channelLifecycle?.handleThreadIdle(threadId, lastAssistantText);
       return;
     }
     const steward = deps.store.getSteward(chat.stewardId);
@@ -909,23 +939,56 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
       if (chat.kind === "schedule" && chat.scheduleId) {
         const schedule = deps.store.getSchedule(chat.scheduleId);
         if (schedule?.quietWhenOk) {
-          try {
-            const output = await deps.threads.output({ threadId });
-            const text = output?.output ?? "";
-            if (isQuietOkOutput(text)) {
-              deps.store.updateSchedule(schedule.id, {
-                lastStatus: "quiet_ok",
-                lastError: null,
-                state: { ...schedule.state, lastOutcome: "quiet_ok" },
-              });
-              scheduleQuietUpdated = true;
+          let outputText: string | null = null;
+          let readFailed = false;
+          if (typeof lastAssistantText === "string") {
+            outputText = lastAssistantText;
+          } else if (lastAssistantText === null) {
+            outputText = "";
+          } else {
+            try {
+              const output = await deps.threads.output({ threadId });
+              outputText = output?.output ?? "";
+            } catch (error) {
+              readFailed = true;
+              deps.warn?.(
+                `[steward] Failed to inspect quiet_when_ok schedule output for ${schedule.id}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+              );
             }
-          } catch (error) {
-            deps.warn?.(
-              `[steward] Failed to inspect quiet_when_ok schedule output for ${schedule.id}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
+          }
+          if (!readFailed) {
+            const latestSchedule = deps.store.getSchedule(chat.scheduleId);
+            const latestChat = deps.store.getChat(chat.id);
+            const sameRun =
+              latestSchedule !== null &&
+              latestSchedule.lastRunAt === schedule.lastRunAt &&
+              latestChat?.status === "idle";
+            if (latestSchedule && sameRun) {
+              const quiet = isQuietOkOutput(outputText ?? "");
+              if (quiet) {
+                deps.store.updateSchedule(latestSchedule.id, {
+                  lastStatus: "quiet_ok",
+                  lastError: null,
+                  state: {
+                    ...latestSchedule.state,
+                    lastOutcome: "quiet_ok",
+                    lastOutcomeRunAt: latestSchedule.lastRunAt,
+                  },
+                });
+                scheduleQuietUpdated = true;
+              } else if (latestSchedule.state.lastOutcome !== null) {
+                deps.store.updateSchedule(latestSchedule.id, {
+                  state: {
+                    ...latestSchedule.state,
+                    lastOutcome: null,
+                    lastOutcomeRunAt: null,
+                  },
+                });
+                scheduleQuietUpdated = true;
+              }
+            }
           }
         }
       }
@@ -949,12 +1012,12 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   };
 
   const handleThreadArchived = (threadId: string): void => {
+    askGuard?.cancelPendingAsksForThread?.(threadId, "archived");
     const chat = deps.store.getChatByThreadId(threadId);
     if (!chat) {
       channelLifecycle?.handleThreadArchived(threadId);
       return;
     }
-    askGuard?.cancelPendingAsksForThread?.(threadId, "archived");
     reapedThreadIds.delete(threadId);
     lastUserTextByChat.delete(chat.id);
     lastRuntimeSigByChat.delete(chat.id);
@@ -1027,13 +1090,11 @@ export function createStewardSessionService(deps: StewardSessionServiceDeps) {
   };
 
   const handleThreadDeleted = (threadId: string): void => {
+    askGuard?.cancelPendingAsksForThread?.(threadId, "deleted");
     const existing = deps.store.getChatByThreadId(threadId);
     if (!existing) {
       channelLifecycle?.handleThreadDeleted(threadId);
       return;
-    }
-    if (existing) {
-      askGuard?.cancelPendingAsksForThread?.(threadId, "deleted");
     }
     const chat = deps.store.clearThreadId(threadId);
     reapedThreadIds.delete(threadId);

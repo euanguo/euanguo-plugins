@@ -70,6 +70,16 @@ export function createStewardSettingsService(deps: StewardSettingsServiceDeps) {
         defaultHostId = trimmed;
       }
     }
+    const current = deps.store.getSettings();
+    const nextQuietStart =
+      quietHoursStart !== undefined ? quietHoursStart : current.quietHoursStart;
+    const nextQuietEnd =
+      quietHoursEnd !== undefined ? quietHoursEnd : current.quietHoursEnd;
+    if ((nextQuietStart === null) !== (nextQuietEnd === null)) {
+      throw stewardInvalid(
+        "quietHoursStart and quietHoursEnd must both be set to HH:MM or both be null.",
+      );
+    }
     return deps.store.updateSettings({
       ...(patch.locale !== undefined ? { locale: patch.locale } : {}),
       ...(patch.globalPaused !== undefined ? { globalPaused: patch.globalPaused } : {}),
@@ -83,6 +93,7 @@ export function createStewardSettingsService(deps: StewardSettingsServiceDeps) {
     readonly filter?: GlobalInboxFilter;
     readonly stewardId?: string;
     readonly query?: string;
+    readonly channelId?: string;
     readonly limit?: number;
   }): GlobalInboxResponse => {
     const filter = args.filter;
@@ -95,6 +106,7 @@ export function createStewardSettingsService(deps: StewardSettingsServiceDeps) {
       ...(args.stewardId ? { stewardId: args.stewardId } : {}),
       ...(states ? { states } : {}),
       ...(args.query ? { query: args.query } : {}),
+      ...(args.channelId ? { channelId: args.channelId } : {}),
       limit,
     });
     const stewards = new Map(deps.store.listStewards().map((steward) => [steward.id, steward]));

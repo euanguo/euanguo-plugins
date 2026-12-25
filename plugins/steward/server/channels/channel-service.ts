@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { findMentionedMemberIds } from "../../lib/domain/mentions.ts";
 import { slugifyStewardName } from "../../lib/domain/memory.ts";
 import { resolveEffectiveLocale } from "../../lib/domain/settings.ts";
 import {
@@ -20,10 +21,7 @@ import {
 import type { StewardStore } from "../db.ts";
 import type { StewardItemService } from "../items/item-service.ts";
 import { stewardInvalid, stewardNotFound } from "../rpc-errors.ts";
-import type {
-  ChannelMemberInput,
-  StewardChannelStore,
-} from "./channel-store.ts";
+import type { ChannelMemberInput, StewardChannelStore } from "./channel-store.ts";
 import type { ChannelProjectionGate } from "./channel-projection-gate.ts";
 import {
   buildTopologyStepPrompt,
@@ -64,8 +62,11 @@ export interface ChannelHandoffResult {
   readonly channel: ChannelDetail;
 }
 
-function waitLockable(previous: Promise<void>): Promise<void> {
-  return previous.catch(() => {});
+interface ActiveDispatch {
+  readonly runId: string;
+  readonly stepIndex: number;
+  readonly threadId: string;
+  readonly turnToken: string;
 }
 
 function memberToTopologyMember(member: ChannelMemberView): TopologyMember {
@@ -76,22 +77,6 @@ function memberToTopologyMember(member: ChannelMemberView): TopologyMember {
     roleLabel: member.roleLabel,
     position: member.position,
   };
-}
-
-function parseMentionedStewardIds(
-  members: readonly ChannelMemberView[],
-  text: string,
-): string[] {
-  const lower = text.toLowerCase();
-  const mentioned: string[] = [];
-  for (const member of members) {
-    const slug = member.stewardSlug.toLowerCase();
-    const name = member.stewardName.toLowerCase();
-    if (lower.includes(`@${slug}`) || lower.includes(`@${name}`)) {
-      mentioned.push(member.stewardId);
-    }
-  }
-  return mentioned;
 }
 
 function clipText(text: string, maxChars: number): string {
@@ -181,7 +166,11 @@ function buildChannelPacket(args: {
     roster || "- (none)",
     "",
     topologyPrompt,
-    args.run && args.step ? (isZh ? `\n最新请求:\n${args.userText}` : `\nLatest request:\n${args.userText}`) : "",
+    args.run && args.step
+      ? isZh
+        ? `\n最新请求:\n${args.userText}`
+        : `\nLatest request:\n${args.userText}`
+      : "",
     recent
       ? isZh
         ? `\n最近频道消息:\n${recent}`
@@ -195,43 +184,115 @@ function buildChannelPacket(args: {
   return lines.filter((line): line is string => line !== null).join("\n");
 }
 
+function stewardRuntimeSignature(steward: StewardRecord): string {
+  return [
+    steward.hostId ?? "",
+    steward.providerId,
+    steward.model,
+    steward.reasoningLevel,
+    steward.permissionMode,
+    steward.serviceTier ?? "",
+    steward.homeEnvironmentId ?? "",
+    steward.projectId ?? "",
+    steward.paused ? "1" : "0",
+  ].join("|");
+}
+
 export function createStewardChannelService(deps: StewardChannelServiceDeps) {
   const now = deps.now ?? (() => Date.now());
   const channelLocks = new Map<string, Promise<void>>();
+  const channelPostLocks = new Map<string, Promise<void>>();
+  const projectionLocks = new Map<string, Promise<void>>();
   const runControllers = new Map<string, AbortController>();
+  const activeDispatches = new Map<string, ActiveDispatch>();
   const reapedProjectionThreads = new Set<string>();
+  const suppressedIdleThreads = new Set<string>();
+  const channelEpochs = new Map<string, number>();
+  const stewardEpochs = new Map<string, number>();
+  const projectionEpochs = new Map<string, number>();
+  let dispatchCounter = 0;
+  let disposed = false;
 
-  const onDispose = () => {
-    for (const controller of runControllers.values()) {
-      if (!controller.signal.aborted) {
-        controller.abort(new Error("plugin-disposed"));
-      }
-    }
-    runControllers.clear();
-  };
-  deps.disposeSignal?.addEventListener("abort", onDispose, { once: true });
-
-  const withChannelLock = async <T>(
-    channelId: string,
+  const withKeyedLock = async <T>(
+    locks: Map<string, Promise<void>>,
+    key: string,
     fn: () => T | Promise<T>,
   ): Promise<T> => {
-    const previous = channelLocks.get(channelId) ?? Promise.resolve();
+    const previous = locks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => {
       release = resolve;
     });
     const chained = previous.then(() => current, () => current);
-    channelLocks.set(channelId, chained);
-    await waitLockable(previous);
+    locks.set(key, chained);
+    await previous.catch(() => {});
     try {
       return await fn();
     } finally {
       release();
-      if (channelLocks.get(channelId) === chained) {
-        channelLocks.delete(channelId);
+      if (locks.get(key) === chained) {
+        locks.delete(key);
       }
     }
   };
+
+  const withChannelLock = <T>(channelId: string, fn: () => T | Promise<T>): Promise<T> =>
+    withKeyedLock(channelLocks, channelId, fn);
+
+  const withPostLock = <T>(channelId: string, fn: () => T | Promise<T>): Promise<T> =>
+    withKeyedLock(channelPostLocks, channelId, fn);
+
+  const withProjectionLock = <T>(
+    channelId: string,
+    stewardId: string,
+    fn: () => T | Promise<T>,
+  ): Promise<T> =>
+    withKeyedLock(projectionLocks, `${channelId}::${stewardId}`, fn);
+
+  const bumpChannelEpoch = (channelId: string) => {
+    channelEpochs.set(channelId, (channelEpochs.get(channelId) ?? 0) + 1);
+  };
+  const bumpStewardEpoch = (stewardId: string) => {
+    stewardEpochs.set(stewardId, (stewardEpochs.get(stewardId) ?? 0) + 1);
+  };
+  const bumpProjectionEpoch = (channelId: string, stewardId: string) => {
+    const key = `${channelId}::${stewardId}`;
+    projectionEpochs.set(key, (projectionEpochs.get(key) ?? 0) + 1);
+  };
+  const captureEpochs = (channelId: string, stewardId: string) => ({
+    channel: channelEpochs.get(channelId) ?? 0,
+    steward: stewardEpochs.get(stewardId) ?? 0,
+    projection: projectionEpochs.get(`${channelId}::${stewardId}`) ?? 0,
+  });
+  const epochsUnchanged = (
+    channelId: string,
+    stewardId: string,
+    snapshot: { readonly channel: number; readonly steward: number; readonly projection: number },
+  ): boolean =>
+    (channelEpochs.get(channelId) ?? 0) === snapshot.channel &&
+    (stewardEpochs.get(stewardId) ?? 0) === snapshot.steward &&
+    (projectionEpochs.get(`${channelId}::${stewardId}`) ?? 0) === snapshot.projection;
+
+  const isDisposed = (): boolean => disposed || deps.disposeSignal?.aborted === true;
+
+  const clearDispatchesForRun = (runId: string) => {
+    for (const [threadId, dispatch] of activeDispatches.entries()) {
+      if (dispatch.runId === runId) activeDispatches.delete(threadId);
+    }
+  };
+
+  const runOwnsProjection = (
+    run: ChannelRun,
+    projection: { readonly channelId: string; readonly stewardId: string; readonly threadId: string | null },
+  ): boolean =>
+    run.channelId === projection.channelId &&
+    (run.activeStewardId === projection.stewardId ||
+      run.steps.some(
+        (step) =>
+          (step.status === "running" || step.status === "pending") &&
+          (step.stewardId === projection.stewardId ||
+            (projection.threadId !== null && step.threadId === projection.threadId)),
+      ));
 
   const notifyChannel = (channelId: string) => {
     deps.invalidate?.(["channels:list", `channel:${channelId}`, "console:overview"]);
@@ -251,6 +312,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
   };
 
   const stopThreadBestEffort = async (threadId: string, label: string): Promise<void> => {
+    suppressedIdleThreads.add(threadId);
     try {
       await deps.threads.stop({ threadId });
     } catch (error) {
@@ -297,12 +359,16 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
   const markRunStoppedSync = (
     run: ChannelRun,
     reason: string,
+    options?: { readonly silent?: boolean },
   ): { readonly run: ChannelRun; readonly threadIds: string[] } => {
     const ts = now();
     const threadIds = new Set<string>();
+    const runningStewardIds = new Set<string>();
+    if (run.activeStewardId) runningStewardIds.add(run.activeStewardId);
     const steps = run.steps.map((step) => {
       if (step.status === "running") {
         if (step.threadId) threadIds.add(step.threadId);
+        runningStewardIds.add(step.stewardId);
         return {
           ...step,
           status: "stopped" as const,
@@ -319,12 +385,17 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       }
       return step;
     });
-    if (run.activeStewardId) {
-      const projection = deps.channelStore.getChannelProjection(
-        run.channelId,
-        run.activeStewardId,
-      );
-      if (projection?.threadId) threadIds.add(projection.threadId);
+    for (const stewardId of runningStewardIds) {
+      const projection = deps.channelStore.getChannelProjection(run.channelId, stewardId);
+      if (!projection?.threadId) continue;
+      if (threadIds.has(projection.threadId) || run.activeStewardId === stewardId) {
+        threadIds.add(projection.threadId);
+        deps.channelStore.updateChannelProjection(run.channelId, stewardId, {
+          threadId: null,
+          status: "idle",
+          lastActivityAt: ts,
+        });
+      }
     }
     const updated =
       deps.channelStore.updateChannelRun(run.id, {
@@ -340,19 +411,22 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       controller.abort(new Error(reason));
     }
     runControllers.delete(run.id);
-    deps.channelStore.appendChannelMessage({
-      channelId: run.channelId,
-      senderKind: "system",
-      body: `Run stopped: ${reason}`,
-      runId: run.id,
-    });
+    clearDispatchesForRun(run.id);
+    for (const threadId of threadIds) {
+      suppressedIdleThreads.add(threadId);
+    }
+    if (!options?.silent) {
+      deps.channelStore.appendChannelMessage({
+        channelId: run.channelId,
+        senderKind: "system",
+        body: `Run stopped: ${reason}`,
+        runId: run.id,
+      });
+    }
     return { run: updated, threadIds: [...threadIds] };
   };
 
-  const stopRunById = async (
-    runId: string,
-    reason: string,
-  ): Promise<ChannelRun | null> => {
+  const stopRunById = async (runId: string, reason: string): Promise<ChannelRun | null> => {
     const initial = deps.channelStore.getChannelRun(runId);
     if (!initial) return null;
     const stopped = await withChannelLock(initial.channelId, () => {
@@ -362,7 +436,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     });
     if (!stopped) return null;
     if (stopped.threadIds.length > 0) {
-      await stopThreadsBestEffort(stopped.threadIds, "stop run");
+      await stopAndArchiveThreadsBestEffort(stopped.threadIds, "stop run");
     }
     notifyChannel(stopped.run.channelId);
     return deps.channelStore.getChannelRun(stopped.run.id) ?? stopped.run;
@@ -374,36 +448,79 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     readonly steward: StewardRecord;
     readonly packet: string;
     readonly onSpawned: (threadId: string) => void;
+    readonly expectedRun?: { readonly runId: string; readonly stepIndex: number };
   }): Promise<string> => {
-    const { channel, member, steward, packet, onSpawned } = args;
-    if (!steward.homeEnvironmentId || !steward.projectId) {
+    const { channel, member, steward, packet, onSpawned, expectedRun } = args;
+    if (isDisposed()) throw new Error("plugin-disposed");
+    const freshChannel = deps.channelStore.getChannel(channel.id);
+    const freshSteward = deps.store.getSteward(steward.id);
+    const freshMember = freshChannel
+      ? deps.channelStore
+          .listChannelMembers(channel.id)
+          .find((entry) => entry.stewardId === steward.id)
+      : undefined;
+    if (!freshChannel || !freshSteward || !freshMember) {
+      throw new Error("Projection target no longer exists.");
+    }
+    if (!freshSteward.homeEnvironmentId || !freshSteward.projectId) {
       throw stewardInvalid(
-        `Steward "${steward.name}" does not have a persistent Home environment for channel projections.`,
+        `Steward "${freshSteward.name}" does not have a persistent Home environment for channel projections.`,
       );
     }
+    const epochSnapshot = captureEpochs(channel.id, steward.id);
+    const runtimeSignature = stewardRuntimeSignature(freshSteward);
     const spawnNonce = randomBytes(16).toString("hex");
     deps.projectionGate.register(channel.id, steward.id, spawnNonce);
     try {
       const created = await deps.threads.spawn({
-        projectId: steward.projectId,
-        environment: { type: "reuse", environmentId: steward.homeEnvironmentId },
+        projectId: freshSteward.projectId,
+        environment: { type: "reuse", environmentId: freshSteward.homeEnvironmentId },
         visibility: "hidden",
         originPluginId: deps.pluginId,
-        providerId: steward.providerId,
-        model: steward.model,
-        reasoningLevel: steward.reasoningLevel,
-        permissionMode: steward.permissionMode,
-        ...(steward.serviceTier ? { serviceTier: steward.serviceTier } : {}),
-        title: `Channel #${channel.name} · ${member.stewardName}`,
+        providerId: freshSteward.providerId,
+        model: freshSteward.model,
+        reasoningLevel: freshSteward.reasoningLevel,
+        permissionMode: freshSteward.permissionMode,
+        ...(freshSteward.serviceTier ? { serviceTier: freshSteward.serviceTier } : {}),
+        title: `Channel #${freshChannel.name} · ${member.stewardName}`,
         pluginMetadata: {
-          stewardId: steward.id,
-          channelId: channel.id,
+          stewardId: freshSteward.id,
+          channelId: freshChannel.id,
           chatKind: "channel_projection",
-          stewardSlug: steward.slug,
+          stewardSlug: freshSteward.slug,
           spawnNonce,
         },
         input: [{ type: "text", text: packet, mentions: [] }],
       });
+
+      const afterSteward = deps.store.getSteward(steward.id);
+      const afterChannel = deps.channelStore.getChannel(channel.id);
+      const afterMember = afterChannel
+        ? deps.channelStore
+            .listChannelMembers(channel.id)
+            .some((entry) => entry.stewardId === steward.id)
+        : false;
+      const afterRun = expectedRun
+        ? deps.channelStore.getChannelRun(expectedRun.runId)
+        : null;
+      const afterStep = expectedRun ? afterRun?.steps[expectedRun.stepIndex] : undefined;
+      const runStillValid =
+        !expectedRun ||
+        (afterRun?.status === "running" &&
+          afterStep?.status === "running" &&
+          afterStep.stewardId === steward.id);
+      const stale =
+        isDisposed() ||
+        !afterSteward ||
+        !afterChannel ||
+        !afterMember ||
+        stewardRuntimeSignature(afterSteward) !== runtimeSignature ||
+        !epochsUnchanged(channel.id, steward.id, epochSnapshot) ||
+        !runStillValid;
+      if (stale) {
+        await stopAndArchiveThreadsBestEffort([created.id], "orphan projection");
+        throw new Error("Projection spawn superseded.");
+      }
       // Zero-await binding: persist threadId synchronously BEFORE updatePluginMetadata.
       onSpawned(created.id);
       if (deps.threads.updatePluginMetadata) {
@@ -417,86 +534,101 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       }
       return created.id;
     } finally {
-      deps.projectionGate.clear(channel.id, steward.id);
+      deps.projectionGate.clear(channel.id, steward.id, spawnNonce);
     }
   };
 
-  const dispatchToProjection = async (
-    channel: ChannelRecord,
-    member: ChannelMemberView,
-    steward: StewardRecord,
-    packet: string,
-  ): Promise<string> => {
-    const existing = deps.channelStore.getChannelProjection(channel.id, member.stewardId);
-    if (existing?.threadId) {
-      let alive = true;
-      if (deps.threads.get) {
-        try {
-          await deps.threads.get({ threadId: existing.threadId });
-        } catch {
-          alive = false;
+  const dispatchToProjection = async (args: {
+    readonly channel: ChannelRecord;
+    readonly member: ChannelMemberView;
+    readonly steward: StewardRecord;
+    readonly packet: string;
+    readonly runId: string;
+    readonly stepIndex: number;
+    readonly onThreadReady: (threadId: string) => void;
+  }): Promise<string> =>
+    withProjectionLock(args.channel.id, args.member.stewardId, async () => {
+      if (isDisposed()) throw new Error("plugin-disposed");
+      const { channel, member, steward, packet, runId, stepIndex, onThreadReady } = args;
+      const existing = deps.channelStore.getChannelProjection(channel.id, member.stewardId);
+      if (existing?.threadId) {
+        let alive = true;
+        if (deps.threads.get) {
+          try {
+            await deps.threads.get({ threadId: existing.threadId });
+          } catch {
+            alive = false;
+          }
         }
-      }
-      if (alive) {
-        try {
-          const mode =
-            steward.followUpMode === "queue" ? "queue-if-active" : "steer-if-active";
-          await deps.threads.send({
-            threadId: existing.threadId,
-            mode,
-            permissionMode: steward.permissionMode,
-            ...(steward.serviceTier ? { serviceTier: steward.serviceTier } : {}),
-            input: [{ type: "text", text: packet, mentions: [] }],
-          });
-          deps.channelStore.updateChannelProjection(channel.id, member.stewardId, {
-            status: "active",
-            lastActivityAt: now(),
-          });
-          reapedProjectionThreads.delete(existing.threadId);
-          return existing.threadId;
-        } catch (error) {
-          deps.warn?.(
-            `[steward] channel projection send failed (${existing.threadId}): ${
-              error instanceof Error ? error.message : String(error)
-            }; respawning projection.`,
-          );
+        if (alive) {
+          suppressedIdleThreads.delete(existing.threadId);
+          onThreadReady(existing.threadId);
+          try {
+            const mode =
+              steward.followUpMode === "queue" ? "queue-if-active" : "steer-if-active";
+            await deps.threads.send({
+              threadId: existing.threadId,
+              mode,
+              permissionMode: steward.permissionMode,
+              ...(steward.serviceTier ? { serviceTier: steward.serviceTier } : {}),
+              input: [{ type: "text", text: packet, mentions: [] }],
+            });
+            deps.channelStore.updateChannelProjection(channel.id, member.stewardId, {
+              status: "active",
+              lastActivityAt: now(),
+            });
+            reapedProjectionThreads.delete(existing.threadId);
+            return existing.threadId;
+          } catch (error) {
+            deps.warn?.(
+              `[steward] channel projection send failed (${existing.threadId}): ${
+                error instanceof Error ? error.message : String(error)
+              }; respawning projection.`,
+            );
+            const dispatch = activeDispatches.get(existing.threadId);
+            if (dispatch?.runId === runId && dispatch.stepIndex === stepIndex) {
+              activeDispatches.delete(existing.threadId);
+            }
+            deps.channelStore.updateChannelProjection(channel.id, member.stewardId, {
+              threadId: null,
+              status: "idle",
+            });
+            reapedProjectionThreads.delete(existing.threadId);
+            await stopAndArchiveThreadsBestEffort([existing.threadId], "respawn projection");
+          }
+        } else {
           deps.channelStore.updateChannelProjection(channel.id, member.stewardId, {
             threadId: null,
             status: "idle",
           });
           reapedProjectionThreads.delete(existing.threadId);
         }
-      } else {
-        deps.channelStore.updateChannelProjection(channel.id, member.stewardId, {
-          threadId: null,
-          status: "idle",
-        });
-        reapedProjectionThreads.delete(existing.threadId);
       }
-    }
 
-    const latestMessages = deps.channelStore.listChannelMessages(channel.id, 1);
-    const latestSeq =
-      latestMessages.length > 0 ? latestMessages[latestMessages.length - 1].seq : 0;
-    const threadId = await spawnProjectionThread({
-      channel,
-      member,
-      steward,
-      packet,
-      onSpawned: (spawnedId) => {
-        deps.channelStore.upsertChannelProjection({
-          channelId: channel.id,
-          stewardId: steward.id,
-          threadId: spawnedId,
-          status: "active",
-          lastActivityAt: now(),
-          lastSyncedSeq: latestSeq,
-        });
-        reapedProjectionThreads.delete(spawnedId);
-      },
+      const latestMessages = deps.channelStore.listChannelMessages(channel.id, 1);
+      const latestSeq =
+        latestMessages.length > 0 ? latestMessages[latestMessages.length - 1].seq : 0;
+      return spawnProjectionThread({
+        channel,
+        member,
+        steward,
+        packet,
+        expectedRun: { runId, stepIndex },
+        onSpawned: (spawnedId) => {
+          deps.channelStore.upsertChannelProjection({
+            channelId: channel.id,
+            stewardId: steward.id,
+            threadId: spawnedId,
+            status: "active",
+            lastActivityAt: now(),
+            lastSyncedSeq: latestSeq,
+          });
+          reapedProjectionThreads.delete(spawnedId);
+          suppressedIdleThreads.delete(spawnedId);
+          onThreadReady(spawnedId);
+        },
+      });
     });
-    return threadId;
-  };
 
   const failRunStepSync = (args: {
     readonly run: ChannelRun;
@@ -504,8 +636,10 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     readonly reason: string;
   }): void => {
     const ts = now();
+    const failedThreadIds = new Set<string>();
     const steps = args.run.steps.map((step, idx) => {
       if (idx === args.stepIndex) {
+        if (step.threadId) failedThreadIds.add(step.threadId);
         return {
           ...step,
           status: "failed" as const,
@@ -522,6 +656,16 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       }
       return step;
     });
+    for (const threadId of failedThreadIds) {
+      const projection = deps.channelStore.findChannelProjectionByThreadId(threadId);
+      if (projection) {
+        deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
+          threadId: null,
+          status: "idle",
+          lastActivityAt: ts,
+        });
+      }
+    }
     deps.channelStore.updateChannelRun(args.run.id, {
       status: "failed",
       activeStewardId: null,
@@ -535,6 +679,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       controller.abort(new Error(args.reason));
     }
     runControllers.delete(args.run.id);
+    clearDispatchesForRun(args.run.id);
     deps.channelStore.appendChannelMessage({
       channelId: args.run.channelId,
       senderKind: "system",
@@ -545,6 +690,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
   };
 
   const dispatchRunStep = async (runId: string, stepIndex: number): Promise<void> => {
+    if (isDisposed()) return;
     const run = deps.channelStore.getChannelRun(runId);
     if (run?.status !== "running") return;
     const channel = deps.channelStore.getChannel(run.channelId);
@@ -582,18 +728,61 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       locale: deps.store.getSettings().locale,
     });
 
-    let threadId: string;
+    let boundThreadId: string | null = null;
+    let boundToken: string | null = null;
+    const registerDispatch = (threadId: string) => {
+      dispatchCounter += 1;
+      const turnToken = `${runId}:${stepIndex}:${threadId}:${dispatchCounter}`;
+      activeDispatches.set(threadId, { runId, stepIndex, threadId, turnToken });
+      boundThreadId = threadId;
+      boundToken = turnToken;
+      const fresh = deps.channelStore.getChannelRun(runId);
+      if (fresh?.status === "running") {
+        const idx = fresh.steps.findIndex(
+          (entry, i) =>
+            i === stepIndex &&
+            entry.status === "running" &&
+            entry.stewardId === step.stewardId,
+        );
+        if (idx >= 0) {
+          const steps = fresh.steps.map((entry, i) =>
+            i === idx ? { ...entry, threadId } : entry,
+          );
+          deps.channelStore.updateChannelRun(fresh.id, { steps, updatedAt: now() });
+        }
+      }
+    };
+
     try {
-      threadId = await dispatchToProjection(channel, member, steward, packet);
+      await dispatchToProjection({
+        channel,
+        member,
+        steward,
+        packet,
+        runId,
+        stepIndex,
+        onThreadReady: registerDispatch,
+      });
     } catch (error) {
+      if (boundThreadId) {
+        const dispatch = activeDispatches.get(boundThreadId);
+        if (dispatch?.turnToken === boundToken) activeDispatches.delete(boundThreadId);
+      }
+      if (isDisposed()) return;
       const reason = error instanceof Error ? error.message : String(error);
+      if (reason === "Projection spawn superseded.") {
+        const fresh = deps.channelStore.getChannelRun(runId);
+        if (fresh?.status !== "running") return;
+      }
       deps.warn?.(`[steward] channel dispatch failed for ${channel.id}: ${reason}`);
       await withChannelLock(channel.id, () => {
         const fresh = deps.channelStore.getChannelRun(runId);
         if (fresh?.status !== "running") return;
         const idx = fresh.steps.findIndex(
           (entry, i) =>
-            i === stepIndex && entry.status === "running" && entry.stewardId === step.stewardId,
+            i === stepIndex &&
+            entry.status === "running" &&
+            entry.stewardId === step.stewardId,
         );
         if (idx < 0) return;
         failRunStepSync({ run: fresh, stepIndex: idx, reason });
@@ -601,18 +790,23 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       return;
     }
 
+    if (isDisposed()) return;
     await withChannelLock(channel.id, () => {
       const fresh = deps.channelStore.getChannelRun(runId);
       if (fresh?.status !== "running") return;
       const idx = fresh.steps.findIndex(
         (entry, i) =>
-          i === stepIndex && entry.status === "running" && entry.stewardId === step.stewardId,
+          i === stepIndex &&
+          entry.status === "running" &&
+          entry.stewardId === step.stewardId,
       );
       if (idx < 0) return;
-      const steps = fresh.steps.map((entry, i) =>
-        i === idx ? { ...entry, threadId } : entry,
-      );
-      deps.channelStore.updateChannelRun(fresh.id, { steps, updatedAt: now() });
+      if (boundThreadId && fresh.steps[idx]?.threadId !== boundThreadId) {
+        const steps = fresh.steps.map((entry, i) =>
+          i === idx ? { ...entry, threadId: boundThreadId } : entry,
+        );
+        deps.channelStore.updateChannelRun(fresh.id, { steps, updatedAt: now() });
+      }
       notifyChannel(channel.id);
     });
   };
@@ -747,11 +941,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       ? new Set(nextMembers.map((member) => member.stewardId))
       : previousIds;
     const removedIds = [...previousIds].filter((id) => !nextIds.has(id));
-    const removedThreads: string[] = [];
-    for (const removedId of removedIds) {
-      const projection = deps.channelStore.getChannelProjection(current.id, removedId);
-      if (projection?.threadId) removedThreads.push(projection.threadId);
-    }
+    const removedSet = new Set(removedIds);
 
     let nextLeadId = current.leadStewardId;
     if (args.leadStewardId !== undefined) {
@@ -763,47 +953,77 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       nextLeadId = nextMembers?.[0]?.stewardId ?? null;
     }
 
-    deps.channelStore.updateChannel(current.id, {
-      ...(args.name !== undefined ? { name: args.name.trim() } : {}),
-      ...(args.description !== undefined ? { description: args.description } : {}),
-      ...(args.topology !== undefined ? { topology: args.topology } : {}),
-      ...(args.leadStewardId !== undefined || nextLeadId !== current.leadStewardId
-        ? { leadStewardId: nextLeadId }
-        : {}),
-      ...(args.maxTurns !== undefined ? { maxTurns: clampChannelMaxTurns(args.maxTurns) } : {}),
-      ...(args.paused !== undefined ? { paused: args.paused } : {}),
-    });
-    if (nextMembers) {
-      deps.channelStore.replaceChannelMembers(current.id, nextMembers);
-      for (const removedId of removedIds) {
-        deps.channelStore.deleteChannelProjection(current.id, removedId);
+    const cleanup = await withChannelLock(current.id, () => {
+      if (!deps.channelStore.getChannel(current.id)) {
+        throw stewardNotFound(`Channel "${current.id}" not found.`);
       }
+      const threadIds = new Set<string>();
+      const activeRun = deps.channelStore.getActiveChannelRun(current.id);
+      const activeRunTouchesRemoved =
+        activeRun !== null &&
+        activeRun.status === "running" &&
+        (activeRun.activeStewardId !== null && removedSet.has(activeRun.activeStewardId)
+          ? true
+          : activeRun.steps.some(
+              (step) =>
+                (step.status === "running" || step.status === "pending") &&
+                removedSet.has(step.stewardId),
+            ));
+      if (activeRun && activeRunTouchesRemoved) {
+        const stopped = markRunStoppedSync(activeRun, "Member removed from channel");
+        for (const threadId of stopped.threadIds) threadIds.add(threadId);
+      }
+      for (const removedId of removedIds) {
+        bumpProjectionEpoch(current.id, removedId);
+        const projection = deps.channelStore.getChannelProjection(current.id, removedId);
+        if (projection?.threadId) threadIds.add(projection.threadId);
+      }
+      deps.channelStore.updateChannel(current.id, {
+        ...(args.name !== undefined ? { name: args.name.trim() } : {}),
+        ...(args.description !== undefined ? { description: args.description } : {}),
+        ...(args.topology !== undefined ? { topology: args.topology } : {}),
+        ...(args.leadStewardId !== undefined || nextLeadId !== current.leadStewardId
+          ? { leadStewardId: nextLeadId }
+          : {}),
+        ...(args.maxTurns !== undefined ? { maxTurns: clampChannelMaxTurns(args.maxTurns) } : {}),
+        ...(args.paused !== undefined ? { paused: args.paused } : {}),
+      });
+      if (nextMembers) {
+        deps.channelStore.replaceChannelMembers(current.id, nextMembers);
+      }
+      return [...threadIds];
+    });
+    if (cleanup.length > 0) {
+      await stopAndArchiveThreadsBestEffort(cleanup, "remove member");
     }
-    if (removedThreads.length > 0) {
-      await stopAndArchiveThreadsBestEffort(removedThreads, "remove member");
+    for (const removedId of removedIds) {
+      deps.channelStore.deleteChannelProjection(current.id, removedId);
     }
     notifyChannel(current.id);
     return getChannelDetail(current.id);
   };
 
   const deleteChannel = async (channelId: string): Promise<boolean> => {
-    const channel = requireChannel(channelId);
-    const cleanup = await withChannelLock(channel.id, () => {
+    const cleanup = await withChannelLock(channelId, () => {
+      const channel = deps.channelStore.getChannel(channelId);
+      if (!channel) return null;
+      bumpChannelEpoch(channelId);
       const threadIds = new Set<string>();
-      const activeRun = deps.channelStore.getActiveChannelRun(channel.id);
+      const activeRun = deps.channelStore.getActiveChannelRun(channelId);
       if (activeRun) {
         const stopped = markRunStoppedSync(activeRun, "Channel deleted");
         for (const threadId of stopped.threadIds) threadIds.add(threadId);
       }
-      for (const projection of deps.channelStore.listChannelProjections(channel.id)) {
+      for (const projection of deps.channelStore.listChannelProjections(channelId)) {
         if (projection.threadId) threadIds.add(projection.threadId);
       }
-      return [...threadIds];
+      const deleted = deps.channelStore.deleteChannel(channelId);
+      return deleted ? [...threadIds] : null;
     });
+    if (!cleanup) return false;
     await stopAndArchiveThreadsBestEffort(cleanup, "delete channel");
-    const deleted = deps.channelStore.deleteChannel(channel.id);
-    if (deleted) notifyChannel(channel.id);
-    return deleted;
+    notifyChannel(channelId);
+    return true;
   };
 
   const postChannelMessage = async (args: {
@@ -811,106 +1031,114 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     readonly text: string;
     readonly askedBy?: string | null;
   }): Promise<ChannelMessageResult> => {
+    if (isDisposed()) throw stewardInvalid("Steward plugin is disposing.");
     const trimmed = args.text.trim();
     if (!trimmed) throw stewardInvalid("Channel message cannot be empty.");
-    const channel = requireChannel(args.channelId);
-    const initialMembers = deps.channelStore.listChannelMembers(channel.id);
-    const mentions = parseMentionedStewardIds(initialMembers, trimmed);
-    const userMessage = deps.channelStore.appendChannelMessage({
-      channelId: channel.id,
-      senderKind: "user",
-      senderStewardId: null,
-      body: trimmed,
-      mentions,
-    });
-    if (channel.paused) {
-      notifyChannel(channel.id);
+    const initialChannel = requireChannel(args.channelId);
+    return withPostLock(initialChannel.id, async () => {
+      const channel = requireChannel(initialChannel.id);
+      const initialMembers = deps.channelStore.listChannelMembers(channel.id);
+      const mentions = findMentionedMemberIds(initialMembers, trimmed);
+      const userMessage = deps.channelStore.appendChannelMessage({
+        channelId: channel.id,
+        senderKind: "user",
+        senderStewardId: null,
+        body: trimmed,
+        mentions,
+      });
+      if (channel.paused) {
+        notifyChannel(channel.id);
+        return {
+          channel: getChannelDetail(channel.id),
+          message: userMessage,
+          run: null,
+        };
+      }
+
+      // Stop any active run and await its thread cleanup BEFORE creating run2.
+      const superseded = await withChannelLock(channel.id, () => {
+        const existingRun = deps.channelStore.getActiveChannelRun(channel.id);
+        if (!existingRun) return null;
+        return markRunStoppedSync(existingRun, "Superseded by new message");
+      });
+      if (superseded && superseded.threadIds.length > 0) {
+        await stopAndArchiveThreadsBestEffort(superseded.threadIds, "supersede run");
+      }
+
+      const created = await withChannelLock(channel.id, () => {
+        const freshChannel = deps.channelStore.getChannel(channel.id);
+        if (!freshChannel) {
+          throw stewardNotFound(`Channel "${channel.id}" not found.`);
+        }
+        const members = deps.channelStore.listChannelMembers(channel.id);
+        const activeMembers = members.filter((member) => {
+          const steward = deps.store.getSteward(member.stewardId);
+          return Boolean(steward && !steward.paused);
+        });
+        if (activeMembers.length === 0) {
+          deps.channelStore.appendChannelMessage({
+            channelId: channel.id,
+            senderKind: "system",
+            body: "No active steward members are available to respond.",
+          });
+          notifyChannel(channel.id);
+          return { runId: null as string | null };
+        }
+        const planned = planChannelTopology({
+          topology: freshChannel.topology,
+          members: activeMembers.map(memberToTopologyMember),
+          leadStewardId: freshChannel.leadStewardId,
+          maxTurns: freshChannel.maxTurns,
+          prompt: trimmed,
+          mentionsText: trimmed,
+          locale: deps.store.getSettings().locale,
+        });
+        if (planned.length === 0) {
+          notifyChannel(channel.id);
+          return { runId: null as string | null };
+        }
+        const ts = now();
+        const steps: ChannelRunStep[] = planned.map((step, idx) => ({
+          ...step,
+          status: idx === 0 ? "running" : "pending",
+          summary: null,
+          threadId: null,
+          startedAt: idx === 0 ? ts : null,
+          finishedAt: null,
+          error: null,
+        }));
+        const run = deps.channelStore.insertChannelRun({
+          channelId: freshChannel.id,
+          topology: freshChannel.topology,
+          status: "running",
+          currentStep: 0,
+          totalSteps: steps.length,
+          activeStewardId: steps[0].stewardId,
+          steps,
+          summary: null,
+          errorMessage: null,
+          startedAt: ts,
+        });
+        runControllers.set(run.id, new AbortController());
+        deps.channelStore.appendChannelMessage({
+          channelId: freshChannel.id,
+          senderKind: "system",
+          body: `Started ${freshChannel.topology} run (${steps.length} steps)`,
+          runId: run.id,
+        });
+        notifyChannel(freshChannel.id);
+        return { runId: run.id as string | null };
+      });
+
+      if (created.runId) {
+        await dispatchRunStep(created.runId, 0);
+      }
       return {
         channel: getChannelDetail(channel.id),
         message: userMessage,
-        run: null,
+        run: created.runId ? deps.channelStore.getChannelRun(created.runId) : null,
       };
-    }
-
-    const created = await withChannelLock(channel.id, () => {
-      const oldThreadIds: string[] = [];
-      const existingRun = deps.channelStore.getActiveChannelRun(channel.id);
-      if (existingRun) {
-        const stopped = markRunStoppedSync(existingRun, "Superseded by new message");
-        oldThreadIds.push(...stopped.threadIds);
-      }
-      const freshChannel = deps.channelStore.getChannel(channel.id) ?? channel;
-      const members = deps.channelStore.listChannelMembers(channel.id);
-      const activeMembers = members.filter((member) => {
-        const steward = deps.store.getSteward(member.stewardId);
-        return Boolean(steward && !steward.paused);
-      });
-      if (activeMembers.length === 0) {
-        deps.channelStore.appendChannelMessage({
-          channelId: channel.id,
-          senderKind: "system",
-          body: "No active steward members are available to respond.",
-        });
-        notifyChannel(channel.id);
-        return { runId: null as string | null, oldThreadIds };
-      }
-      const planned = planChannelTopology({
-        topology: freshChannel.topology,
-        members: activeMembers.map(memberToTopologyMember),
-        leadStewardId: freshChannel.leadStewardId,
-        maxTurns: freshChannel.maxTurns,
-        prompt: trimmed,
-        mentionsText: trimmed,
-        locale: deps.store.getSettings().locale,
-      });
-      if (planned.length === 0) {
-        notifyChannel(channel.id);
-        return { runId: null as string | null, oldThreadIds };
-      }
-      const ts = now();
-      const steps: ChannelRunStep[] = planned.map((step, idx) => ({
-        ...step,
-        status: idx === 0 ? "running" : "pending",
-        summary: null,
-        threadId: null,
-        startedAt: idx === 0 ? ts : null,
-        finishedAt: null,
-        error: null,
-      }));
-      const run = deps.channelStore.insertChannelRun({
-        channelId: freshChannel.id,
-        topology: freshChannel.topology,
-        status: "running",
-        currentStep: 0,
-        totalSteps: steps.length,
-        activeStewardId: steps[0].stewardId,
-        steps,
-        summary: null,
-        errorMessage: null,
-        startedAt: ts,
-      });
-      runControllers.set(run.id, new AbortController());
-      deps.channelStore.appendChannelMessage({
-        channelId: freshChannel.id,
-        senderKind: "system",
-        body: `Started ${freshChannel.topology} run (${steps.length} steps)`,
-        runId: run.id,
-      });
-      notifyChannel(freshChannel.id);
-      return { runId: run.id as string | null, oldThreadIds };
     });
-
-    if (created.oldThreadIds.length > 0) {
-      await stopThreadsBestEffort(created.oldThreadIds, "supersede run");
-    }
-    if (created.runId) {
-      await dispatchRunStep(created.runId, 0);
-    }
-    return {
-      channel: getChannelDetail(channel.id),
-      message: userMessage,
-      run: created.runId ? deps.channelStore.getChannelRun(created.runId) : null,
-    };
   };
 
   const stopChannelRun = async (args: {
@@ -928,7 +1156,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     });
     if (!stopped) return { run: null, stopped: false };
     if (stopped.threadIds.length > 0) {
-      await stopThreadsBestEffort(stopped.threadIds, "stop channel run");
+      await stopAndArchiveThreadsBestEffort(stopped.threadIds, "stop channel run");
     }
     notifyChannel(channel.id);
     return {
@@ -943,9 +1171,13 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     readonly note?: string | null;
     readonly fromStewardId?: string | null;
   }): Promise<ChannelMessageResult> => {
-    const sourceSteward = args.fromStewardId
-      ? deps.store.getSteward(args.fromStewardId)
-      : null;
+    let sourceSteward: StewardRecord | null = null;
+    if (args.fromStewardId) {
+      sourceSteward = deps.store.getSteward(args.fromStewardId);
+      if (!sourceSteward) {
+        throw stewardNotFound(`Steward "${args.fromStewardId}" not found.`);
+      }
+    }
     const quoted = args.quoteText
       .trim()
       .split(/\r?\n/)
@@ -973,13 +1205,27 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     if (members.length === 0) {
       throw stewardInvalid("Channel has no steward members for handoff.");
     }
-    const targetMember =
-      (args.stewardId
-        ? members.find((member) => member.stewardId === args.stewardId)
-        : undefined) ??
-      members.find((member) => member.stewardId === channel.leadStewardId) ??
-      members[0];
+    let targetMember: ChannelMemberView | undefined;
+    if (args.stewardId !== undefined && args.stewardId !== null) {
+      targetMember = members.find((member) => member.stewardId === args.stewardId);
+      if (!targetMember) {
+        throw stewardInvalid(
+          `Steward "${args.stewardId}" is not a member of channel "${channel.name}".`,
+        );
+      }
+    } else {
+      targetMember =
+        members.find((member) => member.stewardId === channel.leadStewardId) ?? members[0];
+    }
     if (!targetMember) throw stewardInvalid("Channel has no steward members for handoff.");
+    const sourceMessage = args.messageId
+      ? deps.channelStore.getChannelMessage(args.messageId)
+      : null;
+    if (args.messageId && (!sourceMessage || sourceMessage.channelId !== channel.id)) {
+      throw stewardInvalid(
+        `Message "${args.messageId}" was not found in channel "${channel.name}".`,
+      );
+    }
     const title = args.title.trim();
     if (!title) throw stewardInvalid("Handoff item title cannot be empty.");
     const item = await deps.itemService.createItem({
@@ -992,14 +1238,21 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       askedBy: "channel",
       actor: "channel",
     });
-    const message = deps.channelStore.appendChannelMessage({
-      channelId: channel.id,
-      senderKind: "handoff",
-      senderStewardId: targetMember.stewardId,
-      body: `Handoff item: ${item.title}`,
-      mentions: [targetMember.stewardId],
-      handoffItemUid: item.uid,
-    });
+    let message: ChannelMessage;
+    if (sourceMessage) {
+      message =
+        deps.channelStore.updateChannelMessageHandoff(sourceMessage.id, item.uid) ??
+        sourceMessage;
+    } else {
+      message = deps.channelStore.appendChannelMessage({
+        channelId: channel.id,
+        senderKind: "handoff",
+        senderStewardId: targetMember.stewardId,
+        body: `Handoff item: ${item.title}`,
+        mentions: [targetMember.stewardId],
+        handoffItemUid: item.uid,
+      });
+    }
     notifyChannel(channel.id);
     return {
       item,
@@ -1014,6 +1267,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
   const handleThreadActive = (threadId: string): void => {
     const projection = deps.channelStore.findChannelProjectionByThreadId(threadId);
     if (!projection) return;
+    suppressedIdleThreads.delete(threadId);
     reapedProjectionThreads.delete(threadId);
     deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
       status: "active",
@@ -1021,66 +1275,93 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     });
   };
 
-  const handleThreadIdle = async (threadId: string): Promise<void> => {
+  const handleThreadIdle = async (
+    threadId: string,
+    lastAssistantText?: string | null,
+  ): Promise<void> => {
+    if (isDisposed()) return;
+    if (suppressedIdleThreads.has(threadId)) {
+      suppressedIdleThreads.delete(threadId);
+      return;
+    }
     const projection = deps.channelStore.findChannelProjectionByThreadId(threadId);
     if (!projection) return;
     const channel = deps.channelStore.getChannel(projection.channelId);
     if (!channel) return;
     let outputText = "";
-    try {
-      const output = await deps.threads.output({ threadId });
-      outputText = (output?.output ?? "").trim();
-    } catch (error) {
-      deps.warn?.(
-        `[steward] channel projection output read failed (${threadId}): ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+    let outputError: string | null = null;
+    if (typeof lastAssistantText === "string") {
+      outputText = lastAssistantText.trim();
+    } else if (lastAssistantText === null) {
+      outputText = "";
+    } else {
+      try {
+        const output = await deps.threads.output({ threadId });
+        outputText = (output?.output ?? "").trim();
+      } catch (error) {
+        outputError = error instanceof Error ? error.message : String(error);
+        deps.warn?.(
+          `[steward] channel projection output read failed (${threadId}): ${outputError}`,
+        );
+      }
     }
     const body = outputText || "(no output)";
     const dispatchInfo = await withChannelLock(projection.channelId, () => {
+      if (isDisposed()) return null;
       const currentProjection = deps.channelStore.getChannelProjection(
         projection.channelId,
         projection.stewardId,
       );
       if (!currentProjection || currentProjection.threadId !== threadId) {
+        activeDispatches.delete(threadId);
         return null;
       }
+      const dispatch = activeDispatches.get(threadId);
+      if (!dispatch || dispatch.threadId !== threadId) {
+        deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
+          status: "idle",
+          lastActivityAt: now(),
+        });
+        notifyChannel(projection.channelId);
+        return null;
+      }
+      const run = deps.channelStore.getChannelRun(dispatch.runId);
+      if (run?.status !== "running") {
+        activeDispatches.delete(threadId);
+        return null;
+      }
+      const stepIndex = dispatch.stepIndex;
+      const step = run.steps[stepIndex];
+      if (
+        step?.status !== "running" ||
+        step.stewardId !== projection.stewardId ||
+        (step.threadId !== null && step.threadId !== threadId)
+      ) {
+        activeDispatches.delete(threadId);
+        return null;
+      }
+      if (outputError) {
+        activeDispatches.delete(threadId);
+        failRunStepSync({
+          run,
+          stepIndex,
+          reason: `Failed to read channel projection output: ${outputError}`,
+        });
+        return null;
+      }
+      const ts = now();
       const latestMessages = deps.channelStore.listChannelMessages(projection.channelId, 1);
       const latestSeq =
         latestMessages.length > 0 ? latestMessages[latestMessages.length - 1].seq : 0;
-      const ts = now();
       deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
         status: "idle",
         lastActivityAt: ts,
         lastSyncedSeq: latestSeq,
       });
+      activeDispatches.delete(threadId);
       reapedProjectionThreads.delete(threadId);
-      const run = deps.channelStore.getActiveChannelRun(projection.channelId);
-      if (!run) {
-        notifyChannel(projection.channelId);
-        return null;
-      }
-      let stepIndex = run.steps.findIndex(
-        (step, idx) =>
-          idx === run.currentStep &&
-          step.status === "running" &&
-          (step.threadId === threadId || step.stewardId === projection.stewardId),
-      );
-      if (stepIndex < 0) {
-        stepIndex = run.steps.findIndex(
-          (step) =>
-            step.status === "running" &&
-            (step.threadId === threadId || step.stewardId === projection.stewardId),
-        );
-      }
-      if (stepIndex < 0) {
-        notifyChannel(projection.channelId);
-        return null;
-      }
-      const step = run.steps[stepIndex];
       const members = deps.channelStore.listChannelMembers(projection.channelId);
-      const mentions = parseMentionedStewardIds(members, body);
+      const mentions = findMentionedMemberIds(members, body);
       deps.channelStore.appendChannelMessage({
         channelId: projection.channelId,
         senderKind: "steward",
@@ -1114,9 +1395,18 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
           members.find((member) => member.stewardId === channel.leadStewardId) ??
           members[0];
         if (producerMember) {
+          const recentMessages = deps.channelStore.listChannelMessages(
+            projection.channelId,
+            20,
+          );
+          const latestUserText =
+            [...recentMessages]
+              .reverse()
+              .find((message) => message.senderKind === "user")?.body ?? "";
           const revision = createRevisionStep({
             producer: memberToTopologyMember(producerMember),
             locale: deps.store.getSettings().locale,
+            textHint: latestUserText || body,
           });
           steps.push({
             ...revision,
@@ -1163,6 +1453,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
         updatedAt: ts,
       });
       runControllers.delete(run.id);
+      clearDispatchesForRun(run.id);
       deps.channelStore.appendChannelMessage({
         channelId: projection.channelId,
         senderKind: "system",
@@ -1179,26 +1470,37 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
 
   const handleThreadFailed = (threadId: string): void => {
     const projection = deps.channelStore.findChannelProjectionByThreadId(threadId);
-    if (!projection) return;
-    const channel = deps.channelStore.getChannel(projection.channelId);
+    const dispatch = activeDispatches.get(threadId);
+    const channelId =
+      projection?.channelId ??
+      (dispatch ? deps.channelStore.getChannelRun(dispatch.runId)?.channelId : undefined);
+    if (!channelId) return;
+    const channel = deps.channelStore.getChannel(channelId);
     if (!channel) return;
     const ts = now();
-    deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
-      status: "idle",
-      lastActivityAt: ts,
-    });
-    const run = deps.channelStore.getActiveChannelRun(projection.channelId);
+    activeDispatches.delete(threadId);
+    if (projection) {
+      deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
+        threadId: null,
+        status: "idle",
+        lastActivityAt: ts,
+      });
+    }
+    const run = deps.channelStore.getActiveChannelRun(channel.id);
     if (!run) {
-      notifyChannel(projection.channelId);
+      notifyChannel(channel.id);
       return;
     }
     const stepIndex = run.steps.findIndex(
       (step) =>
         step.status === "running" &&
-        (step.threadId === threadId || step.stewardId === projection.stewardId),
+        (step.threadId === threadId ||
+          (projection !== null &&
+            step.threadId === null &&
+            step.stewardId === projection.stewardId)),
     );
     if (stepIndex < 0) {
-      notifyChannel(projection.channelId);
+      notifyChannel(channel.id);
       return;
     }
     const reason = "Channel projection thread failed.";
@@ -1225,34 +1527,47 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
       updatedAt: ts,
     });
     runControllers.delete(run.id);
+    clearDispatchesForRun(run.id);
     deps.channelStore.appendChannelMessage({
-      channelId: projection.channelId,
+      channelId: channel.id,
       senderKind: "system",
-      senderStewardId: projection.stewardId,
+      senderStewardId: projection?.stewardId ?? null,
       body: reason,
       runId: run.id,
     });
-    notifyChannel(projection.channelId);
+    notifyChannel(channel.id);
   };
 
   const handleProjectionGone = (threadId: string, reason: string): void => {
     const projection = deps.channelStore.findChannelProjectionByThreadId(threadId);
-    if (!projection) return;
-    const channel = deps.channelStore.getChannel(projection.channelId);
+    const dispatch = activeDispatches.get(threadId);
     const ts = now();
-    deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
-      threadId: null,
-      status: "idle",
-      lastActivityAt: ts,
-    });
+    if (projection) {
+      deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
+        threadId: null,
+        status: "idle",
+        lastActivityAt: ts,
+      });
+    }
     reapedProjectionThreads.delete(threadId);
+    activeDispatches.delete(threadId);
+    const dispatchRun = dispatch ? deps.channelStore.getChannelRun(dispatch.runId) : null;
+    const channelId = projection?.channelId ?? dispatchRun?.channelId;
+    if (!channelId) return;
+    const channel = deps.channelStore.getChannel(channelId);
     if (!channel) return;
-    const run = deps.channelStore.getActiveChannelRun(projection.channelId);
+    const activeRun = deps.channelStore.getActiveChannelRun(channelId);
+    const run =
+      activeRun ??
+      (dispatchRun?.status === "running" ? dispatchRun : null);
     if (run) {
       const stepIndex = run.steps.findIndex(
         (step) =>
           step.status === "running" &&
-          (step.threadId === threadId || step.stewardId === projection.stewardId),
+          (step.threadId === threadId ||
+            (projection !== null &&
+              step.threadId === null &&
+              step.stewardId === projection.stewardId)),
       );
       if (stepIndex >= 0) {
         const steps: ChannelRunStep[] = run.steps.map((step, idx) => {
@@ -1273,15 +1588,16 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
           updatedAt: ts,
         });
         runControllers.delete(run.id);
+        clearDispatchesForRun(run.id);
         deps.channelStore.appendChannelMessage({
-          channelId: projection.channelId,
+          channelId,
           senderKind: "system",
           body: reason,
           runId: run.id,
         });
       }
     }
-    notifyChannel(projection.channelId);
+    notifyChannel(channelId);
   };
 
   const handleThreadArchived = (threadId: string): void => {
@@ -1311,6 +1627,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     stewardId: string,
     reason = "Runtime switched",
   ): Promise<void> => {
+    bumpStewardEpoch(stewardId);
     await stopRunsInvolvingSteward(stewardId, reason);
     const projections = deps.channelStore.listProjectionsForSteward(stewardId);
     const threadIds: string[] = [];
@@ -1320,13 +1637,32 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     if (threadIds.length > 0) {
       await stopAndArchiveThreadsBestEffort(threadIds, "runtime switch");
     }
+    const affectedChannels = new Set<string>();
     for (const projection of projections) {
       deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
         threadId: null,
         status: "idle",
         lastActivityAt: now(),
       });
-      notifyChannel(projection.channelId);
+      affectedChannels.add(projection.channelId);
+    }
+    for (const channelId of deps.channelStore.listChannelIdsForSteward(stewardId)) {
+      affectedChannels.add(channelId);
+    }
+    for (const channelId of affectedChannels) {
+      notifyChannel(channelId);
+    }
+  };
+
+  const stopStewardProjectionsForMove = async (stewardId: string): Promise<void> => {
+    bumpStewardEpoch(stewardId);
+    await stopRunsInvolvingSteward(stewardId, "Runtime switch");
+    const threadIds: string[] = [];
+    for (const projection of deps.channelStore.listProjectionsForSteward(stewardId)) {
+      if (projection.threadId) threadIds.push(projection.threadId);
+    }
+    if (threadIds.length > 0) {
+      await stopThreadsBestEffort(threadIds, "runtime move");
     }
   };
 
@@ -1338,6 +1674,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     stewardId: string,
     patch: { readonly model?: string; readonly reasoningLevel?: string },
   ): Promise<void> => {
+    bumpStewardEpoch(stewardId);
     if (!deps.threads.update) return;
     for (const projection of deps.channelStore.listProjectionsForSteward(stewardId)) {
       if (!projection.threadId) continue;
@@ -1362,31 +1699,51 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     readonly isStewardBusy: (stewardId: string) => boolean;
     readonly hasPendingAskForThread: (threadId: string) => boolean;
   }): Promise<string[]> => {
+    if (isDisposed()) return [];
     const candidates = deps.channelStore.listIdleChannelProjections(args.cutoffMs);
     if (candidates.length === 0) return [];
-    const activeRuns = deps.channelStore.listActiveChannelRuns();
     const stopped: string[] = [];
-    for (const projection of candidates) {
-      const threadId = projection.threadId;
+    for (const candidate of candidates) {
+      if (isDisposed()) break;
+      const threadId = candidate.threadId;
       if (!threadId) continue;
       if (reapedProjectionThreads.has(threadId)) continue;
-      if (args.isStewardBusy(projection.stewardId)) continue;
-      if (args.hasPendingAskForThread(threadId)) continue;
-      const ownedByActiveRun = activeRuns.some(
-        (run) =>
-          run.channelId === projection.channelId &&
-          (run.activeStewardId === projection.stewardId ||
-            run.steps.some(
-              (step) =>
-                (step.status === "running" || step.status === "pending") &&
-                (step.stewardId === projection.stewardId || step.threadId === threadId),
-            )),
+      const current = deps.channelStore.getChannelProjection(
+        candidate.channelId,
+        candidate.stewardId,
       );
-      if (ownedByActiveRun) continue;
+      if (
+        !current ||
+        current.threadId !== threadId ||
+        current.status !== "idle" ||
+        current.lastActivityAt === null ||
+        current.lastActivityAt > args.cutoffMs
+      ) {
+        continue;
+      }
+      if (args.isStewardBusy(candidate.stewardId)) continue;
+      if (args.hasPendingAskForThread(threadId)) continue;
+      const activeRun = deps.channelStore.getActiveChannelRun(candidate.channelId);
+      if (activeRun && runOwnsProjection(activeRun, current)) continue;
       try {
-        await deps.threads.stop({ threadId });
+        await stopThreadBestEffort(threadId, "idle reap");
+        const afterStop = deps.channelStore.getChannelProjection(
+          candidate.channelId,
+          candidate.stewardId,
+        );
+        if (
+          !afterStop ||
+          afterStop.threadId !== threadId ||
+          afterStop.status !== "idle" ||
+          afterStop.lastActivityAt === null ||
+          afterStop.lastActivityAt > args.cutoffMs
+        ) {
+          continue;
+        }
+        const activeRunAfter = deps.channelStore.getActiveChannelRun(candidate.channelId);
+        if (activeRunAfter && runOwnsProjection(activeRunAfter, afterStop)) continue;
         reapedProjectionThreads.add(threadId);
-        deps.channelStore.updateChannelProjection(projection.channelId, projection.stewardId, {
+        deps.channelStore.updateChannelProjection(candidate.channelId, candidate.stewardId, {
           status: "idle",
         });
         stopped.push(threadId);
@@ -1400,6 +1757,30 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     }
     return stopped;
   };
+
+  const onDispose = () => {
+    if (disposed) return;
+    disposed = true;
+    for (const controller of runControllers.values()) {
+      if (!controller.signal.aborted) {
+        controller.abort(new Error("plugin-disposed"));
+      }
+    }
+    runControllers.clear();
+    activeDispatches.clear();
+    const threadIds = new Set<string>();
+    for (const run of deps.channelStore.listActiveChannelRuns()) {
+      const stopped = markRunStoppedSync(run, "plugin-disposed", { silent: true });
+      for (const threadId of stopped.threadIds) threadIds.add(threadId);
+    }
+    for (const projection of deps.channelStore.listChannelProjections()) {
+      if (projection.threadId) threadIds.add(projection.threadId);
+    }
+    if (threadIds.size > 0) {
+      void stopThreadsBestEffort([...threadIds], "plugin dispose");
+    }
+  };
+  deps.disposeSignal?.addEventListener("abort", onDispose, { once: true });
 
   return {
     listChannels: (): ChannelDetail[] =>
@@ -1421,6 +1802,7 @@ export function createStewardChannelService(deps: StewardChannelServiceDeps) {
     handleThreadArchived,
     handleThreadDeleted,
     stopForStewardDeletion,
+    stopStewardProjectionsForMove,
     detachStewardProjections,
     updateStewardRuntimeInPlace,
     reapIdleProjections,

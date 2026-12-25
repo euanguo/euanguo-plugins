@@ -526,6 +526,7 @@ export function createStewardToolDefinitions(deps: StewardToolsDeps) {
               threadId: ctx.threadId,
               callId: ctx.callId,
               originChatId: chatId,
+              ...(channelId ? { channelId } : {}),
               uid: params.itemUid,
               ...(params.title?.trim() ? { title: params.title.trim() } : {}),
               description: params.description,

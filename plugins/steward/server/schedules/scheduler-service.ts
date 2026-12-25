@@ -743,8 +743,50 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
       }
 
       let updated: StewardScheduleRecord;
+      const markDispatchStarted = () => {
+        deps.store.updateSchedule(fresh.id, {
+          lastRunAt: ts,
+          lastStatus: "running",
+          lastError: null,
+          state: {
+            ...fresh.state,
+            lastOutcome: null,
+            lastOutcomeRunAt: null,
+          },
+        });
+      };
+      const finishDispatch = (args: {
+        readonly chatId: string;
+        readonly defaultStatus: string;
+        readonly nextRunAt: number | null;
+        readonly enabled?: boolean;
+      }): StewardScheduleRecord => {
+        const latest = deps.store.getSchedule(fresh.id) ?? fresh;
+        const quietOutcome =
+          latest.lastStatus === "quiet_ok" &&
+          latest.state.lastOutcome === "quiet_ok" &&
+          latest.state.lastOutcomeRunAt === ts;
+        return (
+          deps.store.updateSchedule(fresh.id, {
+            runningChatId: args.chatId,
+            ...(args.enabled !== undefined ? { enabled: args.enabled } : {}),
+            lastRunAt: ts,
+            nextRunAt: args.nextRunAt,
+            lastStatus: quietOutcome ? "quiet_ok" : args.defaultStatus,
+            lastError: null,
+            state: quietOutcome
+              ? latest.state
+              : {
+                  ...latest.state,
+                  lastOutcome: null,
+                  lastOutcomeRunAt: null,
+                },
+          }) ?? fresh
+        );
+      };
       if (fresh.kind === "cron") {
         const chat = ensureScheduleChat(steward, fresh);
+        markDispatchStarted();
         await deps.sessionService.sendChatMessage({
           stewardId: steward.id,
           chatId: chat.id,
@@ -754,31 +796,26 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         const nextRunAt = fresh.cronExpr
           ? computeNextCronRunAt(fresh.cronExpr, fresh.timezone, ts + 1_000)
           : null;
-        updated =
-          deps.store.updateSchedule(fresh.id, {
-            runningChatId: chat.id,
-            lastRunAt: ts,
-            nextRunAt,
-            lastStatus: "ok",
-            lastError: null,
-          }) ?? fresh;
+        updated = finishDispatch({
+          chatId: chat.id,
+          defaultStatus: "ok",
+          nextRunAt,
+        });
       } else if (fresh.kind === "once") {
         const chat = ensureScheduleChat(steward, fresh);
+        markDispatchStarted();
         await deps.sessionService.sendChatMessage({
           stewardId: steward.id,
           chatId: chat.id,
           text: buildSchedulePrompt(`[Scheduled: ${fresh.name}]`, fresh),
           askedBy: "scheduler",
         });
-        updated =
-          deps.store.updateSchedule(fresh.id, {
-            runningChatId: chat.id,
-            enabled: false,
-            lastRunAt: ts,
-            nextRunAt: null,
-            lastStatus: "ok",
-            lastError: null,
-          }) ?? fresh;
+        updated = finishDispatch({
+          chatId: chat.id,
+          defaultStatus: "ok",
+          nextRunAt: null,
+          enabled: false,
+        });
       } else if (fresh.kind === "watch_pr") {
         updated = await executeWatchPr(steward, fresh, ts, mergedSignal);
       } else {
@@ -787,21 +824,19 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           : await evaluateEventWait(steward, fresh, mergedSignal);
         if (matched) {
           const chat = ensureScheduleChat(steward, fresh);
+          markDispatchStarted();
           await deps.sessionService.sendChatMessage({
             stewardId: steward.id,
             chatId: chat.id,
             text: buildSchedulePrompt(`[Event triggered: ${fresh.name}]`, fresh),
             askedBy: "scheduler",
           });
-          updated =
-            deps.store.updateSchedule(fresh.id, {
-              runningChatId: chat.id,
-              enabled: false,
-              lastRunAt: ts,
-              nextRunAt: null,
-              lastStatus: "triggered",
-              lastError: null,
-            }) ?? fresh;
+          updated = finishDispatch({
+            chatId: chat.id,
+            defaultStatus: "triggered",
+            nextRunAt: null,
+            enabled: false,
+          });
         } else {
           updated =
             deps.store.updateSchedule(fresh.id, {

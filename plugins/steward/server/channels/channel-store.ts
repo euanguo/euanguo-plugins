@@ -11,8 +11,9 @@ import {
   type ChannelRunStep,
   type ChannelTopology,
   type StewardAvatarSpec,
+  type StewardItemRecord,
 } from "../../lib/domain/types.ts";
-import { createStewardId, type SqlDatabaseLike } from "../db.ts";
+import { createStewardId, mapItemRow, type SqlDatabaseLike } from "../db.ts";
 
 export interface ChannelMemberInput {
   readonly stewardId: string;
@@ -162,7 +163,10 @@ function mapChannelRow(row: Record<string, unknown>): ChannelRecord {
       typeof row.lead_steward_id === "string" && row.lead_steward_id.length > 0
         ? row.lead_steward_id
         : null,
-    maxTurns: Math.min(12, Math.max(1, Number(row.max_turns ?? 6))),
+    maxTurns: (() => {
+      const raw = Number(row.max_turns ?? 6);
+      return Math.min(12, Math.max(1, Number.isFinite(raw) ? Math.floor(raw) : 6));
+    })(),
     paused: Number(row.paused ?? 0) !== 0,
     createdAt: parseTime(row.created_at),
     updatedAt: parseTime(row.updated_at),
@@ -386,25 +390,43 @@ export function createStewardChannelStore(
     members: readonly ChannelMemberInput[],
   ): void => {
     const iso = toIso(now());
-    db.prepare("DELETE FROM steward_channel_members WHERE channel_id = ?").run(channelId);
-    const seen = new Set<string>();
-    for (let i = 0; i < members.length; i += 1) {
-      const member = members[i];
-      if (!member || seen.has(member.stewardId)) continue;
-      seen.add(member.stewardId);
-      db.prepare(
-        `INSERT INTO steward_channel_members (
-          channel_id, steward_id, role_label, position, added_at
-        ) VALUES (?, ?, ?, ?, ?)`,
-      ).run(
-        channelId,
-        member.stewardId,
-        (member.roleLabel ?? "").trim(),
-        member.position ?? i,
-        iso,
-      );
+    db.exec("BEGIN");
+    try {
+      db.prepare("DELETE FROM steward_channel_members WHERE channel_id = ?").run(channelId);
+      const seen = new Set<string>();
+      for (let i = 0; i < members.length; i += 1) {
+        const member = members[i];
+        if (!member || seen.has(member.stewardId)) continue;
+        seen.add(member.stewardId);
+        db.prepare(
+          `INSERT INTO steward_channel_members (
+            channel_id, steward_id, role_label, position, added_at
+          ) VALUES (?, ?, ?, ?, ?)`,
+        ).run(
+          channelId,
+          member.stewardId,
+          (member.roleLabel ?? "").trim(),
+          member.position ?? i,
+          iso,
+        );
+      }
+      db.prepare("UPDATE steward_channels SET updated_at = ? WHERE id = ?").run(iso, channelId);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
     }
-    db.prepare("UPDATE steward_channels SET updated_at = ? WHERE id = ?").run(iso, channelId);
+  };
+
+  const listChannelIdsForSteward = (stewardId: string): string[] => {
+    const rows = db
+      .prepare(
+        "SELECT channel_id FROM steward_channel_members WHERE steward_id = ? ORDER BY channel_id ASC",
+      )
+      .all(stewardId) as Array<{ channel_id?: string }>;
+    return rows
+      .map((row) => row.channel_id)
+      .filter((channelId): channelId is string => typeof channelId === "string");
   };
 
   const deleteChannel = (id: string): boolean => {
@@ -591,6 +613,22 @@ export function createStewardChannelStore(
     return row ? mapMessageRow(row) : null;
   };
 
+  const updateChannelMessageHandoff = (
+    id: string,
+    handoffItemUid: string | null,
+  ): ChannelMessage | null => {
+    const current = getChannelMessage(id);
+    if (!current) return null;
+    db.prepare(
+      "UPDATE steward_channel_messages SET handoff_item_uid = ? WHERE id = ?",
+    ).run(handoffItemUid, id);
+    db.prepare("UPDATE steward_channels SET updated_at = ? WHERE id = ?").run(
+      toIso(now()),
+      current.channelId,
+    );
+    return getChannelMessage(id);
+  };
+
   const appendChannelMessage = (input: AppendChannelMessageInput): ChannelMessage => {
     const ts = now();
     const iso = toIso(ts);
@@ -771,10 +809,26 @@ export function createStewardChannelStore(
     return counts;
   };
 
+  const listChannelHandoffItems = (channelId: string): StewardItemRecord[] => {
+    const rows = db
+      .prepare(
+        `SELECT i.*,
+          (SELECT e.id FROM steward_item_events e
+           WHERE e.item_uid = i.uid
+           ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1) AS latest_event_id
+         FROM steward_items i
+         WHERE i.channel_id = ?
+         ORDER BY i.updated_at DESC`,
+      )
+      .all(channelId) as Record<string, unknown>[];
+    return rows.map(mapItemRow);
+  };
+
   const buildChannelDetail = (channel: ChannelRecord, messageLimit = 80): ChannelDetail => {
     const members = listChannelMembers(channel.id);
     const projections = listChannelProjections(channel.id);
     const messages = listChannelMessages(channel.id, messageLimit);
+    const handoffItems = listChannelHandoffItems(channel.id);
     const activeRun = getActiveChannelRun(channel.id);
     const recentRuns = listChannelRuns(channel.id, 10);
     const last = messages.length > 0 ? messages[messages.length - 1] : null;
@@ -783,6 +837,7 @@ export function createStewardChannelStore(
       members,
       projections,
       messages,
+      handoffItems,
       activeRun,
       recentRuns,
       lastMessagePreview: last ? last.body.replace(/\s+/g, " ").trim().slice(0, 140) : null,
@@ -798,6 +853,7 @@ export function createStewardChannelStore(
     insertChannel,
     updateChannel,
     replaceChannelMembers,
+    listChannelIdsForSteward,
     deleteChannel,
     getChannelProjection,
     findChannelProjectionByThreadId,
@@ -809,6 +865,7 @@ export function createStewardChannelStore(
     listIdleChannelProjections,
     listChannelMessages,
     getChannelMessage,
+    updateChannelMessageHandoff,
     appendChannelMessage,
     getChannelRun,
     insertChannelRun,
@@ -819,6 +876,7 @@ export function createStewardChannelStore(
     listChannelRunsSince,
     countChannels,
     countChannelMessagesByStewardSince,
+    listChannelHandoffItems,
     buildChannelDetail,
   };
 }

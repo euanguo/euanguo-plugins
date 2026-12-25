@@ -346,6 +346,7 @@ export interface ChannelDetail extends ChannelRecord {
   readonly members: readonly ChannelMemberView[];
   readonly projections: readonly ChannelProjectionRecord[];
   readonly messages: readonly ChannelMessage[];
+  readonly handoffItems: readonly StewardItemRecord[];
   readonly activeRun: ChannelRun | null;
   readonly recentRuns: readonly ChannelRun[];
   readonly lastMessagePreview: string | null;

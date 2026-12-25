@@ -75,10 +75,12 @@ export function validateStewardAvatarSpec(raw: unknown): AvatarValidationResult 
     glyph?: string;
     tone?: string;
     seed?: string;
+    color?: string;
   } = {
     ...(glyph.value ? { glyph: glyph.value } : {}),
     ...(tone.value ? { tone: tone.value } : {}),
     ...(seed.value ? { seed: seed.value } : {}),
+    ...(color.value ? { color: color.value } : {}),
   };
 
   const kind = raw.kind;
@@ -120,7 +122,8 @@ export function validateStewardAvatarSpec(raw: unknown): AvatarValidationResult 
       } catch {
         return { ok: false, message: "Dotcraft appearance must be JSON serializable." };
       }
-      if (encoded.length > MAX_APPEARANCE_JSON_CHARS) {
+      const encodedBytes = new TextEncoder().encode(encoded).length;
+      if (encodedBytes > MAX_APPEARANCE_JSON_CHARS) {
         return {
           ok: false,
           message: `Dotcraft appearance is too large (max ${MAX_APPEARANCE_JSON_CHARS} bytes).`,
@@ -211,4 +214,46 @@ export function createDotcraftAvatar(seed: string, tone?: string): StewardAvatar
     seed: normalizedSeed,
     ...(tone ? { appearance: { tone } } : {}),
   };
+}
+
+export function applyLegacyAvatarPatch(
+  current: StewardAvatarSpec,
+  patch: {
+    readonly avatarSymbol?: string | null;
+    readonly avatarColor?: string | null;
+  },
+): AvatarValidationResult {
+  const next: {
+    kind?: StewardAvatarSpec["kind"];
+    glyph?: string;
+    tone?: string;
+    seed?: string;
+    color?: string;
+    dataUrl?: string;
+    appearance?: Record<string, unknown>;
+  } = { ...current };
+  if (patch.avatarSymbol !== undefined) {
+    const glyph = patch.avatarSymbol?.trim() ?? "";
+    if (!glyph) {
+      delete next.glyph;
+      if (next.kind === "symbol") delete next.kind;
+    } else {
+      next.kind = "symbol";
+      next.glyph = glyph;
+    }
+  }
+  if (patch.avatarColor !== undefined) {
+    const color = patch.avatarColor?.trim() ?? "";
+    if (!color) {
+      delete next.color;
+      delete next.tone;
+    } else {
+      next.color = color;
+      next.tone = color;
+    }
+  }
+  if (next.kind === "symbol" && !next.glyph) {
+    delete next.kind;
+  }
+  return validateStewardAvatarSpec(next);
 }

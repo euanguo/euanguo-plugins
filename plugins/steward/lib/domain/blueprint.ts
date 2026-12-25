@@ -6,7 +6,7 @@ import type {
   StewardLocale,
 } from "./types.ts";
 import { createDotcraftAvatar } from "./avatar.ts";
-import { detectLocaleFromText } from "./settings.ts";
+import { resolveEffectiveLocale } from "./settings.ts";
 import { slugifyStewardName } from "./memory.ts";
 
 interface BlueprintRule {
@@ -177,7 +177,7 @@ function extractScheduleClock(prompt: string): {
   const explicitTime =
     prompt.match(/(?:早上|上午|下午|晚上|每天|每日|at)?\s*(\d{1,2})\s*(?:点|:|：)\s*(\d{1,2})?/i) ??
     prompt.match(/\b(\d{1,2}):(\d{2})\b/);
-  if (!hasCue && !explicitTime) return null;
+  if (!hasCue) return null;
   let hour = explicitTime ? Number(explicitTime[1]) : 9;
   const minute = explicitTime?.[2] ? Number(explicitTime[2]) : 0;
   if (/下午|晚上|pm/i.test(prompt) && hour < 12) hour += 12;
@@ -198,10 +198,7 @@ export function synthesizeBlueprint(
   localeHint: StewardLocale = "auto",
 ): BlueprintSynthesisResult {
   const cleaned = prompt.replace(/\s+/g, " ").trim();
-  const detected = detectLocaleFromText(cleaned);
-  const locale: "zh" | "en" =
-    detected ??
-    (localeHint === "en" ? "en" : localeHint === "zh" ? "zh" : "zh");
+  const locale = resolveEffectiveLocale(localeHint, cleaned);
   const isZh = locale === "zh";
   const fallbackGoal = isZh ? "高效协助处理日常重点事务" : "Help move priority work forward";
   const goal = cleaned || fallbackGoal;

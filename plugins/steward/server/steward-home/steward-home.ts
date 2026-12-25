@@ -150,10 +150,17 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     readonly tagline: string;
     readonly folderName?: string | null;
     readonly template?: StewardTemplateSeed | null;
+    readonly soulMarkdown?: string;
+    readonly memoryMarkdown?: string;
   }): Promise<string> => {
     const soul =
-      args.template?.soul ?? createDefaultSoulMarkdown(args.name, args.tagline);
-    const memory = args.template?.memory ?? STEWARD_DEFAULT_MEMORY_HEADER;
+      args.soulMarkdown?.trim() ||
+      args.template?.soul ||
+      createDefaultSoulMarkdown(args.name, args.tagline);
+    const memory =
+      args.memoryMarkdown?.trim() ||
+      args.template?.memory ||
+      STEWARD_DEFAULT_MEMORY_HEADER;
 
     await deps.filePort.mkdir({ hostId: args.hostId, rootPath: args.homePath, relPath: "memory" });
     await deps.filePort.mkdir({ hostId: args.hostId, rootPath: args.homePath, relPath: "skills" });
@@ -209,6 +216,8 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     readonly folderName?: string | null;
     readonly hostId?: string | null;
     readonly template?: StewardTemplateSeed | null;
+    readonly soulMarkdown?: string;
+    readonly memoryMarkdown?: string;
     readonly signal?: AbortSignal;
   }): Promise<{
     readonly projectId: string;
@@ -244,6 +253,8 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
         tagline: args.tagline,
         folderName: args.folderName,
         template: args.template,
+        soulMarkdown: args.soulMarkdown,
+        memoryMarkdown: args.memoryMarkdown,
       });
 
       return {

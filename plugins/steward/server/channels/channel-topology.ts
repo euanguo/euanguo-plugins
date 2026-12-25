@@ -3,6 +3,7 @@ import type {
   ChannelTopology,
   StewardLocale,
 } from "../../lib/domain/types.ts";
+import { textMentionsCandidate } from "../../lib/domain/mentions.ts";
 import { resolveEffectiveLocale } from "../../lib/domain/settings.ts";
 
 export interface TopologyMember {
@@ -59,12 +60,12 @@ export function resolveFreeTargets(args: {
   const ordered = sortMembers(args.members);
   if (ordered.length === 0) return [];
   const limit = Math.max(1, args.maxTargets ?? CHANNEL_DEFAULT_MAX_TURNS);
-  const lower = args.text.toLowerCase();
-  const mentioned = ordered.filter((member) => {
-    const slug = member.stewardSlug.toLowerCase();
-    const name = member.stewardName.toLowerCase();
-    return lower.includes(`@${slug}`) || lower.includes(`@${name}`);
-  });
+  const mentioned = ordered.filter((member) =>
+    textMentionsCandidate(args.text, {
+      slug: member.stewardSlug,
+      name: member.stewardName,
+    }),
+  );
   if (mentioned.length > 0) return mentioned.slice(0, limit);
   const lead = args.leadStewardId
     ? ordered.find((member) => member.stewardId === args.leadStewardId)
@@ -228,8 +229,13 @@ export function planChannelTopology(args: PlanTopologyArgs): PlannedChannelStep[
 export function createRevisionStep(args: {
   readonly producer: TopologyMember;
   readonly locale?: StewardLocale;
+  readonly textHint?: string;
 }): PlannedChannelStep {
-  const isZh = resolveEffectiveLocale(args.locale ?? "auto") === "zh";
+  const resolved =
+    args.locale === "zh" || args.locale === "en"
+      ? args.locale
+      : resolveEffectiveLocale("auto", args.textHint ?? "en");
+  const isZh = resolved === "zh";
   return {
     stewardId: args.producer.stewardId,
     stewardName: args.producer.stewardName,
@@ -245,13 +251,27 @@ export function createRevisionStep(args: {
 export function reviewNeedsRevision(text: string): boolean {
   const cleaned = text.trim();
   if (!cleaned) return false;
-  const lgtm = /\b(?:lgtm|looks good|approved|no issues|no changes needed|ship it)\b|通过|无问题|可以定稿|无需修改/i;
-  const issue =
-    /\b(?:needs? revision|changes? requested|must revise|please revise|revise before|not ready|blocker|reject(?:ed)?)\b|需修改|需要修改|请修改|打回|不通过|建议修改|有待改进/i;
-  if (lgtm.test(cleaned) && !/\b(?:but|however|yet)\b|但是|不过|但/i.test(cleaned)) {
-    return false;
+
+  // Explicit negated approval always demands revision.
+  if (
+    /\b(?:not|isn'?t|is\s+not|never|wasn'?t|was\s+not)\s+(?:approved|lgtm|ready|ok)\b|未通过|不通过|没有通过|尚未通过|未获通过/i.test(
+      cleaned,
+    )
+  ) {
+    return true;
   }
-  return issue.test(cleaned);
+
+  // Mask negated issue phrases so "no blocker" / "无问题" never triggers revision.
+  const masked = cleaned
+    .replace(
+      /\b(?:no|without|zero)\s+(?:blockers?|issues?|changes?\s+needed|problems?)\b/gi,
+      " ",
+    )
+    .replace(/没有?(?:发现)?(?:任何)?(?:问题|阻塞|阻碍|风险)|无(?:问题|阻塞|阻碍|风险)/g, " ");
+
+  const issuePattern =
+    /\b(?:needs?\s+revision|changes?\s+requested|must\s+revise|please\s+revise|revise\s+before|not\s+ready|reject(?:ed)?|blockers?|must\s+fix|fix\s+before|critical|missing\s+tests?|rollback\s+path)\b|需修改|需要修改|请修改|打回|不通过|未通过|建议修改|有待改进|存在问题|有问题|问题|风险/i;
+  return issuePattern.test(masked);
 }
 
 export function buildTopologyStepPrompt(args: {

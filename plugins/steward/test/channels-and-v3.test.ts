@@ -9,10 +9,15 @@ import {
   type PluginAgentToolContext,
 } from "@get-bb/plugin-sdk";
 import {
+  applyLegacyAvatarPatch,
   deriveAvatarColor,
   deriveAvatarSymbol,
   validateStewardAvatarSpec,
 } from "../lib/domain/avatar.ts";
+import {
+  findMentionedMemberIds,
+  textMentionsCandidate,
+} from "../lib/domain/mentions.ts";
 import { synthesizeBlueprint } from "../lib/domain/blueprint.ts";
 import { isQuietHoursNow } from "../lib/domain/settings.ts";
 import { STEWARD_STARTER_TEAMS } from "../lib/domain/templates.ts";
@@ -36,7 +41,10 @@ import {
 } from "../server/db.ts";
 import { createStewardItemService } from "../server/items/item-service.ts";
 import { createStewardSchedulerService } from "../server/schedules/scheduler-service.ts";
-import { createStewardSessionService } from "../server/sessions/session-service.ts";
+import {
+  createStewardSessionService,
+  isQuietOkOutput,
+} from "../server/sessions/session-service.ts";
 import { createStewardSettingsService } from "../server/settings-service.ts";
 import { createSpillStore } from "../server/spills.ts";
 import { createInMemoryFilePort } from "../server/steward-home/file-port.ts";
@@ -333,6 +341,188 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
     assert.equal(deriveAvatarColor(updated.avatar), "#2563eb");
     assert.equal(updated.avatarSymbol, "AV");
     assert.equal(updated.avatarColor, "#2563eb");
+  });
+
+  it("R2: validates multi-nonce gate, review negation, strict QUIET_OK, mention boundaries, half-set quiet hours, blueprint locale/cues, legacy avatar patch, custom SOUL/MEMORY, and malformed avatar_json", async () => {
+    const gate = createChannelProjectionGate();
+    gate.register("chn_a", "stw_a", "nonce_one");
+    gate.register("chn_a", "stw_a", "nonce_two");
+    assert.equal(gate.verifyPending("chn_a", "stw_a", "nonce_one"), true);
+    assert.equal(gate.verifyPending("chn_a", "stw_a", "nonce_two"), true);
+    gate.clear("chn_a", "stw_a", "nonce_one");
+    assert.equal(gate.verifyPending("chn_a", "stw_a", "nonce_one"), false);
+    assert.equal(gate.verifyPending("chn_a", "stw_a", "nonce_two"), true);
+    gate.clear("chn_a", "stw_a", "nonce_two");
+    assert.equal(gate.verifyPending("chn_a", "stw_a", "nonce_two"), false);
+
+    assert.equal(reviewNeedsRevision("不通过"), true);
+    assert.equal(reviewNeedsRevision("未通过"), true);
+    assert.equal(reviewNeedsRevision("not approved"), true);
+    assert.equal(reviewNeedsRevision("Needs revision: not approved"), true);
+    assert.equal(reviewNeedsRevision("LGTM with one blocker: fix migration"), true);
+    assert.equal(reviewNeedsRevision("通过，但有一个问题需要处理"), true);
+    assert.equal(reviewNeedsRevision("There is no blocker"), false);
+    assert.equal(reviewNeedsRevision("Looks good, no issues"), false);
+    assert.equal(reviewNeedsRevision("LGTM approved"), false);
+    assert.equal(reviewNeedsRevision("通过"), false);
+    assert.equal(reviewNeedsRevision("无问题"), false);
+
+    assert.equal(isQuietOkOutput("QUIET_OK"), true);
+    assert.equal(isQuietOkOutput("  quiet_ok  "), true);
+    assert.equal(isQuietOkOutput("**QUIET_OK**"), true);
+    assert.equal(isQuietOkOutput("`QUIET_OK`"), true);
+    assert.equal(isQuietOkOutput("```\nQUIET_OK\n```"), true);
+    assert.equal(isQuietOkOutput("QUIET_OK."), true);
+    assert.equal(isQuietOkOutput("QUIET_OK but I made an item"), false);
+    assert.equal(isQuietOkOutput("QUIET_OKAY"), false);
+    assert.equal(isQuietOkOutput(""), false);
+
+    assert.equal(textMentionsCandidate("@devops please check", { slug: "dev" }), false);
+    assert.equal(textMentionsCandidate("@devops please check", { slug: "devops" }), true);
+    assert.equal(textMentionsCandidate("user@devops.com", { slug: "devops" }), false);
+    assert.equal(textMentionsCandidate("请@alpha 看一下", { slug: "alpha" }), true);
+    assert.deepEqual(
+      findMentionedMemberIds(
+        [
+          { stewardId: "a", stewardSlug: "dev", stewardName: "Dev" },
+          { stewardId: "b", stewardSlug: "devops", stewardName: "DevOps" },
+        ],
+        "@devops please",
+      ),
+      ["b"],
+    );
+
+    const { db } = createMigratedDb();
+    const store = createStewardStore(db, () => 5000);
+    const settingsService = createStewardSettingsService({ store });
+    assert.throws(
+      () => settingsService.updateSettings({ quietHoursStart: "23:00" }),
+      (error: unknown) => error instanceof experimental_PluginRpcRefusal && error.code === "invalid",
+    );
+    assert.throws(
+      () => settingsService.updateSettings({ quietHoursEnd: "07:00" }),
+      (error: unknown) => error instanceof experimental_PluginRpcRefusal && error.code === "invalid",
+    );
+    const bothQuiet = settingsService.updateSettings({
+      quietHoursStart: "23:00",
+      quietHoursEnd: "07:00",
+    });
+    assert.equal(bothQuiet.quietHoursEnd, "07:00");
+    assert.throws(
+      () => settingsService.updateSettings({ quietHoursStart: null }),
+      (error: unknown) => error instanceof experimental_PluginRpcRefusal && error.code === "invalid",
+    );
+    const clearedQuiet = settingsService.updateSettings({
+      quietHoursStart: null,
+      quietHoursEnd: null,
+    });
+    assert.equal(clearedQuiet.quietHoursStart, null);
+
+    const zhExplicit = synthesizeBlueprint("Help review this pull request", "zh");
+    assert.match(zhExplicit.name, /工程/);
+    const enExplicit = synthesizeBlueprint("帮我审查代码并发布", "en");
+    assert.match(enExplicit.name, /Engineering/);
+    const timeWithoutCue = synthesizeBlueprint("帮我准备 14:30 的评审材料");
+    assert.equal(timeWithoutCue.starterSchedules.length, 0);
+
+    const kindlessColor = validateStewardAvatarSpec({ glyph: "A", color: "#fff" });
+    assert.equal(kindlessColor.ok, true);
+    if (kindlessColor.ok) assert.equal(kindlessColor.spec.color, "#fff");
+    const oversizedCjk = validateStewardAvatarSpec({
+      kind: "dotcraft",
+      seed: "seed-x",
+      appearance: { text: "汉".repeat(6000) },
+    });
+    assert.equal(oversizedCjk.ok, false);
+
+    const clearedSymbol = applyLegacyAvatarPatch(
+      { kind: "symbol", glyph: "AB", color: "#fff", tone: "blue" },
+      { avatarSymbol: null, avatarColor: null },
+    );
+    assert.equal(clearedSymbol.ok, true);
+    if (clearedSymbol.ok) {
+      assert.equal(clearedSymbol.spec.glyph, undefined);
+      assert.equal(clearedSymbol.spec.color, undefined);
+      assert.equal(clearedSymbol.spec.tone, undefined);
+      assert.equal(clearedSymbol.spec.kind, undefined);
+    }
+    const dotcraftColorOnly = applyLegacyAvatarPatch(
+      { kind: "dotcraft", seed: "seed-x" },
+      { avatarColor: "#123456" },
+    );
+    assert.equal(dotcraftColorOnly.ok, true);
+    if (dotcraftColorOnly.ok) {
+      assert.equal(dotcraftColorOnly.spec.kind, "dotcraft");
+      assert.equal(dotcraftColorOnly.spec.color, "#123456");
+    }
+    const dotcraftToSymbol = applyLegacyAvatarPatch(
+      { kind: "dotcraft", seed: "seed-x" },
+      { avatarSymbol: "ZZ" },
+    );
+    assert.equal(dotcraftToSymbol.ok, true);
+    if (dotcraftToSymbol.ok) {
+      assert.equal(dotcraftToSymbol.spec.kind, "symbol");
+      assert.equal(dotcraftToSymbol.spec.glyph, "ZZ");
+    }
+
+    // Non-object avatar_json rows fall back safely instead of violating schema.
+    const rawSteward = store.insertSteward({
+      slug: "weird-avatar",
+      name: "Weird Avatar",
+      providerId: "pi",
+      model: "model-alpha",
+    });
+    const rawDb = db as SqlDatabaseLike;
+    rawDb
+      .prepare("UPDATE stewards SET avatar_json = ? WHERE id = ?")
+      .run(JSON.stringify("not-an-object"), rawSteward.id);
+    const guarded = store.getSteward(rawSteward.id);
+    assert.ok(guarded);
+    assert.equal(typeof guarded.avatar, "object");
+    assert.equal(Array.isArray(guarded.avatar), false);
+
+    // Custom SOUL/MEMORY are written cleanly at Home provisioning time.
+    const filePort = createInMemoryFilePort();
+    const readdGuard = new MemoryReaddGuard(() => 5000);
+    const homeService = createStewardHomeService({
+      projects: {
+        list: async () => [
+          { id: "proj_sample0001", name: "Personal", kind: "personal" },
+        ] as never,
+      },
+      environments: {
+        experimental_create: async () =>
+          ({
+            id: "env_custom",
+            projectId: "proj_sample0001",
+            hostId: "host_local",
+            path: "/Users/example/stewards/custom",
+            status: "ready",
+          }) as never,
+      },
+      filePort,
+      readdGuard,
+    });
+    const provisioned = await homeService.provisionStewardHome({
+      slug: "custom-blueprint",
+      name: "Custom Blueprint",
+      tagline: "Custom tagline",
+      soulMarkdown: "# Custom Soul\n- Be precise.",
+      memoryMarkdown: "# MEMORY\n- Custom fact.",
+    });
+    const soulFile = await filePort.read({
+      hostId: provisioned.hostId,
+      rootPath: provisioned.homePath,
+      relPath: "SOUL.md",
+    });
+    const memoryFile = await filePort.read({
+      hostId: provisioned.hostId,
+      rootPath: provisioned.homePath,
+      relPath: "MEMORY.md",
+    });
+    assert.equal(soulFile?.content, "# Custom Soul\n- Be precise.");
+    assert.equal(memoryFile?.content, "# MEMORY\n- Custom fact.");
+    assert.equal(provisioned.initialMemory, "# MEMORY\n- Custom fact.");
   });
 
   it("persists settings, gates automatic sweep ticks on globalPaused & overnight quiet hours, allows manual trigger, and records quiet_ok", async () => {
@@ -764,6 +954,31 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
     assert.deepEqual(unsupported.providerUsage, []);
     assert.equal(unsupported.quotaUnavailableReason, "unsupported");
 
+    // P1-4: listItems + getGlobalInbox support channelId filtering.
+    const channelLinkedItem = store.insertItem({
+      stewardId: alpha.id,
+      title: "Channel linked inbox item",
+      state: "planned",
+      channelId: channel.id,
+    });
+    store.appendItemEvent({
+      itemUid: channelLinkedItem.uid,
+      stewardId: alpha.id,
+      kind: "created",
+      actor: "owner",
+      body: channelLinkedItem.title,
+    });
+    assert.ok(
+      store
+        .listItems(alpha.id, { channelId: channel.id })
+        .some((item) => item.uid === channelLinkedItem.uid),
+    );
+    const channelInbox = settingsService.getGlobalInbox({ channelId: channel.id });
+    assert.deepEqual(
+      channelInbox.items.map((item) => item.uid),
+      [channelLinkedItem.uid],
+    );
+
     // Blueprint synthesis is deterministic, zero-LLM, and bilingual.
     const zhBlueprint = synthesizeBlueprint("每天早上9点帮我做工程代码评审巡检");
     const zhAgain = synthesizeBlueprint("每天早上9点帮我做工程代码评审巡检");
@@ -821,8 +1036,12 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
     const updateCalls: Array<Record<string, unknown>> = [];
     const outputs = new Map<string, string>();
     const knownThreads = new Set<string>();
+    const outputFailThreads = new Set<string>();
     let metadataHook: ((threadId: string) => Promise<void> | void) | null = null;
+    let spawnHook: ((threadId: string) => Promise<void> | void) | null = null;
+    let stopHook: ((threadId: string) => Promise<void> | void) | null = null;
     const boundAtMetadata: Array<{ threadId: string; projectionThreadId: string | null }> = [];
+    const disposeController = new AbortController();
 
     const threads = {
       spawn: async (args: unknown) => {
@@ -840,6 +1059,7 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
           }),
         );
         spawnConfigs.push({ threadId, cfg, meta });
+        if (spawnHook) await spawnHook(threadId);
         return { id: threadId, environmentId: "env_placeholder" } as never;
       },
       send: async (args: unknown) => {
@@ -873,15 +1093,19 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
       },
       stop: async (args: { threadId: string }) => {
         stopCalls.push(args.threadId);
+        if (stopHook) await stopHook(args.threadId);
         return {} as never;
       },
       archive: async (args: { threadId: string }) => {
         archiveCalls.push(args.threadId);
         return {} as never;
       },
-      output: async (args: { threadId: string }) => ({
-        output: outputs.get(args.threadId) ?? "",
-      }),
+      output: async (args: { threadId: string }) => {
+        if (outputFailThreads.has(args.threadId)) {
+          throw new Error("output unavailable");
+        }
+        return { output: outputs.get(args.threadId) ?? "" };
+      },
     };
 
     sessionService = createStewardSessionService({
@@ -893,14 +1117,16 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
       threads,
       now: () => clockRef.current,
     });
+    const invalidations: string[][] = [];
+    const publishes: Array<{ channel: string; payload: unknown }> = [];
     const itemService = createStewardItemService({
       store,
       homeService,
       sessionService,
+      invalidate: (tags) => invalidations.push([...tags]),
+      publish: (channel, payload) => publishes.push({ channel, payload }),
       now: () => clockRef.current,
     });
-    const invalidations: string[][] = [];
-    const publishes: Array<{ channel: string; payload: unknown }> = [];
     const channelService: StewardChannelService = createStewardChannelService({
       pluginId: "steward",
       store,
@@ -910,6 +1136,7 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
       projectionGate,
       invalidate: (tags) => invalidations.push([...tags]),
       publish: (channel, payload) => publishes.push({ channel, payload }),
+      disposeSignal: disposeController.signal,
       now: () => clockRef.current,
     });
     sessionService.setChannelLifecycle(channelService);
@@ -1091,6 +1318,78 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
       .listItems(alpha.id)
       .find((item) => item.title === "Projection handoff item");
     assert.equal(toolItem?.channelId, freeChannel.id);
+
+    const askViaTool = await tools[0].execute(
+      {
+        action: "ask",
+        title: "Projection ask item",
+        decisions: [{ prompt: "Proceed?", options: [{ label: "Yes", value: "yes" }] }],
+      },
+      toolCtx,
+    );
+    assert.equal(
+      typeof askViaTool === "object" &&
+        askViaTool !== null &&
+        "isError" in askViaTool &&
+        askViaTool.isError === true,
+      false,
+    );
+    const askToolItem = store
+      .listItems(alpha.id)
+      .find((item) => item.title === "Projection ask item");
+    assert.equal(askToolItem?.channelId, freeChannel.id);
+    for (const forbiddenTool of [tools[2], tools[3]]) {
+      const denied = await forbiddenTool.execute({ action: "list" }, toolCtx);
+      assert.equal(
+        typeof denied === "object" &&
+          denied !== null &&
+          "isError" in denied &&
+          denied.isError === true,
+        true,
+      );
+      const content = (denied as { content?: Array<{ text?: string }> }).content;
+      assert.match(content?.[0]?.text ?? "", /WORKER_TOOL_FORBIDDEN/);
+    }
+
+    // P1-2: superseding a run stops old thread first and stale idle cannot complete run2.
+    const supersedeOne = await channelService.postChannelMessage({
+      channelId: freeChannel.id,
+      text: "Supersede run one",
+    });
+    assert.ok(supersedeOne.run);
+    const oldSupersededThread =
+      channelStore.getChannelProjection(freeChannel.id, alpha.id)?.threadId ?? null;
+    assert.ok(oldSupersededThread);
+    stopHook = async (threadId) => {
+      if (threadId === oldSupersededThread) {
+        await sessionService.handleThreadIdle(threadId, "Stale superseded output");
+      }
+    };
+    const supersedeTwo = await channelService.postChannelMessage({
+      channelId: freeChannel.id,
+      text: "Supersede run two",
+    });
+    stopHook = null;
+    assert.ok(supersedeTwo.run);
+    assert.equal(channelStore.getChannelRun(supersedeTwo.run.id)?.status, "running");
+    assert.equal(
+      channelStore.getChannelRun(supersedeTwo.run.id)?.steps[0]?.status,
+      "running",
+    );
+    assert.equal(
+      channelStore
+        .listChannelMessages(freeChannel.id)
+        .some(
+          (message) =>
+            message.runId === supersedeTwo.run?.id &&
+            message.body.includes("Stale superseded output"),
+        ),
+      false,
+    );
+    await completeCurrentStep(freeChannel.id, "Fresh supersede output");
+    const supersedeDone = channelStore.getChannelRun(supersedeTwo.run.id);
+    assert.equal(supersedeDone?.status, "done");
+    assert.equal(supersedeDone?.summary, "Fresh supersede output");
 
     // --- sequential topology: ordered by position, prior outputs forwarded ---
     const seqChannel = channelService.createChannel({
@@ -1309,6 +1608,152 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
     assert.equal(handoff.message.senderKind, "handoff");
     assert.equal(handoff.message.handoffItemUid, handoff.item.uid);
     assert.equal(handoff.message.mentions.includes(beta.id), true);
+    assert.equal(
+      handoff.channel.handoffItems.some((item) => item.uid === handoff.item.uid),
+      true,
+    );
+    assert.equal(
+      itemService
+        .listItems(beta.id, { channelId: freeChannel.id })
+        .some((item) => item.uid === handoff.item.uid),
+      true,
+    );
+    invalidations.length = 0;
+    await itemService.updateItem({
+      uid: handoff.item.uid,
+      expectedVersion: handoff.item.version,
+      statusNote: "Channel item updated",
+    });
+    assert.ok(invalidations.flat().includes(`channel:${freeChannel.id}`));
+
+    await assert.rejects(
+      () =>
+        channelService.createChannelHandoffItem({
+          channelId: reviewChannel.id,
+          stewardId: gamma.id,
+          title: "Non-member handoff",
+        }),
+      (error: unknown) =>
+        error instanceof experimental_PluginRpcRefusal && error.code === "invalid",
+    );
+    const reviewUserMessage = [...channelService.getChannel(reviewChannel.id).messages]
+      .reverse()
+      .find((message) => message.senderKind === "user");
+    assert.ok(reviewUserMessage);
+    const linkedHandoff = await channelService.createChannelHandoffItem({
+      channelId: reviewChannel.id,
+      messageId: reviewUserMessage.id,
+      title: "Linked handoff",
+    });
+    assert.equal(linkedHandoff.message.id, reviewUserMessage.id);
+    assert.equal(linkedHandoff.message.handoffItemUid, linkedHandoff.item.uid);
+    const linkedDetail = channelService.getChannel(reviewChannel.id);
+    assert.equal(
+      linkedDetail.messages.find((message) => message.id === reviewUserMessage.id)
+        ?.handoffItemUid,
+      linkedHandoff.item.uid,
+    );
+    assert.equal(
+      linkedDetail.handoffItems.some((item) => item.uid === linkedHandoff.item.uid),
+      true,
+    );
+
+    // P1-3: archiving/deleting a channel projection cancels pending asks first.
+    const askChannel = channelService.createChannel({
+      name: "Ask Desk",
+      topology: "free",
+      members: [{ stewardId: alpha.id, position: 0 }],
+    });
+    const askPost = await channelService.postChannelMessage({
+      channelId: askChannel.id,
+      text: "Prepare pending ask",
+    });
+    assert.ok(askPost.run);
+    await completeCurrentStep(askChannel.id, "Ask projection ready");
+    const askProjectionThread =
+      channelStore.getChannelProjection(askChannel.id, alpha.id)?.threadId ?? null;
+    assert.ok(askProjectionThread);
+    const pendingItemService = createStewardItemService({
+      store,
+      homeService,
+      sessionService,
+      ui: {
+        requestInput: ((
+          _request: unknown,
+          options?: { readonly signal?: AbortSignal },
+        ) =>
+          new Promise((_resolve, reject) => {
+            options?.signal?.addEventListener(
+              "abort",
+              () => reject(new Error("aborted")),
+              { once: true },
+            );
+          })) as never,
+      },
+      now: () => clockRef.current,
+    });
+    sessionService.setAskGuard(pendingItemService);
+    const pendingAskPromise = pendingItemService.askOwner({
+      steward: alpha,
+      threadId: askProjectionThread,
+      callId: "call_ask_projection",
+      channelId: askChannel.id,
+      title: "Projection pending ask",
+      decisions: [
+        {
+          prompt: "Approve from projection?",
+          options: [{ label: "Yes", value: "yes" }],
+        },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(pendingItemService.hasPendingAskForThread(askProjectionThread), true);
+    sessionService.handleThreadArchived(askProjectionThread);
+    const pendingAskOutcome = await pendingAskPromise;
+    assert.equal(pendingAskOutcome.outcome, "interrupted");
+    assert.equal(pendingItemService.hasPendingAskForThread(askProjectionThread), false);
+    const pendingAskItem = store
+      .listItems(alpha.id)
+      .find((item) => item.title === "Projection pending ask");
+    assert.equal(pendingAskItem?.channelId, askChannel.id);
+    assert.equal(pendingAskItem?.pendingInteractionId, null);
+
+    // P2-7: removing the active channel speaker stops the run and cleans projections first.
+    const removeChannel = channelService.createChannel({
+      name: "Removal Desk",
+      topology: "sequential",
+      members: [
+        { stewardId: alpha.id, position: 0 },
+        { stewardId: beta.id, position: 1 },
+      ],
+    });
+    const removePost = await channelService.postChannelMessage({
+      channelId: removeChannel.id,
+      text: "Run before removing active speaker",
+    });
+    assert.ok(removePost.run);
+    const removedAlphaThread =
+      channelStore.getChannelProjection(removeChannel.id, alpha.id)?.threadId ?? null;
+    assert.ok(removedAlphaThread);
+    const removedMemberChannel = await channelService.updateChannel({
+      channelId: removeChannel.id,
+      memberStewardIds: [beta.id],
+    });
+    assert.deepEqual(
+      removedMemberChannel.members.map((member) => member.stewardId),
+      [beta.id],
+    );
+    assert.equal(channelStore.getChannelRun(removePost.run.id)?.status, "stopped");
+    assert.equal(channelStore.getChannelProjection(removeChannel.id, alpha.id), null);
+    assert.ok(stopCalls.includes(removedAlphaThread));
+    assert.ok(archiveCalls.includes(removedAlphaThread));
+    const afterRemovePost = await channelService.postChannelMessage({
+      channelId: removeChannel.id,
+      text: "Run with remaining member",
+    });
+    assert.ok(afterRemovePost.run);
+    assert.equal(afterRemovePost.run.steps[0]?.stewardId, beta.id);
+    await channelService.stopChannelRun({ channelId: removeChannel.id });
 
     // --- handleThreadFailed / handleThreadDeleted resolve runs promptly ---
     const deleteRunPost = await channelService.postChannelMessage({
@@ -1353,6 +1798,15 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
     clockRef.current += STEWARD_IDLE_REAP_MS + 60_000;
     const reaped = await sessionService.reapIdleHiddenThreads(clockRef.current);
     assert.ok(reaped.includes(reapThreadId));
+    const reapProjectionBefore = channelStore.getChannelProjection(seqChannel.id, alpha.id);
+    await sessionService.handleThreadIdle(reapThreadId, "Stale idle after reap");
+    const reapProjectionAfter = channelStore.getChannelProjection(seqChannel.id, alpha.id);
+    assert.equal(
+      reapProjectionAfter?.lastActivityAt,
+      reapProjectionBefore?.lastActivityAt,
+    );
+    const reapedAgain = await sessionService.reapIdleHiddenThreads(clockRef.current);
+    assert.equal(reapedAgain.includes(reapThreadId), false);
 
     // --- switchStewardRuntime detaches projections and next turn spawns on new runtime ---
     const switchPost = await channelService.postChannelMessage({
@@ -1399,6 +1853,72 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
           call.model === "model-gamma",
       ),
     );
+
+    // P2-2: host move stops projection threads before copying Home files.
+    const hostChannel = channelService.createChannel({
+      name: "Host Move Desk",
+      topology: "free",
+      members: [{ stewardId: alpha.id, position: 0 }],
+    });
+    const hostPost = await channelService.postChannelMessage({
+      channelId: hostChannel.id,
+      text: "Prepare host move",
+    });
+    assert.ok(hostPost.run);
+    const hostThread =
+      channelStore.getChannelProjection(hostChannel.id, alpha.id)?.threadId ?? null;
+    assert.ok(hostThread);
+    await completeCurrentStep(hostChannel.id, "Ready for host move");
+    const originalCopy = homeService.copyStewardHomeFiles;
+    let stopSnapshotAtCopy: string[] = [];
+    homeService.copyStewardHomeFiles = async (copyArgs) => {
+      stopSnapshotAtCopy = [...stopCalls];
+      return originalCopy(copyArgs);
+    };
+    const hostSwitched = await sessionService.switchStewardRuntime({
+      stewardId: alpha.id,
+      hostId: "host_remote",
+    });
+    assert.equal(hostSwitched.handoffMode, "recreated");
+    assert.ok(stopSnapshotAtCopy.includes(hostThread));
+    homeService.copyStewardHomeFiles = originalCopy;
+
+    // P1-1: deleting a steward while a projection spawn is in flight orphans and cleans the thread.
+    const delta = seedSteward(store, { slug: "delta", name: "Delta Steward" });
+    const deltaChannel = channelService.createChannel({
+      name: "Delta Desk",
+      topology: "free",
+      members: [{ stewardId: delta.id, position: 0 }],
+    });
+    let releaseSpawn!: () => void;
+    const spawnGate = new Promise<void>((resolve) => {
+      releaseSpawn = resolve;
+    });
+    let markSpawnStarted!: () => void;
+    const spawnStarted = new Promise<void>((resolve) => {
+      markSpawnStarted = resolve;
+    });
+    let deltaOrphanThread = "";
+    spawnHook = async (threadId) => {
+      deltaOrphanThread = threadId;
+      markSpawnStarted();
+      await spawnGate;
+    };
+    const deltaPostPromise = channelService.postChannelMessage({
+      channelId: deltaChannel.id,
+      text: "Start before steward deletion",
+    });
+    await spawnStarted;
+    const deltaDeleted = await sessionService.deleteSteward(delta.id);
+    assert.equal(deltaDeleted, true);
+    releaseSpawn();
+    const deltaPost = await deltaPostPromise;
+    spawnHook = null;
+    assert.ok(deltaOrphanThread);
+    assert.ok(stopCalls.includes(deltaOrphanThread));
+    assert.ok(archiveCalls.includes(deltaOrphanThread));
+    assert.equal(channelStore.getChannelProjection(deltaChannel.id, delta.id), null);
+    assert.equal(deltaPost.run?.status, "stopped");
 
     // --- deleteSteward aborts runs involving steward and cleans projections ---
     const delChannel = channelService.createChannel({
@@ -1447,6 +1967,44 @@ describe("Wave A migration v3, avatars, settings, global RPC services, and #chan
     assert.equal(channelStore.listChannelRuns(delChannel.id).length, 0);
     assert.ok(stopCalls.includes(alphaDelThread));
     assert.ok(archiveCalls.includes(alphaDelThread));
+
+    // P3: output read failure fails the step/run instead of advancing with a placeholder.
+    const failOutputChannel = channelService.createChannel({
+      name: "Output Fail Desk",
+      topology: "free",
+      members: [{ stewardId: alpha.id, position: 0 }],
+    });
+    const failOutputPost = await channelService.postChannelMessage({
+      channelId: failOutputChannel.id,
+      text: "Trigger output read failure",
+    });
+    assert.ok(failOutputPost.run);
+    const failOutputThread =
+      channelStore.getChannelProjection(failOutputChannel.id, alpha.id)?.threadId ?? null;
+    assert.ok(failOutputThread);
+    outputFailThreads.add(failOutputThread);
+    await sessionService.handleThreadIdle(failOutputThread);
+    assert.equal(channelStore.getChannelRun(failOutputPost.run.id)?.status, "failed");
+    outputFailThreads.delete(failOutputThread);
+
+    // P2-8: dispose abort marks active runs stopped and stops projection threads.
+    const disposeChannel = channelService.createChannel({
+      name: "Dispose Desk",
+      topology: "free",
+      members: [{ stewardId: alpha.id, position: 0 }],
+    });
+    const disposePost = await channelService.postChannelMessage({
+      channelId: disposeChannel.id,
+      text: "Run before plugin dispose",
+    });
+    assert.ok(disposePost.run);
+    const disposeThread =
+      channelStore.getChannelProjection(disposeChannel.id, alpha.id)?.threadId ?? null;
+    assert.ok(disposeThread);
+    disposeController.abort(new Error("plugin disposed"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(channelStore.getChannelRun(disposePost.run.id)?.status, "stopped");
+    assert.ok(stopCalls.includes(disposeThread));
 
     raw.close();
   });

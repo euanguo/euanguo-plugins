@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
+  applyLegacyAvatarPatch,
   buildLegacyAvatarSpec,
   validateStewardAvatarSpec,
 } from "./lib/domain/avatar.ts";
@@ -283,6 +284,8 @@ export default function plugin(bb: BbPluginApi) {
               folderName,
               hostId: input.hostId ?? null,
               template,
+              soulMarkdown: input.soulMarkdown,
+              memoryMarkdown: input.memoryMarkdown,
               signal: ctx.experimental_signal,
             });
 
@@ -343,17 +346,13 @@ export default function plugin(bb: BbPluginApi) {
             if (!validated.ok) throw stewardInvalid(validated.message);
             validatedAvatar = validated.spec;
           } else if (input.avatarSymbol !== undefined || input.avatarColor !== undefined) {
-            const legacy = buildLegacyAvatarSpec(
-              input.avatarSymbol !== undefined
-                ? input.avatarSymbol
-                : (currentSteward.avatar.glyph ?? null),
-              input.avatarColor !== undefined
-                ? input.avatarColor
-                : (currentSteward.avatar.color ?? currentSteward.avatar.tone ?? null),
-            );
-            const validated = validateStewardAvatarSpec({
-              ...currentSteward.avatar,
-              ...(legacy ?? {}),
+            const validated = applyLegacyAvatarPatch(currentSteward.avatar, {
+              ...(input.avatarSymbol !== undefined
+                ? { avatarSymbol: input.avatarSymbol }
+                : {}),
+              ...(input.avatarColor !== undefined
+                ? { avatarColor: input.avatarColor }
+                : {}),
             });
             if (!validated.ok) throw stewardInvalid(validated.message);
             validatedAvatar = validated.spec;
@@ -591,6 +590,7 @@ export default function plugin(bb: BbPluginApi) {
           items: itemService.listItems(input.stewardId, {
             state: input.state,
             query: input.query,
+            channelId: input.channelId,
             limit: input.limit,
           }),
         }),
@@ -923,8 +923,8 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.active", ({ thread }) => {
     sessionService.handleThreadActive(thread.id);
   });
-  bb.events.on("thread.idle", ({ thread }) => {
-    void sessionService.handleThreadIdle(thread.id).catch((error) => {
+  bb.events.on("thread.idle", ({ thread, lastAssistantText }) => {
+    void sessionService.handleThreadIdle(thread.id, lastAssistantText).catch((error) => {
       bb.log.warn(
         `[steward] thread.idle handler failed for ${thread.id}: ${
           error instanceof Error ? error.message : String(error)

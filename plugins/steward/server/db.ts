@@ -237,6 +237,9 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_steward_items_channel_id ON steward_items (channel_id)`,
   `CREATE INDEX IF NOT EXISTS idx_steward_channel_members_channel_pos ON steward_channel_members (channel_id, position)`,
   `CREATE INDEX IF NOT EXISTS idx_steward_channel_runs_channel_status ON steward_channel_runs (channel_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_steward_channel_projections_steward ON steward_channel_projections (steward_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_steward_channel_projections_status_activity ON steward_channel_projections (status, last_activity_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_steward_channel_runs_channel_started ON steward_channel_runs (channel_id, started_at DESC)`,
 ];
 
 export const STEWARD_V1_MIGRATION_COUNT = 13;
@@ -259,11 +262,15 @@ function asNullableNumber(value: unknown): number | null {
 }
 
 function mapStewardRow(row: Record<string, unknown>): StewardRecord {
-  const parsedAvatar = safeJsonParse<StewardAvatarSpec>(row.avatar_json, {});
+  const rawAvatar = safeJsonParse<unknown>(row.avatar_json, {});
+  const parsedAvatar: StewardAvatarSpec =
+    rawAvatar && typeof rawAvatar === "object" && !Array.isArray(rawAvatar)
+      ? (rawAvatar as StewardAvatarSpec)
+      : {};
   const avatarSymbolCol = asNullableString(row.avatar_symbol);
   const avatarColorCol = asNullableString(row.avatar_color);
   const avatar: StewardAvatarSpec =
-    parsedAvatar && Object.keys(parsedAvatar).length > 0
+    Object.keys(parsedAvatar).length > 0
       ? parsedAvatar
       : avatarSymbolCol
         ? {
@@ -326,7 +333,7 @@ function mapChatRow(row: Record<string, unknown>): StewardChatRecord {
   };
 }
 
-function mapItemRow(row: Record<string, unknown>): StewardItemRecord {
+export function mapItemRow(row: Record<string, unknown>): StewardItemRecord {
   const seenEventId = asNullableString(row.seen_event_id);
   const latestEventId = asNullableString(row.latest_event_id);
   return {
@@ -879,6 +886,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     options?: {
       readonly state?: StewardItemState;
       readonly query?: string;
+      readonly channelId?: string;
       readonly limit?: number;
     },
   ): StewardItemRecord[] => {
@@ -887,6 +895,10 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     if (options?.state) {
       clauses.push("i.state = ?");
       params.push(options.state);
+    }
+    if (options?.channelId) {
+      clauses.push("i.channel_id = ?");
+      params.push(options.channelId);
     }
     if (options?.query?.trim()) {
       const pattern = `%${options.query.trim().toLowerCase()}%`;
@@ -1306,6 +1318,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     readonly stewardId?: string;
     readonly states?: readonly StewardItemState[];
     readonly query?: string;
+    readonly channelId?: string;
     readonly limit?: number;
   }): StewardItemRecord[] => {
     const clauses: string[] = [];
@@ -1313,6 +1326,10 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     if (options?.stewardId) {
       clauses.push("i.steward_id = ?");
       params.push(options.stewardId);
+    }
+    if (options?.channelId) {
+      clauses.push("i.channel_id = ?");
+      params.push(options.channelId);
     }
     if (options?.states && options.states.length > 0) {
       clauses.push(`i.state IN (${options.states.map(() => "?").join(", ")})`);

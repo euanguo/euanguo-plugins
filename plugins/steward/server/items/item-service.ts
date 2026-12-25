@@ -105,7 +105,11 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
   };
   deps.disposeSignal?.addEventListener("abort", onDispose, { once: true });
 
-  const notifyItemsChanged = (stewardId: string, includeHome = false) => {
+  const notifyItemsChanged = (
+    stewardId: string,
+    includeHome = false,
+    channelIds?: readonly (string | null | undefined)[],
+  ) => {
     const tags = new Set<string>([
       "stewards:list",
       "steward:inbox",
@@ -114,11 +118,25 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       stewardItemsTag(stewardId),
     ]);
     if (includeHome) tags.add(stewardHomeTag(stewardId));
+    const uniqueChannelIds = [
+      ...new Set(
+        (channelIds ?? []).filter(
+          (channelId): channelId is string =>
+            typeof channelId === "string" && channelId.length > 0,
+        ),
+      ),
+    ];
+    for (const channelId of uniqueChannelIds) {
+      tags.add(`channel:${channelId}`);
+    }
     deps.invalidate?.([...tags]);
     deps.publish?.(STEWARD_REALTIME_CHANNEL, {
       stewardId,
       scopes: includeHome ? ["stewards", "items", "home"] : ["stewards", "items"],
     });
+    for (const channelId of uniqueChannelIds) {
+      deps.publish?.(`channel:${channelId}`, { channelId, scope: "items" });
+    }
   };
 
   const notifySchedulesChanged = (stewardId: string) => {
@@ -216,6 +234,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     options?: {
       readonly state?: StewardItemState;
       readonly query?: string;
+      readonly channelId?: string;
       readonly limit?: number;
     },
   ): StewardItemRecord[] => {
@@ -283,7 +302,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     if (isItemClosed(state)) {
       journaled = await maybeAppendClosedJournal(steward, item);
     }
-    notifyItemsChanged(steward.id, journaled);
+    notifyItemsChanged(steward.id, journaled, [item.channelId]);
     return item;
   };
 
@@ -395,7 +414,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     if (!wasClosed && willBeClosed) {
       journaled = await maybeAppendClosedJournal(steward, updated);
     }
-    notifyItemsChanged(steward.id, journaled);
+    notifyItemsChanged(steward.id, journaled, [current.channelId, updated.channelId]);
     return updated;
   };
 
@@ -416,7 +435,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     });
     const touched = deps.store.updateItemCas(current.uid, undefined, {});
     const item = touched.status === "updated" ? touched.item : current;
-    notifyItemsChanged(item.stewardId);
+    notifyItemsChanged(item.stewardId, false, [item.channelId]);
     return { item, event };
   };
 
@@ -453,7 +472,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
           : `snoozed until ${new Date(args.snoozedUntil).toISOString()}`,
       meta: { snoozedUntil: args.snoozedUntil },
     });
-    notifyItemsChanged(updated.stewardId);
+    notifyItemsChanged(updated.stewardId, false, [updated.channelId]);
     return updated;
   };
 
@@ -520,7 +539,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       body: applied.formattedSummary,
       meta: { state: updated.state },
     });
-    notifyItemsChanged(updated.stewardId);
+    notifyItemsChanged(updated.stewardId, false, [updated.channelId]);
     return { item: updated, summary: applied.formattedSummary, alreadyResolved: false };
   };
 
@@ -603,7 +622,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         body: `assigned to owner (${current.state} -> ${updated.state})`,
         meta: { toKind: "owner" },
       });
-      notifyItemsChanged(updated.stewardId);
+      notifyItemsChanged(updated.stewardId, false, [updated.channelId]);
       return { item: updated, wokeTarget: false };
     }
 
@@ -664,9 +683,9 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       },
     });
 
-    notifyItemsChanged(sourceSteward.id);
+    notifyItemsChanged(sourceSteward.id, false, [updated.channelId]);
     if (crossSteward) {
-      notifyItemsChanged(targetSteward.id);
+      notifyItemsChanged(targetSteward.id, false, [updated.channelId]);
     }
 
     let wokeTarget = false;
@@ -697,8 +716,12 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
 
   const markItemsSeen = (stewardId: string, itemUids?: readonly string[]): number => {
     requireSteward(stewardId);
+    const channelIds = deps.store
+      .listItems(stewardId)
+      .map((item) => item.channelId)
+      .filter((channelId): channelId is string => Boolean(channelId));
     const count = deps.store.markItemsSeen(stewardId, itemUids);
-    if (count > 0) notifyItemsChanged(stewardId);
+    if (count > 0) notifyItemsChanged(stewardId, false, channelIds);
     return count;
   };
 
@@ -711,6 +734,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
     readonly title?: string;
     readonly description?: string;
     readonly decisions: readonly StewardItemDecisionInput[];
+    readonly channelId?: string | null;
     readonly signal?: AbortSignal;
   }): Promise<AskOwnerResult> => {
     if (args.decisions.length === 0) {
@@ -743,6 +767,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         decisions: normalized,
         pendingInteractionId: interactionTag,
         originChatId: args.originChatId ?? existing.originChatId,
+        ...(args.channelId ? { channelId: args.channelId } : {}),
         closedAt: null,
       });
       if (res.status !== "updated") {
@@ -765,6 +790,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         decisions: normalized,
         pendingInteractionId: interactionTag,
         originChatId: args.originChatId ?? null,
+        channelId: args.channelId ?? null,
         askedBy: args.steward.slug,
       });
     }
@@ -777,7 +803,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       body: item.title,
       meta: { decisionCount: normalized.length, interactionTag },
     });
-    notifyItemsChanged(args.steward.id);
+    notifyItemsChanged(args.steward.id, false, [item.channelId]);
 
     if (!deps.ui?.requestInput) {
       return {
@@ -815,7 +841,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       const latest = deps.store.getItem(uid);
       if (!latest || latest.pendingInteractionId === null) return;
       deps.store.updateItemCas(uid, undefined, { pendingInteractionId: null });
-      notifyItemsChanged(latest.stewardId);
+      notifyItemsChanged(latest.stewardId, false, [latest.channelId]);
     };
 
     const resolveSettledHandle = (currentHandle: PendingAskHandle): AskOwnerResult | null => {
@@ -1024,6 +1050,9 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       }
       nextRunAt = now();
     } else if (args.kind === "watch_pr") {
+      if (args.quietWhenOk) {
+        throw stewardInvalid("quietWhenOk is not supported for watch_pr schedules.");
+      }
       const rawPrUrl = typeof args.eventSpec?.prUrl === "string" ? args.eventSpec.prUrl : "";
       const prUrl = parseStrictHttpUrl(rawPrUrl);
       if (!prUrl) {
@@ -1070,6 +1099,9 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
   }): StewardScheduleRecord => {
     const existing = deps.store.getSchedule(args.scheduleId);
     if (!existing) throw stewardNotFound(`Schedule "${args.scheduleId}" not found.`);
+    if (existing.kind === "watch_pr" && args.quietWhenOk === true) {
+      throw stewardInvalid("quietWhenOk is not supported for watch_pr schedules.");
+    }
     const nextEnabled = args.enabled !== undefined ? args.enabled : existing.enabled;
     const nextCronExpr = args.cronExpr !== undefined ? (args.cronExpr?.trim() ?? null) : existing.cronExpr;
     const nextTimezone = args.timezone !== undefined ? (args.timezone?.trim() ?? null) : existing.timezone;
@@ -1164,22 +1196,24 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       reason: "deleted" | "archived",
     ): number => {
       let cancelled = 0;
-      const touchedStewards = new Set<string>();
+      const touchedStewards = new Map<string, Array<string | null | undefined>>();
       for (const [uid, handle] of pendingAsks.entries()) {
         if (handle.threadId !== threadId) continue;
         handle.settledByLifecycle = reason;
         const latest = deps.store.getItem(uid);
         if (latest && latest.pendingInteractionId !== null) {
           deps.store.updateItemCas(uid, undefined, { pendingInteractionId: null });
-          touchedStewards.add(latest.stewardId);
+          const channels = touchedStewards.get(latest.stewardId) ?? [];
+          channels.push(latest.channelId);
+          touchedStewards.set(latest.stewardId, channels);
         }
         if (!handle.abortController.signal.aborted) {
           handle.abortController.abort(new Error(`thread_${reason}`));
         }
         cancelled += 1;
       }
-      for (const stewardId of touchedStewards) {
-        notifyItemsChanged(stewardId);
+      for (const [stewardId, channelIds] of touchedStewards) {
+        notifyItemsChanged(stewardId, false, channelIds);
       }
       return cancelled;
     },
@@ -1188,6 +1222,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
       reason: "deleted" | "runtime-switch",
     ): number => {
       let cancelled = 0;
+      const channelIds: Array<string | null | undefined> = [];
       for (const [uid, handle] of pendingAsks.entries()) {
         if (handle.stewardId !== stewardId) continue;
         handle.settledByLifecycle = reason;
@@ -1195,6 +1230,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
           const latest = deps.store.getItem(uid);
           if (latest && latest.pendingInteractionId !== null) {
             deps.store.updateItemCas(uid, undefined, { pendingInteractionId: null });
+            channelIds.push(latest.channelId);
           }
         }
         if (!handle.abortController.signal.aborted) {
@@ -1203,7 +1239,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
         cancelled += 1;
       }
       if (cancelled > 0 && reason === "runtime-switch") {
-        notifyItemsChanged(stewardId);
+        notifyItemsChanged(stewardId, false, channelIds);
       }
       return cancelled;
     },
