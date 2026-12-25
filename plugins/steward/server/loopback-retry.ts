@@ -25,7 +25,7 @@ const DISCONNECT_ERROR_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 const DISCONNECT_MESSAGE_RE =
-  /client connection prematurely closed|this operation was aborted|the operation was aborted|request aborted|host plugin call was cancelled|host is not connected|host plugin worker exited|premature close/i;
+  /client connection prematurely closed|this operation was aborted|the operation was aborted|request aborted|host plugin call was cancelled|host is not connected|host plugin worker exited/i;
 
 const DEFAULT_RETRY_DELAYS_MS = [80, 200, 450] as const;
 const MAX_CHAIN_DEPTH = 4;
@@ -116,6 +116,7 @@ export function isCallerDisconnectOrAbortError(
     if (
       typeof record.message === "string" &&
       record.code !== "ECONNABORTED" &&
+      record.code !== "ERR_STREAM_PREMATURE_CLOSE" &&
       DISCONNECT_MESSAGE_RE.test(record.message)
     ) {
       return true;

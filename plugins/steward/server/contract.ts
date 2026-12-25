@@ -61,6 +61,9 @@ const chatRecordSchema = z.object({
   title: z.string(),
   threadId: z.string().nullable(),
   parentChatId: z.string().nullable(),
+  projectId: z.string().nullable(),
+  itemUid: z.string().nullable(),
+  scheduleId: z.string().nullable(),
   worktreeEnvId: z.string().nullable(),
   branchName: z.string().nullable(),
   prUrl: z.string().nullable(),
@@ -231,14 +234,14 @@ export const stewardRpcContract = defineRpcContract({
       stewardId: z.string().min(1),
       path: z.string().min(1).max(200),
       content: z.string().max(256_000),
-      expectedSha256: z.string().nullable().optional(),
+      expectedSha256: z.string().nullable(),
     }),
     output: homeFileEntrySchema,
   },
   forgetMemoryFact: {
     input: z.object({
       stewardId: z.string().min(1),
-      queryOrLine: z.string().trim().min(1).max(500),
+      queryOrLine: z.string().trim().min(3).max(500),
     }),
     output: z.object({
       removedCount: z.number().int().nonnegative(),

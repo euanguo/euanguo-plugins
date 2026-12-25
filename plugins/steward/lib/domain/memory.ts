@@ -86,17 +86,37 @@ export function extractCoreTerms(line: string): string[] {
   return [...terms];
 }
 
-/** Return true when `userText` explicitly re-states enough core terms to allow re-adding a forgotten fact. */
+const NEGATION_RE =
+  /\b(?:don'?t|do\s+not|never|stop|forget|remove|delete|drop|no\s+longer|not\s+anymore)\b|(?:不要|别再|忘记|删除|不再|取消)/i;
+
+/** Return true when `userText` explicitly re-states enough core terms without negation intent. */
 export function userExplicitlyRestatedTerms(
   userText: string,
   coreTerms: readonly string[],
 ): boolean {
   if (coreTerms.length === 0) return false;
+  if (NEGATION_RE.test(userText)) return false;
   const hay = normalizeMemoryLine(userText);
   if (!hay) return false;
   const hits = coreTerms.filter((term) => hay.includes(term));
   const needed = coreTerms.length <= 2 ? coreTerms.length : Math.ceil(coreTerms.length * 0.6);
   return hits.length >= needed;
+}
+
+/** Escape special regex metacharacters for literal token-boundary matching. */
+export function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Match a normalized fact line by exact equality or space-delimited token boundaries. */
+export function matchesNormalizedMemoryQuery(
+  normalizedLine: string,
+  normalizedQuery: string,
+): boolean {
+  if (!normalizedLine || !normalizedQuery) return false;
+  if (normalizedLine === normalizedQuery) return true;
+  const boundaryRe = new RegExp(`(?:^| )${escapeRegExpLiteral(normalizedQuery)}(?: |$)`);
+  return boundaryRe.test(normalizedLine);
 }
 
 export interface ForgottenFactEntry {
@@ -126,7 +146,8 @@ export function stripReaddedMemoryLines(
     const matched = forgotten.find(
       (entry) =>
         normalized === entry.normalized ||
-        (entry.normalized.length >= 12 && normalized.includes(entry.normalized)),
+        (entry.normalized.length >= 12 &&
+          matchesNormalizedMemoryQuery(normalized, entry.normalized)),
     );
     if (matched && !(latestUserText && userExplicitlyRestatedTerms(latestUserText, matched.coreTerms))) {
       strippedLines.push(line);
@@ -170,6 +191,14 @@ export function formatJournalEntry(
   return `- ${date} · [${item.state}] ${safeTitle}${suffix}`;
 }
 
+function sanitizeContextField(value: string): string {
+  return value
+    .replace(/[\r\n]+/g, " ")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .trim();
+}
+
 /** Compact `<turn-context>` header strictly bounded under `maxBytes` UTF-8 bytes. */
 export function buildTurnContextBlock(
   parts: {
@@ -181,13 +210,13 @@ export function buildTurnContextBlock(
 ): string | null {
   const lines: string[] = [];
   if (parts.askedBy?.trim()) {
-    lines.push(`asked_by: ${parts.askedBy.trim()}`);
+    lines.push(`asked_by: ${sanitizeContextField(parts.askedBy)}`);
   }
   if (parts.runtimeSummary?.trim()) {
-    lines.push(`runtime: ${parts.runtimeSummary.trim()}`);
+    lines.push(`runtime: ${sanitizeContextField(parts.runtimeSummary)}`);
   }
   if (parts.note?.trim()) {
-    lines.push(`note: ${parts.note.trim()}`);
+    lines.push(`note: ${sanitizeContextField(parts.note)}`);
   }
   if (lines.length === 0) return null;
 
@@ -197,12 +226,11 @@ export function buildTurnContextBlock(
 
   const overhead = utf8ByteLength(wrap(""));
   const budget = Math.max(0, maxBytes - overhead - 3);
-  const raw = lines.join("\n");
-  let clipped = raw;
-  while (clipped.length > 0 && utf8ByteLength(clipped) > budget) {
-    clipped = clipped.slice(0, -1);
+  const codepoints = Array.from(lines.join("\n"));
+  while (codepoints.length > 0 && utf8ByteLength(codepoints.join("")) > budget) {
+    codepoints.pop();
   }
-  block = wrap(`${clipped}...`);
+  block = wrap(`${codepoints.join("")}...`);
   return block;
 }
 

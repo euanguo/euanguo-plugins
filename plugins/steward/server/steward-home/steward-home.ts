@@ -3,6 +3,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   formatJournalEntry,
   journalMonthPath,
+  matchesNormalizedMemoryQuery,
   normalizeMemoryLine,
 } from "../../lib/domain/memory.ts";
 import {
@@ -24,6 +25,7 @@ const ALLOWED_STATIC_FILES = new Set<string>(STEWARD_ALLOWED_HOME_FILES);
 const SAFE_TOPIC_PATH_RE = /^memory\/[a-z0-9][a-z0-9._-]{0,80}\.md$/i;
 const SAFE_JOURNAL_PATH_RE = /^memory\/journal\/\d{4}-\d{2}\.md$/;
 const SAFE_SKILL_PATH_RE = /^skills\/[a-z0-9][a-z0-9._-]{0,64}\/SKILL\.md$/i;
+const JOURNAL_CAS_MAX_ATTEMPTS = 5;
 
 export function assertSafeHomeRelativePath(relPath: string): string {
   const raw = relPath.trim();
@@ -116,7 +118,8 @@ export async function resolvePersonalProjectId(
 
 export interface StewardHomeServiceDeps {
   readonly projects: Pick<BbPluginApi["sdk"]["projects"], "list">;
-  readonly environments: Pick<BbPluginApi["sdk"]["environments"], "experimental_create">;
+  readonly environments: Pick<BbPluginApi["sdk"]["environments"], "experimental_create"> &
+    Partial<Pick<BbPluginApi["sdk"]["environments"], "delete">>;
   readonly filePort: StewardFilePort;
   readonly readdGuard: MemoryReaddGuard;
   readonly disposeSignal?: AbortSignal;
@@ -126,6 +129,19 @@ export interface StewardHomeServiceDeps {
 export function createStewardHomeService(deps: StewardHomeServiceDeps) {
   const memoryCache = new Map<string, string>();
 
+  const bestEffortDeleteEnvironment = async (environmentId: string): Promise<void> => {
+    if (!deps.environments.delete) return;
+    try {
+      await deps.environments.delete({ environmentId });
+    } catch (error) {
+      deps.warn?.(
+        `[steward] Failed to delete environment ${environmentId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  };
+
   const seedFiles = async (args: {
     readonly hostId: string | null;
     readonly homePath: string;
@@ -134,7 +150,7 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     readonly tagline: string;
     readonly folderName?: string | null;
     readonly template?: StewardTemplateSeed | null;
-  }): Promise<void> => {
+  }): Promise<string> => {
     const soul =
       args.template?.soul ?? createDefaultSoulMarkdown(args.name, args.tagline);
     const memory = args.template?.memory ?? STEWARD_DEFAULT_MEMORY_HEADER;
@@ -163,13 +179,17 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
       seeds.push([`skills/${skill.name}/SKILL.md`, skill.content]);
     }
 
+    let effectiveMemory = memory;
     for (const [relPath, content] of seeds) {
       const existing = await deps.filePort.read({
         hostId: args.hostId,
         rootPath: args.homePath,
         relPath,
       });
-      if (existing !== null) continue;
+      if (existing !== null) {
+        if (relPath === "MEMORY.md") effectiveMemory = existing.content;
+        continue;
+      }
       await deps.filePort.write({
         hostId: args.hostId,
         rootPath: args.homePath,
@@ -179,6 +199,7 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
         createParents: true,
       });
     }
+    return effectiveMemory;
   };
 
   const provisionStewardHome = async (args: {
@@ -194,6 +215,7 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     readonly hostId: string | null;
     readonly homeEnvironmentId: string;
     readonly homePath: string;
+    readonly initialMemory: string;
   }> => {
     const personalProjectId = await resolvePersonalProjectId(deps.projects, {
       signal: args.signal,
@@ -206,28 +228,35 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
       name: `Steward: ${args.name}`,
       wait: true,
     });
-    const homePath = env.path;
-    if (!homePath) {
-      throw new Error(`Environment ${env.id} became ready without a home path.`);
+
+    try {
+      const homePath = env.path;
+      if (!homePath) {
+        throw new Error(`Environment ${env.id} became ready without a home path.`);
+      }
+      const effectiveHostId = env.hostId || args.hostId || null;
+
+      const initialMemory = await seedFiles({
+        hostId: effectiveHostId,
+        homePath,
+        slug: args.slug,
+        name: args.name,
+        tagline: args.tagline,
+        folderName: args.folderName,
+        template: args.template,
+      });
+
+      return {
+        projectId: personalProjectId,
+        hostId: effectiveHostId,
+        homeEnvironmentId: env.id,
+        homePath,
+        initialMemory,
+      };
+    } catch (error) {
+      await bestEffortDeleteEnvironment(env.id);
+      throw error;
     }
-    const effectiveHostId = env.hostId || args.hostId || null;
-
-    await seedFiles({
-      hostId: effectiveHostId,
-      homePath,
-      slug: args.slug,
-      name: args.name,
-      tagline: args.tagline,
-      folderName: args.folderName,
-      template: args.template,
-    });
-
-    return {
-      projectId: personalProjectId,
-      hostId: effectiveHostId,
-      homeEnvironmentId: env.id,
-      homePath,
-    };
   };
 
   const collectPortablePaths = async (
@@ -409,6 +438,18 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     };
   };
 
+  const warmMemoryCache = async (steward: StewardRecord): Promise<string> => {
+    if (!steward.homePath) return "";
+    const memoryRead = await deps.filePort.read({
+      hostId: steward.hostId,
+      rootPath: steward.homePath,
+      relPath: "MEMORY.md",
+    });
+    const content = memoryRead?.content ?? "";
+    memoryCache.set(steward.id, content);
+    return content;
+  };
+
   const ensureWorkspaceInstructions = async (steward: StewardRecord): Promise<boolean> => {
     if (!steward.homePath) return false;
     let updated = false;
@@ -433,6 +474,7 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
       });
       updated = true;
     }
+    await warmMemoryCache(steward);
     return updated;
   };
 
@@ -448,7 +490,7 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     const entry = formatJournalEntry(args.item);
     const monthLabel = path.posix.basename(relPath, ".md");
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    for (let attempt = 0; attempt < JOURNAL_CAS_MAX_ATTEMPTS; attempt += 1) {
       const existing = await deps.filePort.read({
         hostId: args.steward.hostId,
         rootPath: args.steward.homePath,
@@ -498,14 +540,21 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     if (!args.steward.homePath) {
       throw stewardInvalid(`Steward "${args.steward.name}" does not have a provisioned home directory.`);
     }
-    const needle = normalizeMemoryLine(args.queryOrLine);
-    if (!needle) {
-      throw stewardInvalid("Provide a non-empty memory fact or phrase to forget.");
+    const rawTrimmed = args.queryOrLine.trim();
+    const needle = normalizeMemoryLine(rawTrimmed);
+    if (rawTrimmed.length < 3 || needle.length < 3) {
+      throw stewardInvalid("Provide at least 3 characters to identify the memory fact to forget.");
     }
 
     const candidatePaths = await listEditableMemoryPaths(args.steward);
-    const removedLines: string[] = [];
-    const touchedFiles: string[] = [];
+    interface PlannedUpdate {
+      readonly relPath: string;
+      readonly originalContent: string;
+      readonly originalSha256: string;
+      readonly nextContent: string;
+      readonly removedLines: string[];
+    }
+    const plans: PlannedUpdate[] = [];
 
     for (const relPath of candidatePaths) {
       const existing = await deps.filePort.read({
@@ -518,43 +567,73 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
       const hadTrailingNewline = existing.content.endsWith("\n");
       const lines = existing.content.split("\n");
       const kept: string[] = [];
-      let fileRemoved = 0;
+      const fileRemoved: string[] = [];
 
       for (const line of lines) {
         const normalizedLine = normalizeMemoryLine(line);
         if (
           normalizedLine &&
           !line.trimStart().startsWith("#") &&
-          normalizedLine.includes(needle)
+          matchesNormalizedMemoryQuery(normalizedLine, needle)
         ) {
-          removedLines.push(line);
-          fileRemoved += 1;
+          fileRemoved.push(line);
           continue;
         }
         kept.push(line);
       }
 
-      if (fileRemoved === 0) continue;
+      if (fileRemoved.length === 0) continue;
       let nextContent = kept.join("\n");
       if (hadTrailingNewline && !nextContent.endsWith("\n")) nextContent += "\n";
+      plans.push({
+        relPath,
+        originalContent: existing.content,
+        originalSha256: existing.sha256,
+        nextContent,
+        removedLines: fileRemoved,
+      });
+    }
 
+    const applied: Array<{ readonly plan: PlannedUpdate; readonly writtenSha256: string }> = [];
+    const removedLines: string[] = [];
+    const touchedFiles: string[] = [];
+
+    for (const plan of plans) {
       const result = await deps.filePort.write({
         hostId: args.steward.hostId,
         rootPath: args.steward.homePath,
-        relPath,
-        content: nextContent,
-        expectedSha256: existing.sha256,
+        relPath: plan.relPath,
+        content: plan.nextContent,
+        expectedSha256: plan.originalSha256,
         createParents: false,
       });
       if (result.outcome === "conflict") {
+        // Best-effort rollback of already-written files so multi-file forget stays atomic.
+        for (const prior of applied.reverse()) {
+          await deps.filePort
+            .write({
+              hostId: args.steward.hostId,
+              rootPath: args.steward.homePath,
+              relPath: prior.plan.relPath,
+              content: prior.plan.originalContent,
+              expectedSha256: prior.writtenSha256,
+              createParents: false,
+            })
+            .catch(() => {});
+          if (prior.plan.relPath === "MEMORY.md") {
+            memoryCache.set(args.steward.id, prior.plan.originalContent);
+          }
+        }
         throw stewardConflict(
-          `Memory file "${relPath}" changed concurrently while forgetting a fact. Retry.`,
+          `Memory file "${plan.relPath}" changed concurrently while forgetting a fact. Retry.`,
         );
       }
-      if (relPath === "MEMORY.md") {
-        memoryCache.set(args.steward.id, nextContent);
+      applied.push({ plan, writtenSha256: result.sha256 });
+      removedLines.push(...plan.removedLines);
+      touchedFiles.push(plan.relPath);
+      if (plan.relPath === "MEMORY.md") {
+        memoryCache.set(args.steward.id, plan.nextContent);
       }
-      touchedFiles.push(relPath);
     }
 
     if (removedLines.length > 0) {
@@ -571,9 +650,16 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     readonly steward: StewardRecord;
     readonly latestUserText?: string | null;
   }): Promise<{ readonly strippedCount: number; readonly touchedFiles: string[] }> => {
-    if (!args.steward.homePath || deps.readdGuard.list(args.steward.id).length === 0) {
+    if (!args.steward.homePath) {
       return { strippedCount: 0, touchedFiles: [] };
     }
+
+    const hasForgotten = deps.readdGuard.list(args.steward.id).length > 0;
+    if (!hasForgotten) {
+      await warmMemoryCache(args.steward);
+      return { strippedCount: 0, touchedFiles: [] };
+    }
+
     const candidatePaths = await listEditableMemoryPaths(args.steward);
     let strippedCount = 0;
     const touchedFiles: string[] = [];
@@ -585,6 +671,10 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
         relPath,
       });
       if (!existing) continue;
+
+      if (relPath === "MEMORY.md") {
+        memoryCache.set(args.steward.id, existing.content);
+      }
 
       const filtered = deps.readdGuard.filterContent(
         args.steward.id,
@@ -621,17 +711,24 @@ export function createStewardHomeService(deps: StewardHomeServiceDeps) {
     memoryCache.set(stewardId, content);
   };
 
+  const evictCachedMemory = (stewardId: string): void => {
+    memoryCache.delete(stewardId);
+  };
+
   return {
     provisionStewardHome,
     copyStewardHomeFiles,
     getHomeFiles,
     saveHomeFile,
+    warmMemoryCache,
     ensureWorkspaceInstructions,
     appendClosedItemJournal,
     forgetMemoryFact,
     guardTurnEndMemory,
     getCachedMemory,
     setCachedMemory,
+    evictCachedMemory,
+    bestEffortDeleteEnvironment,
   };
 }
 

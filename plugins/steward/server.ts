@@ -24,7 +24,10 @@ export default function plugin(bb: BbPluginApi) {
   bb.storage.migrate(db, [...STEWARD_MIGRATIONS]);
 
   const store = createStewardStore(db);
-  const readdGuard = new MemoryReaddGuard();
+  const readdGuard = new MemoryReaddGuard(() => Date.now(), {
+    load: (stewardId) => store.getForgottenMemories(stewardId),
+    save: (stewardId, entries) => store.setForgottenMemories(stewardId, entries),
+  });
   const filePort = createSdkFilePort(bb.sdk.files, {
     disposeSignal: disposeController.signal,
   });
@@ -41,12 +44,28 @@ export default function plugin(bb: BbPluginApi) {
   const sessionService = createStewardSessionService({
     store,
     homeService,
+    readdGuard,
     threads: bb.sdk.threads,
     invalidate: (tags) => bb.rpc.experimental_invalidate(tags),
     publish: (channel, payload) => bb.realtime.publish(channel, payload),
     warn: (message) => bb.log.warn(message),
     disposeSignal: disposeController.signal,
   });
+
+  let createQueue: Promise<void> = Promise.resolve();
+  const withCreateLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const prev = createQueue;
+    let release!: () => void;
+    createQueue = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev.catch(() => {});
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
 
   const requireSteward = (stewardId: string) => {
     const steward = store.getSteward(stewardId);
@@ -89,62 +108,67 @@ export default function plugin(bb: BbPluginApi) {
         ctx.experimental_signal,
         (msg) => bb.log.warn(msg),
         "createSteward",
-        async () => {
-          const template = findStewardTemplate(input.templateId);
-          const slug = store.createUniqueSlug(slugifyStewardName(input.name));
-          const tagline = input.tagline ?? template?.tagline ?? "";
-          const folderName =
-            input.folderName !== undefined
-              ? input.folderName
-              : (template?.folderName ?? null);
-          const avatar = input.avatar ?? template?.avatar ?? {};
+        async () =>
+          withCreateLock(async () => {
+            const template = findStewardTemplate(input.templateId);
+            const slug = store.createUniqueSlug(slugifyStewardName(input.name));
+            const tagline = input.tagline ?? template?.tagline ?? "";
+            const folderName =
+              input.folderName !== undefined
+                ? input.folderName
+                : (template?.folderName ?? null);
+            const avatar = input.avatar ?? template?.avatar ?? {};
 
-          const provisioned = await homeService.provisionStewardHome({
-            slug,
-            name: input.name,
-            tagline,
-            folderName,
-            hostId: input.hostId ?? null,
-            template,
-            signal: ctx.experimental_signal,
-          });
+            const provisioned = await homeService.provisionStewardHome({
+              slug,
+              name: input.name,
+              tagline,
+              folderName,
+              hostId: input.hostId ?? null,
+              template,
+              signal: ctx.experimental_signal,
+            });
 
-          const steward = store.insertSteward({
-            slug,
-            name: input.name,
-            tagline,
-            folderName,
-            avatar,
-            hostId: provisioned.hostId,
-            homeEnvironmentId: provisioned.homeEnvironmentId,
-            homePath: provisioned.homePath,
-            projectId: provisioned.projectId,
-            providerId: input.providerId,
-            model: input.model,
-            reasoningLevel: input.reasoningLevel ?? "high",
-            serviceTier: input.serviceTier ?? null,
-            permissionMode: input.permissionMode ?? "auto",
-            followUpMode: input.followUpMode ?? "steer",
-            firstRunState: "pending",
-          });
+            try {
+              const steward = store.insertSteward({
+                slug,
+                name: input.name,
+                tagline,
+                folderName,
+                avatar,
+                hostId: provisioned.hostId,
+                homeEnvironmentId: provisioned.homeEnvironmentId,
+                homePath: provisioned.homePath,
+                projectId: provisioned.projectId,
+                providerId: input.providerId,
+                model: input.model,
+                reasoningLevel: input.reasoningLevel ?? "high",
+                serviceTier: input.serviceTier ?? null,
+                permissionMode: input.permissionMode ?? "auto",
+                followUpMode: input.followUpMode ?? "steer",
+                firstRunState: "pending",
+              });
 
-          if (template?.memory) {
-            homeService.setCachedMemory(steward.id, template.memory);
-          }
-
-          const homeChat = sessionService.ensureHomeChat(steward);
-          bb.rpc.experimental_invalidate([
-            "stewards:list",
-            stewardTag(steward.id),
-            stewardChatsTag(steward.id),
-            stewardHomeTag(steward.id),
-          ]);
-          bb.realtime.publish(STEWARD_REALTIME_CHANNEL, {
-            stewardId: steward.id,
-            scopes: ["stewards", "chats", "home"],
-          });
-          return { steward, homeChat };
-        },
+              homeService.setCachedMemory(steward.id, provisioned.initialMemory);
+              const homeChat = sessionService.ensureHomeChat(steward);
+              bb.rpc.experimental_invalidate([
+                "stewards:list",
+                stewardTag(steward.id),
+                stewardChatsTag(steward.id),
+                stewardHomeTag(steward.id),
+              ]);
+              bb.realtime.publish(STEWARD_REALTIME_CHANNEL, {
+                stewardId: steward.id,
+                scopes: ["stewards", "chats", "home"],
+              });
+              return { steward, homeChat };
+            } catch (error) {
+              await homeService.bestEffortDeleteEnvironment(
+                provisioned.homeEnvironmentId,
+              );
+              throw error;
+            }
+          }),
       ),
 
     updateSteward: async (input, ctx) =>
@@ -178,7 +202,11 @@ export default function plugin(bb: BbPluginApi) {
         ctx.experimental_signal,
         (msg) => bb.log.warn(msg),
         "switchStewardRuntime",
-        async () => sessionService.switchStewardRuntime(input),
+        async () =>
+          sessionService.switchStewardRuntime({
+            ...input,
+            signal: ctx.experimental_signal,
+          }),
       ),
 
     deleteSteward: async (input, ctx) =>
@@ -186,23 +214,9 @@ export default function plugin(bb: BbPluginApi) {
         ctx.experimental_signal,
         (msg) => bb.log.warn(msg),
         "deleteSteward",
-        async () => {
-          requireSteward(input.stewardId);
-          await sessionService.stopAndArchiveStewardThreads(input.stewardId);
-          readdGuard.clear(input.stewardId);
-          const deleted = store.deleteSteward(input.stewardId);
-          bb.rpc.experimental_invalidate([
-            "stewards:list",
-            stewardTag(input.stewardId),
-            stewardChatsTag(input.stewardId),
-            stewardHomeTag(input.stewardId),
-          ]);
-          bb.realtime.publish(STEWARD_REALTIME_CHANNEL, {
-            stewardId: input.stewardId,
-            scopes: ["stewards"],
-          });
-          return { deleted };
-        },
+        async () => ({
+          deleted: await sessionService.deleteSteward(input.stewardId),
+        }),
       ),
 
     listChats: async (input, ctx) =>

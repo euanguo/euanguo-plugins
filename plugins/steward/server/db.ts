@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ForgottenFactEntry } from "../lib/domain/memory.ts";
 import type {
   StewardAssigneeKind,
   StewardAvatarSpec,
@@ -31,9 +32,9 @@ export interface SqlDatabaseLike {
 }
 
 /**
- * Append-only SQLite migration list for Steward (`v1`).
- * Never edit or reorder statements after shipping because `bb.storage.migrate`
- * hashes every statement by index.
+ * Append-only SQLite migration list for Steward (`v1`, finalized pre-install).
+ * Never edit or reorder statements after first live install because
+ * `bb.storage.migrate` hashes every statement by index.
  */
 export const STEWARD_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS stewards (
@@ -55,6 +56,7 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
     permission_mode TEXT NOT NULL DEFAULT 'auto',
     follow_up_mode TEXT NOT NULL DEFAULT 'steer',
     first_run_state TEXT NOT NULL DEFAULT 'pending',
+    forgotten_memories_json TEXT NOT NULL DEFAULT '[]',
     paused INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -65,7 +67,10 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
     kind TEXT NOT NULL,
     title TEXT NOT NULL,
     thread_id TEXT,
-    parent_chat_id TEXT,
+    parent_chat_id TEXT REFERENCES steward_chats(id) ON DELETE SET NULL,
+    project_id TEXT,
+    item_uid TEXT,
+    schedule_id TEXT,
     worktree_env_id TEXT,
     branch_name TEXT,
     pr_url TEXT,
@@ -77,8 +82,14 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_steward_chats_steward_kind_active
     ON steward_chats (steward_id, kind, last_active_at DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_steward_chats_thread_id
-    ON steward_chats (thread_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_steward_chats_thread_id_unique
+    ON steward_chats (thread_id)
+    WHERE thread_id IS NOT NULL`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_steward_chats_one_home
+    ON steward_chats (steward_id)
+    WHERE kind = 'home'`,
+  `CREATE INDEX IF NOT EXISTS idx_steward_chats_idle_reap
+    ON steward_chats (kind, status, last_active_at)`,
   `CREATE TABLE IF NOT EXISTS steward_items (
     uid TEXT PRIMARY KEY,
     steward_id TEXT NOT NULL REFERENCES stewards(id) ON DELETE CASCADE,
@@ -91,9 +102,9 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
     decisions_json TEXT NOT NULL DEFAULT '[]',
     pending_interaction_id TEXT,
     assignee_kind TEXT NOT NULL DEFAULT 'owner',
-    assignee_steward_id TEXT,
+    assignee_steward_id TEXT REFERENCES stewards(id) ON DELETE SET NULL,
     snoozed_until INTEGER,
-    origin_chat_id TEXT,
+    origin_chat_id TEXT REFERENCES steward_chats(id) ON DELETE SET NULL,
     links_json TEXT NOT NULL DEFAULT '[]',
     asked_by TEXT,
     version INTEGER NOT NULL DEFAULT 1,
@@ -107,7 +118,7 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS steward_item_events (
     id TEXT PRIMARY KEY,
     item_uid TEXT NOT NULL REFERENCES steward_items(uid) ON DELETE CASCADE,
-    steward_id TEXT NOT NULL,
+    steward_id TEXT NOT NULL REFERENCES stewards(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     actor TEXT NOT NULL,
     body TEXT NOT NULL DEFAULT '',
@@ -123,7 +134,10 @@ export const STEWARD_MIGRATIONS: readonly string[] = [
     name TEXT NOT NULL,
     prompt TEXT NOT NULL DEFAULT '',
     cron_expr TEXT,
+    timezone TEXT,
     run_at INTEGER,
+    item_uid TEXT REFERENCES steward_items(uid) ON DELETE SET NULL,
+    running_chat_id TEXT REFERENCES steward_chats(id) ON DELETE SET NULL,
     event_spec_json TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
     last_run_at INTEGER,
@@ -191,6 +205,9 @@ function mapChatRow(row: Record<string, unknown>): StewardChatRecord {
     title: String(row.title),
     threadId: asNullableString(row.thread_id),
     parentChatId: asNullableString(row.parent_chat_id),
+    projectId: asNullableString(row.project_id),
+    itemUid: asNullableString(row.item_uid),
+    scheduleId: asNullableString(row.schedule_id),
     worktreeEnvId: asNullableString(row.worktree_env_id),
     branchName: asNullableString(row.branch_name),
     prUrl: asNullableString(row.pr_url),
@@ -251,7 +268,10 @@ function mapScheduleRow(row: Record<string, unknown>): StewardScheduleRecord {
     name: String(row.name),
     prompt: String(row.prompt ?? ""),
     cronExpr: asNullableString(row.cron_expr),
+    timezone: asNullableString(row.timezone),
     runAt: asNullableNumber(row.run_at),
+    itemUid: asNullableString(row.item_uid),
+    runningChatId: asNullableString(row.running_chat_id),
     eventSpec: row.event_spec_json
       ? safeJsonParse<Record<string, unknown> | null>(row.event_spec_json, null)
       : null,
@@ -315,6 +335,9 @@ export interface CreateChatInput {
   readonly title: string;
   readonly threadId?: string | null;
   readonly parentChatId?: string | null;
+  readonly projectId?: string | null;
+  readonly itemUid?: string | null;
+  readonly scheduleId?: string | null;
   readonly worktreeEnvId?: string | null;
   readonly branchName?: string | null;
   readonly prUrl?: string | null;
@@ -326,6 +349,9 @@ export interface CreateChatInput {
 export interface UpdateChatPatch {
   readonly title?: string;
   readonly threadId?: string | null;
+  readonly projectId?: string | null;
+  readonly itemUid?: string | null;
+  readonly scheduleId?: string | null;
   readonly status?: StewardChatStatus;
   readonly isOwnerOnly?: boolean;
   readonly lastActiveAt?: number;
@@ -379,9 +405,9 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
         id, slug, name, tagline, folder_name, sort_order, avatar_json,
         host_id, home_environment_id, home_path, project_id,
         provider_id, model, reasoning_level, service_tier,
-        permission_mode, follow_up_mode, first_run_state, paused,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        permission_mode, follow_up_mode, first_run_state, forgotten_memories_json,
+        paused, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       slug,
@@ -401,6 +427,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       input.permissionMode ?? "auto",
       input.followUpMode ?? "steer",
       input.firstRunState ?? "pending",
+      "[]",
       input.paused ? 1 : 0,
       ts,
       ts,
@@ -444,6 +471,44 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       id,
     );
     return getSteward(id);
+  };
+
+  const getForgottenMemories = (stewardId: string): ForgottenFactEntry[] => {
+    const row = db
+      .prepare("SELECT forgotten_memories_json FROM stewards WHERE id = ?")
+      .get(stewardId) as { forgotten_memories_json?: unknown } | undefined;
+    if (!row) return [];
+    const parsed = safeJsonParse<unknown>(row.forgotten_memories_json, []);
+    if (!Array.isArray(parsed)) return [];
+    const valid: ForgottenFactEntry[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as { normalized?: unknown; coreTerms?: unknown; forgottenAt?: unknown };
+      if (
+        typeof obj.normalized === "string" &&
+        obj.normalized.length > 0 &&
+        Array.isArray(obj.coreTerms) &&
+        typeof obj.forgottenAt === "number"
+      ) {
+        valid.push({
+          normalized: obj.normalized,
+          coreTerms: obj.coreTerms.filter((t): t is string => typeof t === "string"),
+          forgottenAt: obj.forgottenAt,
+        });
+      }
+    }
+    return valid;
+  };
+
+  const setForgottenMemories = (
+    stewardId: string,
+    entries: readonly ForgottenFactEntry[],
+  ): void => {
+    db.prepare("UPDATE stewards SET forgotten_memories_json = ?, updated_at = ? WHERE id = ?").run(
+      JSON.stringify(entries),
+      now(),
+      stewardId,
+    );
   };
 
   const deleteSteward = (id: string): boolean => {
@@ -495,7 +560,7 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
         `SELECT * FROM steward_chats
          WHERE kind IN ('home', 'topic')
            AND thread_id IS NOT NULL
-           AND status NOT IN ('archived', 'stopping')
+           AND status = 'idle'
            AND last_active_at <= ?
          ORDER BY last_active_at ASC`,
       )
@@ -509,9 +574,10 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     db.prepare(
       `INSERT INTO steward_chats (
         id, steward_id, kind, title, thread_id, parent_chat_id,
+        project_id, item_uid, schedule_id,
         worktree_env_id, branch_name, pr_url, status, is_owner_only,
         last_active_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       input.stewardId,
@@ -519,6 +585,9 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
       input.title,
       input.threadId ?? null,
       input.parentChatId ?? null,
+      input.projectId ?? null,
+      input.itemUid ?? null,
+      input.scheduleId ?? null,
       input.worktreeEnvId ?? null,
       input.branchName ?? null,
       input.prUrl ?? null,
@@ -539,13 +608,17 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     const ts = now();
     db.prepare(
       `UPDATE steward_chats SET
-        title = ?, thread_id = ?, status = ?, is_owner_only = ?,
+        title = ?, thread_id = ?, project_id = ?, item_uid = ?, schedule_id = ?,
+        status = ?, is_owner_only = ?,
         last_active_at = ?, worktree_env_id = ?, branch_name = ?, pr_url = ?,
         updated_at = ?
        WHERE id = ?`,
     ).run(
       patch.title ?? current.title,
       patch.threadId !== undefined ? patch.threadId : current.threadId,
+      patch.projectId !== undefined ? patch.projectId : current.projectId,
+      patch.itemUid !== undefined ? patch.itemUid : current.itemUid,
+      patch.scheduleId !== undefined ? patch.scheduleId : current.scheduleId,
       patch.status ?? current.status,
       patch.isOwnerOnly !== undefined
         ? (patch.isOwnerOnly ? 1 : 0)
@@ -643,6 +716,8 @@ export function createStewardStore(db: SqlDatabaseLike, now: () => number = () =
     createUniqueSlug,
     insertSteward,
     updateSteward,
+    getForgottenMemories,
+    setForgottenMemories,
     deleteSteward,
     listChats,
     getChat,

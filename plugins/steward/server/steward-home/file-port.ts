@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { experimental_BbHttpError, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { retryIdempotentSdkRead } from "../loopback-retry.ts";
 
 export interface FilePortReadResult {
@@ -68,6 +68,14 @@ export function computeUtf8Sha256(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
 }
 
+function normalizeSubDir(subDir?: string): string {
+  if (!subDir) return "";
+  const cleaned = path.posix
+    .normalize(subDir.replace(/\\/g, "/"))
+    .replace(/^\/+|\/+$/g, "");
+  return cleaned === "." ? "" : cleaned;
+}
+
 function joinRootAndRel(rootPath: string, relPath: string): string {
   const cleanRel = relPath.replace(/^\/+/, "");
   return cleanRel ? path.posix.join(rootPath, cleanRel) : rootPath;
@@ -80,15 +88,96 @@ function toRelativePosix(rootPath: string, candidatePath: string): string {
   if (normalizedCandidate.startsWith(`${normalizedRoot}/`)) {
     return normalizedCandidate.slice(normalizedRoot.length + 1);
   }
-  return candidatePath.replace(/^\/+/, "");
+  return normalizedCandidate.replace(/^\/+/, "");
 }
 
-function isNotFoundError(error: unknown): boolean {
+function normalizeListedPath(
+  rootPath: string,
+  scanPath: string,
+  cleanSub: string,
+  entryPath: string,
+  entryRootPath?: string,
+): string {
+  const posixEntry = entryPath.replace(/\\/g, "/");
+  const normalizedRoot = path.posix.normalize(rootPath).replace(/\/+$/, "");
+  if (path.posix.isAbsolute(posixEntry)) {
+    return toRelativePosix(normalizedRoot, posixEntry);
+  }
+  const cleanEntry = posixEntry.replace(/^\.\//, "").replace(/^\/+/, "");
+  if (!cleanEntry) return "";
+
+  if (entryRootPath) {
+    const normalizedEntryRoot = path.posix
+      .normalize(entryRootPath.replace(/\\/g, "/"))
+      .replace(/\/+$/, "");
+    if (
+      normalizedEntryRoot === normalizedRoot ||
+      normalizedEntryRoot.startsWith(`${normalizedRoot}/`)
+    ) {
+      return toRelativePosix(
+        normalizedRoot,
+        path.posix.join(normalizedEntryRoot, cleanEntry),
+      );
+    }
+  }
+
+  if (cleanSub) {
+    if (cleanEntry === cleanSub || cleanEntry.startsWith(`${cleanSub}/`)) {
+      return path.posix.normalize(cleanEntry);
+    }
+    return toRelativePosix(normalizedRoot, path.posix.join(scanPath, cleanEntry));
+  }
+  return path.posix.normalize(cleanEntry);
+}
+
+const NON_FILE_NOT_FOUND_CODES: ReadonlySet<string> = new Set([
+  "host_not_found",
+  "project_not_found",
+  "environment_not_found",
+  "thread_not_found",
+]);
+
+const NON_FILE_NOT_FOUND_MESSAGE_RE =
+  /\b(?:host|project|environment|thread)\b.*\bnot found\b/i;
+
+export function isNotFoundError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
-  const record = error as { status?: unknown; statusCode?: unknown; code?: unknown; message?: unknown };
-  if (record.status === 404 || record.statusCode === 404) return true;
-  if (record.code === "ENOENT" || record.code === "not_found") return true;
-  if (typeof record.message === "string" && /\b(?:ENOENT|not found|does not exist)\b/i.test(record.message)) {
+  const record = error as {
+    status?: unknown;
+    statusCode?: unknown;
+    code?: unknown;
+    name?: unknown;
+    message?: unknown;
+  };
+  const code = typeof record.code === "string" ? record.code : null;
+  if (code && NON_FILE_NOT_FOUND_CODES.has(code)) {
+    return false;
+  }
+  if (code === "ENOENT" || code === "not_found" || code === "file_not_found") {
+    return true;
+  }
+  const status =
+    typeof record.status === "number"
+      ? record.status
+      : typeof record.statusCode === "number"
+        ? record.statusCode
+        : null;
+  const isHttpError =
+    error instanceof experimental_BbHttpError || record.name === "BbHttpError";
+  if (isHttpError && status === 404) {
+    if (
+      typeof record.message === "string" &&
+      NON_FILE_NOT_FOUND_MESSAGE_RE.test(record.message)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  if (
+    status === 404 &&
+    typeof record.message === "string" &&
+    !NON_FILE_NOT_FOUND_MESSAGE_RE.test(record.message)
+  ) {
     return true;
   }
   return false;
@@ -152,7 +241,8 @@ export function createSdkFilePort(
     },
 
     async listPaths({ hostId, rootPath, subDir, includeFiles, includeDirectories, limit = 200, signal }) {
-      const scanPath = subDir ? joinRootAndRel(rootPath, subDir) : rootPath;
+      const cleanSub = normalizeSubDir(subDir);
+      const scanPath = cleanSub ? joinRootAndRel(rootPath, cleanSub) : rootPath;
       try {
         const result = await retryIdempotentSdkRead(
           () =>
@@ -167,11 +257,19 @@ export function createSdkFilePort(
             }),
           { callerSignal: signal, disposeSignal: options?.disposeSignal },
         );
-        return result.paths.map((entry) => ({
-          kind: entry.kind,
-          name: entry.name,
-          path: toRelativePosix(rootPath, entry.path),
-        }));
+        return result.paths
+          .map((entry) => ({
+            kind: entry.kind,
+            name: entry.name,
+            path: normalizeListedPath(
+              rootPath,
+              scanPath,
+              cleanSub,
+              entry.path,
+              entry.rootPath,
+            ),
+          }))
+          .filter((entry) => entry.path.length > 0);
       } catch (error) {
         if (isNotFoundError(error)) return [];
         throw error;
@@ -246,7 +344,8 @@ export function createInMemoryFilePort(): StewardFilePort & {
       const cleanHost = hostId ?? "local";
       const cleanRoot = path.posix.normalize(rootPath).replace(/\/+$/, "");
       const prefix = `${cleanHost}::${cleanRoot}::`;
-      const relPrefix = subDir ? `${path.posix.normalize(subDir).replace(/^\/+|\/+$/g, "")}/` : "";
+      const cleanSub = normalizeSubDir(subDir);
+      const relPrefix = cleanSub ? `${cleanSub}/` : "";
       const seen = new Map<string, FilePortListEntry>();
 
       if (includeFiles) {

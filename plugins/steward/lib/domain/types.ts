@@ -100,6 +100,9 @@ export interface StewardChatRecord {
   readonly title: string;
   readonly threadId: string | null;
   readonly parentChatId: string | null;
+  readonly projectId: string | null;
+  readonly itemUid: string | null;
+  readonly scheduleId: string | null;
   readonly worktreeEnvId: string | null;
   readonly branchName: string | null;
   readonly prUrl: string | null;
@@ -179,7 +182,10 @@ export interface StewardScheduleRecord {
   readonly name: string;
   readonly prompt: string;
   readonly cronExpr: string | null;
+  readonly timezone: string | null;
   readonly runAt: number | null;
+  readonly itemUid: string | null;
+  readonly runningChatId: string | null;
   readonly eventSpec: Record<string, unknown> | null;
   readonly enabled: boolean;
   readonly lastRunAt: number | null;

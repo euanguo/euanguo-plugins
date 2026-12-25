@@ -31,6 +31,24 @@ describe("retryIdempotentSdkRead resilience", () => {
     assert.equal(attempts, 3);
   });
 
+  it("retries ERR_STREAM_PREMATURE_CLOSE with message 'Premature close' up to 3 retries", async () => {
+    let attempts = 0;
+    await assert.rejects(
+      () =>
+        retryIdempotentSdkRead(
+          async () => {
+            attempts += 1;
+            throw Object.assign(new Error("Premature close"), {
+              code: "ERR_STREAM_PREMATURE_CLOSE",
+            });
+          },
+          { delaysMs: [1, 1, 1], jitterRatio: 0 },
+        ),
+      /Premature close/,
+    );
+    assert.equal(attempts, 4);
+  });
+
   it("aborts immediately when caller AbortSignal fires", async () => {
     const controller = new AbortController();
     let attempts = 0;

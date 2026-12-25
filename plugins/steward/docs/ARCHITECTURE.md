@@ -10,29 +10,29 @@
 
 `server/db.ts` defines `STEWARD_MIGRATIONS` (append-only for `bb.storage.migrate`):
 
-1. `stewards` — identity, portable slug, host/home environment binding, runtime options (`provider_id`, `model`, `reasoning_level`, `service_tier`, `permission_mode`), `follow_up_mode`, `first_run_state`, `paused`
-2. `steward_chats` — `home | topic | worker | schedule` chats linked to hidden BB `thread_id`s, optional `worktree_env_id`/`branch_name`/`pr_url`, and `is_owner_only`
-3. `steward_items` — six-state work items (`planned`, `working`, `waiting`, `needs_you`, `done`, `canceled`) with optimistic `version` CAS, decisions, wait targets, links, and snooze state
-4. `steward_item_events` — append-only event log per work item
-5. `steward_schedules` — `cron | once | event_wait | watch_pr` schedule definitions and cursor state
+1. `stewards` — identity, portable slug, host/home environment binding, runtime options (`provider_id`, `model`, `reasoning_level`, `service_tier`, `permission_mode`), `follow_up_mode`, `first_run_state`, `forgotten_memories_json`, `paused`
+2. `steward_chats` — `home | topic | worker | schedule` chats linked to hidden BB `thread_id`s (partial unique non-null index + one `home` chat per steward + idle-reaper index), optional `project_id`/`item_uid`/`schedule_id`/`worktree_env_id`/`branch_name`/`pr_url`, `ON DELETE SET NULL` parent FK, and `is_owner_only`
+3. `steward_items` — six-state work items (`planned`, `working`, `waiting`, `needs_you`, `done`, `canceled`) with optimistic `version` CAS, decisions, wait targets, links, `ON DELETE SET NULL` chat/steward FKs, and snooze state
+4. `steward_item_events` — append-only event log per work item (`ON DELETE CASCADE` on item and steward)
+5. `steward_schedules` — `cron | once | event_wait | watch_pr` schedule definitions (`timezone`, `item_uid`, `running_chat_id` FKs) and cursor state
 
 ## 3. `hold: "user"` Steward Home & Memory Safety
 
-- `server/steward-home/file-port.ts` abstracts `bb.sdk.files` (routed by `hostId` and `rootPath`) with loopback-retried reads and non-retried CAS writes, paired with an in-memory SHA-256 adapter for deterministic tests.
-- `provisionStewardHome` resolves the personal project (`kind === "personal"`, fallback `"proj_personal"`), creates a persistent `hold: "user"` environment, and seeds `steward.json`, `SOUL.md`, `MEMORY.md`, `memory/archive.md`, `AGENTS.md`, `CLAUDE.md`, and optional template skills.
-- `saveHomeFile` validates a strict relative path allowlist and maps SHA-256 CAS conflicts to `experimental_PluginRpcRefusal({ code: "conflict" })`.
+- `server/steward-home/file-port.ts` abstracts `bb.sdk.files` (routed by `hostId` and `rootPath`), normalizing `scanPath`-relative `listPaths` responses back to `rootPath`-relative POSIX paths, narrowing `isNotFoundError` away from host/project/environment/thread 404s, and using loopback-retried reads with non-retried CAS writes.
+- `provisionStewardHome` resolves the personal project (`kind === "personal"`, fallback `"proj_personal"`), creates a persistent `hold: "user"` environment (with compensating `environments.delete` on failure), and seeds `steward.json`, `SOUL.md`, `MEMORY.md`, `memory/archive.md`, `AGENTS.md`, `CLAUDE.md`, and optional template skills.
+- `saveHomeFile` requires `expectedSha256` on RPC (`string | null`), validates a strict relative path allowlist, and maps SHA-256 CAS conflicts to `experimental_PluginRpcRefusal({ code: "conflict" })`.
 - `renderFencedMemoryBlock` escapes `<steward-memory-data>` tags and wraps memory inside `<steward-memory-data trust="reference-only">`.
-- `appendClosedItemJournal` deterministically appends `- YYYY-MM-DD · [done|canceled] ...` lines to `memory/journal/YYYY-MM.md`.
-- `MemoryReaddGuard` + `forgetMemoryFact` suppress forgotten facts silently re-added on `thread.idle` unless the owner's latest message explicitly re-states their core terms.
+- `appendClosedItemJournal` deterministically appends `- YYYY-MM-DD · [done|canceled] ...` lines to `memory/journal/YYYY-MM.md` (up to 5 CAS attempts).
+- `MemoryReaddGuard` persists forgotten entries in `stewards.forgotten_memories_json`; `forgetMemoryFact` enforces `>= 3` chars, token-boundary matching, and multi-file CAS rollback; `userExplicitlyRestatedTerms` blocks negation phrases.
 
 ## 4. Hidden Sessions, Runtime Switching & Idle Reaper
 
-- Each steward owns one canonical `home` chat plus unlimited `topic` chats reusing `homeEnvironmentId` with `visibility: "hidden"`.
-- `bb.agents.configure` fails closed (`{ tools: [], skills: [] }`) for non-Steward threads and injects `<first-run>` instructions (while `firstRunState === "pending"`) plus fenced memory for Steward threads.
+- Each steward owns one canonical `home` chat plus unlimited `topic` chats reusing `homeEnvironmentId` with `visibility: "hidden"` and `originPluginId: "steward"`.
+- `bb.agents.configure` fails closed (`{ tools: [], skills: [] }`) unless `origin.pluginId === "steward"`, `origin.kind !== "fork"`, and the thread either matches a bound `steward_chats.thread_id` or presents a live per-spawn cryptographic `spawnNonce`. It injects `<first-run>` instructions (while `firstRunState === "pending"`) plus fenced memory cached and refreshed on create, reconcile, save, and `thread.idle`.
+- Per-steward async mutexes serialize `sendChatMessage`, `switchStewardRuntime`, and `deleteSteward`; `reapIdleHiddenThreads` only stops `status = 'idle'` hidden `home`/`topic` chats older than 25 minutes that hold no active lock.
 - `switchStewardRuntime`:
-  - Same `hostId` + `providerId`: calls `bb.sdk.threads.update` with `model` / `reasoningLevel` only (**never** `permissionMode` or `serviceTier`; those flow on `threads.send` / `threads.spawn`).
-  - Changed `providerId` or `hostId`: optionally provisions a new `hold: "user"` environment on the target host and copies Steward Home files, captures a bounded continuity summary via `threads.output`, spawns a new hidden Home thread, and stops/archives the previous thread in `finally`.
-- `bb.background.service("steward-runtime")` reconciles missing `AGENTS.md`/`CLAUDE.md` and stops (without archiving) hidden `home`/`topic` runtimes idle for `>= 25` minutes.
+  - Same `hostId` + `providerId`: calls `bb.sdk.threads.update` with `model` / `reasoningLevel` only (**never** `permissionMode` or `serviceTier`) across `home` and non-archived `topic` chats.
+  - Changed `providerId` or `hostId`: stops live runtimes first, provisions and copies Steward Home on host change (with compensating delete on error), skips continuity spawn when `previousThreadId === null` (preserving `firstRunState`), spawns replacement + commits DB before archiving old threads, and detaches/archives old `topic` threads.
 
 ## 5. Harbor-Safe Slot Footprint
 

@@ -35,11 +35,16 @@ function createTestDb() {
   return { raw, db };
 }
 
-function makeAgentContext(pluginMetadata: Record<string, unknown>): PluginAgentConfigurationContext {
+function makeAgentContext(args: {
+  threadId?: string;
+  pluginMetadata: Record<string, unknown>;
+  origin?: { kind: "fork" | null; pluginId: string | null };
+}): PluginAgentConfigurationContext {
   return {
-    pluginMetadata: pluginMetadata as PluginAgentConfigurationContext["pluginMetadata"],
+    pluginMetadata: args.pluginMetadata as PluginAgentConfigurationContext["pluginMetadata"],
+    origin: args.origin ?? { kind: null, pluginId: "steward" },
     thread: {
-      id: "thr_sample0001",
+      id: args.threadId ?? "thr_sample0001",
       title: "Sample",
       parentThreadId: null,
       sourceThreadId: null,
@@ -58,7 +63,10 @@ function createHarness(initialNow = 1_760_000_000_000) {
   const { raw, db } = createTestDb();
   const store = createStewardStore(db, () => clock);
   const filePort = createInMemoryFilePort();
-  const readdGuard = new MemoryReaddGuard(() => clock);
+  const readdGuard = new MemoryReaddGuard(() => clock, {
+    load: (id) => store.getForgottenMemories(id),
+    save: (id, entries) => store.setForgottenMemories(id, entries),
+  });
 
   const spawnCalls: Array<Record<string, unknown>> = [];
   const sendCalls: Array<Record<string, unknown>> = [];
@@ -66,7 +74,11 @@ function createHarness(initialNow = 1_760_000_000_000) {
   const stopCalls: string[] = [];
   const archiveCalls: string[] = [];
   const envCreateCalls: Array<Record<string, unknown>> = [];
+  const envDeleteCalls: string[] = [];
   const invalidations: string[][] = [];
+  const removedMetaCalls: Array<{ threadId: string; remove: string[] }> = [];
+  let failNextSpawn = false;
+  let spawnHook: ((args: Record<string, unknown>) => Promise<void>) | null = null;
   let threadCounter = 0;
   let envCounter = 1;
 
@@ -88,6 +100,10 @@ function createHarness(initialNow = 1_760_000_000_000) {
           status: "ready",
         } as never;
       },
+      delete: async ({ environmentId }) => {
+        envDeleteCalls.push(environmentId);
+        return { ok: true, progress: "complete" };
+      },
     },
     filePort,
     readdGuard,
@@ -96,9 +112,16 @@ function createHarness(initialNow = 1_760_000_000_000) {
   const sessionService = createStewardSessionService({
     store,
     homeService,
+    readdGuard,
     threads: {
       spawn: async (args) => {
-        spawnCalls.push(args as unknown as Record<string, unknown>);
+        const record = args as unknown as Record<string, unknown>;
+        spawnCalls.push(record);
+        if (spawnHook) await spawnHook(record);
+        if (failNextSpawn) {
+          failNextSpawn = false;
+          throw new Error("spawn unavailable");
+        }
         threadCounter += 1;
         return { id: `thr_sample000${threadCounter}` } as never;
       },
@@ -109,6 +132,10 @@ function createHarness(initialNow = 1_760_000_000_000) {
       update: async (args) => {
         updateCalls.push(args as unknown as Record<string, unknown>);
         return { id: args.threadId } as never;
+      },
+      updatePluginMetadata: async ({ threadId, remove }) => {
+        removedMetaCalls.push({ threadId, remove: remove ?? [] });
+        return {} as never;
       },
       stop: async ({ threadId }) => {
         stopCalls.push(threadId);
@@ -157,6 +184,7 @@ function createHarness(initialNow = 1_760_000_000_000) {
     raw,
     store,
     filePort,
+    readdGuard,
     homeService,
     sessionService,
     spawnCalls,
@@ -165,8 +193,16 @@ function createHarness(initialNow = 1_760_000_000_000) {
     stopCalls,
     archiveCalls,
     envCreateCalls,
+    envDeleteCalls,
     invalidations,
+    removedMetaCalls,
     seedSteward,
+    setFailNextSpawn: (val: boolean) => {
+      failNextSpawn = val;
+    },
+    setSpawnHook: (fn: ((args: Record<string, unknown>) => Promise<void>) | null) => {
+      spawnHook = fn;
+    },
     advanceClock: (ms: number) => {
       clock += ms;
     },
@@ -174,88 +210,124 @@ function createHarness(initialNow = 1_760_000_000_000) {
   };
 }
 
-describe("Steward sessions, <first-run>, runtime switching, and idle reaper", () => {
-  it("reuses homeEnvironmentId with visibility: hidden for both Home and Topic chats", async () => {
+describe("Steward sessions, auth hardening, locks, runtime switching, schema constraints, and idle reaper", () => {
+  it("enforces partial unique indexes for non-null thread_id and single home chat per steward", async () => {
     const h = createHarness();
-    const { steward, homeChat } = await h.seedSteward();
+    const { steward } = await h.seedSteward();
 
-    const homeSend = await h.sessionService.sendChatMessage({
-      stewardId: steward.id,
-      chatId: homeChat.id,
-      text: "Hello steward",
-    });
-    assert.equal(homeSend.delivery, "spawned");
-    assert.equal(h.spawnCalls.length, 1);
-    assert.equal(h.spawnCalls[0]?.visibility, "hidden");
-    assert.deepEqual(h.spawnCalls[0]?.environment, {
-      type: "reuse",
-      environmentId: "env_primary",
-    });
-    assert.equal(h.spawnCalls[0]?.permissionMode, "auto");
-    assert.equal(h.spawnCalls[0]?.serviceTier, "standard");
-
-    const topic = await h.sessionService.createTopicChat({
-      stewardId: steward.id,
-      title: "Release notes",
-      firstMessage: "Draft v0.2 notes",
-    });
-    assert.equal(topic.kind, "topic");
-    assert.equal(topic.parentChatId, homeChat.id);
-    assert.equal(h.spawnCalls.length, 2);
-    assert.equal(h.spawnCalls[1]?.visibility, "hidden");
-    assert.deepEqual(h.spawnCalls[1]?.environment, {
-      type: "reuse",
-      environmentId: "env_primary",
+    assert.throws(() => {
+      h.store.insertChat({
+        stewardId: steward.id,
+        kind: "home",
+        title: "Duplicate home",
+      });
     });
 
-    // External askedBy marks chat non-owner-only and adds compact <turn-context>.
-    await h.sessionService.sendChatMessage({
+    const t1 = h.store.insertChat({
       stewardId: steward.id,
-      chatId: topic.id,
-      text: "Please check changelog",
-      askedBy: "bob",
+      kind: "topic",
+      title: "Topic 1",
+      threadId: "thr_sample9001",
     });
-    const refreshedTopic = h.store.getChat(topic.id);
-    assert.equal(refreshedTopic?.isOwnerOnly, false);
-    const sendInput = h.sendCalls[0]?.input as Array<{ text: string }>;
-    assert.ok(sendInput[0]?.text.includes("<turn-context>"));
-    assert.ok(sendInput[0]?.text.includes("asked_by: bob"));
-    assert.equal(h.sendCalls[0]?.permissionMode, "auto");
-    assert.equal(h.sendCalls[0]?.mode, "steer-if-active");
+    assert.ok(t1.id);
+    assert.throws(() => {
+      h.store.insertChat({
+        stewardId: steward.id,
+        kind: "topic",
+        title: "Topic 2",
+        threadId: "thr_sample9001",
+      });
+    });
 
     h.raw.close();
   });
 
-  it("fails closed for non-Steward threads and transitions <first-run> from pending to done on thread.idle", async () => {
+  it("blocks spoofed pluginMetadata, fork origins, missing spawnNonce, and cross-steward bindings", async () => {
     const h = createHarness();
     const { steward, homeChat } = await h.seedSteward();
+    const otherSteward = h.store.insertSteward({
+      slug: "other",
+      name: "Other",
+      providerId: "pi",
+      model: "model-alpha",
+    });
 
-    const nonStewardConfig = h.sessionService.configureAgent(makeAgentContext({}));
-    assert.deepEqual(nonStewardConfig, { tools: [], skills: [] });
-
-    const unknownConfig = h.sessionService.configureAgent(
-      makeAgentContext({ stewardId: "stw_unknown0000" }),
+    // Wrong origin.pluginId
+    assert.deepEqual(
+      h.sessionService.configureAgent(
+        makeAgentContext({
+          pluginMetadata: { stewardId: steward.id },
+          origin: { kind: null, pluginId: "other-plugin" },
+        }),
+      ),
+      { tools: [], skills: [] },
     );
-    assert.deepEqual(unknownConfig, { tools: [], skills: [] });
-
-    const pendingConfig = h.sessionService.configureAgent(
-      makeAgentContext({ stewardId: steward.id }),
+    // Fork origin
+    assert.deepEqual(
+      h.sessionService.configureAgent(
+        makeAgentContext({
+          pluginMetadata: { stewardId: steward.id },
+          origin: { kind: "fork", pluginId: "steward" },
+        }),
+      ),
+      { tools: [], skills: [] },
     );
-    assert.ok(pendingConfig.instructions?.includes("<first-run>"));
-    assert.ok(pendingConfig.instructions?.includes('<steward-memory-data trust="reference-only">'));
+    // Unbound thread without spawnNonce
+    assert.deepEqual(
+      h.sessionService.configureAgent(
+        makeAgentContext({
+          threadId: "thr_spoofed0001",
+          pluginMetadata: { stewardId: steward.id, chatId: homeChat.id },
+        }),
+      ),
+      { tools: [], skills: [] },
+    );
 
+    // Legitimate initial spawn pass verifies spawnNonce and strips it afterwards.
+    let spawnConfigInstructions: string | undefined;
+    h.setSpawnHook(async (args) => {
+      const meta = args.pluginMetadata as Record<string, unknown>;
+      const cfg = h.sessionService.configureAgent(
+        makeAgentContext({
+          threadId: "thr_sample0001",
+          pluginMetadata: meta,
+          origin: { kind: null, pluginId: "steward" },
+        }),
+      );
+      spawnConfigInstructions = cfg.instructions;
+    });
     const sent = await h.sessionService.sendChatMessage({
       stewardId: steward.id,
       chatId: homeChat.id,
-      text: "Hi!",
+      text: "Hello steward",
     });
+    h.setSpawnHook(null);
+    assert.ok(spawnConfigInstructions?.includes("<first-run>"));
+    assert.ok(spawnConfigInstructions?.includes('<steward-memory-data trust="reference-only">'));
+    assert.deepEqual(h.removedMetaCalls[0]?.remove, ["spawnNonce"]);
+
+    // Cross-steward metadata on bound thread fails closed.
+    assert.deepEqual(
+      h.sessionService.configureAgent(
+        makeAgentContext({
+          threadId: sent.threadId,
+          pluginMetadata: { stewardId: otherSteward.id },
+        }),
+      ),
+      { tools: [], skills: [] },
+    );
+
+    // Bound thread transitions <first-run> pending -> done and invalidates home tag on idle.
     await h.sessionService.handleThreadIdle(sent.threadId);
-
-    const updatedSteward = h.store.getSteward(steward.id);
-    assert.equal(updatedSteward?.firstRunState, "done");
-
+    assert.equal(h.store.getSteward(steward.id)?.firstRunState, "done");
+    assert.ok(
+      h.invalidations.some((tags) => tags.includes(`steward:${steward.id}:home`)),
+    );
     const doneConfig = h.sessionService.configureAgent(
-      makeAgentContext({ stewardId: steward.id }),
+      makeAgentContext({
+        threadId: sent.threadId,
+        pluginMetadata: { stewardId: steward.id },
+      }),
     );
     assert.ok(!doneConfig.instructions?.includes("<first-run>"));
     assert.ok(doneConfig.instructions?.includes("steward-memory-data"));
@@ -263,17 +335,47 @@ describe("Steward sessions, <first-run>, runtime switching, and idle reaper", ()
     h.raw.close();
   });
 
-  it("switches same-provider runtime without permissionMode/serviceTier on threads.update and hands off cleanly across providers/hosts", async () => {
+  it("serializes concurrent first sends on a chat so only one hidden thread spawns", async () => {
     const h = createHarness();
     const { steward, homeChat } = await h.seedSteward();
 
-    const initial = await h.sessionService.sendChatMessage({
+    const [first, second] = await Promise.all([
+      h.sessionService.sendChatMessage({
+        stewardId: steward.id,
+        chatId: homeChat.id,
+        text: "First message",
+      }),
+      h.sessionService.sendChatMessage({
+        stewardId: steward.id,
+        chatId: homeChat.id,
+        text: "Second message",
+      }),
+    ]);
+
+    assert.equal(h.spawnCalls.length, 1);
+    assert.equal(h.sendCalls.length, 1);
+    assert.equal(first.delivery, "spawned");
+    assert.equal(second.delivery, "sent");
+    assert.equal(first.threadId, second.threadId);
+
+    h.raw.close();
+  });
+
+  it("updates same-provider home + topic chats without permissionMode/serviceTier and safely rolls back failed cross-host switch", async () => {
+    const h = createHarness();
+    const { steward, homeChat } = await h.seedSteward();
+
+    const homeSent = await h.sessionService.sendChatMessage({
       stewardId: steward.id,
       chatId: homeChat.id,
       text: "Start tracking PR #12",
     });
+    const topic = await h.sessionService.createTopicChat({
+      stewardId: steward.id,
+      title: "Docs follow-up",
+      firstMessage: "Check README links",
+    });
 
-    // Same host & same provider: update model/reasoningLevel only.
     const inPlace = await h.sessionService.switchStewardRuntime({
       stewardId: steward.id,
       model: "model-beta",
@@ -282,22 +384,33 @@ describe("Steward sessions, <first-run>, runtime switching, and idle reaper", ()
       serviceTier: "priority",
     });
     assert.equal(inPlace.handoffMode, "in-place");
-    assert.equal(h.updateCalls.length, 1);
-    assert.equal(h.updateCalls[0]?.model, "model-beta");
-    assert.equal(h.updateCalls[0]?.reasoningLevel, "xhigh");
-    assert.equal("permissionMode" in (h.updateCalls[0] ?? {}), false);
-    assert.equal("serviceTier" in (h.updateCalls[0] ?? {}), false);
+    assert.equal(h.updateCalls.length, 2);
+    for (const call of h.updateCalls) {
+      assert.equal(call.model, "model-beta");
+      assert.equal(call.reasoningLevel, "xhigh");
+      assert.equal("permissionMode" in call, false);
+      assert.equal("serviceTier" in call, false);
+    }
 
-    // Next send forwards updated permissionMode and serviceTier.
-    await h.sessionService.sendChatMessage({
-      stewardId: steward.id,
-      chatId: homeChat.id,
-      text: "Continue checking CI",
-    });
-    assert.equal(h.sendCalls[0]?.permissionMode, "full");
-    assert.equal(h.sendCalls[0]?.serviceTier, "priority");
+    // Simulate failed replacement spawn during cross-host switch: preserve previousThreadId & old DB row, delete temp target env.
+    h.setFailNextSpawn(true);
+    await assert.rejects(
+      () =>
+        h.sessionService.switchStewardRuntime({
+          stewardId: steward.id,
+          hostId: "host_remote",
+          providerId: "codex",
+          model: "model-gamma",
+        }),
+      /spawn unavailable/,
+    );
+    assert.equal(h.store.getSteward(steward.id)?.hostId, "host_local");
+    assert.equal(h.store.getSteward(steward.id)?.providerId, "pi");
+    assert.equal(h.store.getChat(homeChat.id)?.threadId, homeSent.threadId);
+    assert.equal(h.archiveCalls.length, 0);
+    assert.deepEqual(h.envDeleteCalls, ["env_host_2"]);
 
-    // Cross-provider + cross-host: creates new hold: user env, copies files, spawns new hidden thread, stops & archives old thread.
+    // Successful cross-host switch updates home, detaches topic, deletes old env, archives old threads.
     const migrated = await h.sessionService.switchStewardRuntime({
       stewardId: steward.id,
       hostId: "host_remote",
@@ -305,58 +418,73 @@ describe("Steward sessions, <first-run>, runtime switching, and idle reaper", ()
       model: "model-gamma",
     });
     assert.equal(migrated.handoffMode, "recreated");
-    assert.equal(migrated.previousThreadId, initial.threadId);
-    assert.ok(migrated.newThreadId && migrated.newThreadId !== initial.threadId);
-    assert.equal(h.envCreateCalls.length, 1);
-    assert.equal(h.envCreateCalls[0]?.hold, "user");
-    assert.equal(h.envCreateCalls[0]?.hostId, "host_remote");
-
-    const copiedFiles = h.filePort.dump("host_remote", migrated.steward.homePath ?? "");
-    assert.ok(copiedFiles["MEMORY.md"]?.includes("short status digests"));
-
-    const handoffInput = h.spawnCalls[1]?.input as Array<{ text: string }>;
-    assert.ok(handoffInput[0]?.text.includes("continuity handoff"));
-    assert.ok(handoffInput[0]?.text.includes("triaged PR #12"));
-    assert.ok(h.stopCalls.includes(initial.threadId));
-    assert.ok(h.archiveCalls.includes(initial.threadId));
-    assert.ok(
-      h.invalidations.some(
-        (tags) =>
-          tags.includes(`steward:${steward.id}`) &&
-          tags.includes(`steward:${steward.id}:chats`),
-      ),
-    );
+    assert.equal(migrated.previousThreadId, homeSent.threadId);
+    assert.ok(migrated.newThreadId && migrated.newThreadId !== homeSent.threadId);
+    assert.equal(h.store.getChat(topic.id)?.threadId, null);
+    assert.ok(h.archiveCalls.includes(homeSent.threadId));
+    assert.ok(topic.threadId && h.archiveCalls.includes(topic.threadId));
+    assert.ok(h.envDeleteCalls.includes("env_primary"));
 
     h.raw.close();
   });
 
-  it("reaps hidden home/topic runtimes idle >= 25 minutes via stop() without archiving", async () => {
+  it("switches provider/host before first message without spawning a continuity thread or consuming firstRunState", async () => {
+    const h = createHarness();
+    const { steward, homeChat } = await h.seedSteward();
+
+    const switched = await h.sessionService.switchStewardRuntime({
+      stewardId: steward.id,
+      providerId: "codex",
+      model: "model-gamma",
+    });
+    assert.equal(switched.previousThreadId, null);
+    assert.equal(switched.newThreadId, null);
+    assert.equal(h.spawnCalls.length, 0);
+    assert.equal(h.store.getChat(homeChat.id)?.threadId, null);
+    assert.equal(h.store.getSteward(steward.id)?.firstRunState, "pending");
+    assert.equal(h.store.getSteward(steward.id)?.providerId, "codex");
+
+    h.raw.close();
+  });
+
+  it("never reaps active hidden chats >= 25m old, only idle ones, and hydrates memory/forgotten guard on reconcile", async () => {
     const h = createHarness();
     const { steward, homeChat } = await h.seedSteward();
 
     const sent = await h.sessionService.sendChatMessage({
       stewardId: steward.id,
       chatId: homeChat.id,
-      text: "Check status",
+      text: "Long running build",
     });
+
+    // Active thread older than 25 minutes MUST NOT be stopped.
+    h.advanceClock(STEWARD_IDLE_REAP_MS + 60_000);
+    assert.deepEqual(await h.sessionService.reapIdleHiddenThreads(h.getClock()), []);
+    assert.equal(h.stopCalls.length, 0);
+
+    // Once idle and >= 25 minutes pass, it is stopped once without archiving.
     await h.sessionService.handleThreadIdle(sent.threadId);
-
-    // At +24m: not reaped.
-    h.advanceClock(STEWARD_IDLE_REAP_MS - 60_000);
-    const early = await h.sessionService.reapIdleHiddenThreads(h.getClock());
-    assert.deepEqual(early, []);
-
-    // At +25m: stopped once, NOT archived, threadId preserved.
-    h.advanceClock(60_000);
-    const reaped = await h.sessionService.reapIdleHiddenThreads(h.getClock());
-    assert.deepEqual(reaped, [sent.threadId]);
+    h.advanceClock(STEWARD_IDLE_REAP_MS);
+    assert.deepEqual(await h.sessionService.reapIdleHiddenThreads(h.getClock()), [sent.threadId]);
     assert.deepEqual(h.stopCalls, [sent.threadId]);
     assert.deepEqual(h.archiveCalls, []);
-    assert.equal(h.store.getChat(homeChat.id)?.threadId, sent.threadId);
 
-    // Second sweep skips already-reaped runtime.
-    const secondSweep = await h.sessionService.reapIdleHiddenThreads(h.getClock());
-    assert.deepEqual(secondSweep, []);
+    // Persist forgotten fact and verify reconcileInstructions hydrates guard & warms memoryCache.
+    h.store.setForgottenMemories(steward.id, [
+      { normalized: "old secret note", coreTerms: ["old", "secret", "note"], forgottenAt: 1 },
+    ]);
+    h.readdGuard.clear(steward.id);
+    h.homeService.evictCachedMemory(steward.id);
+    await h.sessionService.reconcileInstructions();
+    assert.equal(h.readdGuard.list(steward.id).length, 1);
+    assert.ok(h.homeService.getCachedMemory(steward.id).includes("short status digests"));
+
+    // deleteSteward cleans up thread, env, cache, guard, and DB row.
+    const deleted = await h.sessionService.deleteSteward(steward.id);
+    assert.equal(deleted, true);
+    assert.equal(h.store.getSteward(steward.id), null);
+    assert.ok(h.envDeleteCalls.includes("env_primary"));
+    assert.equal(h.homeService.getCachedMemory(steward.id), "");
 
     h.raw.close();
   });
