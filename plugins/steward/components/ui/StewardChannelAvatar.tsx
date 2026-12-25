@@ -90,7 +90,7 @@ export function StewardChannelAvatar({
   }
 
   if (members.length === 2) {
-    const cell = Math.max(12, Math.floor((px - 3) / 2));
+    const cell = Math.max(8, Math.floor((px - 3) / 2));
     return (
       <span
         role="img"
@@ -109,7 +109,7 @@ export function StewardChannelAvatar({
   }
 
   if (members.length === 3) {
-    const cell = Math.max(12, Math.floor((px - 4) / 2));
+    const cell = Math.max(8, Math.floor((px - 4) / 2));
     const [first, second, third] = members;
     if (!first || !second || !third) return null;
     return (
@@ -131,7 +131,7 @@ export function StewardChannelAvatar({
     );
   }
 
-  const cell = Math.max(12, Math.floor((px - 4) / 2));
+  const cell = Math.max(8, Math.floor((px - 4) / 2));
   return (
     <span
       role="img"

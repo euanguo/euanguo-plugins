@@ -186,6 +186,8 @@ function buildDotcraftSpec(
   seedRaw: string | undefined,
   appearanceRaw: unknown,
   fallback: AvatarNormalizationFallback,
+  toneRaw?: string,
+  colorRaw?: string,
 ): StewardAvatarSpec {
   const seed =
     readTrimmed(seedRaw, MAX_SEED_CHARS) ??
@@ -193,11 +195,73 @@ function buildDotcraftSpec(
     readTrimmed(fallback.name, MAX_SEED_CHARS) ??
     "steward";
   const appearance = coerceDotcraftAppearance(appearanceRaw);
+  const appearanceTone = isPlainObject(appearanceRaw)
+    ? readTrimmed(appearanceRaw.tone, MAX_COLOR_CHARS)
+    : undefined;
+  const tone =
+    readTrimmed(toneRaw, MAX_COLOR_CHARS) ??
+    readTrimmed(colorRaw, MAX_COLOR_CHARS) ??
+    appearanceTone ??
+    readTrimmed(fallback.tone, MAX_COLOR_CHARS) ??
+    readTrimmed(fallback.color, MAX_COLOR_CHARS);
+  const color =
+    readTrimmed(colorRaw, MAX_COLOR_CHARS) ??
+    readTrimmed(toneRaw, MAX_COLOR_CHARS) ??
+    tone;
   return {
     kind: "dotcraft",
     seed,
     ...(appearance ? { appearance } : {}),
+    ...(tone ? { tone, color: color ?? tone } : {}),
   };
+}
+
+export interface SymbolAvatarPatchInput {
+  readonly glyph?: string;
+  readonly tone?: string;
+  readonly color?: string;
+}
+
+export interface SymbolAvatarPatchFallback {
+  readonly name?: string;
+  readonly avatarSymbol?: string | null;
+  readonly avatarColor?: string | null;
+}
+
+/**
+ * Builds a clean `kind: "symbol"` spec when an existing steward avatar is
+ * patched from a legacy tone/glyph control. Never spreads `seed`, `appearance`,
+ * or `dataUrl` from a `dotcraft` / `upload` avatar.
+ */
+export function buildSymbolAvatarPatch(
+  current: StewardAvatarSpec | null | undefined,
+  patch: SymbolAvatarPatchInput,
+  fallback: SymbolAvatarPatchFallback = {},
+): StewardAvatarSpec {
+  const currentIsSymbol =
+    current?.kind === "symbol" ||
+    current?.kind === "initials" ||
+    current?.kind === "preset";
+  const currentGlyph = currentIsSymbol
+    ? readTrimmed(current?.glyph, MAX_GLYPH_CHARS)
+    : undefined;
+  const firstLetter = fallback.name?.trim().slice(0, 1).toUpperCase();
+  const fallbackGlyph =
+    readTrimmed(fallback.avatarSymbol, MAX_GLYPH_CHARS) ??
+    (firstLetter || "ST");
+  const glyph =
+    readTrimmed(patch.glyph, MAX_GLYPH_CHARS) ?? currentGlyph ?? fallbackGlyph;
+  const currentTone = currentIsSymbol
+    ? readTrimmed(current?.tone, MAX_COLOR_CHARS) ??
+      readTrimmed(current?.color, MAX_COLOR_CHARS)
+    : undefined;
+  const tone =
+    readTrimmed(patch.tone, MAX_COLOR_CHARS) ??
+    readTrimmed(patch.color, MAX_COLOR_CHARS) ??
+    currentTone ??
+    readTrimmed(fallback.avatarColor, MAX_COLOR_CHARS) ??
+    "blue";
+  return { kind: "symbol", glyph, color: tone, tone };
 }
 
 function buildFallbackSpec(
@@ -246,7 +310,7 @@ export function normalizeStewardAvatarSpec(
   }
 
   if (kind === "dotcraft") {
-    return buildDotcraftSpec(seed, raw.appearance, fallback);
+    return buildDotcraftSpec(seed, raw.appearance, fallback, tone, color);
   }
 
   if (kind === "symbol" || kind === "initials" || kind === "preset") {
@@ -270,7 +334,7 @@ export function normalizeStewardAvatarSpec(
     return { kind: "upload", dataUrl: raw.dataUrl.trim() };
   }
   if (seed) {
-    return buildDotcraftSpec(seed, raw.appearance, fallback);
+    return buildDotcraftSpec(seed, raw.appearance, fallback, tone, color);
   }
   return buildFallbackSpec(fallback);
 }

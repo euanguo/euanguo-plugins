@@ -3,6 +3,7 @@ import {
   createElement,
   useContext,
   useMemo,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import type { StewardLocale } from "../domain/types.ts";
@@ -29,6 +30,53 @@ export interface StewardI18nValue {
 
 export { en, enMessages, STEWARD_MESSAGES, zh, zhMessages };
 export type { StewardMessageKey };
+
+// Module-level reactive locale preference shared by every BB React root
+// (sidebar, nav panel page, page title/badge hooks, pending interaction, settings).
+type StewardLocaleListener = () => void;
+
+let localePreference: StewardLocale = "auto";
+const localeListeners = new Set<StewardLocaleListener>();
+
+function normalizeLocalePreference(
+  pref: StewardLocale | string | null | undefined,
+): StewardLocale {
+  if (pref === "zh" || pref === "en" || pref === "auto") return pref;
+  if (typeof pref === "string") {
+    const lower = pref.trim().toLowerCase();
+    if (lower === "zh" || lower.startsWith("zh-")) return "zh";
+    if (lower === "en" || lower.startsWith("en-")) return "en";
+  }
+  return "auto";
+}
+
+export function getStewardLocalePreference(): StewardLocale {
+  return localePreference;
+}
+
+export function setStewardLocalePreference(
+  pref: StewardLocale | string | null | undefined,
+): void {
+  const next = normalizeLocalePreference(pref);
+  if (next === localePreference) return;
+  localePreference = next;
+  for (const listener of Array.from(localeListeners)) {
+    listener();
+  }
+}
+
+export function resetStewardLocalePreference(): void {
+  setStewardLocalePreference("auto");
+}
+
+export function subscribeStewardLocale(
+  listener: StewardLocaleListener,
+): () => void {
+  localeListeners.add(listener);
+  return () => {
+    localeListeners.delete(listener);
+  };
+}
 
 export function detectNavigatorLanguage(): string {
   if (typeof navigator !== "undefined" && typeof navigator.language === "string") {
@@ -68,8 +116,13 @@ export function formatStewardMessage(
 }
 
 export function createTranslator(locale: StewardResolvedLocale): StewardTranslate {
-  const dict = STEWARD_MESSAGES[locale];
-  return (key, vars) => formatStewardMessage(dict[key], vars);
+  const dict = STEWARD_MESSAGES[locale] ?? zhMessages;
+  const fallback = zhMessages as Record<string, string>;
+  return (key, vars) => {
+    const table = dict as Record<string, string>;
+    const template = table[key] ?? fallback[key] ?? String(key);
+    return formatStewardMessage(template, vars);
+  };
 }
 
 function buildI18nValue(
@@ -86,6 +139,14 @@ function buildI18nValue(
 
 const StewardI18nContext = createContext<StewardI18nValue | null>(null);
 
+export function useStewardLocalePreference(): StewardLocale {
+  return useSyncExternalStore(
+    subscribeStewardLocale,
+    getStewardLocalePreference,
+    () => "auto",
+  );
+}
+
 export function StewardLocaleProvider({
   setting = "auto",
   navigatorLang,
@@ -95,19 +156,23 @@ export function StewardLocaleProvider({
   readonly navigatorLang?: string;
   readonly children: ReactNode;
 }) {
+  const storedPreference = useStewardLocalePreference();
+  const effectiveSetting = setting === "auto" ? storedPreference : setting;
   const navLang = navigatorLang ?? detectNavigatorLanguage();
   const value = useMemo<StewardI18nValue>(
-    () => buildI18nValue(setting, navLang),
-    [setting, navLang],
+    () => buildI18nValue(effectiveSetting, navLang),
+    [effectiveSetting, navLang],
   );
   return createElement(StewardI18nContext.Provider, { value }, children);
 }
 
 export function useStewardI18n(): StewardI18nValue {
   const context = useContext(StewardI18nContext);
-  const fallback = useMemo<StewardI18nValue>(
-    () => buildI18nValue("auto", detectNavigatorLanguage()),
-    [],
+  const storedPreference = useStewardLocalePreference();
+  const navLang = detectNavigatorLanguage();
+  const storeValue = useMemo<StewardI18nValue>(
+    () => buildI18nValue(storedPreference, navLang),
+    [storedPreference, navLang],
   );
-  return context ?? fallback;
+  return context ?? storeValue;
 }

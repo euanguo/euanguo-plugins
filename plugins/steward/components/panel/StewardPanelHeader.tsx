@@ -32,6 +32,7 @@ import type { StewardSummaryView } from "../../lib/domain/types.ts";
 import {
   STEWARD_AVATAR_GLYPHS,
   STEWARD_TONE_PRESETS,
+  buildSymbolAvatarPatch,
 } from "../../lib/ui/avatar.ts";
 import { attachWindowEscapeGuard, interceptPanelEscape } from "../../lib/ui/escape-guard.ts";
 import {
@@ -93,7 +94,11 @@ export function StewardPanelHeader({
   }, [searchOpen, searchQuery, searchInputRef, onSearchChange, onToggleSearch]);
 
   const handleAvatarPatch = async (patch: { glyph?: string; tone?: string }) => {
-    const nextAvatar = { ...steward.avatar, kind: "symbol" as const, ...patch };
+    const nextAvatar = buildSymbolAvatarPatch(steward.avatar, patch, {
+      name: steward.name,
+      avatarSymbol: steward.avatarSymbol ?? null,
+      avatarColor: steward.avatarColor ?? null,
+    });
     const previousAvatar = steward.avatar;
     optimisticPatchSteward(steward.id, { avatar: nextAvatar });
     try {

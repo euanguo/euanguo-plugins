@@ -125,6 +125,7 @@ export const zhMessages = {
   "newSteward.error.modelRequired": "请选择可用模型。",
   "newSteward.error.createFailed": "创建主事失败",
   "newSteward.error.blueprintFailed": "生成主事方案失败",
+  "newSteward.error.scheduleFailed": "主事已创建，但推荐巡检创建失败",
   "newSteward.error.teamFailed": "创建团队失败",
   "newSteward.toast.created": "已创建主事 {name}",
 
@@ -446,6 +447,7 @@ export const enMessages: Record<StewardMessageKey, string> = {
   "newSteward.error.modelRequired": "Choose an available model.",
   "newSteward.error.createFailed": "Could not create steward",
   "newSteward.error.blueprintFailed": "Could not synthesize steward blueprint",
+  "newSteward.error.scheduleFailed": "Steward created, but starter routine could not be created",
   "newSteward.error.teamFailed": "Could not create team",
   "newSteward.toast.created": "Created steward {name}",
 

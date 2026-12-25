@@ -67,6 +67,46 @@ function tabForKind(kind: StewardAvatarSpec["kind"]): StudioTab {
   return "symbol";
 }
 
+function createSymbolDraft(
+  value: StewardAvatarSpec,
+  name: string | undefined,
+  fallbackSeed: string,
+): StewardAvatarSpec {
+  if (
+    value.kind === "symbol" ||
+    value.kind === "initials" ||
+    value.kind === "preset"
+  ) {
+    const tone = value.tone || value.color || "blue";
+    return {
+      kind: "symbol",
+      glyph: value.glyph?.trim() || deriveAvatarInitials(name || fallbackSeed),
+      color: tone,
+      tone,
+    };
+  }
+  const tone = value.tone || value.color || "blue";
+  return {
+    kind: "symbol",
+    glyph: value.glyph?.trim() || deriveAvatarInitials(name || fallbackSeed),
+    color: tone,
+    tone,
+  };
+}
+
+function createDotcraftDraft(
+  value: StewardAvatarSpec,
+  fallbackSeed: string,
+): StewardAvatarSpec {
+  if (value.kind === "dotcraft") return value;
+  const tone = value.tone || value.color;
+  return {
+    kind: "dotcraft",
+    seed: fallbackSeed,
+    ...(tone ? { tone, color: tone } : {}),
+  };
+}
+
 function resolveUploadError(error: unknown, t: StewardTranslate): string {
   if (error instanceof AvatarUploadError) {
     switch (error.code) {
@@ -100,84 +140,153 @@ export function StewardAvatarStudio({
   const uploadInputId = useId();
   const symbolInputId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const valueKind = value.kind;
-  const [tab, setTab] = useState<StudioTab>(() => tabForKind(valueKind));
+  const uploadGenerationRef = useRef(0);
+  const mountedRef = useRef(true);
+  const fallbackSeed = seed?.trim() || name?.trim() || "steward";
+
+  const [tab, setTab] = useState<StudioTab>(() => tabForKind(value.kind));
+  const [dotcraftDraft, setDotcraftDraft] = useState<StewardAvatarSpec>(() =>
+    createDotcraftDraft(value, fallbackSeed),
+  );
+  const [uploadDraft, setUploadDraft] = useState<StewardAvatarSpec | null>(() =>
+    value.kind === "upload" ? value : null,
+  );
+  const [symbolDraft, setSymbolDraft] = useState<StewardAvatarSpec>(() =>
+    createSymbolDraft(value, name, fallbackSeed),
+  );
   const [pose, setPose] = useState<StewardAvatarPoseOverride>("idle");
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  // Keep the matching per-tab draft synced when the parent changes value
+  // externally (template apply, blueprint synthesis, dialog reopen). Other
+  // tab drafts remain intact so flipping tabs never destroys customization.
   useEffect(() => {
-    setTab(tabForKind(valueKind));
-  }, [valueKind]);
+    uploadGenerationRef.current += 1;
+    setUploading(false);
+    setTab(tabForKind(value.kind));
+    if (value.kind === "dotcraft") {
+      setDotcraftDraft(value);
+    } else if (value.kind === "upload") {
+      setUploadDraft(value);
+    } else {
+      setSymbolDraft(value);
+    }
+  }, [value]);
 
-  const fallbackSeed =
-    seed?.trim() || name?.trim() || "steward";
-  const currentSeed =
-    value.kind === "dotcraft" && value.seed?.trim()
-      ? value.seed.trim()
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      uploadGenerationRef.current += 1;
+    };
+  }, []);
+
+  const dotcraftSeedValue =
+    dotcraftDraft.kind === "dotcraft"
+      ? dotcraftDraft.seed ?? fallbackSeed
       : fallbackSeed;
+  const previewSeed = dotcraftSeedValue.trim() || fallbackSeed;
+  const activeAvatar: StewardAvatarSpec =
+    tab === "mecha"
+      ? dotcraftDraft
+      : tab === "upload"
+        ? uploadDraft ?? value
+        : symbolDraft;
+  const activeKindLabel =
+    activeAvatar.kind === "dotcraft"
+      ? t("avatarStudio.mechaBadge")
+      : activeAvatar.kind === "upload"
+        ? t("avatarStudio.uploadedBadge")
+        : t("avatarStudio.symbolBadge");
 
   const handleTabChange = (next: string) => {
     const nextTab = next as StudioTab;
+    uploadGenerationRef.current += 1;
+    setUploading(false);
     setTab(nextTab);
-    if (nextTab === "mecha" && value.kind !== "dotcraft") {
-      onChange({ kind: "dotcraft", seed: fallbackSeed });
-    } else if (nextTab === "symbol" && value.kind !== "symbol") {
-      const tone = value.tone || value.color || "blue";
-      onChange({
-        kind: "symbol",
-        glyph: value.glyph?.trim() || deriveAvatarInitials(name || fallbackSeed),
-        color: tone,
-        tone,
-      });
+    if (nextTab === "mecha") {
+      const draft = createDotcraftDraft(dotcraftDraft, fallbackSeed);
+      setDotcraftDraft(draft);
+      onChange(draft);
+    } else if (nextTab === "symbol") {
+      const draft = createSymbolDraft(symbolDraft, name, fallbackSeed);
+      setSymbolDraft(draft);
+      onChange(draft);
+    } else if (nextTab === "upload" && uploadDraft) {
+      onChange(uploadDraft);
     }
   };
 
   const handleRandomize = () => {
     const base =
-      currentSeed.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) ||
-      "steward";
-    const randomSeed = `${base}-${Math.random().toString(36).slice(2, 8)}`;
-    onChange({ kind: "dotcraft", seed: randomSeed });
+      previewSeed
+        .replace(/[^a-zA-Z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 24) || "steward";
+    const nextSeed = `${base}-${Math.random().toString(36).slice(2, 8)}`;
+    const next: StewardAvatarSpec = { kind: "dotcraft", seed: nextSeed };
+    setDotcraftDraft(next);
+    onChange(next);
   };
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const generation = uploadGenerationRef.current + 1;
+    uploadGenerationRef.current = generation;
     setUploadError(null);
     setUploading(true);
     try {
       const dataUrl = await compressAvatarImageFile(file);
-      onChange({ kind: "upload", dataUrl });
+      if (!mountedRef.current || generation !== uploadGenerationRef.current) {
+        return;
+      }
+      const next: StewardAvatarSpec = { kind: "upload", dataUrl };
+      setUploadDraft(next);
+      onChange(next);
     } catch (error) {
+      if (!mountedRef.current || generation !== uploadGenerationRef.current) {
+        return;
+      }
       setUploadError(resolveUploadError(error, t));
     } finally {
-      setUploading(false);
+      if (mountedRef.current && generation === uploadGenerationRef.current) {
+        setUploading(false);
+      }
     }
   };
 
+  const handleRemoveUpload = () => {
+    uploadGenerationRef.current += 1;
+    setUploadError(null);
+    setUploading(false);
+    setUploadDraft(null);
+    const draft = createDotcraftDraft(dotcraftDraft, fallbackSeed);
+    setTab("mecha");
+    setDotcraftDraft(draft);
+    onChange(draft);
+  };
+
   const symbolGlyph =
-    value.kind === "symbol"
-      ? value.glyph ?? ""
+    symbolDraft.kind === "symbol"
+      ? symbolDraft.glyph ?? ""
       : deriveAvatarInitials(name || fallbackSeed);
   const symbolTone =
-    value.kind === "symbol"
-      ? value.tone || value.color || "blue"
-      : value.tone || value.color || "blue";
+    symbolDraft.kind === "symbol"
+      ? symbolDraft.tone || symbolDraft.color || "blue"
+      : "blue";
 
   const applySymbol = (patch: { readonly glyph?: string; readonly tone?: string }) => {
     const glyph = patch.glyph ?? symbolGlyph;
     const tone = patch.tone ?? symbolTone;
-    onChange({ kind: "symbol", glyph, color: tone, tone });
+    const next: StewardAvatarSpec = { kind: "symbol", glyph, color: tone, tone };
+    setSymbolDraft(next);
+    onChange(next);
   };
 
-  const kindLabel =
-    value.kind === "dotcraft"
-      ? t("avatarStudio.mechaBadge")
-      : value.kind === "upload"
-        ? t("avatarStudio.uploadedBadge")
-        : t("avatarStudio.symbolBadge");
+  const hasUploadDraft = uploadDraft?.kind === "upload";
 
   return (
     <div
@@ -191,8 +300,8 @@ export function StewardAvatarStudio({
         <div className="flex min-w-0 items-center gap-3">
           <StewardAvatar
             name={name}
-            seed={currentSeed}
-            avatar={value}
+            seed={previewSeed}
+            avatar={activeAvatar}
             size={88}
             pose={pose}
             ariaLabel={t("avatarStudio.previewLabel")}
@@ -203,7 +312,7 @@ export function StewardAvatarStudio({
                 {t("avatarStudio.title")}
               </span>
               <Pill variant="outline" size="sm">
-                {kindLabel}
+                {activeKindLabel}
               </Pill>
             </div>
             {tab === "mecha" ? (
@@ -273,33 +382,57 @@ export function StewardAvatarStudio({
             </Label>
             <Input
               id={seedInputId}
-              value={currentSeed}
+              value={dotcraftSeedValue}
               maxLength={128}
               disabled={disabled}
               onChange={(event) => {
-                const next = event.target.value;
-                onChange({
+                const nextSeed = event.target.value;
+                const next: StewardAvatarSpec = {
                   kind: "dotcraft",
-                  seed: next.trim() ? next : fallbackSeed,
-                  ...(value.kind === "dotcraft" && value.appearance
-                    ? { appearance: value.appearance }
+                  seed: nextSeed,
+                  ...(dotcraftDraft.kind === "dotcraft" && dotcraftDraft.appearance
+                    ? { appearance: dotcraftDraft.appearance }
                     : {}),
-                });
+                };
+                setDotcraftDraft(next);
+                onChange(next);
+              }}
+              onBlur={() => {
+                if (dotcraftDraft.kind !== "dotcraft") return;
+                const trimmedSeed = dotcraftDraft.seed?.trim() || fallbackSeed;
+                if (trimmedSeed === dotcraftDraft.seed) return;
+                const next: StewardAvatarSpec = {
+                  ...dotcraftDraft,
+                  kind: "dotcraft",
+                  seed: trimmedSeed,
+                };
+                setDotcraftDraft(next);
+                onChange(next);
               }}
             />
           </div>
           <Suspense
             fallback={
-              <div className="h-44 animate-pulse rounded-lg border border-border bg-muted/30" />
+              <div className="h-44 rounded-lg border border-border bg-muted/30 motion-safe:animate-pulse" />
             }
           >
             <LazyDotcraftStudioInner
-              seed={currentSeed}
-              appearance={value.kind === "dotcraft" ? value.appearance : undefined}
-              disabled={disabled}
-              onChange={(appearance) =>
-                onChange({ kind: "dotcraft", seed: currentSeed, appearance })
+              seed={previewSeed}
+              appearance={
+                dotcraftDraft.kind === "dotcraft"
+                  ? dotcraftDraft.appearance
+                  : undefined
               }
+              disabled={disabled}
+              onChange={(appearance) => {
+                const next: StewardAvatarSpec = {
+                  kind: "dotcraft",
+                  seed: dotcraftSeedValue,
+                  appearance,
+                };
+                setDotcraftDraft(next);
+                onChange(next);
+              }}
             />
           </Suspense>
         </TabsContent>
@@ -307,6 +440,9 @@ export function StewardAvatarStudio({
         <TabsContent value="upload" className="mt-0">
           <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
             <div className="flex flex-wrap items-center gap-2">
+              <Label htmlFor={uploadInputId} className="sr-only">
+                {t("avatarStudio.uploadButton")}
+              </Label>
               <Input
                 ref={fileInputRef}
                 id={uploadInputId}
@@ -329,14 +465,14 @@ export function StewardAvatarStudio({
                   ? t("avatarStudio.uploadCompressing")
                   : t("avatarStudio.uploadButton")}
               </Button>
-              {value.kind === "upload" ? (
+              {hasUploadDraft ? (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
                   className="text-xs"
                   disabled={disabled || uploading}
-                  onClick={() => onChange({ kind: "dotcraft", seed: fallbackSeed })}
+                  onClick={handleRemoveUpload}
                 >
                   {t("avatarStudio.uploadRemove")}
                 </Button>

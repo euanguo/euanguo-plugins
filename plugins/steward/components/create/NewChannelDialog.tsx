@@ -71,6 +71,12 @@ function clampMaxTurns(value: number): number {
   return Math.min(12, Math.max(2, Math.round(value)));
 }
 
+function parseMaxTurnsDraft(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 4;
+  return clampMaxTurns(Number(trimmed));
+}
+
 export function NewChannelDialog({
   open,
   onOpenChange,
@@ -91,7 +97,7 @@ export function NewChannelDialog({
   const [topology, setTopology] = useState<ChannelTopology>("free");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [leadId, setLeadId] = useState("");
-  const [maxTurns, setMaxTurns] = useState(4);
+  const [maxTurnsDraft, setMaxTurnsDraft] = useState("4");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -105,7 +111,7 @@ export function NewChannelDialog({
     setName("");
     setDescription("");
     setTopology("free");
-    setMaxTurns(4);
+    setMaxTurnsDraft("4");
     setSelectedIds([]);
     setLeadId("");
     setFormError(null);
@@ -127,9 +133,12 @@ export function NewChannelDialog({
 
   useEffect(() => {
     if (!open) return;
-    return attachWindowEscapeGuard(dialogContentRef.current, () => {
-      if (!submitting) onOpenChange(false);
-    });
+    return attachWindowEscapeGuard(
+      () => dialogContentRef.current,
+      () => {
+        if (!submitting) onOpenChange(false);
+      },
+    );
   }, [open, submitting, onOpenChange]);
 
   const selectedMembers = useMemo(
@@ -182,10 +191,10 @@ export function NewChannelDialog({
         description: description.trim(),
         topology,
         leadStewardId: leadId && selectedIds.includes(leadId) ? leadId : selectedIds[0] ?? null,
-        maxTurns: clampMaxTurns(maxTurns),
+        maxTurns: parseMaxTurnsDraft(maxTurnsDraft),
         memberStewardIds: selectedIds,
       });
-      invalidateStewardScopes(undefined, ["stewards"]);
+      invalidateStewardScopes(undefined, ["stewards", "channels"]);
       onOpenChange(false);
       onCreated?.(created.channel);
     } catch (error) {
@@ -389,12 +398,12 @@ export function NewChannelDialog({
                 min={2}
                 max={12}
                 step={1}
-                value={maxTurns}
+                value={maxTurnsDraft}
                 disabled={submitting}
-                onChange={(event) => {
-                  const parsed = Number(event.target.value);
-                  if (Number.isFinite(parsed)) setMaxTurns(clampMaxTurns(parsed));
-                }}
+                onChange={(event) => setMaxTurnsDraft(event.target.value)}
+                onBlur={() =>
+                  setMaxTurnsDraft(String(parseMaxTurnsDraft(maxTurnsDraft)))
+                }
               />
               <p className="text-[11px] text-muted-foreground">
                 {t("newChannel.maxTurnsHint")}

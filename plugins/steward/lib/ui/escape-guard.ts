@@ -124,24 +124,37 @@ export function hasPortaledOverlayAbove(
  * drill-in views and Steward modals intercept `Escape` *before* BB's global
  * `"Back to app"` window listener navigates away from `/plugins/steward`.
  */
+export type EscapeGuardContainer =
+  | Element
+  | null
+  | (() => Element | null);
+
 export function attachWindowEscapeGuard(
-  container: Element | null,
+  container: EscapeGuardContainer,
   onBack: () => void,
   options?: { readonly requireFocusInside?: boolean },
 ): () => void {
   if (typeof window === "undefined") return () => {};
   const requireFocusInside = options?.requireFocusInside ?? false;
 
+  const resolveContainer = (): Element | null => {
+    const resolved = typeof container === "function" ? container() : container;
+    return resolved ?? null;
+  };
+
   const handler = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
     if (event.defaultPrevented || isImeEvent(event)) return;
-    if (container && !container.isConnected) return;
-    if (container && hasPortaledOverlayAbove(container)) return;
-    if (requireFocusInside && container) {
+    // Resolve lazily at keydown time so compact/mobile drawers that mount
+    // their content asynchronously still receive overlay/focus checks.
+    const currentContainer = resolveContainer();
+    if (currentContainer && !currentContainer.isConnected) return;
+    if (currentContainer && hasPortaledOverlayAbove(currentContainer)) return;
+    if (requireFocusInside && currentContainer) {
       const targetNode = event.target instanceof Node ? event.target : null;
       const activeNode = document.activeElement;
-      const insideTarget = targetNode ? container.contains(targetNode) : false;
-      const insideActive = activeNode ? container.contains(activeNode) : false;
+      const insideTarget = targetNode ? currentContainer.contains(targetNode) : false;
+      const insideActive = activeNode ? currentContainer.contains(activeNode) : false;
       if (!insideTarget && !insideActive) return;
     }
     event.preventDefault();

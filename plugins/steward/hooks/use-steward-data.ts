@@ -15,9 +15,11 @@ import {
   type StewardItemRecord,
   type StewardRecord,
   type StewardScheduleRecord,
+  type StewardSettings,
   type StewardSummaryView,
   type StewardTemplateSeed,
 } from "../lib/domain/types.ts";
+import { setStewardLocalePreference } from "../lib/i18n/index.ts";
 import type { StewardRpcContract } from "../server/contract.ts";
 
 export interface ResourceSnapshot<T> {
@@ -178,7 +180,9 @@ export function invalidateStewardScopes(
 
   for (const [key, entry] of cache.entries()) {
     const matchesStewards = key === "stewards" && (all || scopeSet.has("stewards") || scopeSet.has("items"));
-    const matchesTemplates = key === "templates" && all;
+    const matchesTemplates = key === "templates" && (all || scopeSet.has("templates"));
+    const matchesSettings = key === "settings" && (all || scopeSet.has("settings"));
+    const matchesChannels = key === "channels" && (all || scopeSet.has("channels"));
     const matchesScoped = stewardId
       ? (key === `chats:${stewardId}` && (all || scopeSet.has("chats"))) ||
         (key === `items:${stewardId}` && (all || scopeSet.has("items"))) ||
@@ -192,7 +196,13 @@ export function invalidateStewardScopes(
           })())
       : key.includes(":") && !key.startsWith("sdk:");
 
-    if (!matchesStewards && !matchesTemplates && !matchesScoped) {
+    if (
+      !matchesStewards &&
+      !matchesTemplates &&
+      !matchesSettings &&
+      !matchesChannels &&
+      !matchesScoped
+    ) {
       continue;
     }
 
@@ -327,9 +337,35 @@ function useStewardResource<T>(
   return { ...currentSnapshot, refresh };
 }
 
-export function useStewardsList() {
+export function useStewardSettings(enabled = true) {
   const rpc = useStewardRpcClient();
   useStewardRealtimeBridge();
+  const res = useStewardResource<StewardSettings>(
+    "settings",
+    () =>
+      rpc.call("getSettings", {}).then((out) => {
+        setStewardLocalePreference(out.settings.locale);
+        return out.settings;
+      }),
+    { enabled, ttlMs: 5_000 },
+  );
+  const locale = res.data?.locale;
+  useEffect(() => {
+    if (locale) setStewardLocalePreference(locale);
+  }, [locale]);
+  return {
+    settings: res.data ?? null,
+    loading: res.loading && res.data === undefined,
+    error: res.error,
+    refresh: res.refresh,
+  };
+}
+
+export function useStewardsList() {
+  const rpc = useStewardRpcClient();
+  // Keep the module-level locale store synced from getSettings across every
+  // BB React root that renders steward data (sidebar/page/title/badge/cards).
+  useStewardSettings();
   const res = useStewardResource<readonly StewardSummaryView[]>(
     "stewards",
     () => rpc.call("listStewards", {}).then((out) => out.stewards),

@@ -1,9 +1,12 @@
 import type { StewardAvatarSpec } from "../domain/types.ts";
 
 export {
+  buildSymbolAvatarPatch,
   coerceDotcraftAppearance,
   normalizeStewardAvatarSpec,
   type AvatarNormalizationFallback,
+  type SymbolAvatarPatchFallback,
+  type SymbolAvatarPatchInput,
 } from "./avatar-spec.ts";
 
 export interface StewardTonePreset {

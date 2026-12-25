@@ -108,8 +108,23 @@ const TOPOLOGY_LABEL_KEYS: Record<ChannelTopology, StewardMessageKey> = {
   debate: "newChannel.topology.debate",
 };
 
+interface TeamCreatedMember {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+}
+
+interface TeamCreatedState {
+  readonly members: Record<string, TeamCreatedMember>;
+  channel: { readonly id: string; readonly name: string } | null;
+}
+
+function randomAvatarSeed(): string {
+  return `steward-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function initialAvatarSpec(): StewardAvatarSpec {
-  return { kind: "dotcraft", seed: "steward" };
+  return { kind: "dotcraft", seed: randomAvatarSeed() };
 }
 
 export function NewStewardDialog({
@@ -181,6 +196,8 @@ export function NewStewardDialog({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const dialogContentRef = useRef<HTMLDivElement | null>(null);
   const appliedInitialTemplateRef = useRef(false);
+  const requestGenerationRef = useRef(0);
+  const teamCreatedRef = useRef<Map<string, TeamCreatedState>>(new Map());
 
   const busy = submitting || deployingTeamId !== null;
 
@@ -218,6 +235,9 @@ export function NewStewardDialog({
 
   // Reset form fields strictly on open transition so late provider/template loads never wipe user input.
   useEffect(() => {
+    // Bump the generation on every open/close transition so in-flight blueprint
+    // and other async requests from a previous session are ignored.
+    requestGenerationRef.current += 1;
     if (!open) return;
     setMode(
       initialTemplateId ? "custom" : initialExpandTemplates ? "team" : "quick",
@@ -229,6 +249,7 @@ export function NewStewardDialog({
     setSubmitError(null);
     setStarterTeams(STEWARD_STARTER_TEAMS);
     setCreateTeamChannel(true);
+    teamCreatedRef.current = new Map();
 
     setQuickPrompt("");
     setBlueprint(null);
@@ -300,16 +321,21 @@ export function NewStewardDialog({
   // Intercept Escape before BB's global "Back to app" handler when this dialog is open.
   useEffect(() => {
     if (!open) return;
-    return attachWindowEscapeGuard(dialogContentRef.current, () => {
-      if (!busy) {
-        onOpenChange(false);
-      }
-    });
+    return attachWindowEscapeGuard(
+      () => dialogContentRef.current,
+      () => {
+        if (!busy) {
+          onOpenChange(false);
+        }
+      },
+    );
   }, [open, busy, onOpenChange]);
 
   // Seed provider/model/reasoningLevel from the live catalog, falling back across all available providers.
   useEffect(() => {
-    if (!open || modelValue !== null || modelRetryNonce < 0) return;
+    // modelRetryNonce is intentionally read here so clicking Retry re-runs this effect.
+    void modelRetryNonce;
+    if (!open || modelValue !== null) return;
     if (providerState.status === "loading" && candidateProviderIds.length === 0) return;
 
     let cancelled = false;
@@ -417,11 +443,13 @@ export function NewStewardDialog({
   const handleSynthesize = async (promptOverride?: string) => {
     const prompt = (promptOverride ?? quickPrompt).trim();
     if (!prompt || synthesizing) return;
+    const generation = requestGenerationRef.current;
     if (promptOverride !== undefined) setQuickPrompt(promptOverride);
     setSynthesizing(true);
     setSubmitError(null);
     try {
       const result = await rpc.call("synthesizeBlueprint", { prompt });
+      if (generation !== requestGenerationRef.current) return;
       setBlueprint(result);
       setQuickName(result.name);
       setQuickRole(result.role);
@@ -435,12 +463,15 @@ export function NewStewardDialog({
       setQuickScheduleEnabled(result.starterSchedules.length > 0);
       setQuickStudioOpen(false);
     } catch (error) {
+      if (generation !== requestGenerationRef.current) return;
       experimental_showErrorToast({
         error,
         fallbackMessage: t("newSteward.error.blueprintFailed"),
       });
     } finally {
-      setSynthesizing(false);
+      if (generation === requestGenerationRef.current) {
+        setSynthesizing(false);
+      }
     }
   };
 
@@ -491,7 +522,7 @@ export function NewStewardDialog({
           } catch (error) {
             experimental_showErrorToast({
               error,
-              fallbackMessage: t("newSteward.error.createFailed"),
+              fallbackMessage: t("newSteward.error.scheduleFailed"),
             });
           }
         }
@@ -577,12 +608,18 @@ export function NewStewardDialog({
     setSubmitError(null);
     setDeployingTeamId(team.id);
 
+    let teamState = teamCreatedRef.current.get(team.id);
+    if (!teamState) {
+      teamState = { members: {}, channel: null };
+      teamCreatedRef.current.set(team.id, teamState);
+    }
+
     const completed: string[] = [];
     const failed: TeamDeployFailure[] = [];
     const createdIds: string[] = [];
-    let firstCreated: { id: string; name: string; slug: string } | null = null;
+    let firstCreated: TeamCreatedMember | null = null;
     let currentName: string | null = null;
-    let channelName: string | null = null;
+    let channelName: string | null = teamState.channel?.name ?? null;
     let channelError: string | null = null;
 
     const publishProgress = (done: boolean) => {
@@ -602,6 +639,25 @@ export function NewStewardDialog({
 
     try {
       for (const member of team.members) {
+        const existingMember =
+          teamState.members[member.key] ??
+          Object.values(teamState.members).find(
+            (entry) =>
+              entry.name === member.name ||
+              entry.slug === slugifyStewardName(member.name),
+          );
+        if (existingMember) {
+          // Retrying a partially failed deployment must never recreate stewards
+          // that already succeeded (and must not trigger duplicate slugs).
+          completed.push(member.name);
+          if (!createdIds.includes(existingMember.id)) {
+            createdIds.push(existingMember.id);
+          }
+          if (!firstCreated) firstCreated = existingMember;
+          publishProgress(false);
+          continue;
+        }
+
         currentName = member.name;
         publishProgress(false);
         try {
@@ -624,13 +680,15 @@ export function NewStewardDialog({
             permissionMode,
             followUpMode: "steer",
           });
-          createdIds.push(created.steward.id);
+          const entry: TeamCreatedMember = {
+            id: created.steward.id,
+            name: created.steward.name,
+            slug: created.steward.slug,
+          };
+          teamState.members[member.key] = entry;
+          createdIds.push(entry.id);
           if (!firstCreated) {
-            firstCreated = {
-              id: created.steward.id,
-              name: created.steward.name,
-              slug: created.steward.slug,
-            };
+            firstCreated = entry;
           }
           completed.push(member.name);
           invalidateStewardScopes(created.steward.id, ["stewards", "chats", "home"]);
@@ -647,34 +705,89 @@ export function NewStewardDialog({
 
       currentName = null;
       if (createTeamChannel && createdIds.length > 0 && firstCreated) {
-        try {
-          const channelRes = await rpc.call("createChannel", {
-            name: team.channelName,
-            description: team.channelDescription,
-            topology: team.topology,
-            leadStewardId: firstCreated.id,
-            maxTurns: 6,
-            memberStewardIds: createdIds,
-          });
-          channelName = channelRes.channel.name;
-          onChannelCreated?.(channelRes.channel);
-        } catch (error) {
-          channelError = error instanceof Error ? error.message : String(error);
-          experimental_showErrorToast({
-            error,
-            fallbackMessage: t("newSteward.team.channelFailed", {
-              message: channelError,
-            }),
-          });
+        if (teamState.channel) {
+          channelName = teamState.channel.name;
+          const memberInputs = team.members
+            .map((member, index) => {
+              const entry = teamState.members[member.key];
+              return entry
+                ? {
+                    stewardId: entry.id,
+                    roleLabel: member.roleLabel,
+                    position: index,
+                  }
+                : null;
+            })
+            .filter(
+              (
+                entry,
+              ): entry is {
+                stewardId: string;
+                roleLabel: string;
+                position: number;
+              } => entry !== null,
+            );
+          try {
+            await rpc.call("updateChannel", {
+              channelId: teamState.channel.id,
+              leadStewardId: firstCreated.id,
+              members: memberInputs,
+            });
+          } catch (error) {
+            channelError = error instanceof Error ? error.message : String(error);
+            experimental_showErrorToast({
+              error,
+              fallbackMessage: t("newSteward.team.channelFailed", {
+                message: channelError,
+              }),
+            });
+          }
+        } else {
+          let createdChannel: ChannelDetail | null = null;
+          try {
+            const channelRes = await rpc.call("createChannel", {
+              name: team.channelName,
+              description: team.channelDescription,
+              topology: team.topology,
+              leadStewardId: firstCreated.id,
+              maxTurns: 6,
+              memberStewardIds: createdIds,
+            });
+            teamState.channel = {
+              id: channelRes.channel.id,
+              name: channelRes.channel.name,
+            };
+            channelName = channelRes.channel.name;
+            createdChannel = channelRes.channel;
+          } catch (error) {
+            channelError = error instanceof Error ? error.message : String(error);
+            experimental_showErrorToast({
+              error,
+              fallbackMessage: t("newSteward.team.channelFailed", {
+                message: channelError,
+              }),
+            });
+          }
+          if (createdChannel) {
+            try {
+              onChannelCreated?.(createdChannel);
+            } catch {
+              // Host callback errors must not be reported as channel creation failures.
+            }
+          }
         }
       }
 
       publishProgress(true);
-      invalidateStewardScopes(undefined, ["stewards", "chats", "home"]);
+      invalidateStewardScopes(undefined, ["stewards", "chats", "home", "channels"]);
 
       if (failed.length === 0 && !channelError) {
         if (firstCreated) {
-          onCreated?.(firstCreated.id);
+          try {
+            onCreated?.(firstCreated.id);
+          } catch {
+            // Host callback errors must not block closing the dialog.
+          }
           onOpenChange(false);
           navigate.toPluginPanel("steward", {
             subPath: buildStewardSubPath({ slug: firstCreated.slug }),
@@ -750,6 +863,7 @@ export function NewStewardDialog({
                 <Textarea
                   id={`${idPrefix}-quick-prompt`}
                   rows={3}
+                  maxLength={2000}
                   className="resize-none sm:resize-y"
                   value={quickPrompt}
                   disabled={busy || synthesizing}

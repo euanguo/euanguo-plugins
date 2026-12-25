@@ -39,12 +39,14 @@ const LEGACY_SIZE_PX: Record<StewardAvatarSize, number> = {
 
 function resolveSizePx(size: StewardAvatarSize | number | undefined): number {
   if (typeof size === "number") {
-    return Math.max(16, Math.min(192, Math.round(size)));
+    return Math.max(8, Math.min(192, Math.round(size)));
   }
   return LEGACY_SIZE_PX[size ?? "md"];
 }
 
 function resolveDotPx(avatarPx: number): number {
+  if (avatarPx <= 12) return 6;
+  if (avatarPx <= 16) return 7;
   if (avatarPx <= 20) return 8;
   if (avatarPx <= 24) return 10;
   if (avatarPx <= 32) return 12;

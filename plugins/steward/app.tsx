@@ -7,6 +7,7 @@ import {
   useStewardBadge,
 } from "./components/chat/StewardHeader.tsx";
 import { StewardSidebar } from "./components/sidebar/StewardSidebar.tsx";
+import { useStewardSettings } from "./hooks/use-steward-data.ts";
 import { HOME_TAB_REF } from "./lib/ui/panel-tabs.ts";
 
 const LazyStewardWorkspacePage = experimental_lazy(() =>
@@ -51,6 +52,21 @@ const LazyStewardAskInteraction = experimental_lazy(() =>
   })),
 );
 
+// BB invokes navPanel header/title/badge hooks in host-level React roots above
+// any panel component. Sync settings.locale into the module-level i18n store
+// here so those roots (and every other slot) share one locale preference.
+function StewardHeaderTitleWithSettings(
+  props: Parameters<typeof StewardHeaderTitle>[0],
+) {
+  useStewardSettings();
+  return <StewardHeaderTitle {...props} />;
+}
+
+function useStewardBadgeWithSettings() {
+  useStewardSettings();
+  return useStewardBadge();
+}
+
 export default definePluginApp((app) => {
   registerStewardIcons(app);
 
@@ -61,9 +77,9 @@ export default definePluginApp((app) => {
     path: "steward",
     component: LazyStewardWorkspacePage,
     experimental_sidebar: StewardSidebar,
-    experimental_headerTitle: StewardHeaderTitle,
+    experimental_headerTitle: StewardHeaderTitleWithSettings,
     headerContent: StewardHeaderContent,
-    experimental_useBadge: useStewardBadge,
+    experimental_useBadge: useStewardBadgeWithSettings,
   });
 
   app.slots.experimental_tab({

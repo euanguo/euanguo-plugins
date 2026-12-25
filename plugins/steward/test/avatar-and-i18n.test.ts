@@ -6,10 +6,15 @@ import { fileURLToPath } from "node:url";
 import {
   createTranslator,
   enMessages,
+  getStewardLocalePreference,
+  resetStewardLocalePreference,
   resolveLocale,
+  setStewardLocalePreference,
+  subscribeStewardLocale,
   zhMessages,
 } from "../lib/i18n/index.ts";
 import {
+  buildSymbolAvatarPatch,
   coerceDotcraftAppearance,
   estimateBase64DataUrlBytes,
   isSupportedAvatarUploadFile,
@@ -18,6 +23,7 @@ import {
   normalizeStewardAvatarSpec,
   resolveDotcraftMotion,
 } from "../lib/ui/avatar-spec.ts";
+import { attachWindowEscapeGuard } from "../lib/ui/escape-guard.ts";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_DIR = path.join(PLUGIN_ROOT, "dist");
@@ -60,6 +66,52 @@ describe("Steward zh/en i18n engine", () => {
     assert.equal(tEn("newChannel.selectedCount", { count: 3 }), "3 selected");
     assert.equal(tEn("newChannel.selectedCount"), "{count} selected");
     assert.equal(tZh("avatarStudio.uploadErrorGeneric", { message: "boom" }), "图片处理失败：boom");
+    assert.equal(
+      (tEn as (key: string) => string)("unknown.runtime.key"),
+      "unknown.runtime.key",
+    );
+  });
+
+  it("syncs the module-level locale preference across independent multi-root subscribers", () => {
+    resetStewardLocalePreference();
+    let rootA = 0;
+    let rootB = 0;
+    const unsubA = subscribeStewardLocale(() => {
+      rootA += 1;
+    });
+    const unsubB = subscribeStewardLocale(() => {
+      rootB += 1;
+    });
+    try {
+      assert.equal(getStewardLocalePreference(), "auto");
+      setStewardLocalePreference("zh");
+      assert.equal(getStewardLocalePreference(), "zh");
+      assert.equal(rootA, 1);
+      assert.equal(rootB, 1);
+
+      setStewardLocalePreference("zh");
+      assert.equal(rootA, 1);
+      assert.equal(rootB, 1);
+
+      setStewardLocalePreference("en-US");
+      assert.equal(getStewardLocalePreference(), "en");
+      assert.equal(rootA, 2);
+      assert.equal(rootB, 2);
+
+      resetStewardLocalePreference();
+      assert.equal(getStewardLocalePreference(), "auto");
+      assert.equal(rootA, 3);
+      assert.equal(rootB, 3);
+
+      unsubA();
+      setStewardLocalePreference("zh");
+      assert.equal(rootA, 3);
+      assert.equal(rootB, 4);
+    } finally {
+      unsubA();
+      unsubB();
+      resetStewardLocalePreference();
+    }
   });
 
   it("resolves auto, zh, en, zh-CN, and en-US locales deterministically", () => {
@@ -174,6 +226,82 @@ describe("StewardAvatarSpec normalization and fallbacks", () => {
     assert.equal(unknownKind.color, "rose");
   });
 
+  it("builds clean symbol patches from dotcraft and upload avatars without leaking legacy payload fields", () => {
+    const dotcraft = {
+      kind: "dotcraft" as const,
+      seed: "pr-shepherd",
+      appearance: { palette: 2, head: "cowboy-hat" },
+    };
+    const upload = {
+      kind: "upload" as const,
+      dataUrl: pngDataUrl,
+    };
+
+    const tonePatch = buildSymbolAvatarPatch(
+      dotcraft,
+      { tone: "amber" },
+      { name: "PR Shepherd", avatarSymbol: null, avatarColor: null },
+    );
+    assert.deepEqual(tonePatch, {
+      kind: "symbol",
+      glyph: "P",
+      color: "amber",
+      tone: "amber",
+    });
+    assert.equal("seed" in tonePatch, false);
+    assert.equal("appearance" in tonePatch, false);
+    assert.equal("dataUrl" in tonePatch, false);
+
+    const uploadPatch = buildSymbolAvatarPatch(
+      upload,
+      { tone: "rose" },
+      { name: "Risk Guard", avatarSymbol: "RG", avatarColor: "emerald" },
+    );
+    assert.deepEqual(uploadPatch, {
+      kind: "symbol",
+      glyph: "RG",
+      color: "rose",
+      tone: "rose",
+    });
+    assert.equal("dataUrl" in uploadPatch, false);
+
+    const glyphOnlyPatch = buildSymbolAvatarPatch(
+      upload,
+      { glyph: "QA" },
+      { name: "QA Verifier", avatarSymbol: null, avatarColor: "violet" },
+    );
+    assert.deepEqual(glyphOnlyPatch, {
+      kind: "symbol",
+      glyph: "QA",
+      color: "violet",
+      tone: "violet",
+    });
+
+    const preserveSymbol = buildSymbolAvatarPatch(
+      { kind: "symbol", glyph: "CS", tone: "emerald", color: "emerald" },
+      { tone: "blue" },
+      { name: "Chief of Staff" },
+    );
+    assert.deepEqual(preserveSymbol, {
+      kind: "symbol",
+      glyph: "CS",
+      color: "blue",
+      tone: "blue",
+    });
+  });
+
+  it("preserves blueprint domain tone on dotcraft specs while keeping appearance sanitized", () => {
+    const spec = normalizeStewardAvatarSpec(
+      { kind: "dotcraft", seed: "ops-steward", appearance: { tone: "amber" } },
+      { name: "Operations Steward" },
+    );
+    assert.equal(spec.kind, "dotcraft");
+    assert.equal(spec.seed, "ops-steward");
+    assert.equal(spec.tone, "amber");
+    assert.equal(spec.color, "amber");
+    assert.equal(spec.appearance, undefined);
+  });
+
   it("validates upload file types and appearance coercion helpers", () => {
     assert.equal(isSupportedAvatarUploadFile({ type: "image/png", name: "a.png" }), true);
     assert.equal(isSupportedAvatarUploadFile({ type: "image/jpeg", name: "a.jpg" }), true);
@@ -223,6 +351,98 @@ describe("StewardAvatarSpec normalization and fallbacks", () => {
     assert.equal(resolveDotcraftMotion(36, false), "off");
     assert.equal(resolveDotcraftMotion(44, false), "system");
     assert.equal(resolveDotcraftMotion(44, true), "off");
+  });
+});
+
+describe("Steward Escape guard lazy container resolution", () => {
+  it("resolves a late-attached container getter at keydown time and respects portaled overlays", () => {
+    const globals = globalThis as unknown as {
+      window?: unknown;
+      document?: unknown;
+    };
+    const originalWindow = globals.window;
+    const originalDocument = globals.document;
+    let keydownListener: ((event: KeyboardEvent) => void) | null = null;
+    let overlayPresent = true;
+    const fakeOverlay = {
+      contains: () => false,
+      getBoundingClientRect: () => ({ width: 120, height: 80 }),
+    };
+    globals.window = {
+      addEventListener: (
+        type: string,
+        listener: (event: KeyboardEvent) => void,
+        capture?: boolean,
+      ) => {
+        if (type === "keydown" && capture) {
+          keydownListener = listener;
+        }
+      },
+      removeEventListener: (
+        type: string,
+        _listener: (event: KeyboardEvent) => void,
+        capture?: boolean,
+      ) => {
+        if (type === "keydown" && capture) {
+          keydownListener = null;
+        }
+      },
+    };
+    globals.document = {
+      querySelectorAll: (selector: string) => {
+        if (selector.includes("radix-popper")) {
+          return overlayPresent ? [fakeOverlay] : [];
+        }
+        return [];
+      },
+      activeElement: null,
+    };
+
+    try {
+      const lateContainer = {
+        isConnected: true,
+        contains: () => false,
+      } as unknown as Element;
+      let current: Element | null = null;
+      let backed = 0;
+      const dispose = attachWindowEscapeGuard(
+        () => current,
+        () => {
+          backed += 1;
+        },
+      );
+      assert.ok(keydownListener, "guard must register a window keydown capture listener");
+
+      const pressEscape = (): boolean => {
+        let prevented = false;
+        const event = {
+          key: "Escape",
+          defaultPrevented: false,
+          isComposing: false,
+          preventDefault: () => {
+            prevented = true;
+          },
+          stopPropagation: () => {},
+          stopImmediatePropagation: () => {},
+        } as unknown as KeyboardEvent;
+        keydownListener?.(event);
+        return prevented;
+      };
+
+      // Container was null at attach time and mounts asynchronously later (mobile Vaul drawer).
+      current = lateContainer;
+      assert.equal(pressEscape(), false, "portaled Select/menu must keep Escape blocked");
+      assert.equal(backed, 0);
+
+      overlayPresent = false;
+      assert.equal(pressEscape(), true, "Escape should close the dialog once overlay is gone");
+      assert.equal(backed, 1);
+      dispose();
+      assert.equal(keydownListener, null);
+    } finally {
+      globals.window = originalWindow;
+      globals.document = originalDocument;
+    }
   });
 });
 
