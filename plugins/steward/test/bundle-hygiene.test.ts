@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { STEWARD_CUSTOM_ICON_NAMES } from "../lib/ui/icons.ts";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DIST_DIR = path.join(PLUGIN_ROOT, "dist");
@@ -167,6 +168,38 @@ function collectFrontendTsxFiles(): string[] {
   return results;
 }
 
+function collectUiSourceFiles(): string[] {
+  const results: string[] = [];
+  const appPath = path.join(PLUGIN_ROOT, "app.tsx");
+  if (existsSync(appPath)) results.push(appPath);
+  const walk = (dir: string) => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && /\.tsx?$/i.test(entry.name)) {
+        results.push(full);
+      }
+    }
+  };
+  walk(path.join(PLUGIN_ROOT, "components"));
+  walk(path.join(PLUGIN_ROOT, "lib", "ui"));
+  return results;
+}
+
+const REQUIRED_STEWARD_ICONS = [
+  "steward-inbox",
+  "steward-routines",
+  "steward-console",
+  "steward-channel",
+  "steward-mecha",
+  "steward-handoff",
+  "steward-pause",
+] as const;
+
+const HARDCODED_HEX_COLOR_RE = /#[0-9a-fA-F]{3,8}\b/g;
+
 describe("Steward frontend bundle & repository hygiene", () => {
   it("emits dist/app.js with zero runtime Zod internals across all browser chunks", () => {
     const appBundlePath = path.join(DIST_DIR, "app.js");
@@ -226,35 +259,77 @@ describe("Steward frontend bundle & repository hygiene", () => {
     }
   });
 
-  it("uses only proven built-in BB icon names so icons never silently fall back to Zap", () => {
+  it("uses only proven built-in BB icons or registered steward-* icons so icons never silently fall back to Zap", () => {
+    const allowed = new Set<string>([
+      ...PROVEN_BB_ICONS,
+      ...STEWARD_CUSTOM_ICON_NAMES,
+    ]);
     const files = collectFrontendTsxFiles();
     const invalid: string[] = [];
     for (const file of files) {
       const rel = path.relative(PLUGIN_ROOT, file);
       const content = readFileSync(file, "utf8");
-      for (const match of content.matchAll(/<Icon\b[^>]*\bname="([A-Za-z0-9]+)"/g)) {
+      for (const match of content.matchAll(/<Icon\b[^>]*\bname="([A-Za-z0-9-]+)"/g)) {
         const iconName = match[1];
-        if (iconName && !PROVEN_BB_ICONS.has(iconName)) {
+        if (iconName && !allowed.has(iconName)) {
           invalid.push(`${rel}:<Icon name="${iconName}">`);
         }
       }
-      for (const match of content.matchAll(/\bicon:\s*"([A-Za-z0-9]+)"/g)) {
+      for (const match of content.matchAll(/\bicon:\s*"([A-Za-z0-9-]+)"/g)) {
         const iconName = match[1];
-        if (iconName && !PROVEN_BB_ICONS.has(iconName)) {
+        if (iconName && !allowed.has(iconName)) {
           invalid.push(`${rel}:icon:"${iconName}"`);
         }
       }
       for (const match of content.matchAll(
         /<Icon\b[^>]*\bname=\{[^}]*\}/g,
       )) {
-        for (const str of match[0].matchAll(/[?:]\s*"([A-Za-z0-9]+)"/g)) {
+        for (const str of match[0].matchAll(/[?:]\s*"([A-Za-z0-9-]+)"/g)) {
           const iconName = str[1];
-          if (iconName && !PROVEN_BB_ICONS.has(iconName)) {
+          if (iconName && !allowed.has(iconName)) {
             invalid.push(`${rel}:<Icon name={... "${iconName}"}>`);
           }
         }
       }
     }
     assert.deepEqual(invalid, [], `Unrecognized BB icon names found: ${invalid.join(", ")}`);
+  });
+
+  it("registers only namespaced steward-* custom icons and includes the required navigation/avatar set", () => {
+    const names = [...STEWARD_CUSTOM_ICON_NAMES];
+    assert.equal(new Set(names).size, names.length, "steward icon names must be unique");
+    for (const name of names) {
+      assert.equal(
+        name.startsWith("steward-"),
+        true,
+        `Custom icon "${name}" must stay in the steward-* namespace`,
+      );
+    }
+    for (const required of REQUIRED_STEWARD_ICONS) {
+      assert.equal(
+        names.includes(required),
+        true,
+        `Missing required custom icon "${required}"`,
+      );
+    }
+    const iconsSource = readFileSync(path.join(PLUGIN_ROOT, "lib/ui/icons.ts"), "utf8");
+    assert.equal(
+      iconsSource.includes("app.experimental_icons.register"),
+      true,
+      "icons.ts must register custom icons via app.experimental_icons.register",
+    );
+  });
+
+  it("has zero hardcoded hex colors in app.tsx, components/**, and lib/ui/**", () => {
+    const violations: string[] = [];
+    for (const file of collectUiSourceFiles()) {
+      const rel = path.relative(PLUGIN_ROOT, file);
+      const content = readFileSync(file, "utf8");
+      const matches = content.match(HARDCODED_HEX_COLOR_RE) ?? [];
+      if (matches.length > 0) {
+        violations.push(`${rel}: ${matches.join(", ")}`);
+      }
+    }
+    assert.deepEqual(violations, [], `Hardcoded hex colors found: ${violations.join("; ")}`);
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   experimental_showErrorToast,
   experimental_useProviders,
@@ -6,13 +6,10 @@ import {
   useSdk,
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
+import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@bb-ui/collapsible";
+import { Card, CardContent } from "@bb-ui/card";
 import {
   Dialog,
   DialogContent,
@@ -24,6 +21,7 @@ import {
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
+import { Pill } from "@bb-ui/pill";
 import {
   Select,
   SelectContent,
@@ -31,6 +29,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
+import { Switch } from "@bb-ui/switch";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
+import { Textarea } from "@bb-ui/textarea";
 import { cn } from "../../bb-ui/lib/utils.ts";
 import {
   invalidateStewardScopes,
@@ -39,28 +40,76 @@ import {
   useStewardRpcClient,
   useStewardTemplates,
 } from "../../hooks/use-steward-data.ts";
-import { STEWARD_TEMPLATES } from "../../lib/domain/templates.ts";
-import type {
-  StewardAvatarSpec,
-  StewardPermissionMode,
-  StewardTemplateSeed,
+import { slugifyStewardName } from "../../lib/domain/memory.ts";
+import {
+  STEWARD_STARTER_TEAMS,
+  STEWARD_TEMPLATES,
+} from "../../lib/domain/templates.ts";
+import {
+  createDefaultSoulMarkdown,
+  type BlueprintSynthesisResult,
+  type ChannelDetail,
+  type ChannelTopology,
+  type StarterTeamTemplate,
+  type StewardAvatarSpec,
+  type StewardPermissionMode,
+  type StewardTemplateSeed,
 } from "../../lib/domain/types.ts";
 import {
-  STEWARD_AVATAR_GLYPHS,
-  STEWARD_TONE_PRESETS,
-  resolveTonePreset,
-} from "../../lib/ui/avatar.ts";
+  useStewardI18n,
+  type StewardMessageKey,
+} from "../../lib/i18n/index.ts";
+import { resolveTonePreset } from "../../lib/ui/avatar.ts";
+import { normalizeStewardAvatarSpec } from "../../lib/ui/avatar-spec.ts";
 import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 import { buildCandidateProviderOrder } from "../../lib/ui/provider-order.ts";
 import { buildStewardSubPath } from "../../lib/ui/route.ts";
-import { StewardAvatar } from "../shared/StewardAvatar.tsx";
 import { StewardHostSelect, StewardRuntimePickers } from "../shared/StewardPickers.tsx";
+import { StewardAvatar } from "../ui/StewardAvatar.tsx";
+import { StewardAvatarStudio } from "../ui/StewardAvatarStudio.tsx";
 
 export interface NewStewardDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly initialTemplateId?: string | null;
   readonly initialExpandTemplates?: boolean;
+  readonly onCreated?: (stewardId: string) => void;
+  readonly onChannelCreated?: (channel: ChannelDetail) => void;
+}
+
+type CreateMode = "quick" | "team" | "custom";
+
+interface TeamDeployFailure {
+  readonly name: string;
+  readonly message: string;
+}
+
+interface TeamDeployProgress {
+  readonly teamId: string;
+  readonly total: number;
+  readonly completed: readonly string[];
+  readonly failed: readonly TeamDeployFailure[];
+  readonly currentName: string | null;
+  readonly channelName: string | null;
+  readonly channelError: string | null;
+  readonly done: boolean;
+}
+
+const QUICK_EXAMPLE_KEYS: readonly StewardMessageKey[] = [
+  "newSteward.quick.example1",
+  "newSteward.quick.example2",
+  "newSteward.quick.example3",
+];
+
+const TOPOLOGY_LABEL_KEYS: Record<ChannelTopology, StewardMessageKey> = {
+  free: "newChannel.topology.free",
+  sequential: "newChannel.topology.sequential",
+  review: "newChannel.topology.review",
+  debate: "newChannel.topology.debate",
+};
+
+function initialAvatarSpec(): StewardAvatarSpec {
+  return { kind: "dotcraft", seed: "steward" };
 }
 
 export function NewStewardDialog({
@@ -68,7 +117,10 @@ export function NewStewardDialog({
   onOpenChange,
   initialTemplateId = null,
   initialExpandTemplates = false,
+  onCreated,
+  onChannelCreated,
 }: NewStewardDialogProps) {
+  const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
   const sdk = useSdk();
   const navigate = useBbNavigate();
@@ -83,27 +135,54 @@ export function NewStewardDialog({
     () => projects.filter((project) => project.kind === "standard"),
     [projects],
   );
+  const idPrefix = useId();
 
-  const [templateId, setTemplateId] = useState<string | null>(initialTemplateId);
-  const [templatesOpen, setTemplatesOpen] = useState(
-    initialExpandTemplates || Boolean(initialTemplateId),
+  const [mode, setMode] = useState<CreateMode>(
+    initialTemplateId ? "custom" : initialExpandTemplates ? "team" : "quick",
   );
+  const [starterTeams, setStarterTeams] =
+    useState<readonly StarterTeamTemplate[]>(STEWARD_STARTER_TEAMS);
+  const [createTeamChannel, setCreateTeamChannel] = useState(true);
+
+  // Shared runtime state
+  const [hostId, setHostId] = useState<string | null>(null);
+  const [boundProjectId, setBoundProjectId] = useState<string | null>(null);
+  const [modelValue, setModelValue] =
+    useState<ExperimentalProviderModelPickerValue | null>(null);
+  const [resolvingModel, setResolvingModel] = useState(false);
+  const [modelRetryNonce, setModelRetryNonce] = useState(0);
+  const [permissionMode, setPermissionMode] =
+    useState<StewardPermissionMode>("auto");
+
+  // Quick mode state
+  const [quickPrompt, setQuickPrompt] = useState("");
+  const [synthesizing, setSynthesizing] = useState(false);
+  const [blueprint, setBlueprint] = useState<BlueprintSynthesisResult | null>(null);
+  const [quickName, setQuickName] = useState("");
+  const [quickRole, setQuickRole] = useState("");
+  const [quickSoul, setQuickSoul] = useState("");
+  const [quickAvatar, setQuickAvatar] = useState<StewardAvatarSpec>(initialAvatarSpec);
+  const [quickScheduleEnabled, setQuickScheduleEnabled] = useState(true);
+  const [quickStudioOpen, setQuickStudioOpen] = useState(false);
+
+  // Team mode state
+  const [deployingTeamId, setDeployingTeamId] = useState<string | null>(null);
+  const [teamProgress, setTeamProgress] = useState<TeamDeployProgress | null>(null);
+
+  // Custom mode state
+  const [templateId, setTemplateId] = useState<string | null>(initialTemplateId);
   const [name, setName] = useState("");
   const [tagline, setTagline] = useState("");
   const [folderName, setFolderName] = useState("");
-  const [avatar, setAvatar] = useState<StewardAvatarSpec>({
-    kind: "symbol",
-    glyph: "ST",
-    tone: "blue",
-  });
-  const [hostId, setHostId] = useState<string | null>(null);
-  const [boundProjectId, setBoundProjectId] = useState<string | null>(null);
-  const [modelValue, setModelValue] = useState<ExperimentalProviderModelPickerValue | null>(null);
-  const [resolvingModel, setResolvingModel] = useState(false);
-  const [modelRetryNonce, setModelRetryNonce] = useState(0);
-  const [permissionMode, setPermissionMode] = useState<StewardPermissionMode>("auto");
+  const [avatar, setAvatar] = useState<StewardAvatarSpec>(initialAvatarSpec);
+  const [soulMarkdown, setSoulMarkdown] = useState("");
+
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const dialogContentRef = useRef<HTMLDivElement | null>(null);
+  const appliedInitialTemplateRef = useRef(false);
+
+  const busy = submitting || deployingTeamId !== null;
 
   const primaryHostId = useMemo(
     () => hosts.find((host) => host.isPrimary)?.id ?? hosts[0]?.id ?? null,
@@ -120,22 +199,56 @@ export function NewStewardDialog({
     [templateId, templates],
   );
 
-  // Reset form fields strictly on open transition so late template loads never wipe user input.
+  const applyTemplate = (tpl: StewardTemplateSeed | null) => {
+    if (!tpl) {
+      setTemplateId(null);
+      return;
+    }
+    setTemplateId(tpl.id);
+    setName(tpl.name);
+    setTagline(tpl.tagline);
+    setFolderName(tpl.folderName);
+    setAvatar(tpl.avatar);
+    setSoulMarkdown(tpl.soul);
+  };
+  const applyTemplateRef = useRef(applyTemplate);
+  applyTemplateRef.current = applyTemplate;
+  const primaryHostIdRef = useRef(primaryHostId);
+  primaryHostIdRef.current = primaryHostId;
+
+  // Reset form fields strictly on open transition so late provider/template loads never wipe user input.
   useEffect(() => {
     if (!open) return;
-    setTemplatesOpen(initialExpandTemplates || Boolean(initialTemplateId));
-    setHostId(primaryHostId);
+    setMode(
+      initialTemplateId ? "custom" : initialExpandTemplates ? "team" : "quick",
+    );
+    setHostId(primaryHostIdRef.current);
     setBoundProjectId(null);
     setPermissionMode("auto");
     setModelValue(null);
+    setSubmitError(null);
+    setStarterTeams(STEWARD_STARTER_TEAMS);
+    setCreateTeamChannel(true);
+
+    setQuickPrompt("");
+    setBlueprint(null);
+    setQuickName("");
+    setQuickRole("");
+    setQuickSoul("");
+    setQuickAvatar(initialAvatarSpec());
+    setQuickScheduleEnabled(true);
+    setQuickStudioOpen(false);
+    setSynthesizing(false);
+
+    setDeployingTeamId(null);
+    setTeamProgress(null);
+
+    appliedInitialTemplateRef.current = false;
     if (initialTemplateId) {
       const tpl = templatesRef.current.find((entry) => entry.id === initialTemplateId);
       if (tpl) {
-        setTemplateId(tpl.id);
-        setName(tpl.name);
-        setTagline(tpl.tagline);
-        setFolderName(tpl.folderName);
-        setAvatar(tpl.avatar);
+        applyTemplateRef.current(tpl);
+        appliedInitialTemplateRef.current = true;
         return;
       }
     }
@@ -143,8 +256,40 @@ export function NewStewardDialog({
     setName("");
     setTagline("");
     setFolderName("");
-    setAvatar({ kind: "symbol", glyph: "ST", tone: "blue" });
-  }, [open, initialTemplateId, initialExpandTemplates, primaryHostId]);
+    setAvatar(initialAvatarSpec());
+    setSoulMarkdown("");
+  }, [open, initialTemplateId, initialExpandTemplates]);
+
+  // Load starter teams from RPC (fallback to bundled templates).
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void rpc
+      .call("listTemplates", {})
+      .then((res) => {
+        if (cancelled) return;
+        if (res.starterTeams.length > 0) {
+          setStarterTeams(res.starterTeams);
+        }
+      })
+      .catch(() => {
+        // Bundled starter teams remain available.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, rpc]);
+
+  // Apply an initial template that finished loading after the dialog opened.
+  useEffect(() => {
+    if (!open || appliedInitialTemplateRef.current || !initialTemplateId) return;
+    if (templates.length === 0) return;
+    const tpl = templates.find((entry) => entry.id === initialTemplateId);
+    if (!tpl) return;
+    appliedInitialTemplateRef.current = true;
+    setMode("custom");
+    applyTemplateRef.current(tpl);
+  }, [open, initialTemplateId, templates]);
 
   // Default to the real primary host once hosts load (avoids duplicate "Primary machine" option).
   useEffect(() => {
@@ -156,11 +301,11 @@ export function NewStewardDialog({
   useEffect(() => {
     if (!open) return;
     return attachWindowEscapeGuard(dialogContentRef.current, () => {
-      if (!submitting) {
+      if (!busy) {
         onOpenChange(false);
       }
     });
-  }, [open, submitting, onOpenChange]);
+  }, [open, busy, onOpenChange]);
 
   // Seed provider/model/reasoningLevel from the live catalog, falling back across all available providers.
   useEffect(() => {
@@ -196,7 +341,6 @@ export function NewStewardDialog({
           const res = await sdk.providers.models(args);
           if (cancelled) return;
 
-          // Enqueue any host-available providers reported by execution-options.
           if (Array.isArray(res.providers)) {
             const hostOrder = buildCandidateProviderOrder(res.providers);
             if (!fallbackProviderId && hostOrder[0]) {
@@ -262,28 +406,145 @@ export function NewStewardDialog({
     modelRetryNonce,
   ]);
 
-  const applyTemplate = (tpl: StewardTemplateSeed | null) => {
-    if (!tpl) {
-      setTemplateId(null);
-      return;
+  const requireRuntime = (): boolean => {
+    if (!modelValue?.model.trim()) {
+      setSubmitError(t("newSteward.error.modelRequired"));
+      return false;
     }
-    setTemplateId(tpl.id);
-    setName(tpl.name);
-    setTagline(tpl.tagline);
-    setFolderName(tpl.folderName);
-    setAvatar(tpl.avatar);
+    return true;
   };
 
-  const handleSubmit = async () => {
-    const trimmedName = name.trim();
-    if (!trimmedName || !modelValue?.model.trim() || submitting) return;
-    setSubmitting(true);
+  const handleSynthesize = async (promptOverride?: string) => {
+    const prompt = (promptOverride ?? quickPrompt).trim();
+    if (!prompt || synthesizing) return;
+    if (promptOverride !== undefined) setQuickPrompt(promptOverride);
+    setSynthesizing(true);
+    setSubmitError(null);
     try {
+      const result = await rpc.call("synthesizeBlueprint", { prompt });
+      setBlueprint(result);
+      setQuickName(result.name);
+      setQuickRole(result.role);
+      setQuickSoul(result.soulMarkdown);
+      setQuickAvatar(
+        normalizeStewardAvatarSpec(result.avatarSpec, {
+          name: result.name,
+          seed: result.slug,
+        }),
+      );
+      setQuickScheduleEnabled(result.starterSchedules.length > 0);
+      setQuickStudioOpen(false);
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: t("newSteward.error.blueprintFailed"),
+      });
+    } finally {
+      setSynthesizing(false);
+    }
+  };
+
+  const handleCreateQuick = async () => {
+    const trimmedName = quickName.trim();
+    if (!trimmedName) {
+      setSubmitError(t("newSteward.error.nameRequired"));
+      return;
+    }
+    if (!requireRuntime() || !modelValue) return;
+    if (busy) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const avatarSpec = normalizeStewardAvatarSpec(quickAvatar, {
+        name: trimmedName,
+        seed: blueprint?.slug ?? trimmedName,
+      });
+      const created = await rpc.call("createSteward", {
+        name: trimmedName,
+        tagline: quickRole.trim(),
+        folderName: null,
+        avatarSpec,
+        ...(quickSoul.trim() ? { soulMarkdown: quickSoul.trim() } : {}),
+        hostId,
+        boundProjectId,
+        providerId: modelValue.providerId,
+        model: modelValue.model,
+        reasoningLevel: modelValue.reasoningLevel,
+        serviceTier: modelValue.serviceTier ?? null,
+        permissionMode,
+        followUpMode: "steer",
+      });
+
+      if (blueprint && quickScheduleEnabled && blueprint.starterSchedules.length > 0) {
+        for (const schedule of blueprint.starterSchedules) {
+          try {
+            await rpc.call("createSchedule", {
+              stewardId: created.steward.id,
+              kind: schedule.kind,
+              name: schedule.name,
+              prompt: schedule.prompt,
+              cronExpr: schedule.cronExpr,
+              timezone: schedule.timezone,
+              runAt: schedule.runAt,
+              quietWhenOk: schedule.quietWhenOk,
+            });
+          } catch (error) {
+            experimental_showErrorToast({
+              error,
+              fallbackMessage: t("newSteward.error.createFailed"),
+            });
+          }
+        }
+      }
+
+      invalidateStewardScopes(created.steward.id, [
+        "stewards",
+        "chats",
+        "home",
+        "schedules",
+      ]);
+      onCreated?.(created.steward.id);
+      onOpenChange(false);
+      navigate.toPluginPanel("steward", {
+        subPath: buildStewardSubPath({ slug: created.steward.slug }),
+      });
+    } catch (error) {
+      experimental_showErrorToast({
+        error,
+        fallbackMessage: t("newSteward.error.createFailed"),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateCustom = async () => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setSubmitError(t("newSteward.error.nameRequired"));
+      return;
+    }
+    if (!requireRuntime() || !modelValue) return;
+    if (busy) return;
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const trimmedSoul = soulMarkdown.trim();
       const created = await rpc.call("createSteward", {
         name: trimmedName,
         tagline: tagline.trim(),
         folderName: folderName.trim() ? folderName.trim() : null,
-        avatar,
+        avatarSpec: normalizeStewardAvatarSpec(avatar, { name: trimmedName }),
+        ...(trimmedSoul
+          ? { soulMarkdown: trimmedSoul }
+          : selectedTemplate
+            ? {}
+            : {
+                soulMarkdown: createDefaultSoulMarkdown(
+                  trimmedName,
+                  tagline.trim(),
+                ),
+              }),
         hostId,
         boundProjectId,
         providerId: modelValue.providerId,
@@ -295,6 +556,7 @@ export function NewStewardDialog({
         ...(selectedTemplate ? { templateId: selectedTemplate.id } : {}),
       });
       invalidateStewardScopes(created.steward.id, ["stewards", "chats", "home"]);
+      onCreated?.(created.steward.id);
       onOpenChange(false);
       navigate.toPluginPanel("steward", {
         subPath: buildStewardSubPath({ slug: created.steward.slug }),
@@ -302,212 +564,343 @@ export function NewStewardDialog({
     } catch (error) {
       experimental_showErrorToast({
         error,
-        fallbackMessage: "Could not create steward",
+        fallbackMessage: t("newSteward.error.createFailed"),
       });
     } finally {
       setSubmitting(false);
     }
   };
 
-  const tone = resolveTonePreset(avatar.tone);
-  const canSubmit =
+  const handleDeployTeam = async (team: StarterTeamTemplate) => {
+    if (busy) return;
+    if (!requireRuntime() || !modelValue) return;
+    setSubmitError(null);
+    setDeployingTeamId(team.id);
+
+    const completed: string[] = [];
+    const failed: TeamDeployFailure[] = [];
+    const createdIds: string[] = [];
+    let firstCreated: { id: string; name: string; slug: string } | null = null;
+    let currentName: string | null = null;
+    let channelName: string | null = null;
+    let channelError: string | null = null;
+
+    const publishProgress = (done: boolean) => {
+      setTeamProgress({
+        teamId: team.id,
+        total: team.members.length,
+        completed: [...completed],
+        failed: [...failed],
+        currentName,
+        channelName,
+        channelError,
+        done,
+      });
+    };
+
+    publishProgress(false);
+
+    try {
+      for (const member of team.members) {
+        currentName = member.name;
+        publishProgress(false);
+        try {
+          const created = await rpc.call("createSteward", {
+            name: member.name,
+            tagline: member.tagline,
+            folderName: member.folderName,
+            avatarSpec: normalizeStewardAvatarSpec(member.avatar, {
+              name: member.name,
+              seed: member.key,
+            }),
+            soulMarkdown: member.soul,
+            memoryMarkdown: member.memory,
+            hostId,
+            boundProjectId,
+            providerId: modelValue.providerId,
+            model: modelValue.model,
+            reasoningLevel: modelValue.reasoningLevel,
+            serviceTier: modelValue.serviceTier ?? null,
+            permissionMode,
+            followUpMode: "steer",
+          });
+          createdIds.push(created.steward.id);
+          if (!firstCreated) {
+            firstCreated = {
+              id: created.steward.id,
+              name: created.steward.name,
+              slug: created.steward.slug,
+            };
+          }
+          completed.push(member.name);
+          invalidateStewardScopes(created.steward.id, ["stewards", "chats", "home"]);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          failed.push({ name: member.name, message });
+          experimental_showErrorToast({
+            error,
+            fallbackMessage: t("newSteward.error.createFailed"),
+          });
+        }
+        publishProgress(false);
+      }
+
+      currentName = null;
+      if (createTeamChannel && createdIds.length > 0 && firstCreated) {
+        try {
+          const channelRes = await rpc.call("createChannel", {
+            name: team.channelName,
+            description: team.channelDescription,
+            topology: team.topology,
+            leadStewardId: firstCreated.id,
+            maxTurns: 6,
+            memberStewardIds: createdIds,
+          });
+          channelName = channelRes.channel.name;
+          onChannelCreated?.(channelRes.channel);
+        } catch (error) {
+          channelError = error instanceof Error ? error.message : String(error);
+          experimental_showErrorToast({
+            error,
+            fallbackMessage: t("newSteward.team.channelFailed", {
+              message: channelError,
+            }),
+          });
+        }
+      }
+
+      publishProgress(true);
+      invalidateStewardScopes(undefined, ["stewards", "chats", "home"]);
+
+      if (failed.length === 0 && !channelError) {
+        if (firstCreated) {
+          onCreated?.(firstCreated.id);
+          onOpenChange(false);
+          navigate.toPluginPanel("steward", {
+            subPath: buildStewardSubPath({ slug: firstCreated.slug }),
+          });
+        }
+      } else if (failed.length > 0) {
+        setSubmitError(t("newSteward.team.partialFailureTitle"));
+      }
+    } finally {
+      setDeployingTeamId(null);
+    }
+  };
+
+  const activeAvatar = mode === "quick" ? quickAvatar : avatar;
+  const tone = resolveTonePreset(activeAvatar.tone ?? activeAvatar.color);
+  const canSubmitQuick =
+    Boolean(quickName.trim()) &&
+    modelValue !== null &&
+    Boolean(modelValue.model.trim()) &&
+    !busy &&
+    !synthesizing;
+  const canSubmitCustom =
     Boolean(name.trim()) &&
     modelValue !== null &&
     Boolean(modelValue.model.trim()) &&
-    !submitting;
+    !busy;
+  const slugPreview = slugifyStewardName(name.trim() || "steward");
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!submitting) onOpenChange(next); }}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!busy) onOpenChange(next);
+      }}
+    >
       <DialogContent
         ref={dialogContentRef}
-        className="flex max-h-[90dvh] max-w-lg flex-col overflow-hidden p-0"
+        data-bb-plugin="steward"
+        className="steward-control-surface flex max-h-[90dvh] max-w-xl flex-col overflow-hidden p-0"
       >
         <div className={cn("h-2 w-full shrink-0 bg-gradient-to-r", tone.bandClass)} />
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pt-3 pb-4">
           <DialogHeader>
-            <DialogTitle>New steward</DialogTitle>
-            <DialogDescription>
-              Provisions a persistent markdown Home and hidden Home Chat for ongoing work.
-            </DialogDescription>
+            <DialogTitle>{t("newSteward.title")}</DialogTitle>
+            <DialogDescription>{t("newSteward.description")}</DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-3">
-            <div className="flex items-start gap-3">
-              <StewardAvatar name={name || "Steward"} avatar={avatar} size="lg" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  {STEWARD_TONE_PRESETS.map((preset) => (
-                    <Button
-                      key={preset.id}
-                      type="button"
-                      variant={avatar.tone === preset.id ? "secondary" : "ghost"}
-                      size="icon"
-                      aria-label={`Tone ${preset.label}`}
-                      onClick={() => setAvatar((prev) => ({ ...prev, tone: preset.id }))}
-                    >
-                      <span className={cn("size-3 rounded-full", preset.swatchClass)} />
-                    </Button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  {STEWARD_AVATAR_GLYPHS.map((glyph) => (
-                    <Button
-                      key={glyph}
-                      type="button"
-                      variant={avatar.glyph === glyph ? "secondary" : "ghost"}
-                      size="sm"
-                      onClick={() =>
-                        setAvatar((prev) => ({ ...prev, kind: "symbol", glyph }))
-                      }
-                    >
-                      {glyph}
-                    </Button>
-                  ))}
-                </div>
-              </div>
-            </div>
+          <Tabs
+            value={mode}
+            onValueChange={(value) => setMode(value as CreateMode)}
+            className="space-y-3"
+          >
+            <TabsList className="steward-segmented grid h-auto min-h-9 w-full grid-cols-3">
+              <TabsTrigger value="quick" className="gap-1.5 text-xs">
+                <Icon name="steward-sparkles" className="size-3.5" aria-hidden="true" />
+                {t("newSteward.tab.quick")}
+              </TabsTrigger>
+              <TabsTrigger value="team" className="gap-1.5 text-xs">
+                <Icon name="steward-users" className="size-3.5" aria-hidden="true" />
+                {t("newSteward.tab.team")}
+              </TabsTrigger>
+              <TabsTrigger value="custom" className="gap-1.5 text-xs">
+                <Icon name="steward-sliders" className="size-3.5" aria-hidden="true" />
+                {t("newSteward.tab.custom")}
+              </TabsTrigger>
+            </TabsList>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="new-steward-name">Name</Label>
-                <Input
-                  id="new-steward-name"
-                  value={name}
-                  placeholder="PR Shepherd"
-                  maxLength={80}
-                  disabled={submitting}
-                  onChange={(event) => setName(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-                      event.preventDefault();
-                      void handleSubmit();
-                    }
-                  }}
+            <TabsContent value="quick" className="mt-0 space-y-3">
+              <div className="space-y-2">
+                <Label htmlFor={`${idPrefix}-quick-prompt`}>
+                  {t("newSteward.quick.promptLabel")}
+                </Label>
+                <Textarea
+                  id={`${idPrefix}-quick-prompt`}
+                  rows={3}
+                  className="resize-none sm:resize-y"
+                  value={quickPrompt}
+                  disabled={busy || synthesizing}
+                  placeholder={t("newSteward.quick.promptPlaceholder")}
+                  onChange={(event) => setQuickPrompt(event.target.value)}
                 />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="new-steward-folder">Folder (optional)</Label>
-                <Input
-                  id="new-steward-folder"
-                  value={folderName}
-                  placeholder="Engineering"
-                  maxLength={64}
-                  disabled={submitting}
-                  onChange={(event) => setFolderName(event.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="new-steward-tagline">Tagline</Label>
-              <Input
-                id="new-steward-tagline"
-                value={tagline}
-                placeholder="Tracks open pull requests, CI checks, and merge readiness."
-                maxLength={240}
-                disabled={submitting}
-                onChange={(event) => setTagline(event.target.value)}
-              />
-            </div>
-
-            <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">Runs on</span>
-                <span className="text-xs text-muted-foreground">Home: personal project</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <StewardHostSelect
-                  hosts={hosts}
-                  value={hostId}
-                  onChange={(nextHostId) => {
-                    setHostId(nextHostId);
-                    setModelValue(null);
-                  }}
-                  allowDefaultNull={hosts.length === 0}
-                  disabled={submitting}
-                  className="w-40"
-                />
-                {modelValue ? (
-                  <StewardRuntimePickers
-                    hostId={hostId}
-                    value={modelValue}
-                    permissionMode={permissionMode}
-                    onModelChange={setModelValue}
-                    onPermissionChange={setPermissionMode}
-                    disabled={submitting}
-                    align="start"
-                  />
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-muted-foreground">
-                      {resolvingModel || providerState.status === "loading"
-                        ? "Loading live models…"
-                        : "No available provider model found"}
-                    </span>
-                    {!resolvingModel && providerState.status !== "loading" ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_EXAMPLE_KEYS.map((key) => {
+                    const sample = t(key);
+                    return (
                       <Button
+                        key={key}
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => setModelRetryNonce((n) => n + 1)}
+                        disabled={busy || synthesizing}
+                        className="h-auto max-w-full py-1 text-left text-[11px] text-muted-foreground whitespace-normal"
+                        onClick={() => void handleSynthesize(sample)}
                       >
-                        Retry
+                        {sample}
                       </Button>
-                    ) : null}
-                  </div>
-                )}
+                    );
+                  })}
+                </div>
               </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="new-steward-repo" className="text-xs font-medium">
-                  Code repository (for Git worktree workers)
-                </Label>
-                <Select
-                  value={boundProjectId ?? "__none__"}
-                  disabled={submitting}
-                  onValueChange={(value) =>
-                    setBoundProjectId(value === "__none__" ? null : value)
-                  }
-                >
-                  <SelectTrigger id="new-steward-repo">
-                    <SelectValue placeholder="None (personal tasks only)" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__none__">None (personal tasks only)</SelectItem>
-                    {standardProjects.map((project) => (
-                      <SelectItem key={project.id} value={project.id}>
-                        {project.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
 
-            <Collapsible open={templatesOpen} onOpenChange={setTemplatesOpen}>
-              <div className="flex items-center justify-between">
-                <CollapsibleTrigger asChild>
-                  <Button type="button" variant="ghost" size="sm" className="gap-1.5 px-1.5">
-                    <Icon
-                      name={templatesOpen ? "ChevronDown" : "ChevronRight"}
-                      className="size-3.5"
-                      aria-hidden="true"
-                    />
-                    <span>Templates ({templates.length})</span>
-                  </Button>
-                </CollapsibleTrigger>
-                {selectedTemplate ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => applyTemplate(null)}
-                  >
-                    Clear template
-                  </Button>
-                ) : null}
-              </div>
-              <CollapsibleContent className="pt-2">
-                <div className="grid max-h-48 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+              {blueprint ? (
+                <Card className="border-primary/30 bg-muted/20">
+                  <CardContent className="space-y-3 p-3.5">
+                    <div className="flex items-start gap-3">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        disabled={busy}
+                        aria-label={t("newSteward.quick.avatarStudioHint")}
+                        className="h-auto shrink-0 rounded-lg p-0"
+                        onClick={() => setQuickStudioOpen((value) => !value)}
+                      >
+                        <StewardAvatar
+                          name={quickName || blueprint.name}
+                          seed={blueprint.slug}
+                          avatar={quickAvatar}
+                          size={56}
+                          interactive
+                          ariaLabel={t("newSteward.quick.avatarStudioHint")}
+                        />
+                      </Button>
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="space-y-1">
+                          <Label
+                            htmlFor={`${idPrefix}-quick-name`}
+                            className="text-xs"
+                          >
+                            {t("newSteward.quick.nameLabel")}
+                          </Label>
+                          <Input
+                            id={`${idPrefix}-quick-name`}
+                            value={quickName}
+                            maxLength={80}
+                            disabled={busy}
+                            onChange={(event) => setQuickName(event.target.value)}
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label
+                            htmlFor={`${idPrefix}-quick-role`}
+                            className="text-xs"
+                          >
+                            {t("newSteward.quick.roleLabel")}
+                          </Label>
+                          <Input
+                            id={`${idPrefix}-quick-role`}
+                            value={quickRole}
+                            maxLength={240}
+                            disabled={busy}
+                            onChange={(event) => setQuickRole(event.target.value)}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] leading-snug text-muted-foreground">
+                      {t("newSteward.quick.editHint")}
+                    </p>
+
+                    {quickStudioOpen ? (
+                      <StewardAvatarStudio
+                        value={quickAvatar}
+                        onChange={setQuickAvatar}
+                        name={quickName || blueprint.name}
+                        seed={blueprint.slug}
+                        disabled={busy}
+                      />
+                    ) : null}
+
+                    <div className="space-y-1">
+                      <Label
+                        htmlFor={`${idPrefix}-quick-soul`}
+                        className="text-xs"
+                      >
+                        {t("newSteward.quick.soulLabel")}
+                      </Label>
+                      <Textarea
+                        id={`${idPrefix}-quick-soul`}
+                        rows={4}
+                        className="text-xs leading-relaxed"
+                        value={quickSoul}
+                        disabled={busy}
+                        onChange={(event) => setQuickSoul(event.target.value)}
+                      />
+                    </div>
+
+                    {blueprint.starterSchedules.length > 0 ? (
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-medium text-foreground">
+                            {t("newSteward.quick.starterSchedule")}
+                          </p>
+                          <p className="truncate text-[11px] text-muted-foreground">
+                            {t("newSteward.quick.starterScheduleHint", {
+                              cron: blueprint.starterSchedules[0]?.cronExpr ?? "",
+                            })}
+                          </p>
+                        </div>
+                        <Switch
+                          checked={quickScheduleEnabled}
+                          disabled={busy}
+                          onCheckedChange={setQuickScheduleEnabled}
+                        />
+                      </div>
+                    ) : null}
+                  </CardContent>
+                </Card>
+              ) : (
+                <p className="rounded-md border border-dashed border-border p-3 text-xs text-muted-foreground">
+                  {t("newSteward.quick.emptyPrompt")}
+                </p>
+              )}
+            </TabsContent>
+
+            <TabsContent value="team" className="mt-0 space-y-3">
+              <div className="space-y-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {t("newSteward.team.templatesHeading")}
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("newSteward.team.templatesHint")}
+                  </p>
+                </div>
+                <div className="grid max-h-52 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
                   {templates.map((tpl) => {
                     const active = selectedTemplate?.id === tpl.id;
                     return (
@@ -515,52 +908,525 @@ export function NewStewardDialog({
                         key={tpl.id}
                         type="button"
                         variant="ghost"
-                        onClick={() => applyTemplate(tpl)}
+                        disabled={busy}
+                        onClick={() => {
+                          applyTemplate(tpl);
+                          setMode("custom");
+                        }}
                         className={cn(
-                          "h-auto w-full items-start justify-start gap-2 rounded-md border p-2 text-left font-normal whitespace-normal",
+                          "steward-card-hover h-auto w-full items-start justify-start gap-2 rounded-lg border p-2 text-left font-normal whitespace-normal",
                           active
                             ? "border-foreground bg-accent"
-                            : "border-border bg-card hover:bg-accent/50",
+                            : "border-border bg-card",
                         )}
                       >
-                        <StewardAvatar name={tpl.name} avatar={tpl.avatar} size="sm" />
+                        <StewardAvatar
+                          name={tpl.name}
+                          seed={tpl.id}
+                          avatar={tpl.avatar}
+                          size="sm"
+                          motion="reduced"
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-xs font-medium text-foreground">
                               {tpl.name}
                             </span>
-                            {active ? <Badge variant="default">Selected</Badge> : null}
+                            <Badge variant="outline" className="shrink-0">
+                              {tpl.folderName}
+                            </Badge>
                           </div>
                           <p className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">
                             {tpl.tagline}
                           </p>
+                          <span className="mt-1 block text-[10px] font-medium text-primary">
+                            {t("newSteward.team.useTemplate")}
+                          </span>
                         </div>
                       </Button>
                     );
                   })}
                 </div>
-              </CollapsibleContent>
-            </Collapsible>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/20 px-3 py-2">
+                <Label
+                  htmlFor={`${idPrefix}-team-channel`}
+                  className="text-xs font-medium"
+                >
+                  {t("newSteward.team.createChannel")}
+                </Label>
+                <Switch
+                  id={`${idPrefix}-team-channel`}
+                  checked={createTeamChannel}
+                  disabled={busy}
+                  onCheckedChange={setCreateTeamChannel}
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {t("newSteward.team.teamsHeading")}
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    {t("newSteward.team.teamsHint")}
+                  </p>
+                </div>
+
+                {starterTeams.map((team) => {
+                  const progress =
+                    teamProgress?.teamId === team.id ? teamProgress : null;
+                  const isDeploying = deployingTeamId === team.id;
+                  const doneCount = progress?.completed.length ?? 0;
+                  return (
+                    <Card key={team.id} className="steward-card-hover">
+                      <CardContent className="space-y-2.5 p-3.5">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <h4 className="text-sm font-semibold text-foreground">
+                                {team.name}
+                              </h4>
+                              <Pill variant="outline" size="sm">
+                                {t("newSteward.team.teamChannelLabel", {
+                                  name: team.channelName,
+                                })}
+                              </Pill>
+                              <Pill variant="outline" size="sm">
+                                {t(TOPOLOGY_LABEL_KEYS[team.topology])}
+                              </Pill>
+                            </div>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {team.tagline}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="shrink-0 gap-1.5 text-xs"
+                            disabled={busy || !modelValue?.model.trim()}
+                            onClick={() => void handleDeployTeam(team)}
+                          >
+                            <Icon
+                              name="steward-users"
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                            {isDeploying
+                              ? t("newSteward.team.hiringTeam")
+                              : t("newSteward.team.hireTeam")}
+                          </Button>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {team.members.map((member) => (
+                            <div
+                              key={member.key}
+                              className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/20 px-2 py-1"
+                            >
+                              <StewardAvatar
+                                name={member.name}
+                                seed={member.key}
+                                avatar={member.avatar}
+                                size="xs"
+                                motion="reduced"
+                              />
+                              <div className="min-w-0">
+                                <p className="text-xs font-medium text-foreground">
+                                  {member.name}
+                                </p>
+                                <p className="text-[10px] text-muted-foreground">
+                                  {member.roleLabel}
+                                </p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        {progress ? (
+                          <div className="space-y-2 rounded-md border border-border bg-background p-2.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                              <span className="font-medium text-foreground">
+                                {t("newSteward.team.memberProgress")}
+                              </span>
+                              <span className="tabular-nums">
+                                {doneCount}/{progress.total}
+                              </span>
+                            </div>
+                            <div className="space-y-1">
+                              {team.members.map((member) => {
+                                const created = progress.completed.includes(member.name);
+                                const failure = progress.failed.find(
+                                  (entry) => entry.name === member.name,
+                                );
+                                const creating =
+                                  !progress.done &&
+                                  !created &&
+                                  !failure &&
+                                  progress.currentName === member.name;
+                                return (
+                                  <div
+                                    key={member.key}
+                                    className="flex items-center gap-2 text-[11px]"
+                                  >
+                                    {created ? (
+                                      <Icon
+                                        name="Check"
+                                        className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                                        aria-hidden="true"
+                                      />
+                                    ) : failure ? (
+                                      <Icon
+                                        name="AlertCircle"
+                                        className="size-3.5 shrink-0 text-destructive"
+                                        aria-hidden="true"
+                                      />
+                                    ) : creating ? (
+                                      <Icon
+                                        name="Loading"
+                                        className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                                        aria-hidden="true"
+                                      />
+                                    ) : (
+                                      <Icon
+                                        name="Circle"
+                                        className="size-3.5 shrink-0 text-muted-foreground/60"
+                                        aria-hidden="true"
+                                      />
+                                    )}
+                                    <span className="min-w-0 flex-1 truncate text-foreground">
+                                      {member.name}
+                                    </span>
+                                    <span className="min-w-0 max-w-[55%] truncate text-muted-foreground">
+                                      {created
+                                        ? t("newSteward.team.memberCreated")
+                                        : failure
+                                          ? t("newSteward.team.memberFailed", {
+                                              message: failure.message,
+                                            })
+                                          : creating
+                                            ? t("newSteward.team.memberCreating")
+                                            : t("newSteward.team.memberPending")}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            {progress.channelName ? (
+                              <p className="text-[11px] text-muted-foreground">
+                                {t("newSteward.team.channelCreated", {
+                                  name: progress.channelName,
+                                })}
+                              </p>
+                            ) : null}
+                            {progress.channelError ? (
+                              <p className="text-[11px] text-destructive-text">
+                                {t("newSteward.team.channelFailed", {
+                                  message: progress.channelError,
+                                })}
+                              </p>
+                            ) : null}
+
+                            {progress.done &&
+                            (progress.failed.length > 0 || progress.channelError) ? (
+                              <Alert variant="destructive" className="p-2.5">
+                                <AlertTitle className="text-xs">
+                                  {progress.failed.length > 0
+                                    ? t("newSteward.team.partialFailureTitle")
+                                    : t("newSteward.team.channelFailed", {
+                                        message: progress.channelError ?? "",
+                                      })}
+                                </AlertTitle>
+                                <AlertDescription className="space-y-1 text-[11px]">
+                                  {progress.failed.length > 0 ? (
+                                    <p>
+                                      {t("newSteward.team.partialFailureBody", {
+                                        created: progress.completed.length,
+                                        failed: progress.failed.length,
+                                      })}
+                                    </p>
+                                  ) : null}
+                                  {progress.failed.map((entry) => (
+                                    <p key={entry.name} className="break-words">
+                                      {t("newSteward.team.memberFailed", {
+                                        message: `${entry.name} · ${entry.message}`,
+                                      })}
+                                    </p>
+                                  ))}
+                                </AlertDescription>
+                              </Alert>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            </TabsContent>
+
+            <TabsContent value="custom" className="mt-0 space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${idPrefix}-custom-template`} className="text-xs">
+                    {t("newSteward.custom.templateLabel")}
+                  </Label>
+                  <Select
+                    value={templateId ?? "__none__"}
+                    disabled={busy}
+                    onValueChange={(value) => {
+                      if (value === "__none__") {
+                        applyTemplate(null);
+                        setSoulMarkdown("");
+                        return;
+                      }
+                      const tpl = templates.find((entry) => entry.id === value) ?? null;
+                      applyTemplate(tpl);
+                    }}
+                  >
+                    <SelectTrigger id={`${idPrefix}-custom-template`}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__none__">
+                        {t("newSteward.custom.templateNone")}
+                      </SelectItem>
+                      {templates.map((tpl) => (
+                        <SelectItem key={tpl.id} value={tpl.id}>
+                          {tpl.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${idPrefix}-custom-folder`} className="text-xs">
+                    {t("newSteward.custom.folderLabel")}
+                  </Label>
+                  <Input
+                    id={`${idPrefix}-custom-folder`}
+                    value={folderName}
+                    maxLength={64}
+                    disabled={busy}
+                    placeholder={t("newSteward.custom.folderPlaceholder")}
+                    onChange={(event) => setFolderName(event.target.value)}
+                  />
+                </div>
+              </div>
+
+              <StewardAvatarStudio
+                value={avatar}
+                onChange={setAvatar}
+                name={name || "Steward"}
+                seed={slugPreview}
+                disabled={busy}
+              />
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${idPrefix}-custom-name`} className="text-xs">
+                    {t("newSteward.custom.nameLabel")}
+                  </Label>
+                  <Input
+                    id={`${idPrefix}-custom-name`}
+                    value={name}
+                    maxLength={80}
+                    disabled={busy}
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor={`${idPrefix}-custom-slug`} className="text-xs">
+                    {t("newSteward.custom.slugLabel")}
+                  </Label>
+                  <Input
+                    id={`${idPrefix}-custom-slug`}
+                    value={slugPreview}
+                    readOnly
+                    disabled={busy}
+                    className="text-muted-foreground"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                {t("newSteward.custom.slugHint")}
+              </p>
+
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-custom-tagline`} className="text-xs">
+                  {t("newSteward.custom.descriptionLabel")}
+                </Label>
+                <Input
+                  id={`${idPrefix}-custom-tagline`}
+                  value={tagline}
+                  maxLength={240}
+                  disabled={busy}
+                  onChange={(event) => setTagline(event.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor={`${idPrefix}-custom-soul`} className="text-xs">
+                  {t("newSteward.custom.soulLabel")}
+                </Label>
+                <Textarea
+                  id={`${idPrefix}-custom-soul`}
+                  rows={5}
+                  value={soulMarkdown}
+                  disabled={busy}
+                  placeholder={t("newSteward.custom.soulPlaceholder")}
+                  className="text-xs leading-relaxed"
+                  onChange={(event) => setSoulMarkdown(event.target.value)}
+                />
+              </div>
+            </TabsContent>
+          </Tabs>
+
+          <div className="space-y-2 rounded-md border border-border bg-muted/30 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">
+                {t("newSteward.runtime.heading")}
+              </span>
+              <span className="text-xs text-muted-foreground">
+                {t("newSteward.runtime.homeHint")}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <StewardHostSelect
+                hosts={hosts}
+                value={hostId}
+                onChange={(nextHostId) => {
+                  setHostId(nextHostId);
+                  setModelValue(null);
+                }}
+                allowDefaultNull={hosts.length === 0}
+                disabled={busy}
+                className="w-40"
+              />
+              {modelValue ? (
+                <StewardRuntimePickers
+                  hostId={hostId}
+                  value={modelValue}
+                  permissionMode={permissionMode}
+                  onModelChange={setModelValue}
+                  onPermissionChange={setPermissionMode}
+                  disabled={busy}
+                  align="start"
+                />
+              ) : (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    {resolvingModel || providerState.status === "loading"
+                      ? t("newSteward.runtime.loadingModels")
+                      : t("newSteward.runtime.noModels")}
+                  </span>
+                  {!resolvingModel && providerState.status !== "loading" ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setModelRetryNonce((n) => n + 1)}
+                    >
+                      {t("newSteward.runtime.retry")}
+                    </Button>
+                  ) : null}
+                </div>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              <Label
+                htmlFor={`${idPrefix}-repo`}
+                className="text-xs font-medium"
+              >
+                {t("newSteward.runtime.repoLabel")}
+              </Label>
+              <Select
+                value={boundProjectId ?? "__none__"}
+                disabled={busy}
+                onValueChange={(value) =>
+                  setBoundProjectId(value === "__none__" ? null : value)
+                }
+              >
+                <SelectTrigger id={`${idPrefix}-repo`}>
+                  <SelectValue placeholder={t("newSteward.runtime.repoNone")} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none__">
+                    {t("newSteward.runtime.repoNone")}
+                  </SelectItem>
+                  {standardProjects.map((project) => (
+                    <SelectItem key={project.id} value={project.id}>
+                      {project.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
+
+          {submitError ? (
+            <p role="alert" className="text-xs text-destructive-text">
+              {submitError}
+            </p>
+          ) : null}
         </div>
 
         <DialogFooter className="shrink-0 border-t border-border bg-background px-5 py-3">
           <Button
             type="button"
             variant="outline"
-            disabled={submitting}
+            disabled={busy}
             onClick={() => onOpenChange(false)}
           >
-            Cancel
+            {t("common.cancel")}
           </Button>
-          <Button
-            type="button"
-            variant="default"
-            disabled={!canSubmit}
-            onClick={() => void handleSubmit()}
-          >
-            {submitting ? "Creating..." : "Create steward"}
-          </Button>
+          {mode === "quick" ? (
+            blueprint ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={synthesizing || busy || !quickPrompt.trim()}
+                  onClick={() => void handleSynthesize()}
+                >
+                  <Icon name="RotateCcw" className="size-3.5" aria-hidden="true" />
+                  {t("newSteward.quick.regenerate")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="default"
+                  disabled={!canSubmitQuick}
+                  onClick={() => void handleCreateQuick()}
+                >
+                  {submitting ? t("common.creating") : t("newSteward.quick.confirm")}
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                variant="default"
+                disabled={synthesizing || !quickPrompt.trim()}
+                onClick={() => void handleSynthesize()}
+              >
+                <Icon name="steward-sparkles" className="size-3.5" aria-hidden="true" />
+                {synthesizing
+                  ? t("common.loading")
+                  : t("newSteward.quick.generate")}
+              </Button>
+            )
+          ) : null}
+          {mode === "custom" ? (
+            <Button
+              type="button"
+              variant="default"
+              disabled={!canSubmitCustom}
+              onClick={() => void handleCreateCustom()}
+            >
+              {submitting ? t("common.creating") : t("common.create")}
+            </Button>
+          ) : null}
         </DialogFooter>
       </DialogContent>
     </Dialog>

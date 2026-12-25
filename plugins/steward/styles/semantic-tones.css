@@ -1,0 +1,255 @@
+/* Theme-aware semantic tokens, avatar surfaces, and overlay stacking for bb-plugin-steward */
+
+.steward-control-surface {
+  --input: light-dark(rgb(26 28 31 / 0.16), rgb(255 255 255 / 0.18));
+}
+
+.steward-control-surface [data-slot="select-trigger"],
+.steward-control-surface button[role="combobox"],
+.steward-control-surface input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+.steward-control-surface textarea {
+  border-color: var(--input);
+  background-color: light-dark(rgb(255 255 255 / 0.88), rgb(255 255 255 / 0.04));
+}
+
+.steward-segmented [data-state="on"],
+.steward-segmented [role="tab"][data-state="active"] {
+  background-color: light-dark(
+    var(--background),
+    color-mix(in oklab, var(--foreground) 14%, transparent)
+  );
+  color: var(--foreground);
+  box-shadow: light-dark(
+    0 1px 2px rgb(0 0 0 / 0.08),
+    0 1px 2px rgb(0 0 0 / 0.35)
+  );
+}
+
+.steward-card-hover {
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.steward-card-hover:hover {
+  border-color: color-mix(in oklab, var(--foreground) 22%, var(--border));
+  background-color: color-mix(in oklab, var(--accent) 52%, var(--card));
+  box-shadow: light-dark(
+    0 6px 18px rgb(15 23 42 / 0.06),
+    0 8px 22px rgb(0 0 0 / 0.32)
+  );
+}
+
+.steward-card-hover:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.steward-avatar-ring {
+  transition:
+    box-shadow 180ms ease,
+    border-color 180ms ease,
+    transform 180ms ease;
+}
+
+.steward-avatar-ring:hover {
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--primary) 38%, transparent);
+}
+
+.steward-avatar-surface {
+  background:
+    radial-gradient(
+      circle at 30% 24%,
+      color-mix(in oklab, var(--card) 78%, var(--primary) 22%),
+      transparent 72%
+    ),
+    var(--muted);
+}
+
+.steward-avatar-interactive {
+  cursor: pointer;
+}
+
+.steward-avatar-interactive:hover {
+  transform: translateY(-1px) scale(1.02);
+}
+
+.steward-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  padding: 0.0625rem 0.5rem;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.steward-status-pill-working {
+  background-color: light-dark(rgb(3 105 161 / 0.12), rgb(56 189 248 / 0.16));
+  border-color: light-dark(rgb(3 105 161 / 0.24), rgb(56 189 248 / 0.28));
+  color: light-dark(rgb(3 105 161), rgb(125 211 252));
+}
+
+.steward-status-pill-needs_you {
+  background-color: light-dark(rgb(180 83 9 / 0.12), rgb(251 191 36 / 0.16));
+  border-color: light-dark(rgb(180 83 9 / 0.26), rgb(251 191 36 / 0.3));
+  color: light-dark(rgb(180 83 9), rgb(252 211 77));
+}
+
+.steward-status-pill-waiting {
+  background-color: light-dark(rgb(109 40 217 / 0.12), rgb(167 139 250 / 0.16));
+  border-color: light-dark(rgb(109 40 217 / 0.24), rgb(167 139 250 / 0.28));
+  color: light-dark(rgb(109 40 217), rgb(196 181 253));
+}
+
+.steward-status-pill-planned {
+  background-color: light-dark(rgb(71 85 105 / 0.1), rgb(148 163 184 / 0.16));
+  border-color: light-dark(rgb(71 85 105 / 0.2), rgb(148 163 184 / 0.24));
+  color: light-dark(rgb(51 65 85), rgb(203 213 225));
+}
+
+.steward-status-pill-done {
+  background-color: light-dark(rgb(21 128 61 / 0.12), rgb(52 211 153 / 0.16));
+  border-color: light-dark(rgb(21 128 61 / 0.24), rgb(52 211 153 / 0.28));
+  color: light-dark(rgb(21 128 61), rgb(110 231 183));
+}
+
+.steward-status-pill-canceled {
+  background-color: light-dark(rgb(100 116 139 / 0.1), rgb(100 116 139 / 0.18));
+  border-color: light-dark(rgb(100 116 139 / 0.2), rgb(100 116 139 / 0.26));
+  color: light-dark(rgb(100 116 139), rgb(148 163 184));
+}
+
+.steward-status-pill-quiet_ok {
+  background-color: light-dark(rgb(13 148 136 / 0.12), rgb(45 212 191 / 0.16));
+  border-color: light-dark(rgb(13 148 136 / 0.24), rgb(45 212 191 / 0.28));
+  color: light-dark(rgb(15 118 110), rgb(94 234 212));
+}
+
+.steward-status-pill-paused {
+  background-color: light-dark(rgb(180 83 9 / 0.1), rgb(251 146 60 / 0.14));
+  border-color: light-dark(rgb(180 83 9 / 0.2), rgb(251 146 60 / 0.24));
+  color: light-dark(rgb(154 52 18), rgb(253 186 116));
+}
+
+.steward-status-dot-working {
+  background-color: light-dark(rgb(2 132 199), rgb(56 189 248));
+}
+
+.steward-status-dot-needs_you {
+  background-color: light-dark(rgb(217 119 6), rgb(251 191 36));
+}
+
+.steward-status-dot-paused {
+  background-color: light-dark(rgb(100 116 139), rgb(148 163 184));
+}
+
+.steward-status-dot-error {
+  background-color: light-dark(rgb(220 38 38), rgb(248 113 113));
+}
+
+.steward-status-dot-idle {
+  background-color: light-dark(rgb(148 163 184), rgb(100 116 139));
+}
+
+/* Radix Popper wrapper stacking fix for scoped BB portals */
+[data-radix-popper-content-wrapper]:has([data-bb-plugin="steward"]) {
+  z-index: 80 !important;
+}
+
+/* Override Radix ScrollArea viewport inner display:table so long previews truncate cleanly */
+[data-bb-plugin="steward"] [data-radix-scroll-area-viewport] > div {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+/* Keep Steward sidebar scrollport calm inside BB sidebar host */
+[data-sidebar="content"]:has([data-steward-scroll]) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+[data-steward-scroll] {
+  scrollbar-width: none;
+}
+
+[data-steward-scroll]::-webkit-scrollbar {
+  display: none;
+}
+
+/* Hide thin utility scrollbars on compact chip/tab rails */
+.steward-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.steward-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe-area bottom spacing utility for mobile PWA / Safari */
+.steward-pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+/* Force opaque surface on mobile bottom drawers (overrides translucent theme dialog blur) */
+[data-bb-plugin="steward"].steward-solid-sheet[role="dialog"],
+.steward-solid-sheet[data-bb-plugin="steward"][role="dialog"] {
+  background-color: var(--background) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Clear ON-state accent track & high-contrast thumb for Steward Switches */
+[data-bb-plugin="steward"] [role="switch"][data-state="checked"] {
+  background-color: var(--primary) !important;
+  border-color: transparent !important;
+}
+
+[data-bb-plugin="steward"] [role="switch"][data-state="checked"] > span {
+  background-color: var(--primary-foreground) !important;
+}
+
+@keyframes steward-top-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.steward-top-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.steward-top-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--primary) 72%, transparent),
+    transparent
+  );
+  animation: steward-top-shimmer 1.1s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .steward-card-hover,
+  .steward-avatar-ring,
+  .steward-avatar-interactive,
+  .steward-top-shimmer::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

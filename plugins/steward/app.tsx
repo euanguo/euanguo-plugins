@@ -1,4 +1,6 @@
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
+import "./styles/semantic-tones.css";
+import { registerStewardIcons } from "./lib/ui/icons.ts";
 import {
   StewardHeaderContent,
   StewardHeaderTitle,
@@ -50,6 +52,8 @@ const LazyStewardAskInteraction = experimental_lazy(() =>
 );
 
 export default definePluginApp((app) => {
+  registerStewardIcons(app);
+
   app.slots.navPanel({
     id: "steward",
     title: "Steward",

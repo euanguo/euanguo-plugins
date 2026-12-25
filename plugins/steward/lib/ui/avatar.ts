@@ -1,5 +1,11 @@
 import type { StewardAvatarSpec } from "../domain/types.ts";
 
+export {
+  coerceDotcraftAppearance,
+  normalizeStewardAvatarSpec,
+  type AvatarNormalizationFallback,
+} from "./avatar-spec.ts";
+
 export interface StewardTonePreset {
   readonly id: string;
   readonly label: string;

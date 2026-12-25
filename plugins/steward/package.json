@@ -52,14 +52,17 @@
     "lib/",
     "server/",
     "skills/",
+    "styles/",
     "app.tsx",
     "server.ts",
     "tsconfig.json",
     "PLUGIN_OVERVIEW.md",
     "README.md",
+    "THIRD_PARTY_NOTICES.md",
     "LICENSE"
   ],
   "dependencies": {
+    "@dotcraft/avatar": "^0.24.1",
     "@get-bb/plugin-sdk": "0.6.329",
     "@radix-ui/react-avatar": "^1.1.3",
     "@radix-ui/react-checkbox": "^1.4.1",
