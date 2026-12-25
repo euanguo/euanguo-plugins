@@ -21,17 +21,34 @@ export interface PendingStewardPanelDeepLink {
 }
 
 let pendingDeepLink: PendingStewardPanelDeepLink | null = null;
+const pendingDeepLinkListeners = new Set<() => void>();
+
+function notifyPendingDeepLink(): void {
+  for (const listener of Array.from(pendingDeepLinkListeners)) {
+    listener();
+  }
+}
 
 export function setPendingPanelDeepLink(link: PendingStewardPanelDeepLink): void {
   pendingDeepLink = { ...link };
+  notifyPendingDeepLink();
 }
 
 export function clearPendingPanelDeepLink(): void {
+  if (pendingDeepLink === null) return;
   pendingDeepLink = null;
+  notifyPendingDeepLink();
 }
 
 export function peekPendingPanelDeepLink(): PendingStewardPanelDeepLink | null {
   return pendingDeepLink;
+}
+
+export function subscribePendingPanelDeepLink(listener: () => void): () => void {
+  pendingDeepLinkListeners.add(listener);
+  return () => {
+    pendingDeepLinkListeners.delete(listener);
+  };
 }
 
 /**
@@ -49,7 +66,83 @@ export function consumePendingPanelDeepLinkForSteward(steward: {
   if (!matchesId || !matchesSlug) return null;
   const consumed = pendingDeepLink;
   pendingDeepLink = null;
+  notifyPendingDeepLink();
   return consumed;
+}
+
+/**
+ * Dedicated steward-workspace inspector/item intent queue (used by message
+ * cards and consumed by the steward workspace overlay today, and by Wave D's
+ * embedded StewardInspectorPane). Kept separate from InboxView's inbox filter
+ * deep link so card targets can never leak into the Inbox steward filter.
+ */
+export interface PendingStewardInspectorIntent {
+  readonly stewardId?: string;
+  readonly stewardSlug?: string;
+  readonly itemUid?: string | null;
+  readonly openSettings?: StewardSettingsSubpage | null;
+}
+
+let pendingInspectorIntent: PendingStewardInspectorIntent | null = null;
+const inspectorIntentListeners = new Set<
+  (intent: PendingStewardInspectorIntent | null) => void
+>();
+
+function notifyInspectorIntent(): void {
+  for (const listener of Array.from(inspectorIntentListeners)) {
+    listener(pendingInspectorIntent);
+  }
+}
+
+export function setPendingInspectorIntent(
+  intent: PendingStewardInspectorIntent,
+): void {
+  pendingInspectorIntent = { ...intent };
+  notifyInspectorIntent();
+}
+
+export function peekPendingInspectorIntent(): PendingStewardInspectorIntent | null {
+  return pendingInspectorIntent;
+}
+
+export function clearPendingInspectorIntent(): void {
+  if (pendingInspectorIntent === null) return;
+  pendingInspectorIntent = null;
+  notifyInspectorIntent();
+}
+
+export function subscribePendingInspectorIntent(
+  listener: (intent: PendingStewardInspectorIntent | null) => void,
+): () => void {
+  inspectorIntentListeners.add(listener);
+  return () => {
+    inspectorIntentListeners.delete(listener);
+  };
+}
+
+export function consumePendingInspectorIntentForSteward(steward: {
+  readonly id: string;
+  readonly slug: string;
+}): PendingStewardInspectorIntent | null {
+  if (!pendingInspectorIntent) return null;
+  const matchesId =
+    !pendingInspectorIntent.stewardId ||
+    pendingInspectorIntent.stewardId === steward.id;
+  const matchesSlug =
+    !pendingInspectorIntent.stewardSlug ||
+    pendingInspectorIntent.stewardSlug === steward.slug;
+  if (!matchesId || !matchesSlug) return null;
+  const consumed = pendingInspectorIntent;
+  pendingInspectorIntent = null;
+  notifyInspectorIntent();
+  return consumed;
+}
+
+export function resetPendingDeepLinksForTests(): void {
+  pendingDeepLink = null;
+  pendingInspectorIntent = null;
+  pendingDeepLinkListeners.clear();
+  inspectorIntentListeners.clear();
 }
 
 export function isStewardSettingsSubpage(value: unknown): value is StewardSettingsSubpage {

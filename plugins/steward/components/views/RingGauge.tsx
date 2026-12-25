@@ -70,7 +70,7 @@ export function RingGauge({
           fill="none"
           strokeWidth={strokeWidth}
           stroke="currentColor"
-          strokeLinecap="round"
+          strokeLinecap={dash > 0 ? "round" : "butt"}
           strokeDasharray={`${dash} ${circumference}`}
         />
       </svg>

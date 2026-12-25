@@ -30,6 +30,25 @@ import {
   type StewardAppRoute,
 } from "../lib/ui/route.ts";
 import {
+  clearPendingPanelDeepLink,
+  consumePendingInspectorIntentForSteward,
+  peekPendingInspectorIntent,
+  peekPendingPanelDeepLink,
+  resetPendingDeepLinksForTests,
+  setPendingInspectorIntent,
+  setPendingPanelDeepLink,
+  subscribePendingPanelDeepLink,
+} from "../lib/ui/panel-tabs.ts";
+import {
+  buildInboxAnswerPayload,
+  decisionAllowsFreeText,
+} from "../lib/ui/inbox-answer.ts";
+import {
+  STEWARD_MAX_FORWARD_QUOTE_CHARS,
+  truncateForwardQuote,
+} from "../lib/ui/format.ts";
+import type { StewardItemDecision } from "../lib/domain/types.ts";
+import {
   buildMonthGridDays,
   expandScheduleOccurrencesInRange,
   formatLocalDayKey,
@@ -327,7 +346,7 @@ describe("Unified Steward v2 workbench routes", () => {
     );
   });
 
-  it("keeps legacy two-field parseStewardSubPath/buildStewardSubPath backward compatible", () => {
+  it("keeps legacy parseStewardSubPath readable while buildStewardSubPath always emits canonical URLs", () => {
     assert.deepEqual(parseStewardSubPath(""), { slug: null, chatId: null });
     assert.deepEqual(parseStewardSubPath("pr-shepherd"), {
       slug: "pr-shepherd",
@@ -341,16 +360,91 @@ describe("Unified Steward v2 workbench routes", () => {
       slug: "alpha",
       chatId: "c1",
     });
+    assert.deepEqual(parseStewardSubPath("steward/steward/chat/cht_1"), {
+      slug: "steward",
+      chatId: "cht_1",
+    });
     assert.deepEqual(parseStewardSubPath("inbox/active"), {
       slug: null,
       chatId: null,
     });
     assert.equal(buildStewardSubPath({ slug: null }), undefined);
-    assert.equal(buildStewardSubPath({ slug: "release warden" }), "release warden");
+    assert.equal(
+      buildStewardSubPath({ slug: "release warden" }),
+      "steward/release warden",
+    );
     assert.equal(
       buildStewardSubPath({ slug: "release warden", chatId: "chat 42" }),
-      "release warden/chat/chat 42",
+      "steward/release warden/chat/chat 42",
     );
+  });
+
+  it("prevents reserved-route collisions for slug 'steward' home and topic chat URLs", () => {
+    const homePath = buildStewardSubPath({ slug: "steward" });
+    assert.equal(homePath, "steward/steward");
+    assert.deepEqual(parseStewardRoute(homePath), {
+      view: "steward",
+      slug: "steward",
+      chatId: null,
+      legacy: false,
+    });
+    assert.deepEqual(parseStewardSubPath(homePath), {
+      slug: "steward",
+      chatId: null,
+    });
+    assert.equal(isRootSubPath(homePath), false);
+
+    const topicPath = buildStewardSubPath({
+      slug: "steward",
+      chatId: "cht_topic_1",
+    });
+    assert.equal(topicPath, "steward/steward/chat/cht_topic_1");
+    assert.deepEqual(parseStewardRoute(topicPath), {
+      view: "steward",
+      slug: "steward",
+      chatId: "cht_topic_1",
+      legacy: false,
+    });
+    assert.deepEqual(parseStewardSubPath(topicPath), {
+      slug: "steward",
+      chatId: "cht_topic_1",
+    });
+    assert.equal(
+      buildStewardRoute({
+        view: "steward",
+        slug: "steward",
+        chatId: null,
+        legacy: false,
+      }),
+      "steward/steward",
+    );
+
+    for (const slug of [
+      "steward",
+      "inbox",
+      "chats",
+      "routines",
+      "console",
+      "channel",
+      "chat",
+    ]) {
+      const builtHome = buildStewardSubPath({ slug });
+      assert.equal(builtHome, `steward/${slug}`);
+      assert.deepEqual(parseStewardRoute(builtHome), {
+        view: "steward",
+        slug,
+        chatId: null,
+        legacy: false,
+      });
+      const builtTopic = buildStewardSubPath({ slug, chatId: "c1" });
+      assert.equal(builtTopic, `steward/${slug}/chat/c1`);
+      assert.deepEqual(parseStewardRoute(builtTopic), {
+        view: "steward",
+        slug,
+        chatId: "c1",
+        legacy: false,
+      });
+    }
   });
 });
 
@@ -465,6 +559,144 @@ describe("LIFO navigation source history & last visited restoration", () => {
       slug: "alpha",
       chatId: null,
       legacy: false,
+    });
+  });
+});
+
+function makeDecision(
+  overrides: Partial<StewardItemDecision> & { id: string },
+): StewardItemDecision {
+  return {
+    prompt: overrides.prompt ?? `Prompt ${overrides.id}`,
+    resolvedValue: null,
+    resolvedBy: null,
+    resolvedAt: null,
+    options: [],
+    ...overrides,
+  };
+}
+
+describe("Inbox decision answer builder", () => {
+  it("never accepts free text for option-only allowFreeText:false decisions", () => {
+    const decision = makeDecision({
+      id: "d1",
+      allowFreeText: false,
+      options: [
+        { id: "o1", label: "Yes", value: "yes", recommended: true },
+        { id: "o2", label: "No", value: "no" },
+      ],
+    });
+    assert.equal(decisionAllowsFreeText(decision), false);
+
+    const ignoredTyped = buildInboxAnswerPayload([decision], {
+      freeText: { d1: "typed gibberish" },
+    });
+    assert.deepEqual(ignoredTyped, {
+      ok: true,
+      answers: [{ decisionId: "d1", value: "yes" }],
+    });
+
+    const picked = buildInboxAnswerPayload([decision], {
+      selected: { d1: "no" },
+      freeText: { d1: "typed gibberish" },
+    });
+    assert.deepEqual(picked, {
+      ok: true,
+      answers: [{ decisionId: "d1", value: "no" }],
+    });
+
+    const optionless = makeDecision({ id: "d2", allowFreeText: false });
+    assert.deepEqual(
+      buildInboxAnswerPayload([optionless], { freeText: { d2: "typed" } }),
+      { ok: false, missingDecisionId: "d2" },
+    );
+  });
+
+  it("accepts typed free text when allowFreeText is true or unset", () => {
+    const decision = makeDecision({
+      id: "d1",
+      allowFreeText: true,
+      options: [
+        { id: "o1", label: "Ship", value: "ship", recommended: true },
+        { id: "o2", label: "Hold", value: "hold" },
+      ],
+    });
+    assert.equal(decisionAllowsFreeText(decision), true);
+    assert.deepEqual(
+      buildInboxAnswerPayload([decision], { freeText: { d1: "ship after QA" } }),
+      {
+        ok: true,
+        answers: [{ decisionId: "d1", value: "ship after QA" }],
+      },
+    );
+    assert.deepEqual(
+      buildInboxAnswerPayload([decision], {
+        selected: { d1: "hold" },
+        freeText: { d1: "   " },
+      }),
+      {
+        ok: true,
+        answers: [{ decisionId: "d1", value: "hold" }],
+      },
+    );
+    const undefinedFlag = makeDecision({ id: "d3", options: [] });
+    assert.equal(decisionAllowsFreeText(undefinedFlag), true);
+    assert.deepEqual(
+      buildInboxAnswerPayload([undefinedFlag], { freeText: { d3: "custom" } }),
+      { ok: true, answers: [{ decisionId: "d3", value: "custom" }] },
+    );
+    assert.deepEqual(buildInboxAnswerPayload([undefinedFlag], {}), {
+      ok: false,
+      missingDecisionId: "d3",
+    });
+  });
+
+  it("resolves every question independently for multi-question items without dropping typed input", () => {
+    const d1 = makeDecision({
+      id: "d1",
+      allowFreeText: false,
+      options: [
+        { id: "o1", label: "Staging", value: "staging" },
+        { id: "o2", label: "Prod", value: "prod", recommended: true },
+      ],
+    });
+    const d2 = makeDecision({
+      id: "d2",
+      allowFreeText: true,
+      options: [{ id: "o3", label: "Standard", value: "standard" }],
+    });
+    const d3 = makeDecision({ id: "d3", allowFreeText: true });
+    assert.deepEqual(
+      buildInboxAnswerPayload([d1, d2, d3], {
+        selected: { d1: "staging", d2: "standard" },
+        freeText: { d1: "ignored text", d2: "canary first", d3: "after lunch" },
+      }),
+      {
+        ok: true,
+        answers: [
+          { decisionId: "d1", value: "staging" },
+          { decisionId: "d2", value: "canary first" },
+          { decisionId: "d3", value: "after lunch" },
+        ],
+      },
+    );
+    assert.deepEqual(
+      buildInboxAnswerPayload([d1, d3], {
+        selected: { d1: "prod" },
+      }),
+      { ok: false, missingDecisionId: "d3" },
+    );
+  });
+
+  it("requires a comment for decision-less items", () => {
+    assert.deepEqual(buildInboxAnswerPayload([], { comment: "  " }), {
+      ok: false,
+      missingDecisionId: null,
+    });
+    assert.deepEqual(buildInboxAnswerPayload([], { comment: "  handled via email " }), {
+      ok: true,
+      answers: [],
+      comment: "handled via email",
     });
   });
 });
@@ -630,6 +862,90 @@ describe("ScheduleCalendar month grid and occurrence projection", () => {
   });
 });
 
+describe("Wave C deep-link queue, quote truncation, and dialog guards", () => {
+  beforeEach(() => {
+    resetPendingDeepLinksForTests();
+  });
+
+  it("keeps StewardCard inspector intents isolated from Inbox deep links", () => {
+    const inboxEvents: Array<string | undefined> = [];
+    const unsubscribe = subscribePendingPanelDeepLink(() => {
+      inboxEvents.push(peekPendingPanelDeepLink()?.stewardId);
+    });
+    setPendingPanelDeepLink({
+      stewardId: "stw_inbox",
+      focusSection: "needs-you",
+    });
+    setPendingInspectorIntent({
+      stewardId: "stw_card",
+      stewardSlug: "alpha",
+      itemUid: "item_1",
+    });
+    assert.deepEqual(peekPendingPanelDeepLink(), {
+      stewardId: "stw_inbox",
+      focusSection: "needs-you",
+    });
+    assert.deepEqual(peekPendingInspectorIntent(), {
+      stewardId: "stw_card",
+      stewardSlug: "alpha",
+      itemUid: "item_1",
+    });
+    assert.deepEqual(
+      consumePendingInspectorIntentForSteward({ id: "stw_other", slug: "beta" }),
+      null,
+    );
+    assert.notEqual(peekPendingInspectorIntent(), null);
+    assert.deepEqual(
+      consumePendingInspectorIntentForSteward({ id: "stw_card", slug: "alpha" }),
+      {
+        stewardId: "stw_card",
+        stewardSlug: "alpha",
+        itemUid: "item_1",
+      },
+    );
+    assert.equal(peekPendingInspectorIntent(), null);
+    assert.equal(peekPendingPanelDeepLink()?.stewardId, "stw_inbox");
+    assert.deepEqual(inboxEvents, ["stw_inbox"]);
+
+    clearPendingPanelDeepLink();
+    unsubscribe();
+    assert.deepEqual(inboxEvents, ["stw_inbox", undefined]);
+  });
+
+  it("truncates forwarded quotes below the 20k RPC limit with an ellipsis", () => {
+    const short = truncateForwardQuote("  hello world  ");
+    assert.equal(short, "hello world");
+    const long = "a".repeat(25_000);
+    const truncated = truncateForwardQuote(long);
+    assert.equal(truncated.length, STEWARD_MAX_FORWARD_QUOTE_CHARS);
+    assert.equal(truncated.endsWith("…"), true);
+    assert.equal(
+      truncated.slice(0, STEWARD_MAX_FORWARD_QUOTE_CHARS - 1),
+      "a".repeat(STEWARD_MAX_FORWARD_QUOTE_CHARS - 1),
+    );
+  });
+
+  it("guards every new Wave C dialog/drawer with attachWindowEscapeGuard", () => {
+    for (const rel of [
+      "components/mobile/QuickSwitchDrawer.tsx",
+      "components/views/NewRoutineDialog.tsx",
+      "components/views/ForwardToChannelDialog.tsx",
+    ]) {
+      const source = readFileSync(path.join(PLUGIN_ROOT, rel), "utf8");
+      assert.equal(
+        source.includes("attachWindowEscapeGuard"),
+        true,
+        `${rel} must attach attachWindowEscapeGuard`,
+      );
+      assert.equal(
+        source.includes("() => dialogContentRef.current"),
+        true,
+        `${rel} must resolve dialog content lazily`,
+      );
+    }
+  });
+});
+
 describe("Wave C host surface & bundle hygiene", () => {
   it("app.tsx drops headerContent and appPanel tabs, and installs experimental_usePageTitle", () => {
     const appSource = readFileSync(path.join(PLUGIN_ROOT, "app.tsx"), "utf8");
@@ -640,6 +956,16 @@ describe("Wave C host surface & bundle hygiene", () => {
     assert.equal(appSource.includes("experimental_useBadge"), true);
     assert.equal(appSource.includes("experimental_sidebar"), true);
     assert.equal(appSource.includes("Steward · "), true);
+
+    const cardSource = readFileSync(
+      path.join(PLUGIN_ROOT, "components", "chat", "StewardCard.tsx"),
+      "utf8",
+    );
+    assert.equal(cardSource.includes("experimental_useAppPanel"), false);
+    assert.equal(cardSource.includes("HOME_OPEN_TAB_REF"), false);
+    assert.equal(cardSource.includes("appPanel.openTab"), false);
+    assert.equal(cardSource.includes("setPendingInspectorIntent"), true);
+    assert.equal(cardSource.includes("useStewardNavigate"), true);
   });
 
   it("keeps dist/app.js under 80 KB with zero runtime Zod across every browser chunk", () => {
@@ -670,6 +996,7 @@ describe("Wave C host surface & bundle hygiene", () => {
       path.join(PLUGIN_ROOT, "hooks", "use-steward-data.ts"),
       "utf8",
     );
+    assert.equal(dataHookSource.includes("key.includes(\":\")"), false);
     for (const name of [
       "useGlobalInbox",
       "useAllSchedules",
@@ -687,7 +1014,7 @@ describe("Wave C host surface & bundle hygiene", () => {
     }
   });
 
-  it("requires viewportProps on every Radix ScrollArea usage so panels never stretch horizontally", () => {
+  it("requires the mandatory viewportProps className on every Wave C Radix ScrollArea usage", () => {
     const files: string[] = [];
     const walk = (dir: string) => {
       if (!existsSync(dir)) return;
@@ -697,7 +1024,12 @@ describe("Wave C host surface & bundle hygiene", () => {
         else if (entry.isFile() && /\.tsx?$/.test(entry.name)) files.push(full);
       }
     };
-    walk(path.join(PLUGIN_ROOT, "components"));
+    walk(path.join(PLUGIN_ROOT, "components", "mobile"));
+    walk(path.join(PLUGIN_ROOT, "components", "views"));
+    walk(path.join(PLUGIN_ROOT, "components", "sidebar"));
+    files.push(
+      path.join(PLUGIN_ROOT, "components", "chat", "StewardWorkspacePage.tsx"),
+    );
     files.push(path.join(PLUGIN_ROOT, "app.tsx"));
 
     for (const file of files) {
@@ -706,12 +1038,35 @@ describe("Wave C host surface & bundle hygiene", () => {
       while (true) {
         const index = source.indexOf("<ScrollArea", cursor);
         if (index < 0) break;
-        const end = source.indexOf(">", index);
-        const tag = source.slice(index, end < 0 ? source.length : end);
+        let scan = index + "<ScrollArea".length;
+        let quote: string | null = null;
+        while (scan < source.length) {
+          const ch = source[scan];
+          if (quote) {
+            if (ch === "\\" && scan + 1 < source.length) {
+              scan += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+          } else if (ch === ">") {
+            break;
+          }
+          scan += 1;
+        }
+        const tag = source.slice(index, scan + 1);
         assert.equal(
           tag.includes("viewportProps"),
           true,
           `${path.relative(PLUGIN_ROOT, file)} ScrollArea is missing viewportProps`,
+        );
+        assert.equal(
+          tag.includes(
+            '"[&>div]:!block [&>div]:!min-w-0 [&>div]:!w-full"',
+          ),
+          true,
+          `${path.relative(PLUGIN_ROOT, file)} ScrollArea must use the exact mandatory viewportProps className`,
         );
         cursor = index + 1;
       }

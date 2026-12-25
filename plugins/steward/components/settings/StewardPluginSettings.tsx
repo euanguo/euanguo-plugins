@@ -1,4 +1,3 @@
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
 import {
@@ -8,11 +7,11 @@ import {
 } from "@bb-ui/settings-section";
 import { Skeleton } from "@bb-ui/skeleton";
 import { useStewardsList } from "../../hooks/use-steward-data.ts";
-import { buildStewardSubPath } from "../../lib/ui/route.ts";
+import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 
 export function StewardPluginSettings() {
   const { stewards, loading, error } = useStewardsList();
-  const navigate = useBbNavigate();
+  const navigate = useStewardNavigate();
 
   return (
     <div className="space-y-4">
@@ -24,7 +23,7 @@ export function StewardPluginSettings() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => navigate.toPluginPanel("steward")}
+            onClick={() => navigate.go({ view: "root" }, { recordSource: false })}
           >
             Open Steward
           </Button>
@@ -57,11 +56,7 @@ export function StewardPluginSettings() {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() =>
-                        navigate.toPluginPanel("steward", {
-                          subPath: buildStewardSubPath({ slug: steward.slug }),
-                        })
-                      }
+                      onClick={() => navigate.toSteward(steward.slug)}
                     >
                       Open
                     </Button>

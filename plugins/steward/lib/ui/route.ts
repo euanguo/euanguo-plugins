@@ -244,8 +244,13 @@ export function parseStewardSubPath(subPath: string | null | undefined): Steward
 }
 
 /**
- * Build an unencoded legacy `subPath` (`<slug>[/chat/<chatId>]`).
- * Kept for existing callers; new navigation should use `buildStewardRoute`.
+ * Build a canonical unencoded `subPath` (`steward/<slug>[/chat/<chatId>]`).
+ * The `steward/` namespace prefix guarantees that slugs equal to a reserved
+ * top-level segment (e.g. pure-CJK names fall back to slug `"steward"`) never
+ * collide with global views or get mistaken for a chat id.
+ *
+ * Segments stay unencoded because `useBbNavigate().toPluginPanel("steward",
+ * { subPath })` encodes each `/`-separated segment itself.
  */
 export function buildStewardSubPath(route: {
   readonly slug: string | null;
@@ -254,8 +259,12 @@ export function buildStewardSubPath(route: {
   const slug = route.slug?.trim();
   if (!slug) return undefined;
   const chatId = route.chatId?.trim();
-  if (!chatId) return slug;
-  return `${slug}/chat/${chatId}`;
+  return buildStewardRoute({
+    view: "steward",
+    slug,
+    chatId: chatId || null,
+    legacy: false,
+  });
 }
 
 export function isSameStewardRoute(a: StewardRoute, b: StewardRoute): boolean {

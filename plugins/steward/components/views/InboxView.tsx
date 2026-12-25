@@ -35,8 +35,13 @@ import {
 } from "../../lib/ui/format.ts";
 import { sortRecommendedOptions } from "../../lib/ui/hover-answer.ts";
 import {
+  buildInboxAnswerPayload,
+  decisionAllowsFreeText,
+} from "../../lib/ui/inbox-answer.ts";
+import {
   clearPendingPanelDeepLink,
   peekPendingPanelDeepLink,
+  subscribePendingPanelDeepLink,
 } from "../../lib/ui/panel-tabs.ts";
 import type { StewardInboxTab } from "../../lib/ui/route.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
@@ -79,7 +84,7 @@ export function InboxView({
     refresh: refreshStewards,
   } = useStewardsList();
   const selectId = useId();
-  const consumedDeepLinkRef = useRef(false);
+  const optimisticTimersRef = useRef<Set<number>>(new Set());
 
   const [stewardFilter, setStewardFilter] = useState<string>(ALL_STEWARDS);
   const [query, setQuery] = useState("");
@@ -93,7 +98,32 @@ export function InboxView({
   const [selectedAnswers, setSelectedAnswers] = useState<
     Record<string, Record<string, string>>
   >({});
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [decisionDrafts, setDecisionDrafts] = useState<
+    Record<string, Record<string, string>>
+  >({});
+  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    return () => {
+      for (const timer of optimisticTimersRef.current) {
+        window.clearTimeout(timer);
+      }
+      optimisticTimersRef.current.clear();
+    };
+  }, []);
+
+  const scheduleOptimisticClear = (uid: string, label: string) => {
+    const timer = window.setTimeout(() => {
+      optimisticTimersRef.current.delete(timer);
+      setOptimisticLabels((prev) => {
+        if (prev[uid] !== label) return prev;
+        const next = { ...prev };
+        delete next[uid];
+        return next;
+      });
+    }, 1_500);
+    optimisticTimersRef.current.add(timer);
+  };
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -108,15 +138,21 @@ export function InboxView({
     setOptimisticLabels({});
   }, [filterSignature]);
 
-  // Consume sidebar hover-card "Review" handoff to pre-filter by steward.
+  // Consume sidebar hover-card "Review" inbox deep links reactively, even while
+  // InboxView is already mounted on another tab/filter. Ignore inspector-only
+  // links (itemUid/openSettings) so they never leak into the steward filter.
   useEffect(() => {
-    if (consumedDeepLinkRef.current) return;
-    const pending = peekPendingPanelDeepLink();
-    if (pending?.stewardId) {
-      consumedDeepLinkRef.current = true;
+    const applyPending = () => {
+      const pending = peekPendingPanelDeepLink();
+      if (!pending) return;
+      if (!pending.stewardId || pending.itemUid || pending.openSettings) return;
       setStewardFilter(pending.stewardId);
+      setQuery("");
+      setDebouncedQuery("");
       clearPendingPanelDeepLink();
-    }
+    };
+    applyPending();
+    return subscribePendingPanelDeepLink(applyPending);
   }, []);
 
   const {
@@ -160,32 +196,12 @@ export function InboxView({
     unresolved: readonly StewardItemDecision[],
   ) => {
     if (busyUid || optimisticLabels[item.uid]) return;
-    const draft = (replyDrafts[item.uid] ?? "").trim();
-    const selectedForItem = selectedAnswers[item.uid] ?? {};
-
-    const answers: { decisionId: string; value: string }[] = [];
-    for (const decision of unresolved) {
-      const allowDraft =
-        unresolved.length === 1 ||
-        decision.allowFreeText === true ||
-        decision.options.length === 0;
-      const chosen =
-        (allowDraft ? draft : "") ||
-        selectedForItem[decision.id] ||
-        decision.options.find((option) => option.recommended)?.value ||
-        decision.options[0]?.value ||
-        "";
-      if (!chosen) {
-        experimental_showErrorToast({
-          error: new Error(t("inbox.answerRequired")),
-          fallbackMessage: t("inbox.answerRequired"),
-        });
-        return;
-      }
-      answers.push({ decisionId: decision.id, value: chosen });
-    }
-    const comment = unresolved.length === 0 ? draft : undefined;
-    if (unresolved.length === 0 && !comment) {
+    const built = buildInboxAnswerPayload(unresolved, {
+      selected: selectedAnswers[item.uid],
+      freeText: decisionDrafts[item.uid],
+      comment: commentDrafts[item.uid],
+    });
+    if (!built.ok) {
       experimental_showErrorToast({
         error: new Error(t("inbox.answerRequired")),
         fallbackMessage: t("inbox.answerRequired"),
@@ -193,20 +209,22 @@ export function InboxView({
       return;
     }
 
+    const repliedLabel = t("inbox.replied");
     setBusyUid(item.uid);
     setOptimisticLabels((prev) => ({
       ...prev,
-      [item.uid]: t("inbox.replied"),
+      [item.uid]: repliedLabel,
     }));
     try {
       const result = await rpc.call("answerItem", {
         uid: item.uid,
         expectedVersion: item.version,
-        answers,
-        ...(comment ? { comment } : {}),
+        answers: [...built.answers],
+        ...(built.comment ? { comment: built.comment } : {}),
       });
       optimisticUpdateInboxItem(result.item);
       invalidateStewardScopes(item.stewardId, ["items", "inbox", "stewards"]);
+      scheduleOptimisticClear(item.uid, repliedLabel);
     } catch (err) {
       setOptimisticLabels((prev) => {
         const next = { ...prev };
@@ -224,10 +242,11 @@ export function InboxView({
 
   const handleSnooze = async (item: GlobalInboxItem) => {
     if (busyUid || optimisticLabels[item.uid]) return;
+    const snoozedLabel = t("inbox.snoozed");
     setBusyUid(item.uid);
     setOptimisticLabels((prev) => ({
       ...prev,
-      [item.uid]: t("inbox.snoozed"),
+      [item.uid]: snoozedLabel,
     }));
     try {
       const result = await rpc.call("snoozeItem", {
@@ -237,14 +256,7 @@ export function InboxView({
       });
       optimisticUpdateInboxItem(result.item);
       invalidateStewardScopes(item.stewardId, ["items", "inbox", "stewards"]);
-      window.setTimeout(() => {
-        setOptimisticLabels((prev) => {
-          if (prev[item.uid] !== t("inbox.snoozed")) return prev;
-          const next = { ...prev };
-          delete next[item.uid];
-          return next;
-        });
-      }, 1_500);
+      scheduleOptimisticClear(item.uid, snoozedLabel);
     } catch (err) {
       setOptimisticLabels((prev) => {
         const next = { ...prev };
@@ -262,10 +274,11 @@ export function InboxView({
 
   const handleMarkDone = async (item: GlobalInboxItem) => {
     if (busyUid || optimisticLabels[item.uid]) return;
+    const doneLabel = t("inbox.autoMarkedDone");
     setBusyUid(item.uid);
     setOptimisticLabels((prev) => ({
       ...prev,
-      [item.uid]: t("inbox.autoMarkedDone"),
+      [item.uid]: doneLabel,
     }));
     try {
       const result = await rpc.call("updateItem", {
@@ -275,6 +288,7 @@ export function InboxView({
       });
       optimisticUpdateInboxItem(result.item);
       invalidateStewardScopes(item.stewardId, ["items", "inbox", "stewards"]);
+      scheduleOptimisticClear(item.uid, doneLabel);
     } catch (err) {
       setOptimisticLabels((prev) => {
         const next = { ...prev };
@@ -295,11 +309,21 @@ export function InboxView({
       (decision) => !decision.resolvedValue?.trim(),
     );
     const selectedForItem = selectedAnswers[item.uid] ?? {};
-    const draft = replyDrafts[item.uid] ?? "";
+    const itemDecisionDrafts = decisionDrafts[item.uid] ?? {};
+    const commentDraft = commentDrafts[item.uid] ?? "";
     const locked = busyUid === item.uid || Boolean(optimisticLabels[item.uid]);
     const optimisticLabel = optimisticLabels[item.uid];
+    const hasDecisionBlocks = unresolved.length > 0;
+    const showSingleDecisionAnswerRow =
+      unresolved.length === 1 &&
+      decisionAllowsFreeText(unresolved[0] as StewardItemDecision);
     const question =
-      unresolved[0]?.prompt ?? item.waitReason ?? item.statusNote ?? item.title;
+      unresolved.length > 1
+        ? (item.waitReason ?? item.statusNote ?? item.title)
+        : (unresolved[0]?.prompt ??
+          item.waitReason ??
+          item.statusNote ??
+          item.title);
 
     return (
       <Card
@@ -382,95 +406,186 @@ export function InboxView({
               </div>
             </div>
 
-            {unresolved.map((decision) => {
-              const ordered = sortRecommendedOptions(decision.options);
-              const currentValue =
-                selectedForItem[decision.id] ??
-                ordered.find((option) => option.recommended)?.value ??
-                ordered[0]?.value ??
-                "";
-              return (
-                <div key={decision.id} className="space-y-1.5">
-                  {unresolved.length > 1 ? (
-                    <p className="text-xs font-medium text-foreground">
-                      {decision.prompt}
-                    </p>
-                  ) : null}
-                  {ordered.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {ordered.map((option) => {
-                        const active = currentValue === option.value;
-                        return (
+            {hasDecisionBlocks
+              ? unresolved.map((decision) => {
+                  const ordered = sortRecommendedOptions(decision.options);
+                  const currentValue =
+                    selectedForItem[decision.id] ??
+                    ordered.find((option) => option.recommended)?.value ??
+                    ordered[0]?.value ??
+                    "";
+                  const allowFreeText = decisionAllowsFreeText(decision);
+                  const decisionDraft = itemDecisionDrafts[decision.id] ?? "";
+                  return (
+                    <div key={decision.id} className="space-y-1.5">
+                      {unresolved.length > 1 ? (
+                        <p className="text-xs font-medium text-foreground">
+                          {decision.prompt}
+                        </p>
+                      ) : null}
+                      {ordered.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {ordered.map((option) => {
+                            const active = currentValue === option.value;
+                            return (
+                              <Button
+                                key={option.id}
+                                type="button"
+                                size="sm"
+                                variant={active ? "default" : "outline"}
+                                aria-pressed={active}
+                                disabled={locked}
+                                className="h-8 max-w-full gap-1.5 whitespace-normal px-2.5 text-left text-xs"
+                                onClick={() => {
+                                  setSelectedAnswers((prev) => ({
+                                    ...prev,
+                                    [item.uid]: {
+                                      ...(prev[item.uid] ?? {}),
+                                      [decision.id]: option.value,
+                                    },
+                                  }));
+                                  setDecisionDrafts((prev) => {
+                                    const itemMap = { ...(prev[item.uid] ?? {}) };
+                                    delete itemMap[decision.id];
+                                    return { ...prev, [item.uid]: itemMap };
+                                  });
+                                }}
+                              >
+                                {option.recommended ? (
+                                  <Icon
+                                    name="Star"
+                                    className="size-3 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                <span className="truncate">{option.label}</span>
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      {allowFreeText ? (
+                        <Input
+                          value={decisionDraft}
+                          maxLength={4_000}
+                          disabled={locked}
+                          placeholder={t("inbox.customReplyPlaceholder")}
+                          aria-label={
+                            unresolved.length > 1
+                              ? `${decision.prompt} — ${t("inbox.customReplyPlaceholder")}`
+                              : t("inbox.customReplyPlaceholder")
+                          }
+                          className="h-9 min-w-0 flex-1 text-xs sm:h-8"
+                          onChange={(event) => {
+                            const nextValue = event.target.value;
+                            setDecisionDrafts((prev) => ({
+                              ...prev,
+                              [item.uid]: {
+                                ...(prev[item.uid] ?? {}),
+                                [decision.id]: nextValue,
+                              },
+                            }));
+                            if (nextValue.trim()) {
+                              setSelectedAnswers((prev) => {
+                                const itemMap = { ...(prev[item.uid] ?? {}) };
+                                delete itemMap[decision.id];
+                                return { ...prev, [item.uid]: itemMap };
+                              });
+                            }
+                          }}
+                          onKeyDown={(event) => {
+                            if (
+                              event.key === "Enter" &&
+                              !event.nativeEvent.isComposing
+                            ) {
+                              event.preventDefault();
+                              void handleAnswer(item, unresolved);
+                            }
+                          }}
+                        />
+                      ) : null}
+                      {showSingleDecisionAnswerRow ? (
+                        <div className="flex justify-end">
                           <Button
-                            key={option.id}
                             type="button"
                             size="sm"
-                            variant={active ? "default" : "outline"}
-                            aria-pressed={active}
+                            className="h-9 shrink-0 text-xs sm:h-8"
                             disabled={locked}
-                            className="h-8 max-w-full gap-1.5 whitespace-normal px-2.5 text-left text-xs"
-                            onClick={() =>
-                              setSelectedAnswers((prev) => ({
-                                ...prev,
-                                [item.uid]: {
-                                  ...(prev[item.uid] ?? {}),
-                                  [decision.id]: option.value,
-                                },
-                              }))
-                            }
+                            onClick={() => void handleAnswer(item, unresolved)}
                           >
-                            {option.recommended ? (
-                              <Icon
-                                name="Star"
-                                className="size-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                            ) : null}
-                            <span className="truncate">{option.label}</span>
+                            <Icon
+                              name="ArrowRight"
+                              className="size-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {busyUid === item.uid
+                                ? t("inbox.answering")
+                                : t("inbox.answerAndUnblock")}
+                            </span>
                           </Button>
-                        );
-                      })}
+                        </div>
+                      ) : null}
                     </div>
-                  ) : null}
+                  );
+                })
+              : (
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={commentDraft}
+                    maxLength={4_000}
+                    disabled={locked}
+                    placeholder={t("inbox.customReplyPlaceholder")}
+                    aria-label={t("inbox.customReplyPlaceholder")}
+                    className="h-9 min-w-0 flex-1 text-xs sm:h-8"
+                    onChange={(event) =>
+                      setCommentDrafts((prev) => ({
+                        ...prev,
+                        [item.uid]: event.target.value,
+                      }))
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        void handleAnswer(item, unresolved);
+                      }
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-9 shrink-0 text-xs sm:h-8"
+                    disabled={locked}
+                    onClick={() => void handleAnswer(item, unresolved)}
+                  >
+                    <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
+                    <span>
+                      {busyUid === item.uid
+                        ? t("inbox.answering")
+                        : t("inbox.answerAndUnblock")}
+                    </span>
+                  </Button>
                 </div>
-              );
-            })}
+              )}
 
-            <div className="flex items-center gap-2">
-              <Input
-                value={draft}
-                disabled={locked}
-                placeholder={t("inbox.customReplyPlaceholder")}
-                aria-label={t("inbox.customReplyPlaceholder")}
-                className="h-9 min-w-0 flex-1 text-xs sm:h-8"
-                onChange={(event) =>
-                  setReplyDrafts((prev) => ({
-                    ...prev,
-                    [item.uid]: event.target.value,
-                  }))
-                }
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                    event.preventDefault();
-                    void handleAnswer(item, unresolved);
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                size="sm"
-                className="h-9 shrink-0 text-xs sm:h-8"
-                disabled={locked}
-                onClick={() => void handleAnswer(item, unresolved)}
-              >
-                <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
-                <span>
-                  {busyUid === item.uid
-                    ? t("inbox.answering")
-                    : t("inbox.answerAndUnblock")}
-                </span>
-              </Button>
-            </div>
+            {hasDecisionBlocks && !showSingleDecisionAnswerRow ? (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-9 shrink-0 text-xs sm:h-8"
+                  disabled={locked}
+                  onClick={() => void handleAnswer(item, unresolved)}
+                >
+                  <Icon name="ArrowRight" className="size-3.5" aria-hidden="true" />
+                  <span>
+                    {busyUid === item.uid
+                      ? t("inbox.answering")
+                      : t("inbox.answerAndUnblock")}
+                  </span>
+                </Button>
+              </div>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -589,7 +704,7 @@ export function InboxView({
     <ScrollArea
       className="h-full"
       viewportProps={{
-        className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full",
+        className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:!w-full",
       }}
     >
       <div
@@ -678,6 +793,7 @@ export function InboxView({
             <Input
               type="search"
               value={query}
+              maxLength={200}
               aria-label={t("inbox.searchPlaceholder")}
               placeholder={t("inbox.searchPlaceholder")}
               className="h-9 pl-8 text-xs sm:h-8"

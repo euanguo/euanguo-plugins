@@ -116,6 +116,8 @@ function runFetch<T>(
     if (force) {
       entry.dirty = true;
       entry.lastInvalidatedSeq += 1;
+      // Mark the in-flight response stale so it cannot overwrite newer state.
+      entry.fetchSeq += 1;
     }
     return entry.inFlight;
   }
@@ -191,22 +193,17 @@ export function invalidateStewardScopes(
   for (const [key, entry] of cache.entries()) {
     if (key.startsWith("sdk:")) continue;
     const matchesStewards =
-      key === "stewards" &&
-      (hasScope("stewards") ||
-        hasScope("items") ||
-        hasScope("channels") ||
-        hasScope("inbox"));
+      key === "stewards" && (hasScope("stewards") || hasScope("items"));
     const matchesTemplates = key === "templates" && hasScope("templates");
     const matchesSettings = key === "settings" && hasScope("settings");
     const matchesChannelsList =
       key === "channels" &&
-      (hasScope("channels") || hasScope("stewards") || hasScope("items"));
+      (hasScope("channels") || hasScope("stewards"));
     const matchesGlobalInbox =
       key.startsWith("inbox:") &&
       (hasScope("items") ||
         hasScope("inbox") ||
-        hasScope("stewards") ||
-        hasScope("channels"));
+        hasScope("stewards"));
     const matchesAllSchedules =
       key === "schedules:all" &&
       (hasScope("schedules") || hasScope("stewards"));
@@ -223,7 +220,6 @@ export function invalidateStewardScopes(
       key.startsWith("channel:") &&
       (hasScope("channels") ||
         hasScope("stewards") ||
-        hasScope("items") ||
         scopeSet.has(key));
     const matchesScoped = stewardId
       ? (key === `chats:${stewardId}` && (all || scopeSet.has("chats"))) ||
@@ -236,7 +232,14 @@ export function invalidateStewardScopes(
             const itemData = entry.snapshot.data as { item?: StewardItemRecord } | undefined;
             return !itemData?.item || itemData.item.stewardId === stewardId;
           })())
-      : key.includes(":");
+      : all ||
+        (key.startsWith("chats:") && hasScope("chats")) ||
+        (key.startsWith("items:") && hasScope("items")) ||
+        (key.startsWith("home:") && hasScope("home")) ||
+        (key.startsWith("schedules:") &&
+          key !== "schedules:all" &&
+          hasScope("schedules")) ||
+        (key.startsWith("item:") && hasScope("items"));
 
     if (
       !matchesStewards &&
@@ -254,6 +257,7 @@ export function invalidateStewardScopes(
 
     entry.lastLoadedAt = 0;
     entry.lastInvalidatedSeq += 1;
+    entry.fetchSeq += 1;
     if (entry.listeners.size > 0 && entry.fetcher) {
       void runFetch(key, entry.fetcher, { force: true });
     }
@@ -265,6 +269,7 @@ export function reconcileAllActiveResources(): void {
     if (key.startsWith("sdk:")) continue;
     entry.lastLoadedAt = 0;
     entry.lastInvalidatedSeq += 1;
+    entry.fetchSeq += 1;
     if (entry.listeners.size > 0 && entry.fetcher) {
       void runFetch(key, entry.fetcher, { force: true });
     }

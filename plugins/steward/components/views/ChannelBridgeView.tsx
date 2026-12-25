@@ -9,7 +9,6 @@ import { ScrollArea } from "@bb-ui/scroll-area";
 import { Skeleton } from "@bb-ui/skeleton";
 import { useChannelDetail } from "../../hooks/use-steward-data.ts";
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
-import { useIsCompactViewport } from "../../hooks/use-steward-viewport.ts";
 import type {
   ChannelMessage,
   ChannelRunStepStatus,
@@ -53,7 +52,6 @@ export function ChannelBridgeView({
 }) {
   const { t } = useStewardI18n();
   const navigate = useStewardNavigate();
-  const isCompact = useIsCompactViewport();
   const { channel, loading, error, refresh } = useChannelDetail(channelId);
 
   const memberAvatars = useMemo(
@@ -76,11 +74,7 @@ export function ChannelBridgeView({
   }, [channel?.members]);
 
   const handleBack = () => {
-    if (isCompact) {
-      navigate.back({ view: "chats" });
-      return;
-    }
-    navigate.toChats();
+    navigate.back({ view: "chats" });
   };
 
   if (loading && !channel) {

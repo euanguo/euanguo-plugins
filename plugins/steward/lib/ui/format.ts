@@ -87,3 +87,15 @@ export function describeScheduleTiming(schedule: {
   const ev = typeof schedule.eventSpec?.event === "string" ? schedule.eventSpec.event : "event";
   return `waiting on ${ev}`;
 }
+
+export const STEWARD_MAX_FORWARD_QUOTE_CHARS = 16_000;
+
+export function truncateForwardQuote(
+  text: string,
+  maxChars = STEWARD_MAX_FORWARD_QUOTE_CHARS,
+): string {
+  const trimmed = text.trim();
+  const limit = Math.max(1, Math.floor(maxChars));
+  if (trimmed.length <= limit) return trimmed;
+  return `${trimmed.slice(0, Math.max(0, limit - 1))}…`;
+}

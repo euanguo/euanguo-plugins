@@ -36,6 +36,13 @@ import {
   recordLastVisitedRoute,
 } from "../../lib/ui/nav-history.ts";
 import {
+  consumePendingInspectorIntentForSteward,
+  peekPendingInspectorIntent,
+  subscribePendingInspectorIntent,
+  type PendingStewardInspectorIntent,
+  type StewardSettingsSubpage,
+} from "../../lib/ui/panel-tabs.ts";
+import {
   isStewardTopLevelRoute,
   parseStewardRoute,
   type StewardAppRoute,
@@ -74,6 +81,18 @@ const LazyConsoleView = experimental_lazy(() =>
 const LazyChannelBridgeView = experimental_lazy(() =>
   import("../views/ChannelBridgeView.tsx").then((mod) => ({
     default: mod.ChannelBridgeView,
+  })),
+);
+
+const LazyStewardSettingsView = experimental_lazy(() =>
+  import("../settings/StewardSettingsView.tsx").then((mod) => ({
+    default: mod.StewardSettingsView,
+  })),
+);
+
+const LazyStewardItemPane = experimental_lazy(() =>
+  import("../items/StewardItemPane.tsx").then((mod) => ({
+    default: mod.StewardItemPane,
   })),
 );
 
@@ -314,6 +333,11 @@ function StewardChatWorkspace({
   const isCompact = useIsCompactViewport();
   const rpc = useStewardRpcClient();
   const [forwardQuote, setForwardQuote] = useState<string | null>(null);
+  const [inspectorOverlay, setInspectorOverlay] = useState<
+    | { readonly kind: "settings"; readonly subpage: StewardSettingsSubpage | null }
+    | { readonly kind: "item"; readonly uid: string }
+    | null
+  >(null);
 
   const activeSummary = useMemo(() => {
     if (stewards.length === 0) return null;
@@ -328,6 +352,10 @@ function StewardChatWorkspace({
     refresh: refreshChats,
   } = useStewardChats(activeSummary?.steward.id ?? null, Boolean(activeSummary));
 
+  const activeStewardId = activeSummary?.steward.id ?? null;
+  const activeStewardSlug = activeSummary?.steward.slug ?? null;
+  const overlayResetKey = `${activeStewardId ?? ""}:${route.chatId ?? ""}`;
+
   useEffect(() => {
     if (!activeSummary) return;
     if (!route.slug || !stewards.some((entry) => entry.steward.slug === route.slug)) {
@@ -337,6 +365,36 @@ function StewardChatWorkspace({
       });
     }
   }, [activeSummary, route.slug, stewards, navigate]);
+
+  useEffect(() => {
+    if (!overlayResetKey) return;
+    setInspectorOverlay(null);
+  }, [overlayResetKey]);
+
+  // Consume message-card inspector/item intents (item UID / memory settings)
+  // for this steward. Wave D's embedded inspector replaces this lightweight
+  // Wave C overlay while reusing the exact same intent queue.
+  useEffect(() => {
+    if (!activeStewardId || !activeStewardSlug) return;
+    const stewardKey = { id: activeStewardId, slug: activeStewardSlug };
+    const applyIntent = (intent: PendingStewardInspectorIntent) => {
+      if (intent.itemUid) {
+        setInspectorOverlay({ kind: "item", uid: intent.itemUid });
+      } else if (intent.openSettings) {
+        setInspectorOverlay({ kind: "settings", subpage: intent.openSettings });
+      }
+    };
+    const pending = peekPendingInspectorIntent();
+    if (pending) {
+      const consumed = consumePendingInspectorIntentForSteward(stewardKey);
+      if (consumed) applyIntent(consumed);
+    }
+    return subscribePendingInspectorIntent((intent) => {
+      if (!intent) return;
+      const consumed = consumePendingInspectorIntentForSteward(stewardKey);
+      if (consumed) applyIntent(consumed);
+    });
+  }, [activeStewardId, activeStewardSlug]);
 
   const activeChat = useMemo(() => {
     if (chats.length === 0) return null;
@@ -477,7 +535,25 @@ function StewardChatWorkspace({
       />
 
       <div className="min-h-0 flex-1">
-        {chatsLoading && !activeChat ? (
+        {inspectorOverlay?.kind === "settings" ? (
+          <LazyStewardSettingsView
+            steward={steward}
+            initialSubpage={inspectorOverlay.subpage}
+            enabled
+            onExit={() => setInspectorOverlay(null)}
+          />
+        ) : inspectorOverlay?.kind === "item" ? (
+          <LazyStewardItemPane
+            key={inspectorOverlay.uid}
+            steward={steward}
+            uid={inspectorOverlay.uid}
+            orderedUids={[inspectorOverlay.uid]}
+            onStep={(nextUid) =>
+              setInspectorOverlay({ kind: "item", uid: nextUid })
+            }
+            onBack={() => setInspectorOverlay(null)}
+          />
+        ) : chatsLoading && !activeChat ? (
           <div className="space-y-3 p-6">
             <Skeleton className="h-16 w-full" />
             <Skeleton className="h-32 w-full" />

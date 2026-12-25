@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -25,6 +25,7 @@ import {
   isStewardTopLevelRoute,
   type StewardAppRoute,
 } from "../../lib/ui/route.ts";
+import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
 
 export interface QuickSwitchDrawerProps {
@@ -45,10 +46,19 @@ export function QuickSwitchDrawer({
     pauseWhenHidden: false,
   });
   const [query, setQuery] = useState("");
+  const dialogContentRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) setQuery("");
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    return attachWindowEscapeGuard(
+      () => dialogContentRef.current,
+      () => onOpenChange(false),
+    );
+  }, [open, onOpenChange]);
 
   const normalizedQuery = query.trim().toLowerCase();
 
@@ -120,6 +130,7 @@ export function QuickSwitchDrawer({
       onOpenChange={onOpenChange}
     >
       <DialogContent
+        ref={dialogContentRef}
         data-bb-plugin="steward"
         className="steward-control-surface steward-solid-sheet flex max-h-[85dvh] max-w-md flex-col overflow-hidden p-0"
       >
@@ -141,6 +152,7 @@ export function QuickSwitchDrawer({
             <Input
               type="search"
               value={query}
+              maxLength={200}
               aria-label={t("mobile.quickSwitchSearch")}
               placeholder={t("mobile.quickSwitchSearch")}
               className="h-9 pl-8 text-xs"
@@ -155,7 +167,7 @@ export function QuickSwitchDrawer({
             className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:!w-full",
           }}
         >
-          <div className="space-y-3 px-3 pb-4 pt-3">
+          <div className="steward-pb-safe space-y-3 px-3 pt-3">
             <div className="space-y-1.5">
               <p className="px-1 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
                 {t("mobile.quickSwitchGlobal")}

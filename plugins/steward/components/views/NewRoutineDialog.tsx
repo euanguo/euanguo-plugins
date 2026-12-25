@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import {
@@ -29,6 +29,7 @@ import {
   type StewardScheduleKind,
   type StewardSummaryView,
 } from "../../lib/domain/types.ts";
+import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 import { validateScheduleDraft } from "../../lib/ui/file-and-schedule.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
 
@@ -68,6 +69,8 @@ export function NewRoutineDialog({
   const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
   const idPrefix = useId();
+  const dialogContentRef = useRef<HTMLDivElement | null>(null);
+  const initializedRef = useRef(false);
 
   const [stewardId, setStewardId] = useState("");
   const [kind, setKind] = useState<StewardScheduleKind>("cron");
@@ -86,10 +89,15 @@ export function NewRoutineDialog({
 
   useEffect(() => {
     if (!open) {
+      initializedRef.current = false;
       setFormError(null);
       setSubmitting(false);
       return;
     }
+    // Freeze initial values on the closed->open transition so background
+    // steward list reorders never wipe user-entered fields.
+    if (initializedRef.current) return;
+    initializedRef.current = true;
     setStewardId(firstStewardId);
     setName("");
     setPrompt("");
@@ -108,6 +116,16 @@ export function NewRoutineDialog({
       setRunAtInput(defaultTomorrowMorning());
     }
   }, [open, initialDayKey, firstStewardId]);
+
+  useEffect(() => {
+    if (!open) return;
+    return attachWindowEscapeGuard(
+      () => dialogContentRef.current,
+      () => {
+        if (!submitting) onOpenChange(false);
+      },
+    );
+  }, [open, submitting, onOpenChange]);
 
   const handleCreate = async () => {
     if (submitting) return;
@@ -141,7 +159,7 @@ export function NewRoutineDialog({
         runAt: validation.runAt,
         eventSpec: validation.eventSpec,
         enabled: true,
-        quietWhenOk,
+        quietWhenOk: kind === "watch_pr" ? false : quietWhenOk,
       });
       invalidateStewardScopes(stewardId, ["schedules", "stewards"]);
       onCreated?.();
@@ -164,6 +182,7 @@ export function NewRoutineDialog({
       }}
     >
       <DialogContent
+        ref={dialogContentRef}
         data-bb-plugin="steward"
         className="steward-control-surface flex max-h-[90dvh] max-w-lg flex-col overflow-hidden p-0"
       >
@@ -209,7 +228,9 @@ export function NewRoutineDialog({
                       value as StewardScheduleKind,
                     )
                   ) {
-                    setKind(value as StewardScheduleKind);
+                    const nextKind = value as StewardScheduleKind;
+                    setKind(nextKind);
+                    if (nextKind === "watch_pr") setQuietWhenOk(false);
                     setFormError(null);
                   }
                 }}
@@ -350,22 +371,24 @@ export function NewRoutineDialog({
             </div>
           ) : null}
 
-          <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-sm font-medium text-foreground">
-                {t("routines.quietWhenOk")}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {t("routines.quietWhenOkDesc")}
-              </p>
+          {kind !== "watch_pr" ? (
+            <div className="flex items-start justify-between gap-3 rounded-lg border border-border bg-muted/20 p-3">
+              <div className="min-w-0 space-y-0.5">
+                <p className="text-sm font-medium text-foreground">
+                  {t("routines.quietWhenOk")}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {t("routines.quietWhenOkDesc")}
+                </p>
+              </div>
+              <Switch
+                checked={quietWhenOk}
+                disabled={submitting}
+                aria-label={t("routines.quietWhenOk")}
+                onCheckedChange={setQuietWhenOk}
+              />
             </div>
-            <Switch
-              checked={quietWhenOk}
-              disabled={submitting}
-              aria-label={t("routines.quietWhenOk")}
-              onCheckedChange={setQuietWhenOk}
-            />
-          </div>
+          ) : null}
 
           {formError ? (
             <p role="alert" className="text-xs text-destructive">

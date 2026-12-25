@@ -1,10 +1,8 @@
 import { useMemo, useState } from "react";
 import {
   experimental_showErrorToast,
-  experimental_useAppPanel,
   experimental_usePluginId,
   useBbContext,
-  useBbNavigate,
   type ExperimentalCodeFenceRendererProps,
   type PluginMessageDirectiveProps,
 } from "@get-bb/plugin-sdk/app";
@@ -18,6 +16,7 @@ import {
   useStewardRpcClient,
   useStewardsList,
 } from "../../hooks/use-steward-data.ts";
+import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import {
   parseStewardCardDirective,
   parseStewardCardFence,
@@ -29,13 +28,10 @@ import {
   type ParsedScheduleOffer,
 } from "../../lib/ui/file-and-schedule.ts";
 import {
-  HOME_OPEN_TAB_REF,
-  createItemTarget,
-  createSettingsTarget,
-  setPendingPanelDeepLink,
+  setPendingInspectorIntent,
   type StewardSettingsSubpage,
 } from "../../lib/ui/panel-tabs.ts";
-import { buildStewardSubPath, parseStewardSubPath } from "../../lib/ui/route.ts";
+import { parseStewardSubPath } from "../../lib/ui/route.ts";
 
 interface CardTargetMeta {
   readonly stewardId?: string;
@@ -79,10 +75,9 @@ function StewardCardView({
   readonly card: StewardCardPayload;
   readonly meta: CardTargetMeta;
 }) {
-  const appPanel = experimental_useAppPanel();
   const bbContext = useBbContext();
   const pluginId = experimental_usePluginId();
-  const navigate = useBbNavigate();
+  const navigate = useStewardNavigate();
   const rpc = useStewardRpcClient();
   const { stewards } = useStewardsList();
   const [enabling, setEnabling] = useState(false);
@@ -92,6 +87,13 @@ function StewardCardView({
   const insideStewardPanel =
     bbContext.experimental_pluginPanel?.pluginId === pluginId &&
     bbContext.experimental_pluginPanel?.path === "steward";
+  const currentRouteSlug = useMemo(() => {
+    if (!insideStewardPanel) return null;
+    return (
+      parseStewardSubPath(bbContext.experimental_pluginPanel?.subPath).slug ??
+      null
+    );
+  }, [insideStewardPanel, bbContext.experimental_pluginPanel?.subPath]);
 
   const resolvedSteward = useMemo(() => {
     if (meta.stewardId) {
@@ -100,42 +102,30 @@ function StewardCardView({
     if (meta.stewardSlug) {
       return stewards.find((entry) => entry.steward.slug === meta.stewardSlug)?.steward ?? null;
     }
-    if (insideStewardPanel) {
-      const route = parseStewardSubPath(bbContext.experimental_pluginPanel?.subPath);
-      if (route.slug) {
-        return stewards.find((entry) => entry.steward.slug === route.slug)?.steward ?? null;
-      }
+    if (insideStewardPanel && currentRouteSlug) {
+      return stewards.find((entry) => entry.steward.slug === currentRouteSlug)?.steward ?? null;
     }
     return null;
-  }, [meta.stewardId, meta.stewardSlug, insideStewardPanel, bbContext.experimental_pluginPanel?.subPath, stewards]);
+  }, [meta.stewardId, meta.stewardSlug, insideStewardPanel, currentRouteSlug, stewards]);
+
+  const targetStewardId = resolvedSteward?.id ?? meta.stewardId;
+  const targetSlug = resolvedSteward?.slug ?? meta.stewardSlug ?? null;
 
   const openPanelDeepLink = (input: {
     readonly itemUid?: string | null;
     readonly openSettings?: StewardSettingsSubpage | null;
   }) => {
-    setPendingPanelDeepLink({
-      stewardId: resolvedSteward?.id ?? meta.stewardId,
-      stewardSlug: resolvedSteward?.slug ?? meta.stewardSlug,
+    if (!targetStewardId && !targetSlug) return;
+    setPendingInspectorIntent({
+      ...(targetStewardId ? { stewardId: targetStewardId } : {}),
+      ...(targetSlug ? { stewardSlug: targetSlug } : {}),
       itemUid: input.itemUid ?? null,
       openSettings: input.openSettings ?? null,
-      focusSection: null,
     });
-    if (!insideStewardPanel && resolvedSteward) {
-      navigate.toPluginPanel("steward", {
-        subPath: buildStewardSubPath({ slug: resolvedSteward.slug }),
-      });
-    } else if (!insideStewardPanel && meta.stewardSlug) {
-      navigate.toPluginPanel("steward", {
-        subPath: buildStewardSubPath({ slug: meta.stewardSlug }),
-      });
+    if (!targetSlug) return;
+    if (!insideStewardPanel || currentRouteSlug !== targetSlug) {
+      navigate.toSteward(targetSlug);
     }
-    const target = input.itemUid
-      ? createItemTarget(input.itemUid)
-      : createSettingsTarget(input.openSettings ?? null);
-    appPanel.openTab({
-      tab: HOME_OPEN_TAB_REF,
-      target,
-    });
   };
 
   if (kind === "item-chip" && card.itemUid) {
@@ -146,6 +136,7 @@ function StewardCardView({
         variant="outline"
         size="sm"
         className="my-1 gap-1.5"
+        disabled={!targetSlug}
         onClick={() => openPanelDeepLink({ itemUid: targetUid })}
       >
         <Icon name="ListTodo" className="size-3.5" aria-hidden="true" />
@@ -245,6 +236,7 @@ function StewardCardView({
               type="button"
               variant="outline"
               size="sm"
+              disabled={!targetSlug}
               onClick={() => openPanelDeepLink({ openSettings: "soul-memory" })}
             >
               <Icon name="FileText" className="size-3.5" aria-hidden="true" />
@@ -257,6 +249,7 @@ function StewardCardView({
               type="button"
               variant="outline"
               size="sm"
+              disabled={!targetSlug}
               onClick={() => openPanelDeepLink({ itemUid: card.itemUid })}
             >
               <span>Open item</span>

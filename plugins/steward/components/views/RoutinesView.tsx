@@ -43,6 +43,15 @@ import { ScheduleCalendar } from "./ScheduleCalendar.tsx";
 
 const ALL_STEWARDS = "__all__";
 
+const SKIPPED_REASON_KEYS: Record<string, StewardMessageKey> = {
+  steward_paused: "routines.skipped.steward_paused",
+  global_paused: "routines.skipped.global_paused",
+  quiet_hours: "routines.skipped.quiet_hours",
+  already_running: "routines.skipped.already_running",
+  disabled: "routines.skipped.disabled",
+  error: "routines.skipped.error",
+};
+
 const LAST_STATUS_KEYS: Record<string, StewardMessageKey> = {
   quiet_ok: "routines.lastStatus.quiet_ok",
   ok: "routines.lastStatus.ok",
@@ -138,7 +147,12 @@ export function RoutinesView({ mode }: { readonly mode: StewardRoutinesMode }) {
         scheduleId: schedule.id,
       });
       if (!result.triggered && result.skippedReason) {
-        setNotice(result.skippedReason);
+        const skippedKey = SKIPPED_REASON_KEYS[result.skippedReason];
+        setNotice(
+          skippedKey
+            ? t(skippedKey)
+            : result.skippedReason,
+        );
       }
       invalidateStewardScopes(schedule.stewardId, [
         "schedules",
@@ -204,7 +218,7 @@ export function RoutinesView({ mode }: { readonly mode: StewardRoutinesMode }) {
     <ScrollArea
       className="h-full"
       viewportProps={{
-        className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:w-full",
+        className: "[&>div]:!block [&>div]:!min-w-0 [&>div]:!w-full",
       }}
     >
       <div

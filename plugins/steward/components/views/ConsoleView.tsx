@@ -260,6 +260,7 @@ export function ConsoleView() {
   };
 
   const loading = (overviewLoading || settingsLoading) && !overview && !effectiveSettings;
+  const overviewPending = overviewLoading && !overview;
   const loadError = !overview && !effectiveSettings ? overviewError ?? settingsError : null;
 
   return (
@@ -536,6 +537,10 @@ export function ConsoleView() {
                 </div>
               </CardHeader>
               <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
+                {overviewPending ? (
+                  <Skeleton className="h-20 w-full" />
+                ) : (
+                  <>
                 {overview?.hostsUnavailableReason ? (
                   <p className="mb-2 text-xs text-muted-foreground">
                     {t("console.hostsUnavailable", {
@@ -614,6 +619,8 @@ export function ConsoleView() {
                     })}
                   </div>
                 )}
+                  </>
+                )}
               </CardContent>
             </Card>
 
@@ -631,7 +638,9 @@ export function ConsoleView() {
                 </div>
               </CardHeader>
               <CardContent className="p-4 pt-0 sm:p-5 sm:pt-0">
-                {(overview?.providerUsage ?? []).length === 0 ? (
+                {overviewPending ? (
+                  <Skeleton className="h-20 w-full" />
+                ) : (overview?.providerUsage ?? []).length === 0 ? (
                   <EmptyStatePanel className="py-6">
                     <p className="text-xs text-muted-foreground">
                       {overview?.quotaUnavailableReason === "unsupported"
@@ -763,6 +772,10 @@ export function ConsoleView() {
                 </p>
               </CardHeader>
               <CardContent className="space-y-3 p-4 pt-0 sm:p-5 sm:pt-0">
+                {overviewPending ? (
+                  <Skeleton className="h-24 w-full" />
+                ) : (
+                  <>
                 {overview ? (
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                     {[
@@ -874,6 +887,8 @@ export function ConsoleView() {
                       </div>
                     ))}
                   </div>
+                )}
+                  </>
                 )}
               </CardContent>
             </Card>

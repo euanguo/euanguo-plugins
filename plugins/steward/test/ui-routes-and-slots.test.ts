@@ -86,10 +86,10 @@ describe("Steward UI route parsing and building", () => {
       chatId: "c_123",
     });
     assert.equal(buildStewardSubPath({ slug: null }), undefined);
-    assert.equal(buildStewardSubPath({ slug: "release warden" }), "release warden");
+    assert.equal(buildStewardSubPath({ slug: "release warden" }), "steward/release warden");
     assert.equal(
       buildStewardSubPath({ slug: "release warden", chatId: "chat 42" }),
-      "release warden/chat/chat 42",
+      "steward/release warden/chat/chat 42",
     );
   });
 

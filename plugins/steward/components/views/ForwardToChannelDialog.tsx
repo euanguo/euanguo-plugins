@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import {
@@ -24,6 +24,8 @@ import {
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
+import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
+import { truncateForwardQuote } from "../../lib/ui/format.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
 import { StewardChannelAvatar } from "../ui/StewardChannelAvatar.tsx";
 
@@ -45,6 +47,7 @@ export function ForwardToChannelDialog({
   const navigate = useStewardNavigate();
   const { channels, loading } = useChannelsList();
   const idPrefix = useId();
+  const dialogContentRef = useRef<HTMLDivElement | null>(null);
 
   const [channelId, setChannelId] = useState("");
   const [note, setNote] = useState("");
@@ -70,7 +73,18 @@ export function ForwardToChannelDialog({
     });
   }, [open, channels]);
 
+  useEffect(() => {
+    if (!open) return;
+    return attachWindowEscapeGuard(
+      () => dialogContentRef.current,
+      () => {
+        if (!submitting) onOpenChange(false);
+      },
+    );
+  }, [open, submitting, onOpenChange]);
+
   const selectedChannel = channels.find((channel) => channel.id === channelId);
+  const safeQuoteText = truncateForwardQuote(quoteText);
 
   const handleForward = async () => {
     if (submitting) return;
@@ -78,7 +92,7 @@ export function ForwardToChannelDialog({
       setFormError(t("chat.forwardChannelRequired"));
       return;
     }
-    const trimmedQuote = quoteText.trim();
+    const trimmedQuote = safeQuoteText.trim();
     if (!trimmedQuote) {
       setFormError(t("common.error"));
       return;
@@ -113,6 +127,7 @@ export function ForwardToChannelDialog({
       }}
     >
       <DialogContent
+        ref={dialogContentRef}
         data-bb-plugin="steward"
         className="steward-control-surface flex max-h-[90dvh] max-w-lg flex-col overflow-hidden p-0"
       >
@@ -127,7 +142,7 @@ export function ForwardToChannelDialog({
               {t("chat.forwardQuoteLabel")}
             </p>
             <div className="max-h-36 overflow-y-auto rounded-md border border-border bg-muted/30 px-3 py-2 text-xs whitespace-pre-wrap break-words text-foreground">
-              {quoteText}
+              {safeQuoteText}
             </div>
           </div>
 

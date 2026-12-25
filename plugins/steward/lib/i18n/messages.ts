@@ -473,6 +473,12 @@ export const zhMessages = {
   "routines.deleteFailed": "删除巡检失败",
   "routines.runFailed": "触发巡检失败",
   "routines.runNowRunning": "正在运行…",
+  "routines.skipped.steward_paused": "主事已暂停",
+  "routines.skipped.global_paused": "已开启全局暂停",
+  "routines.skipped.quiet_hours": "处于静默时段，已跳过",
+  "routines.skipped.already_running": "已有运行中的巡检",
+  "routines.skipped.disabled": "巡检已停用",
+  "routines.skipped.error": "执行失败",
 
   // Console extra (Wave C)
   "console.subtitle": "全局安全阀、接入机器健康、脱敏配额环与主事活跃度。",
@@ -1014,6 +1020,12 @@ export const enMessages: Record<StewardMessageKey, string> = {
   "routines.deleteFailed": "Could not delete routine",
   "routines.runFailed": "Could not trigger routine",
   "routines.runNowRunning": "Running…",
+  "routines.skipped.steward_paused": "Steward is paused",
+  "routines.skipped.global_paused": "Global pause is active",
+  "routines.skipped.quiet_hours": "Skipped during quiet hours",
+  "routines.skipped.already_running": "Already running",
+  "routines.skipped.disabled": "Routine is disabled",
+  "routines.skipped.error": "Execution failed",
 
   "console.subtitle": "Global safety rail, host health, sanitized quota rings, and steward activity.",
   "console.loadError": "Could not load console",

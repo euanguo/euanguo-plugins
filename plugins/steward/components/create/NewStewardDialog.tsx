@@ -2,7 +2,6 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   experimental_showErrorToast,
   experimental_useProviders,
-  useBbNavigate,
   useSdk,
   type ExperimentalProviderModelPickerValue,
 } from "@get-bb/plugin-sdk/app";
@@ -63,7 +62,7 @@ import { resolveTonePreset } from "../../lib/ui/avatar.ts";
 import { normalizeStewardAvatarSpec } from "../../lib/ui/avatar-spec.ts";
 import { attachWindowEscapeGuard } from "../../lib/ui/escape-guard.ts";
 import { buildCandidateProviderOrder } from "../../lib/ui/provider-order.ts";
-import { buildStewardSubPath } from "../../lib/ui/route.ts";
+import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import { StewardHostSelect, StewardRuntimePickers } from "../shared/StewardPickers.tsx";
 import { StewardAvatar } from "../ui/StewardAvatar.tsx";
 import { StewardAvatarStudio } from "../ui/StewardAvatarStudio.tsx";
@@ -138,7 +137,7 @@ export function NewStewardDialog({
   const { t } = useStewardI18n();
   const rpc = useStewardRpcClient();
   const sdk = useSdk();
-  const navigate = useBbNavigate();
+  const navigate = useStewardNavigate();
   const providerState = experimental_useProviders();
   const { hosts } = useBbHosts(open);
   const { projects } = useBbProjects(open);
@@ -536,9 +535,7 @@ export function NewStewardDialog({
       ]);
       onCreated?.(created.steward.id);
       onOpenChange(false);
-      navigate.toPluginPanel("steward", {
-        subPath: buildStewardSubPath({ slug: created.steward.slug }),
-      });
+      navigate.toSteward(created.steward.slug);
     } catch (error) {
       experimental_showErrorToast({
         error,
@@ -589,9 +586,7 @@ export function NewStewardDialog({
       invalidateStewardScopes(created.steward.id, ["stewards", "chats", "home"]);
       onCreated?.(created.steward.id);
       onOpenChange(false);
-      navigate.toPluginPanel("steward", {
-        subPath: buildStewardSubPath({ slug: created.steward.slug }),
-      });
+      navigate.toSteward(created.steward.slug);
     } catch (error) {
       experimental_showErrorToast({
         error,
@@ -789,9 +784,7 @@ export function NewStewardDialog({
             // Host callback errors must not block closing the dialog.
           }
           onOpenChange(false);
-          navigate.toPluginPanel("steward", {
-            subPath: buildStewardSubPath({ slug: firstCreated.slug }),
-          });
+          navigate.toSteward(firstCreated.slug);
         }
       } else if (failed.length > 0) {
         setSubmitError(t("newSteward.team.partialFailureTitle"));

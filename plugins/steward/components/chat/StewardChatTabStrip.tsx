@@ -1,8 +1,5 @@
 import { useMemo, useState } from "react";
-import {
-  experimental_showErrorToast,
-  useBbNavigate,
-} from "@get-bb/plugin-sdk/app";
+import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import {
   COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS,
@@ -42,8 +39,8 @@ import {
   optimisticUpsertChat,
   useStewardRpcClient,
 } from "../../hooks/use-steward-data.ts";
+import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import type { StewardChatRecord, StewardRecord } from "../../lib/domain/types.ts";
-import { buildStewardSubPath } from "../../lib/ui/route.ts";
 
 export interface StewardChatTabStripProps {
   readonly steward: StewardRecord;
@@ -57,7 +54,7 @@ export function StewardChatTabStrip({
   activeChatId,
 }: StewardChatTabStripProps) {
   const rpc = useStewardRpcClient();
-  const navigate = useBbNavigate();
+  const navigate = useStewardNavigate();
 
   const [newOpen, setNewOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
@@ -84,12 +81,10 @@ export function StewardChatTabStrip({
   );
 
   const openChat = (chat: StewardChatRecord | null) => {
-    navigate.toPluginPanel("steward", {
-      subPath: buildStewardSubPath({
-        slug: steward.slug,
-        chatId: chat && chat.kind !== "home" ? chat.id : undefined,
-      }),
-    });
+    navigate.toSteward(
+      steward.slug,
+      chat && chat.kind !== "home" ? chat.id : null,
+    );
   };
 
   const handleCreateTopic = async () => {
