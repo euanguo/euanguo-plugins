@@ -1074,10 +1074,7 @@ describe("Belay review snapshot environment lifecycle", () => {
       const oldCreatedAt = Date.now() - 120_000;
 
       // 1. dispose() mid-startup sweep halts further deletions and skips disk pruning.
-      let releaseFirstDelete = () => {};
-      const firstDeleteStarted = new Promise<void>((resolve) => {
-        releaseFirstDelete = resolve;
-      });
+      let firstDeleteHit = false;
       let unblockDelete = () => {};
       const deleteGate = new Promise<void>((resolve) => {
         unblockDelete = resolve;
@@ -1087,7 +1084,7 @@ describe("Belay review snapshot environment lifecycle", () => {
       const abortSdk = attachFakeBbSdk(abortFake.bb, {
         onBeforeDelete: async (environmentId) => {
           if (environmentId === "env_ab01") {
-            releaseFirstDelete();
+            firstDeleteHit = true;
             await deleteGate;
           }
         },
@@ -1118,7 +1115,8 @@ describe("Belay review snapshot environment lifecycle", () => {
         defaultHostId: "host_local",
         reconcileOnStart: true,
       });
-      await firstDeleteStarted;
+      // Keep a ref'd timer alive via waitFor because fallback startupTimer without bb.background.service is unref()'d.
+      await waitFor(() => firstDeleteHit, "startup sweep first delete");
       abortRuntime.dispose();
       unblockDelete();
       await new Promise((resolve) => setTimeout(resolve, 20));
