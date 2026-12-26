@@ -913,7 +913,7 @@ export function createStewardItemService(deps: StewardItemServiceDeps) {
               pending: pendingLabel,
               completed: completedLabel,
             },
-            icon: { glyph: "MessageSquareQuestion" },
+            icon: { glyph: "CircleQuestion" },
           },
           describeSubmission: (value) => {
             const parsed = parseAskSubmission(value);

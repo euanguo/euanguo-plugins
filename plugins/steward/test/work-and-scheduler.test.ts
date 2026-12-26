@@ -21,6 +21,7 @@ import { createStewardItemService } from "../server/items/item-service.ts";
 import { computeNextCronRunAt } from "../server/schedules/cron.ts";
 import {
   createStewardSchedulerService,
+  MAX_PR_INSPECT_FAILURES,
   type PrInspectionSnapshot,
 } from "../server/schedules/scheduler-service.ts";
 import { createStewardSessionService } from "../server/sessions/session-service.ts";
@@ -743,20 +744,186 @@ describe("Wave 4 schema v2, Git worktree workers, and scheduler", () => {
     });
     assert.ok(journal?.content.includes("[done] Land PR 99"));
 
-    // inspectPr CLI/auth failure escalates cleanly without crashing.
+    // inspectPr failures tolerate transient blips and only escalate after MAX_PR_INSPECT_FAILURES consecutive failures.
     const errorWatch = workPort.watchPr({
       steward,
       prUrl: "https://github.com/example-org/acme-app/pull/101",
     });
-    nextSnap = { ok: false, error: "gh auth required" };
+    nextSnap = { ok: false, error: "502 Bad Gateway" };
     clock += 65_000;
     await scheduler.sweepOnce();
-    const afterErrWatch = store.getSchedule(errorWatch.id);
+    let afterErrWatch = store.getSchedule(errorWatch.id);
+    assert.ok(afterErrWatch);
+    assert.equal(afterErrWatch.enabled, true);
+    assert.equal(afterErrWatch.lastStatus, "inspect_error");
+    assert.equal(afterErrWatch.state.inspectFailures, 1);
+
+    // Recovery resets inspectFailures back to 0.
+    nextSnap = {
+      ok: true,
+      state: "OPEN",
+      mergeStateStatus: "CLEAN",
+      reviewDecision: null,
+      failingChecks: [],
+      hasPendingChecks: true,
+      url: "https://github.com/example-org/acme-app/pull/101",
+      headRefName: "feat/flaky",
+    };
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    afterErrWatch = store.getSchedule(errorWatch.id);
+    assert.equal(afterErrWatch?.enabled, true);
+    assert.equal(afterErrWatch?.state.inspectFailures, 0);
+
+    // Consecutive failures reach threshold -> disables watch_pr and escalates to needs_you.
+    nextSnap = { ok: false, error: "gh auth required" };
+    for (let attempt = 1; attempt < MAX_PR_INSPECT_FAILURES; attempt += 1) {
+      clock += 65_000;
+      await scheduler.sweepOnce();
+      afterErrWatch = store.getSchedule(errorWatch.id);
+      assert.equal(afterErrWatch?.enabled, true);
+      assert.equal(afterErrWatch?.lastStatus, "inspect_error");
+      assert.equal(afterErrWatch?.state.inspectFailures, attempt);
+    }
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    afterErrWatch = store.getSchedule(errorWatch.id);
     assert.ok(afterErrWatch);
     assert.equal(afterErrWatch.enabled, false);
     assert.equal(afterErrWatch.lastStatus, "escalated_needs_you");
+    assert.equal(afterErrWatch.state.inspectFailures, MAX_PR_INSPECT_FAILURES);
     assert.ok(afterErrWatch.itemUid);
     assert.equal(store.getItem(afterErrWatch.itemUid)?.state, "needs_you");
+
+    // Idle worker with unchanged failureSig escalates after MAX_AUTO_FIX_ATTEMPTS instead of polling auto_fix_pending forever.
+    const staleWorker = store.insertChat({
+      stewardId: steward.id,
+      kind: "worker",
+      title: "Stale PR worker",
+      threadId: "thr_stale_01",
+      prUrl: "https://github.com/example-org/acme-app/pull/102",
+      status: "idle",
+    });
+    const staleItem = await itemService.createItem({
+      stewardId: steward.id,
+      title: "Unpushed PR 102",
+      state: "waiting",
+    });
+    const staleWatch = workPort.watchPr({
+      steward,
+      prUrl: "https://github.com/example-org/acme-app/pull/102",
+      workerChatId: staleWorker.id,
+      itemUid: staleItem.uid,
+    });
+    nextSnap = {
+      ok: true,
+      state: "OPEN",
+      mergeStateStatus: "UNSTABLE",
+      reviewDecision: null,
+      failingChecks: ["ci-build"],
+      hasPendingChecks: false,
+      url: "https://github.com/example-org/acme-app/pull/102",
+      headRefName: "feat/stale",
+      headRefOid: "oid_stale_1",
+    };
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    assert.equal(store.getSchedule(staleWatch.id)?.lastStatus, "auto_fixing (1/2)");
+
+    // First idle poll with same failureSig stays auto_fix_pending (grace poll).
+    clock += 65_000;
+    store.updateChat(staleWorker.id, { status: "idle" });
+    await scheduler.sweepOnce();
+    assert.equal(store.getSchedule(staleWatch.id)?.enabled, true);
+    assert.equal(store.getSchedule(staleWatch.id)?.lastStatus, "auto_fix_pending");
+    assert.equal(store.getSchedule(staleWatch.id)?.state.unchangedFailureCount, 1);
+
+    // Second idle poll with same failureSig hits threshold and escalates to needs_you.
+    clock += 65_000;
+    store.updateChat(staleWorker.id, { status: "idle" });
+    await scheduler.sweepOnce();
+    assert.equal(store.getSchedule(staleWatch.id)?.enabled, false);
+    assert.equal(store.getSchedule(staleWatch.id)?.lastStatus, "escalated_needs_you");
+    assert.equal(store.getSchedule(staleWatch.id)?.state.unchangedFailureCount, 2);
+    assert.equal(store.getItem(staleItem.uid)?.state, "needs_you");
+
+    // home_file_exists swallows only explicit not_found; invalid path, network error, and AbortError propagate.
+    const missingFileSched = itemService.createSchedule({
+      stewardId: steward.id,
+      kind: "event_wait",
+      name: "Wait missing file",
+      eventSpec: { event: "home_file_exists", path: "memory/ready.md" },
+    });
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    assert.equal(store.getSchedule(missingFileSched.id)?.lastStatus, "waiting");
+    assert.equal(store.getSchedule(missingFileSched.id)?.enabled, true);
+    store.updateSchedule(missingFileSched.id, { enabled: false });
+
+    const invalidSweepSched = itemService.createSchedule({
+      stewardId: steward.id,
+      kind: "event_wait",
+      name: "Wait invalid path sweep",
+      eventSpec: { event: "home_file_exists", path: "../escape.md" },
+    });
+    clock += 65_000;
+    await scheduler.sweepOnce();
+    assert.equal(store.getSchedule(invalidSweepSched.id)?.lastStatus, "error");
+    assert.match(store.getSchedule(invalidSweepSched.id)?.lastError ?? "", /traversal|Invalid/i);
+    store.updateSchedule(invalidSweepSched.id, { enabled: false });
+
+    const netErrHome = {
+      readHomeFile: async () => {
+        throw new Error("ECONNRESET: host offline");
+      },
+    };
+    const netErrScheduler = createStewardSchedulerService({
+      store,
+      itemService,
+      homeService: netErrHome,
+      sessionService,
+      workPort,
+      now: () => clock,
+    });
+    const netWaitSched = itemService.createSchedule({
+      stewardId: steward.id,
+      kind: "event_wait",
+      name: "Wait network error",
+      eventSpec: { event: "home_file_exists", path: "memory/net.md" },
+    });
+    clock += 65_000;
+    await netErrScheduler.sweepOnce();
+    assert.equal(store.getSchedule(netWaitSched.id)?.lastStatus, "error");
+    assert.match(store.getSchedule(netWaitSched.id)?.lastError ?? "", /ECONNRESET/);
+    store.updateSchedule(netWaitSched.id, { enabled: false });
+
+    const abortWaitCtrl = new AbortController();
+    const abortHome = {
+      readHomeFile: async () => {
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        abortWaitCtrl.abort(err);
+        throw err;
+      },
+    };
+    const abortHomeScheduler = createStewardSchedulerService({
+      store,
+      itemService,
+      homeService: abortHome,
+      sessionService,
+      workPort,
+      now: () => clock,
+    });
+    const abortWaitSched = itemService.createSchedule({
+      stewardId: steward.id,
+      kind: "event_wait",
+      name: "Wait abort",
+      eventSpec: { event: "home_file_exists", path: "memory/abort.md" },
+    });
+    clock += 65_000;
+    await assert.rejects(() => abortHomeScheduler.sweepOnce(abortWaitCtrl.signal), /aborted/);
+    assert.notEqual(store.getSchedule(abortWaitSched.id)?.lastStatus, "error");
+    store.updateSchedule(abortWaitSched.id, { enabled: false });
   });
 
   it("W4-R2 P1/P2: enforces WORKER_TOOL_FORBIDDEN defense-in-depth, watch_pr same-check escalation with headRefOid & reset, schedule idle reap/switch, worker deletion cascade, fenced lease release, strict URL & dispose safety", async () => {

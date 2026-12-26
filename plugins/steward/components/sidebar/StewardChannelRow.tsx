@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import {
@@ -29,6 +29,10 @@ import {
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import type { ChannelDetail } from "../../lib/domain/types.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
+import {
+  attachWindowEscapeGuard,
+  resolveTopmostActiveDialog,
+} from "../../lib/ui/escape-guard.ts";
 import { StewardChannelAvatar } from "../ui/StewardChannelAvatar.tsx";
 
 export interface StewardChannelRowProps {
@@ -48,6 +52,17 @@ export function StewardChannelRow({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [pending, setPending] = useState(false);
+  const rowAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!deleteOpen) return;
+    return attachWindowEscapeGuard(
+      () => resolveTopmostActiveDialog() ?? rowAnchorRef.current,
+      () => {
+        if (!deleting) setDeleteOpen(false);
+      },
+    );
+  }, [deleteOpen, deleting]);
 
   const running = channel.activeRun?.status === "running";
 
@@ -135,6 +150,7 @@ export function StewardChannelRow({
 
   const rowInner = (
     <div
+      ref={rowAnchorRef}
       data-steward-channel-row={channel.id}
       className={cn(
         "group/steward-channel-row flex min-h-12 w-full min-w-0 max-w-full items-center gap-0.5 overflow-hidden rounded-md border pr-1 transition-colors",

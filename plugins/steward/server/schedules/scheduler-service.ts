@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { experimental_PluginRpcRefusal } from "@get-bb/plugin-sdk";
 import { isItemClosed } from "../../lib/domain/items.ts";
 import { isQuietHoursNow } from "../../lib/domain/settings.ts";
 import {
@@ -20,6 +21,7 @@ import { computeNextCronRunAt } from "./cron.ts";
 const execFileAsync = promisify(execFile);
 
 export const MAX_AUTO_FIX_ATTEMPTS = 2;
+export const MAX_PR_INSPECT_FAILURES = 3;
 export const QUIET_OK_PROTOCOL_HINT =
   "If nothing requires the owner's attention, reply solely with QUIET_OK";
 export const SCHEDULE_LEASE_MS = 120_000;
@@ -148,6 +150,9 @@ export function createGhPrInspector(): GhPrInspectorPort {
               : null,
         };
       } catch (error) {
+        if (options?.signal?.aborted) {
+          throw error;
+        }
         const message =
           error instanceof Error ? error.message.replace(/\s+/g, " ").trim() : String(error);
         return {
@@ -412,7 +417,23 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
 
     const snapshot = await prInspector.inspectPr(prUrl, { signal });
     if (!snapshot.ok) {
-      const note = `PR watch failed for ${prUrl}: ${snapshot.error}`;
+      if (signal?.aborted) {
+        return schedule;
+      }
+      const prevFailures = Number(schedule.state.inspectFailures ?? 0);
+      const nextFailures = prevFailures + 1;
+      if (nextFailures < MAX_PR_INSPECT_FAILURES) {
+        return (
+          deps.store.updateSchedule(schedule.id, {
+            lastRunAt: ts,
+            nextRunAt: ts + pollIntervalMs,
+            lastStatus: "inspect_error",
+            lastError: snapshot.error,
+            state: { ...schedule.state, prUrl, inspectFailures: nextFailures },
+          }) ?? schedule
+        );
+      }
+      const note = `PR watch failed ${nextFailures} consecutive times for ${prUrl}: ${snapshot.error}`;
       await escalatePrToNeedsYou({ steward, schedule, prUrl, note });
       return (
         deps.store.updateSchedule(schedule.id, {
@@ -421,10 +442,21 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           lastRunAt: ts,
           lastStatus: "escalated_needs_you",
           lastError: snapshot.error,
-          state: { ...schedule.state, prUrl, phase: "escalated" },
+          state: {
+            ...schedule.state,
+            prUrl,
+            phase: "escalated",
+            inspectFailures: nextFailures,
+          },
         }) ?? schedule
       );
     }
+
+    const baseOkState = {
+      ...schedule.state,
+      prUrl: snapshot.url,
+      inspectFailures: 0,
+    };
 
     if (snapshot.state === "MERGED") {
       if (schedule.itemUid) {
@@ -446,7 +478,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           lastRunAt: ts,
           lastStatus: "merged",
           lastError: null,
-          state: { ...schedule.state, prUrl: snapshot.url, phase: "merged" },
+          state: { ...baseOkState, phase: "merged", unchangedFailureCount: 0 },
         }) ?? schedule
       );
     }
@@ -475,7 +507,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           lastRunAt: ts,
           lastStatus: "closed",
           lastError: null,
-          state: { ...schedule.state, prUrl: snapshot.url, phase: "closed" },
+          state: { ...baseOkState, phase: "closed", unchangedFailureCount: 0 },
         }) ?? schedule
       );
     }
@@ -483,14 +515,16 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
     const { failureSig, summary, hasIssue } = buildFailureSummary(snapshot);
     if (!hasIssue) {
       const nextState =
-        !snapshot.hasPendingChecks && schedule.state.lastHandledFailureSig !== null
+        !snapshot.hasPendingChecks &&
+        (schedule.state.lastHandledFailureSig !== null ||
+          Number(schedule.state.unchangedFailureCount ?? 0) > 0)
           ? {
-              ...schedule.state,
-              prUrl: snapshot.url,
+              ...baseOkState,
               phase: "watching",
               lastHandledFailureSig: null,
+              unchangedFailureCount: 0,
             }
-          : { ...schedule.state, prUrl: snapshot.url, phase: "watching" };
+          : { ...baseOkState, phase: "watching" };
       return (
         deps.store.updateSchedule(schedule.id, {
           lastRunAt: ts,
@@ -503,6 +537,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
     }
 
     const fixAttempts = Number(schedule.state.fixAttempts ?? 0);
+    const unchangedFailureCount = Number(schedule.state.unchangedFailureCount ?? 0);
     const lastHandledFailureSig =
       typeof schedule.state.lastHandledFailureSig === "string"
         ? schedule.state.lastHandledFailureSig
@@ -516,6 +551,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           nextRunAt: ts + pollIntervalMs,
           lastStatus: "waiting_worker",
           lastError: null,
+          state: baseOkState,
         }) ?? schedule
       );
     }
@@ -526,6 +562,7 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           nextRunAt: ts + pollIntervalMs,
           lastStatus: "checks_pending",
           lastError: null,
+          state: baseOkState,
         }) ?? schedule
       );
     }
@@ -546,10 +583,10 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           lastStatus: "escalated_needs_you",
           lastError: summary,
           state: {
-            ...schedule.state,
-            prUrl: snapshot.url,
+            ...baseOkState,
             phase: "escalated",
             fixAttempts,
+            unchangedFailureCount,
             lastHandledFailureSig: failureSig,
           },
         }) ?? schedule
@@ -557,12 +594,42 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
     }
 
     if (failureSig === lastHandledFailureSig) {
+      const nextUnchanged = unchangedFailureCount + 1;
+      if (nextUnchanged >= MAX_AUTO_FIX_ATTEMPTS) {
+        const escalationNote = `PR still failing with no new commit after auto-fix attempt ${fixAttempts}/${MAX_AUTO_FIX_ATTEMPTS}: ${summary}`;
+        await escalatePrToNeedsYou({
+          steward,
+          schedule,
+          prUrl: snapshot.url,
+          note: escalationNote,
+        });
+        return (
+          deps.store.updateSchedule(schedule.id, {
+            enabled: false,
+            nextRunAt: null,
+            lastRunAt: ts,
+            lastStatus: "escalated_needs_you",
+            lastError: summary,
+            state: {
+              ...baseOkState,
+              phase: "escalated",
+              fixAttempts,
+              unchangedFailureCount: nextUnchanged,
+              lastHandledFailureSig: failureSig,
+            },
+          }) ?? schedule
+        );
+      }
       return (
         deps.store.updateSchedule(schedule.id, {
           lastRunAt: ts,
           nextRunAt: ts + pollIntervalMs,
           lastStatus: "auto_fix_pending",
           lastError: null,
+          state: {
+            ...baseOkState,
+            unchangedFailureCount: nextUnchanged,
+          },
         }) ?? schedule
       );
     }
@@ -616,10 +683,10 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
         lastStatus: `auto_fixing (${nextAttempt}/${MAX_AUTO_FIX_ATTEMPTS})`,
         lastError: null,
         state: {
-          ...schedule.state,
-          prUrl: snapshot.url,
+          ...baseOkState,
           phase: "auto_fixing",
           fixAttempts: nextAttempt,
+          unchangedFailureCount: 0,
           lastHandledFailureSig: failureSig,
           workerChatId:
             targetChat.kind === "worker"
@@ -668,8 +735,14 @@ export function createStewardSchedulerService(deps: StewardSchedulerServiceDeps)
           signal,
         });
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        if (
+          error instanceof experimental_PluginRpcRefusal &&
+          error.code === "not_found"
+        ) {
+          return false;
+        }
+        throw error;
       }
     }
     return false;

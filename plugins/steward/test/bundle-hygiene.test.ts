@@ -168,6 +168,25 @@ function collectFrontendTsxFiles(): string[] {
   return results;
 }
 
+function collectServerTsFiles(): string[] {
+  const results: string[] = [];
+  const serverEntry = path.join(PLUGIN_ROOT, "server.ts");
+  if (existsSync(serverEntry)) results.push(serverEntry);
+  const walk = (dir: string) => {
+    if (!existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && /\.ts$/i.test(entry.name)) {
+        results.push(full);
+      }
+    }
+  };
+  walk(path.join(PLUGIN_ROOT, "server"));
+  return results;
+}
+
 function collectUiSourceFiles(): string[] {
   const results: string[] = [];
   const appPath = path.join(PLUGIN_ROOT, "app.tsx");
@@ -289,6 +308,22 @@ describe("Steward frontend bundle & repository hygiene", () => {
           if (iconName && !allowed.has(iconName)) {
             invalid.push(`${rel}:<Icon name={... "${iconName}"}>`);
           }
+        }
+      }
+    }
+    for (const file of collectServerTsFiles()) {
+      const rel = path.relative(PLUGIN_ROOT, file);
+      const content = readFileSync(file, "utf8");
+      for (const match of content.matchAll(/\bicon:\s*"([A-Za-z0-9-]+)"/g)) {
+        const iconName = match[1];
+        if (iconName && !allowed.has(iconName)) {
+          invalid.push(`${rel}:icon:"${iconName}"`);
+        }
+      }
+      for (const match of content.matchAll(/\bglyph:\s*"([A-Za-z0-9-]+)"/g)) {
+        const iconName = match[1];
+        if (iconName && !allowed.has(iconName)) {
+          invalid.push(`${rel}:glyph:"${iconName}"`);
         }
       }
     }

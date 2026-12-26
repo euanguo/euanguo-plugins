@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
@@ -33,6 +33,10 @@ import type {
   StewardScheduleKind,
 } from "../../lib/domain/types.ts";
 import { formatFutureTime, formatRelativeTime } from "../../lib/ui/format.ts";
+import {
+  attachWindowEscapeGuard,
+  resolveTopmostActiveDialog,
+} from "../../lib/ui/escape-guard.ts";
 import type { StewardRoutinesMode } from "../../lib/ui/route.ts";
 import { useStewardI18n, type StewardMessageKey } from "../../lib/i18n/index.ts";
 import { NewStewardDialog } from "../create/NewStewardDialog.tsx";
@@ -129,9 +133,20 @@ export function RoutinesView({ mode }: { readonly mode: StewardRoutinesMode }) {
   const [newStewardOpen, setNewStewardOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GlobalScheduleItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const deleteAnchorRef = useRef<HTMLDivElement | null>(null);
   const [runningId, setRunningId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (deleteTarget === null) return;
+    return attachWindowEscapeGuard(
+      () => resolveTopmostActiveDialog() ?? deleteAnchorRef.current,
+      () => {
+        if (!deleting) setDeleteTarget(null);
+      },
+    );
+  }, [deleteTarget, deleting]);
 
   const filtered = useMemo(() => {
     if (stewardFilter === ALL_STEWARDS) return schedules;
@@ -222,6 +237,7 @@ export function RoutinesView({ mode }: { readonly mode: StewardRoutinesMode }) {
       }}
     >
       <div
+        ref={deleteAnchorRef}
         data-bb-plugin="steward"
         className="steward-control-surface mx-auto max-w-4xl space-y-4 px-3.5 py-4 sm:space-y-5 sm:px-6 sm:py-8"
       >

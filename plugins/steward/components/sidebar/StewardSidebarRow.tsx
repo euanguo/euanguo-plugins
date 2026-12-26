@@ -35,6 +35,10 @@ import {
 } from "../../hooks/use-steward-data.ts";
 import { useStewardNavigate } from "../../hooks/use-steward-navigation.ts";
 import type { StewardSummaryView } from "../../lib/domain/types.ts";
+import {
+  attachWindowEscapeGuard,
+  resolveTopmostActiveDialog,
+} from "../../lib/ui/escape-guard.ts";
 import { setPendingPanelDeepLink } from "../../lib/ui/panel-tabs.ts";
 import { useStewardI18n } from "../../lib/i18n/index.ts";
 import { StewardAvatar, resolveAvatarStatus } from "../shared/StewardAvatar.tsx";
@@ -63,10 +67,21 @@ export function StewardSidebarRow({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const rowAnchorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setDraftName(steward.name);
   }, [steward.name]);
+
+  useEffect(() => {
+    if (!deleteOpen) return;
+    return attachWindowEscapeGuard(
+      () => resolveTopmostActiveDialog() ?? rowAnchorRef.current,
+      () => {
+        if (!deleting) setDeleteOpen(false);
+      },
+    );
+  }, [deleteOpen, deleting]);
 
   useEffect(() => {
     if (renaming) {
@@ -192,6 +207,7 @@ export function StewardSidebarRow({
 
   const rowInner = renaming ? (
     <div
+      ref={rowAnchorRef}
       data-steward-row={steward.slug}
       className="flex min-h-12 w-full items-center gap-2.5 rounded-md border border-border bg-accent px-2 py-1.5 text-left"
     >
@@ -228,6 +244,7 @@ export function StewardSidebarRow({
     </div>
   ) : (
     <div
+      ref={rowAnchorRef}
       data-steward-row={steward.slug}
       className={cn(
         "group/steward-row flex min-h-12 w-full min-w-0 max-w-full items-center gap-0.5 overflow-hidden rounded-md border pr-1 transition-colors",

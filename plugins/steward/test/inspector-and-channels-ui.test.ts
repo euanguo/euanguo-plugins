@@ -536,6 +536,9 @@ describe("Wave D dead-code removal and UI guardrails", () => {
       "components/inspector/StewardInspectorPane.tsx",
       "components/channels/ChannelView.tsx",
       "components/channels/ChannelSettingsDrawer.tsx",
+      "components/sidebar/StewardSidebarRow.tsx",
+      "components/sidebar/StewardChannelRow.tsx",
+      "components/views/RoutinesView.tsx",
     ]) {
       const source = readFileSync(path.join(PLUGIN_ROOT, rel), "utf8");
       assert.equal(
