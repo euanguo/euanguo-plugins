@@ -416,43 +416,64 @@ export function useProjectIcons({
   useEffect(() => {
     if (!enabled) return;
     const now = Date.now();
-    const pending = idsRef.current.filter(
+    const pending = [...new Set(idsRef.current)].filter(
       (id) =>
         !askedProjectIcons.has(id) &&
         !inFlightProjectIcons.has(id) &&
         (projectIconRetryAfter.get(id) ?? 0) <= now,
     );
     if (pending.length === 0) return;
+
+    // Batch all pending projects into a single RPC (max 200 per contract)
+    // instead of firing N sequential detectIcon requests across the network.
+    const batch = pending.slice(0, 200);
+    for (const projectId of batch) {
+      inFlightProjectIcons.add(projectId);
+    }
+
     let cancelled = false;
     void (async () => {
-      for (const projectId of pending) {
-        if (cancelled) return;
-        if (askedProjectIcons.has(projectId) || inFlightProjectIcons.has(projectId)) {
-          continue;
-        }
-        inFlightProjectIcons.add(projectId);
-        try {
-          const res = await rpc.call("mutateProjectBadge", { action: "detectIcon", projectId });
-          const icon = res.iconEntry?.icon ?? null;
-          if (icon !== null) {
-            // Write into the singleton store before marking asked so an unmount
-            // during flight never drops the resolved icon or permanently skips it.
-            store.setState((prev) => ({
-              ...prev,
-              projectIcons: new Map(prev.projectIcons).set(projectId, icon),
-            }));
+      try {
+        const res = await rpc.call("mutateProjectBadge", {
+          action: "detectIcons",
+          projectIds: batch,
+        });
+        const entries = res.iconEntries ?? [];
+        const updates: Array<[string, ProjectIcon]> = [];
+        for (const entry of entries) {
+          if (entry.icon !== null) {
+            updates.push([entry.projectId, entry.icon]);
           }
-          markAskedProjectIcon(projectId);
-          projectIconRetryAfter.delete(projectId);
-          if (cancelled) return;
-        } catch {
-          // Cooldown before allowing a retry so transient loopback errors do not
-          // permanently lock out project icons for the rest of the session.
-          setProjectIconRetryAfter(
-            projectId,
-            Date.now() + PROJECT_ICON_RETRY_COOLDOWN_MS,
-          );
-        } finally {
+          markAskedProjectIcon(entry.projectId);
+          projectIconRetryAfter.delete(entry.projectId);
+        }
+        // Any id omitted by the server is marked asked so we never spin.
+        const seen = new Set(entries.map((entry) => entry.projectId));
+        for (const projectId of batch) {
+          if (!seen.has(projectId)) {
+            markAskedProjectIcon(projectId);
+            projectIconRetryAfter.delete(projectId);
+          }
+        }
+        if (updates.length > 0) {
+          // Write into the singleton store before/regardless of unmount so an
+          // in-flight response never drops resolved icons.
+          store.setState((prev) => {
+            const next = new Map(prev.projectIcons);
+            for (const [projectId, icon] of updates) {
+              next.set(projectId, icon);
+            }
+            return { ...prev, projectIcons: next };
+          });
+        }
+        if (cancelled) return;
+      } catch {
+        const retryAt = Date.now() + PROJECT_ICON_RETRY_COOLDOWN_MS;
+        for (const projectId of batch) {
+          setProjectIconRetryAfter(projectId, retryAt);
+        }
+      } finally {
+        for (const projectId of batch) {
           inFlightProjectIcons.delete(projectId);
         }
       }

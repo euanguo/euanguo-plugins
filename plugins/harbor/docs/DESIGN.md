@@ -371,8 +371,13 @@ packaging around a strict backend/frontend split:
   falling back to `lastKnownDescriptors` on transient failures; similarly
   `readSettledThreads` keeps the last known settled snapshot on transient
   archive-list errors. On the client, `useLifecycle.unsnooze` routes errors
-  through `runAction`, and `useProjectIcons` locks `askedProjectIcons` only
-  after `detectIcon` resolves (with a `10_000ms` retry cooldown on failure).
+  through `runAction`, `useProjectIcons` batches pending icon probes into a
+  single `mutateProjectBadge({ action: "detectIcons", projectIds })` RPC
+  (server concurrency cap 4; legacy single-project `detectIcon` stays supported)
+  and locks `askedProjectIcons` only after the call resolves (with a `10_000ms`
+  retry cooldown on failure), and `useTitleBarBand` skips its `document.body`
+  `MutationObserver` on compact coarse-pointer viewports (`max-width: 767px` and
+  `pointer: coarse`).
 - **Server-placed & machine-aware workspace resolution**: Threads lacking a
   direct `environment` (such as server-placed `bb harness` sessions) resolve
   across all attached `experimental_workEnvironmentIds` (via shared

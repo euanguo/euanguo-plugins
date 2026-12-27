@@ -203,6 +203,26 @@ export function createProjectIconReader(deps: ProjectIconDeps) {
       : { ...result.entry, diagnostic: result.diagnostic };
   }
 
+  async function detectProjectIcons(projectIds: readonly string[]) {
+    const uniqueIds = [...new Set(projectIds)];
+    const entries: Array<Awaited<ReturnType<typeof detectProjectIcon>>> = [];
+    const concurrency = 4;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < uniqueIds.length) {
+        const index = cursor;
+        cursor += 1;
+        const projectId = uniqueIds[index];
+        if (projectId === undefined) continue;
+        entries.push(await detectProjectIcon(projectId));
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, uniqueIds.length) }, worker),
+    );
+    return entries;
+  }
+
   async function refreshProjectIcons() {
     const projects = await retryIdempotentSdkRead(
       () => bb.sdk.projects.list({}),
@@ -222,7 +242,7 @@ export function createProjectIconReader(deps: ProjectIconDeps) {
     return { refreshed, unchanged, diagnostics };
   }
 
-  return { listProjectIcons, detectProjectIcon, refreshProjectIcons };
+  return { listProjectIcons, detectProjectIcon, detectProjectIcons, refreshProjectIcons };
 }
 
 export interface SettingsHandlerDeps {
@@ -311,6 +331,8 @@ export function settingsHandlers(
         }
         case "detectIcon":
           return { iconEntry: await iconReader.detectProjectIcon(input.projectId) };
+        case "detectIcons":
+          return { iconEntries: await iconReader.detectProjectIcons(input.projectIds) };
         case "refreshIcons":
           return iconReader.refreshProjectIcons();
       }

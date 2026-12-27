@@ -246,12 +246,20 @@ export const harborRpcContract = defineRpcContract({
       }),
       z.object({ action: z.literal("resetColor"), projectId: projectIdSchema }),
       z.object({ action: z.literal("detectIcon"), projectId: projectIdSchema }),
+      z.object({
+        action: z.literal("detectIcons"),
+        projectIds: z.array(projectIdSchema).min(1).max(200),
+      }),
       z.object({ action: z.literal("refreshIcons") }),
     ]),
     output: z.object({
       color: storedProjectColorSchema.optional(),
       reset: z.boolean().optional(),
       iconEntry: projectIconEntrySchema.extend({ diagnostic: z.string().optional() }).optional(),
+      iconEntries: z
+        .array(projectIconEntrySchema.extend({ diagnostic: z.string().optional() }))
+        .readonly()
+        .optional(),
       refreshed: z.number().int().nonnegative().optional(),
       unchanged: z.number().int().nonnegative().optional(),
       diagnostics: z.array(z.string()).readonly().optional(),
