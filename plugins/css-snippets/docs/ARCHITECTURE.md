@@ -117,9 +117,10 @@ back to defaults.
    `CONFIG_CHANNEL`, and removes the `<style>` on unmount.
 3. **Settings page** (`components/SnippetsSettings.tsx` +
    `components/SourcesSection.tsx`) — manages external sources, local override
-   switches, host-owned `experimental_SourceCode` CSS syntax-highlighted
-   read-only previews, copy-to-local, and manual snippet editing with a
-   toggleable `experimental_SourceCode` preview.
+   switches, host-owned `Markdown` fenced CSS syntax-highlighted read-only
+   previews (`.bb-code-highlight`, zero worker latency or Shadow DOM collapse),
+   copy-to-local, and manual snippet editing with a toggleable `Markdown`
+   preview.
 
 ## 5. Cascade semantics
 

@@ -1,5 +1,5 @@
 import {
-  experimental_SourceCode as SourceCode,
+  Markdown,
   experimental_copyToClipboard,
   useRealtime,
   useRpc,
@@ -39,6 +39,7 @@ import {
 } from "../lib/runtime-dom.ts";
 import {
   checkCssBalance,
+  formatCssCodeFence,
   makeSnippetId,
   moveSnippet,
   orderSnippets,
@@ -83,11 +84,6 @@ const EXAMPLE_SNIPPET = {
 function formatBytes(length: number): string {
   if (length < 1024) return `${length} B`;
   return `${(length / 1024).toFixed(1)} KB`;
-}
-
-function estimateCodeHeight(css: string): number {
-  const lines = css.split(/\r?\n/).length;
-  return Math.min(Math.max(lines * 21 + 24, 96), 288);
 }
 
 function toDraft(snippet: CssSnippet) {
@@ -718,14 +714,10 @@ function SnippetCard({
           </div>
           {preview ? (
             snippet.css.trim().length > 0 ? (
-              <div
-                className="flex flex-col overflow-hidden rounded-md border border-border"
-                style={{ height: estimateCodeHeight(snippet.css) }}
-              >
-                <SourceCode
-                  content={snippet.css}
-                  path={`${snippet.id}.css`}
-                  overflow="scroll"
+              <div className="max-h-80 overflow-auto [&_.my-2]:!my-0">
+                <Markdown
+                  content={formatCssCodeFence(snippet.css)}
+                  className="text-xs"
                 />
               </div>
             ) : (

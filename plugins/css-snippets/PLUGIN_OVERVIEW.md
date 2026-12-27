@@ -19,8 +19,9 @@ SSRF-safe HTTPS validation. Local sources can watch for file changes
 **Non-destructive local overrides & syntax highlighting.** Toggle individual
 external snippets on or off without editing the source JSON files. External
 read-only snippets and toggleable local snippet previews reuse BB's native
-`experimental_SourceCode` CSS highlighter, and any external snippet can be
-copied into your local list.
+`Markdown` fenced CSS highlighter (`.bb-code-highlight`, following your active
+light/dark code colors), and any external snippet can be copied into your local
+list.
 
 **Predictable cascade.** Enabled external sources apply first (in list order),
 followed by local manual snippets (highest priority). A master switch turns

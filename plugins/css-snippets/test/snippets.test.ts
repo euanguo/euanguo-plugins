@@ -9,6 +9,7 @@ import {
   checkCssBalance,
   composeCss,
   createDefaultConfig,
+  formatCssCodeFence,
   moveSnippet,
   moveSource,
   normalizeConfig,
@@ -298,4 +299,12 @@ test("moveSource reorders and composeCss orders external sources before local sn
   assert.ok(!css.includes(".broken {}"));
   assert.ok(!css.includes(".off {}"));
   assert.equal(css.match(/\*\//g)?.length, 2);
+});
+
+test("formatCssCodeFence chooses a fence longer than embedded backtick runs", () => {
+  assert.equal(formatCssCodeFence(".a { color: red; }\n"), "```css\n.a { color: red; }\n```");
+  assert.equal(
+    formatCssCodeFence("/* ``` */\n.a {}"),
+    "````css\n/* ``` */\n.a {}\n````",
+  );
 });

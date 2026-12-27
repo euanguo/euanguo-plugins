@@ -269,6 +269,15 @@ function commentSafe(name: string): string {
   return name.replace(/\*\//g, "* /").replace(/[\r\n]+/g, " ");
 }
 
+/** Wraps CSS in a Markdown fenced block longer than any backtick run inside. */
+export function formatCssCodeFence(css: string): string {
+  const longest = css
+    .match(/`+/g)
+    ?.reduce((max, run) => Math.max(max, run.length), 2) ?? 2;
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}css\n${css.replace(/\r?\n$/, "")}\n${fence}`;
+}
+
 /**
  * Builds the stylesheet that gets injected. Disabled snippets, disabled sources,
  * and the master switch produce an empty string so callers can remove <style>.

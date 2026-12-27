@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { experimental_SourceCode as SourceCode } from "@get-bb/plugin-sdk/app";
+import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -24,6 +24,7 @@ import {
   MAX_SOURCE_PATH_LENGTH,
 } from "../lib/constants.ts";
 import {
+  formatCssCodeFence,
   isRemoteSourcePath,
   makeSourceId,
   moveSource,
@@ -60,11 +61,6 @@ interface SourceFormState {
 function formatBytes(length: number): string {
   if (length < 1024) return `${length} B`;
   return `${(length / 1024).toFixed(1)} KB`;
-}
-
-function estimateCodeHeight(css: string): number {
-  const lines = css.split(/\r?\n/).length;
-  return Math.min(Math.max(lines * 21 + 24, 96), 288);
 }
 
 function toSourceDraft(source: CssSnippetSource): CssSnippetSourceDraft {
@@ -493,14 +489,10 @@ export function SourcesSection({
                                   {snippet.error ? (
                                     <p className="text-xs text-destructive">{snippet.error}</p>
                                   ) : snippet.css.trim().length > 0 ? (
-                                    <div
-                                      className="flex flex-col overflow-hidden rounded-md border border-border"
-                                      style={{ height: estimateCodeHeight(snippet.css) }}
-                                    >
-                                      <SourceCode
-                                        content={snippet.css}
-                                        path={snippet.cssFilePath ?? `${snippet.id}.css`}
-                                        overflow="scroll"
+                                    <div className="max-h-80 overflow-auto [&_.my-2]:!my-0">
+                                      <Markdown
+                                        content={formatCssCodeFence(snippet.css)}
+                                        className="text-xs"
                                       />
                                     </div>
                                   ) : (
