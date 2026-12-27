@@ -1,4 +1,3 @@
-import "@dotcraft/avatar/styles.css";
 import { AppearanceAvatar } from "@dotcraft/avatar/react";
 import {
   defaultRegistry,
@@ -6,12 +5,25 @@ import {
   normalizeAppearance,
   type Appearance,
 } from "@dotcraft/avatar";
-import { useMemo } from "react";
+import { experimental_usePluginId } from "@get-bb/plugin-sdk/app";
+import { useEffect, useMemo } from "react";
 import {
   coerceDotcraftAppearance,
   type DotcraftExpression,
   type DotcraftPose,
 } from "../../lib/ui/avatar-spec.ts";
+
+const DOTCRAFT_CSS_LINK_ID = "steward-dotcraft-avatar-css";
+
+function ensureDotcraftAvatarCss(pluginId: string): void {
+  if (typeof document === "undefined" || !pluginId) return;
+  if (document.getElementById(DOTCRAFT_CSS_LINK_ID) !== null) return;
+  const link = document.createElement("link");
+  link.id = DOTCRAFT_CSS_LINK_ID;
+  link.rel = "stylesheet";
+  link.href = `/api/v1/plugins/${encodeURIComponent(pluginId)}/http/dotcraft-avatar.css`;
+  document.head.appendChild(link);
+}
 
 export interface DotcraftAvatarInnerProps {
   readonly seed: string;
@@ -36,6 +48,11 @@ export function DotcraftAvatarInner({
   label,
   className,
 }: DotcraftAvatarInnerProps) {
+  const pluginId = experimental_usePluginId();
+  useEffect(() => {
+    ensureDotcraftAvatarCss(pluginId);
+  }, [pluginId]);
+
   const normalized = useMemo(() => {
     const base = deriveAppearance(seed || "steward", defaultRegistry);
     const coerced = coerceDotcraftAppearance(appearance);

@@ -1,6 +1,8 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import {
   applyLegacyAvatarPatch,
@@ -989,6 +991,50 @@ export default function plugin(bb: BbPluginApi) {
       },
     }),
   );
+
+  // Serve @dotcraft/avatar's 175 KB stylesheet on demand instead of bundling
+  // its 400+ @keyframes and 1000+ .dca-* selectors into global dist/app.css.
+  let cachedAvatarCss: string | null = null;
+  const readAvatarCss = (): string | null => {
+    if (cachedAvatarCss !== null) return cachedAvatarCss;
+    const candidates: string[] = [];
+    try {
+      const req = createRequire(import.meta.url);
+      candidates.push(req.resolve("@dotcraft/avatar/styles.css"));
+    } catch {
+      // Fallback to package-relative location when bundled.
+    }
+    const baseDir = path.dirname(fileURLToPath(import.meta.url));
+    candidates.push(
+      path.resolve(baseDir, "../node_modules/@dotcraft/avatar/dist/styles.css"),
+      path.resolve(baseDir, "./node_modules/@dotcraft/avatar/dist/styles.css"),
+    );
+    for (const candidate of candidates) {
+      try {
+        cachedAvatarCss = readFileSync(candidate, "utf8");
+        return cachedAvatarCss;
+      } catch {
+        // Try next candidate.
+      }
+    }
+    return null;
+  };
+  bb.http.route("GET", "/dotcraft-avatar.css", () => {
+    const css = readAvatarCss();
+    if (css === null) {
+      return new Response("/* @dotcraft/avatar stylesheet not found */", {
+        status: 404,
+        headers: { "content-type": "text/css; charset=utf-8" },
+      });
+    }
+    return new Response(css, {
+      status: 200,
+      headers: {
+        "content-type": "text/css; charset=utf-8",
+        "cache-control": "public, max-age=86400",
+      },
+    });
+  });
 
   bb.onDispose(() => {
     disposeController.abort(new Error("steward plugin disposed"));
