@@ -63,6 +63,87 @@ export type { BelayActionCaller, BelayActionRuntime } from "./action-runtime-typ
 export { agentToolCaller, cliCaller, uiRpcCaller } from "./action-serializers.ts";
 
 export function createBelayActionRouter(runtime: BelayActionRuntime) {
+  let cachedAttention: {
+    key: string;
+    expiresAt: number;
+    value: { count: number; tone: "critical" | "warning" | null };
+  } | null = null;
+
+  async function computeAttentionSummary(
+    input: Record<string, unknown>,
+    caller: BelayActionCaller,
+  ): Promise<{ count: number; tone: "critical" | "warning" | null }> {
+    const limit = typeof input.limit === "number" ? input.limit : 50;
+    const list = toSessionListResult(runtime, { limit }, caller);
+    const live = list.sessions
+      .filter((s) => s.status === "active" || s.status === "paused")
+      .slice(0, 20);
+    if (live.length === 0) {
+      return { count: 0, tone: null };
+    }
+    const globalSignoff = toPolicySnapshot(runtime, undefined).effective.requireSignoff;
+    const key = `${caller.projectId ?? ""}|${globalSignoff ? "1" : "0"}|${live
+      .map((s) => `${s.sessionId}:${s.updatedAt}`)
+      .join(",")}`;
+    const now = Date.now();
+    if (cachedAttention && cachedAttention.key === key && cachedAttention.expiresAt > now) {
+      return cachedAttention.value;
+    }
+
+    const signoffByProject = new Map<string, boolean>();
+    let count = 0;
+    let tone: "critical" | "warning" | null = null;
+    for (const item of live) {
+      let detail;
+      try {
+        // Ledger-only read: sidebar badge counts must never spawn N host git tree probes.
+        detail = await runtime.buildSessionDetail(item.sessionId, undefined, {
+          skipLiveProbe: true,
+        });
+      } catch {
+        continue;
+      }
+      const pid = detail.meta.projectId;
+      let needSignoff = globalSignoff;
+      if (pid) {
+        const hit = signoffByProject.get(pid);
+        if (hit !== undefined) {
+          needSignoff = hit;
+        } else {
+          needSignoff = toPolicySnapshot(runtime, pid).effective.requireSignoff;
+          signoffByProject.set(pid, needSignoff);
+        }
+      }
+      const isCritical =
+        detail.breaker.status === "TRIPPED" ||
+        detail.audit.openBlockingFindings > 0 ||
+        detail.findings.some(
+          (f) =>
+            (f.status === "open" || f.status === "disproved_candidate") && f.severity === "P0",
+        ) ||
+        detail.audit.auditStatus === "gate_failed" ||
+        detail.audit.auditStatus === "protected_violation";
+      if (isCritical) {
+        count += 1;
+        tone = "critical";
+        continue;
+      }
+      const isWarning =
+        detail.audit.openDebtCount > 0 ||
+        detail.audit.scenarioCounts.fail > 0 ||
+        (detail.audit.scenarioCounts.stale ?? 0) > 0 ||
+        detail.audit.auditStatus === "stale_scenario" ||
+        (needSignoff && detail.meta.signoff === null);
+      if (isWarning) {
+        count += 1;
+        if (tone === null) tone = "warning";
+      }
+    }
+    const value = { count, tone };
+    cachedAttention = { key, expiresAt: now + 10_000, value };
+    return value;
+  }
+
   async function dispatch(
     name: BelayActionName,
     input: Record<string, unknown>,
@@ -71,6 +152,8 @@ export function createBelayActionRouter(runtime: BelayActionRuntime) {
     switch (name) {
       case "session.list":
         return toSessionListResult(runtime, input, caller);
+      case "attention.summary":
+        return await computeAttentionSummary(input, caller);
       case "session.status": {
         const detail = await runtime.buildSessionDetail(
           strArg(input, "sessionId"),

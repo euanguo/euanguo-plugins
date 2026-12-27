@@ -172,6 +172,7 @@ export function createSessionDetailHelpers(deps: {
   async function buildSessionDetail(
     sessionId?: string,
     repoPath?: string,
+    options?: { readonly skipLiveProbe?: boolean },
   ): Promise<BelaySessionDetail> {
     const initial = sessions.status({
       ...(sessionId ? { sessionId } : {}),
@@ -183,19 +184,12 @@ export function createSessionDetailHelpers(deps: {
     revokeEscalatedWaivers(sid);
     let live: Awaited<ReturnType<typeof sessions.inspectLiveStatus>>;
     let hostOffline = false;
-    try {
-      live = await sessions.inspectLiveStatus({
-        sessionId: sid,
-        ...(meta.hostId ? { hostId: meta.hostId } : {}),
-        minBlockingSeverity: policy.minBlockingSeverity,
-      });
-    } catch {
-      hostOffline = true;
+    const buildLedgerOnly = () => {
       const offline = sessions.status({
         sessionId: sid,
         minBlockingSeverity: policy.minBlockingSeverity,
       });
-      live = {
+      return {
         ...offline,
         // Never report a stale host-free snapshot as `verified`.
         auditStatus: offline.auditStatus === "verified" ? "unverified_commit" : offline.auditStatus,
@@ -205,6 +199,21 @@ export function createSessionDetailHelpers(deps: {
         liveTreeFingerprintDigest: "",
         effectiveMinBlockingSeverity: policy.minBlockingSeverity,
       };
+    };
+    if (options?.skipLiveProbe) {
+      hostOffline = true;
+      live = buildLedgerOnly();
+    } else {
+      try {
+        live = await sessions.inspectLiveStatus({
+          sessionId: sid,
+          ...(meta.hostId ? { hostId: meta.hostId } : {}),
+          minBlockingSeverity: policy.minBlockingSeverity,
+        });
+      } catch {
+        hostOffline = true;
+        live = buildLedgerOnly();
+      }
     }
     const scenarios = stores.ledger.listScenarios(sid);
     const debts = stores.ledger.listDebts({

@@ -53,6 +53,18 @@ const BELAY_READ_ACTIONS = {
     retryable: true,
     summary: "List Belay verification sessions",
   }),
+  "attention.summary": defineBelayAction({
+    input: z.strictObject({
+      limit: z.number().int().min(1).max(50).optional(),
+    }),
+    output: z.strictObject({
+      count: z.number().int().nonnegative(),
+      tone: z.enum(["critical", "warning"]).nullable(),
+    }),
+    access: "standard",
+    retryable: true,
+    summary: "Aggregate sidebar attention badge count and tone in one server-side read",
+  }),
   "session.status": defineBelayAction({
     input: z.strictObject({
       sessionId: SessionIdSchema.optional(),

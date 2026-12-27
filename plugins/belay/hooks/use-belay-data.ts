@@ -3,7 +3,7 @@ import { useRealtime, useRealtimeConnectionState, useRpc } from "@get-bb/plugin-
 import type { z } from "zod";
 import { toBelayRpcMethodName, type BELAY_ACTIONS } from "../lib/rpc-contracts.ts";
 import type { BelayGlobalPolicy, BelayProjectPolicy, SeatProfile } from "../lib/bb-policy.ts";
-import { sessionAttentionTone, type BelayAttentionTone } from "./cockpit-logic.ts";
+import type { BelayAttentionTone } from "./cockpit-logic.ts";
 
 /** Single RPC hook surface for Belay Cockpit, Skills Audit, Composer, and Settings UI. */
 
@@ -25,7 +25,37 @@ export type BelayDetectedGatesView = BelayActionOutput<"gate.detect">;
 
 const invalidationListeners = new Set<() => void>();
 
+// Module-level read cache & in-flight deduplication so concurrent mounts
+// (sidebar badge, thread tab, cockpit, settings) never fan out duplicate
+// `session.status` / `policy.get` / `session.list` RPC bursts on route switches.
+const READ_DEDUP_ACTIONS = new Set<ActionName>([
+  "session.list",
+  "session.status",
+  "attention.summary",
+  "policy.get",
+  "recipes.list",
+  "catalog.list",
+  "profile.list",
+]);
+const READ_CACHE_TTL_MS = 10_000;
+const ATTENTION_DEBOUNCE_MS = 450;
+const ATTENTION_CACHE_TTL_MS = 10_000;
+const readInFlight = new Map<string, Promise<unknown>>();
+const readCache = new Map<string, { data: unknown; expiresAt: number }>();
+let lastAttentionComputeKey = "";
+let lastAttentionComputedAt = 0;
+let lastAttentionSummary: BelayAttentionSummary = { count: 0, tone: null };
+let attentionInFlight: Promise<BelayAttentionSummary> | null = null;
+let attentionInFlightKey = "";
+const attentionSubscribers = new Set<(next: BelayAttentionSummary) => void>();
+
+function clearBelayReadCaches(): void {
+  readCache.clear();
+  lastAttentionComputedAt = 0;
+}
+
 export function notifyBelayChanged(): void {
+  clearBelayReadCaches();
   for (const listener of invalidationListeners) listener();
 }
 
@@ -38,8 +68,36 @@ async function callBelayAction<A extends ActionName>(
   rpc: ReturnType<typeof useRpc>,
   action: A,
   input: BelayActionInput<A>,
+  options?: { readonly force?: boolean },
 ): Promise<BelayActionOutput<A>> {
-  return (await rpc.call(toBelayRpcMethodName(action), input as never)) as BelayActionOutput<A>;
+  const isDedupRead = READ_DEDUP_ACTIONS.has(action);
+  if (!isDedupRead) {
+    return (await rpc.call(toBelayRpcMethodName(action), input as never)) as BelayActionOutput<A>;
+  }
+  const cacheKey = `${action}:${JSON.stringify(input)}`;
+  if (!options?.force) {
+    const cached = readCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data as BelayActionOutput<A>;
+    }
+  }
+  const existing = readInFlight.get(cacheKey);
+  if (existing) {
+    return (await existing) as BelayActionOutput<A>;
+  }
+  const pending = rpc
+    .call(toBelayRpcMethodName(action), input as never)
+    .then((data) => {
+      readCache.set(cacheKey, { data, expiresAt: Date.now() + READ_CACHE_TTL_MS });
+      return data;
+    })
+    .finally(() => {
+      if (readInFlight.get(cacheKey) === pending) {
+        readInFlight.delete(cacheKey);
+      }
+    });
+  readInFlight.set(cacheKey, pending);
+  return (await pending) as BelayActionOutput<A>;
 }
 
 export interface BelayQuery<T> {
@@ -95,7 +153,9 @@ function useBelayQuery<A extends ActionName>(
           : { key: requestKey, data: undefined, error: null, loading: true, refreshing: mode === "refresh" },
       );
       try {
-        const data = await callBelayAction(rpcRef.current, action, inputRef.current);
+        const data = await callBelayAction(rpcRef.current, action, inputRef.current, {
+          force: mode === "refresh",
+        });
         if (requestId !== requestRef.current || requestKey !== latestKey.current) return;
         setState({ key: requestKey, data, error: null, loading: false, refreshing: false });
       } catch (error) {
@@ -215,79 +275,78 @@ export function useBelayAttentionSummary(): BelayAttentionSummary {
   const rpc = useRpc();
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
-  const sessionsQuery = useBelaySessions({ limit: 50 });
-  const sessions = sessionsQuery.data?.sessions ?? [];
-  const liveIdsKey = sessions
-    .filter((s) => s.status === "active" || s.status === "paused")
-    .slice(0, 20)
-    .map((s) => `${s.sessionId}:${s.updatedAt}`)
-    .join("|");
-  const [summary, setSummary] = useState<BelayAttentionSummary>({ count: 0, tone: null });
+  const [summary, setSummary] = useState<BelayAttentionSummary>(lastAttentionSummary);
   const requestIdRef = useRef(0);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const recompute = useCallback(async () => {
+  useEffect(() => {
+    attentionSubscribers.add(setSummary);
+    return () => {
+      attentionSubscribers.delete(setSummary);
+    };
+  }, []);
+
+  const publishSummary = (next: BelayAttentionSummary) => {
+    lastAttentionSummary = next;
+    for (const notify of attentionSubscribers) notify(next);
+  };
+
+  const recompute = useCallback(async (force = false) => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
-    const ids = liveIdsKey
-      ? liveIdsKey.split("|").map((entry) => entry.split(":")[0] ?? "").filter(Boolean)
-      : [];
-    if (ids.length === 0) {
-      setSummary({ count: 0, tone: null });
+    const now = Date.now();
+    if (!force && lastAttentionComputeKey === "server" && now - lastAttentionComputedAt < ATTENTION_CACHE_TTL_MS) {
+      if (requestId === requestIdRef.current) setSummary(lastAttentionSummary);
       return;
     }
-    try {
-      const policyCache = new Map<string, boolean>();
-      const globalRes = await callBelayAction(rpcRef.current, "policy.get", {}).catch(() => null);
-      const globalSignoff = globalRes?.effective.requireSignoff ?? false;
-      const details = await Promise.all(
-        ids.map((sessionId) =>
-          callBelayAction(rpcRef.current, "session.status", { sessionId }).catch(() => null),
-        ),
+    if (attentionInFlight && attentionInFlightKey === "server") {
+      const next = await attentionInFlight.catch(() => lastAttentionSummary);
+      if (requestId === requestIdRef.current) setSummary(next);
+      return;
+    }
+
+    // Single server-side aggregate RPC replaces 1 + N + M policy/session.status fan-outs.
+    const run = (async (): Promise<BelayAttentionSummary> => {
+      const next = await callBelayAction(
+        rpcRef.current,
+        "attention.summary",
+        { limit: 50 },
+        { force },
       );
-      if (requestId !== requestIdRef.current) return;
-      let nextCount = 0;
-      let nextTone: BelayAttentionTone = null;
-      for (const detail of details) {
-        if (!detail) continue;
-        const pid = detail.meta.projectId;
-        let needSignoff = globalSignoff;
-        if (pid) {
-          const cached = policyCache.get(pid);
-          if (cached !== undefined) {
-            needSignoff = cached;
-          } else {
-            const pRes = await callBelayAction(rpcRef.current, "policy.get", { projectId: pid }).catch(() => null);
-            needSignoff = pRes?.effective.requireSignoff ?? globalSignoff;
-            policyCache.set(pid, needSignoff);
-          }
-        }
-        const tone = sessionAttentionTone(detail, needSignoff);
-        if (tone !== null) {
-          nextCount += 1;
-          if (tone === "critical") nextTone = "critical";
-          else if (nextTone === null) nextTone = "warning";
-        }
-      }
-      if (requestId === requestIdRef.current) setSummary({ count: nextCount, tone: nextTone });
+      lastAttentionComputeKey = "server";
+      lastAttentionComputedAt = Date.now();
+      publishSummary(next);
+      return next;
+    })();
+
+    attentionInFlight = run;
+    attentionInFlightKey = "server";
+    try {
+      await run;
     } catch {
       /* keep prior badge value on transient RPC errors */
+    } finally {
+      if (attentionInFlight === run) {
+        attentionInFlight = null;
+        attentionInFlightKey = "";
+      }
     }
-  }, [liveIdsKey]);
+  }, []);
 
   useEffect(() => {
-    void recompute();
+    void recompute(false);
     return () => {
       requestIdRef.current += 1;
     };
   }, [recompute]);
 
   const scheduleRefresh = useCallback(() => {
+    clearBelayReadCaches();
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       debounceRef.current = null;
-      void recompute();
-    }, 150);
+      void recompute(true);
+    }, ATTENTION_DEBOUNCE_MS);
   }, [recompute]);
 
   useEffect(() => {

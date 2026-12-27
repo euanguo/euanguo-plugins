@@ -48,7 +48,11 @@ export interface BelayActionRuntime {
   readonly upsertProfile: (profile: SeatProfile) => SeatProfile;
   readonly readCatalog: (input: BelayCatalogInput) => Promise<unknown>;
   readonly isRepoInProject: (projectId: string, repoPath: string) => Promise<boolean>;
-  readonly buildSessionDetail: (sessionId?: string, repoPath?: string) => Promise<BelaySessionDetail>;
+  readonly buildSessionDetail: (
+    sessionId?: string,
+    repoPath?: string,
+    options?: { readonly skipLiveProbe?: boolean },
+  ) => Promise<BelaySessionDetail>;
   readonly revokeEscalatedWaivers: (sessionId: string) => string[];
   readonly assertBreakerAllowsMutation: (sessionId: string) => void;
   readonly recordCircuitBreakerObservation: (input: {
