@@ -78,7 +78,7 @@ export function useAntigravityThreadState(threadId: string | null) {
   };
 }
 
-const ACTIVE_TELEMETRY_POLL_MS = 3000;
+const ACTIVE_TELEMETRY_POLL_MS = 6000;
 const MAX_TELEMETRY_POLL_BACKOFF_MS = 30_000;
 
 interface ActivePollListener {
