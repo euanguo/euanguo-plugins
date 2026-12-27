@@ -1343,3 +1343,28 @@
 [data-page-scroll-viewport].thread-scrollbar {
   scrollbar-gutter: stable both-edges !important;
 }
+
+/* ---- Narrow touch viewport compositing fast-path ---------------------- */
+/* Mobile WebViews pay steep GPU compositing cost for live backdrop blurs over
+ * scrolling message lists. Keep frosted chrome on desktop and use opaque
+ * surfaces with blur disabled on compact coarse-pointer screens. */
+@media (max-width: 767px) and (pointer: coarse) {
+  :root,
+  .light,
+  .dark {
+    --chatgpt-overlay-blur: 0px !important;
+    --chatgpt-composer-blur: 0px !important;
+    --chatgpt-elevated: var(--popover) !important;
+    --chatgpt-cmdk: var(--popover) !important;
+    --chatgpt-composer: var(--background) !important;
+  }
+
+  .bb-app-shell [data-promptbox],
+  .bb-app-shell [data-promptbox-shell] section,
+  .bb-app-shell .sticky.top-0.bg-background,
+  .bb-app-shell [cmdk-root],
+  [data-bb-portaled-overlay] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}

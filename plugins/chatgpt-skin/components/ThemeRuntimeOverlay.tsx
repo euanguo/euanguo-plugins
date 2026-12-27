@@ -87,13 +87,57 @@ export function ThemeRuntimeOverlay() {
 
     // Watch BB's theme style tag and root dataset so toggling palettes in
     // Settings -> Appearance immediately attaches, upgrades, or removes overrides.
+    // Ignore our own override tag and unrelated <head> nodes (e.g. <title>),
+    // and coalesce bursts to one animation frame.
+    let rafId = 0;
     const reapply = () => {
-      const cfg = latestConfigRef.current;
-      applySkinConfigToDom(cfg);
-      ensureHostThemeSynced(cfg);
+      if (rafId !== 0) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const cfg = latestConfigRef.current;
+        applySkinConfigToDom(cfg);
+        ensureHostThemeSynced(cfg);
+      });
     };
 
-    const headObserver = new MutationObserver(reapply);
+    const isRelevantHeadNode = (node: Node | null): boolean => {
+      if (!node) return false;
+      const el =
+        node instanceof Element ? node : node.parentElement;
+      if (!el) return false;
+      if (el.id === "bb-chatgpt-skin-overrides") return false;
+      if (el.id === "bb-app-theme") return true;
+      const tag = el.tagName;
+      return tag === "STYLE" || tag === "LINK";
+    };
+
+    const headObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.type === "characterData") {
+          if (isRelevantHeadNode(m.target)) {
+            reapply();
+            return;
+          }
+          continue;
+        }
+        if (isRelevantHeadNode(m.target)) {
+          reapply();
+          return;
+        }
+        for (let i = 0; i < m.addedNodes.length; i += 1) {
+          if (isRelevantHeadNode(m.addedNodes[i] ?? null)) {
+            reapply();
+            return;
+          }
+        }
+        for (let i = 0; i < m.removedNodes.length; i += 1) {
+          if (isRelevantHeadNode(m.removedNodes[i] ?? null)) {
+            reapply();
+            return;
+          }
+        }
+      }
+    });
     headObserver.observe(document.head, {
       childList: true,
       subtree: true,
@@ -111,6 +155,7 @@ export function ThemeRuntimeOverlay() {
     });
 
     return () => {
+      if (rafId !== 0) window.cancelAnimationFrame(rafId);
       unsubLocal();
       headObserver.disconnect();
       htmlObserver.disconnect();
