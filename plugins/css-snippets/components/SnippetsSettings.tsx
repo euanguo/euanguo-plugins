@@ -85,6 +85,11 @@ function formatBytes(length: number): string {
   return `${(length / 1024).toFixed(1)} KB`;
 }
 
+function estimateCodeHeight(css: string): number {
+  const lines = css.split(/\r?\n/).length;
+  return Math.min(Math.max(lines * 21 + 24, 96), 288);
+}
+
 function toDraft(snippet: CssSnippet) {
   return {
     id: snippet.id,
@@ -490,7 +495,7 @@ export function SnippetsSettings() {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <Button variant="outline" size="sm" onClick={() => setImportOpen(true)}>
-              <Icon name="Upload" className="mr-1.5 size-3.5" />
+              <Icon name="Code" className="mr-1.5 size-3.5" />
               导入
             </Button>
             <Button variant="outline" size="sm" onClick={handleExport}>
@@ -713,7 +718,10 @@ function SnippetCard({
           </div>
           {preview ? (
             snippet.css.trim().length > 0 ? (
-              <div className="max-h-72 overflow-auto rounded-md border border-border">
+              <div
+                className="flex flex-col overflow-hidden rounded-md border border-border"
+                style={{ height: estimateCodeHeight(snippet.css) }}
+              >
                 <SourceCode
                   content={snippet.css}
                   path={`${snippet.id}.css`}

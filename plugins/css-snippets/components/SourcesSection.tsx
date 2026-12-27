@@ -62,6 +62,11 @@ function formatBytes(length: number): string {
   return `${(length / 1024).toFixed(1)} KB`;
 }
 
+function estimateCodeHeight(css: string): number {
+  const lines = css.split(/\r?\n/).length;
+  return Math.min(Math.max(lines * 21 + 24, 96), 288);
+}
+
 function toSourceDraft(source: CssSnippetSource): CssSnippetSourceDraft {
   return {
     id: source.id,
@@ -488,7 +493,10 @@ export function SourcesSection({
                                   {snippet.error ? (
                                     <p className="text-xs text-destructive">{snippet.error}</p>
                                   ) : snippet.css.trim().length > 0 ? (
-                                    <div className="max-h-72 overflow-auto rounded-md border border-border">
+                                    <div
+                                      className="flex flex-col overflow-hidden rounded-md border border-border"
+                                      style={{ height: estimateCodeHeight(snippet.css) }}
+                                    >
                                       <SourceCode
                                         content={snippet.css}
                                         path={snippet.cssFilePath ?? `${snippet.id}.css`}
