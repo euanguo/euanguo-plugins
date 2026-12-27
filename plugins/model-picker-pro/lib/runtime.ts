@@ -118,9 +118,55 @@ async function callPluginRpc<T>(
 
 export function announcePickerProStateChanged(nextState?: PickerProState): void {
   if (typeof window === "undefined") return;
+  if (nextState) {
+    lastSharedState = nextState;
+    lastSharedStateAt = Date.now();
+  }
   window.dispatchEvent(
     new CustomEvent(STATE_CHANGED_EVENT, { detail: nextState ?? null }),
   );
+}
+
+const SHARED_STATE_FRESH_MS = 1_500;
+let sharedStateInflight: Promise<PickerProState> | null = null;
+let lastSharedState: PickerProState | null = null;
+let lastSharedStateAt = 0;
+
+/**
+ * Coalesce concurrent `getState` RPCs issued during cold boot (by both
+ * `mountPickerProRuntime` and `ModelPickerOverlay`) into a single request.
+ */
+export function fetchPickerProStateShared(
+  loader: () => Promise<unknown>,
+  options?: { force?: boolean },
+): Promise<PickerProState> {
+  const force = options?.force === true;
+  if (
+    !force &&
+    lastSharedState !== null &&
+    Date.now() - lastSharedStateAt < SHARED_STATE_FRESH_MS
+  ) {
+    return Promise.resolve(lastSharedState);
+  }
+  if (sharedStateInflight) {
+    return sharedStateInflight;
+  }
+  let run!: Promise<PickerProState>;
+  run = (async () => {
+    try {
+      const raw = await loader();
+      const parsed = pickerProStateSchema.parse(raw);
+      lastSharedState = parsed;
+      lastSharedStateAt = Date.now();
+      return parsed;
+    } finally {
+      if (sharedStateInflight === run) {
+        sharedStateInflight = null;
+      }
+    }
+  })();
+  sharedStateInflight = run;
+  return run;
 }
 
 export function mountPickerProRuntime({
@@ -146,6 +192,8 @@ export function mountPickerProRuntime({
     if (bumpEpoch) stateEpoch += 1;
     state = next;
     lastLoadedAt = Date.now();
+    lastSharedState = next;
+    lastSharedStateAt = lastLoadedAt;
     lastFailedAt = 0;
     loggedFailure = false;
     writeCachedState(next);
@@ -184,11 +232,15 @@ export function mountPickerProRuntime({
     let run!: Promise<void>;
     run = (async () => {
       try {
-        const raw = await callPluginRpc<unknown>(pluginId, "getState", {}, {
-          signal: disposeController.signal,
-        });
+        const parsed = await fetchPickerProStateShared(
+          () =>
+            callPluginRpc<unknown>(pluginId, "getState", {}, {
+              signal: disposeController.signal,
+            }),
+          { force },
+        );
         if (disposed || reqEpoch !== stateEpoch) return;
-        applyState(pickerProStateSchema.parse(raw), false);
+        applyState(parsed, false);
       } catch (error) {
         if (disposed || disposeController.signal.aborted) return;
         if (reqEpoch === stateEpoch) {

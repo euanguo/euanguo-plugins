@@ -6,7 +6,10 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef } from "react";
 import { setFallbackComposerBridge } from "../lib/picker-bridge.ts";
-import { announcePickerProStateChanged } from "../lib/runtime.ts";
+import {
+  announcePickerProStateChanged,
+  fetchPickerProStateShared,
+} from "../lib/runtime.ts";
 import { STATE_CHANNEL } from "../lib/types.ts";
 import type { modelPickerProRpcContract } from "../server/contract.ts";
 
@@ -50,32 +53,51 @@ export function ModelPickerOverlay() {
 
   useEffect(() => {
     let active = true;
-    const syncState = () => {
-      void rpcRef.current
-        .call("getState", {})
-        .then((nextState) => {
-          if (active) announcePickerProStateChanged(nextState);
-        })
-        .catch(() => {
-          // Content script also fetches and caches state directly.
-        });
-    };
-    syncState();
+    // Share the cold-boot in-flight request with mountPickerProRuntime so the
+    // app never issues two parallel getState RPCs on startup.
+    void fetchPickerProStateShared(
+      () => rpcRef.current.call("getState", {}),
+      { force: false },
+    )
+      .then((nextState) => {
+        if (active) announcePickerProStateChanged(nextState);
+      })
+      .catch(() => {
+        // Content script also fetches and caches state directly.
+      });
     return () => {
       active = false;
     };
   }, []);
 
+  const realtimeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (realtimeTimerRef.current !== null) {
+        clearTimeout(realtimeTimerRef.current);
+      }
+    },
+    [],
+  );
+
   useRealtime(STATE_CHANNEL, () => {
-    void rpcRef.current
-      .call("getState", {})
-      .then((nextState) => {
-        announcePickerProStateChanged(nextState);
-      })
-      .catch(() => {
-        // Do not broadcast an empty state-change event here; that would trigger
-        // runtime.ts to immediately re-issue getState during transient failures.
-      });
+    if (realtimeTimerRef.current !== null) {
+      clearTimeout(realtimeTimerRef.current);
+    }
+    realtimeTimerRef.current = setTimeout(() => {
+      realtimeTimerRef.current = null;
+      void fetchPickerProStateShared(
+        () => rpcRef.current.call("getState", {}),
+        { force: true },
+      )
+        .then((nextState) => {
+          announcePickerProStateChanged(nextState);
+        })
+        .catch(() => {
+          // Do not broadcast an empty state-change event here; that would trigger
+          // runtime.ts to immediately re-issue getState during transient failures.
+        });
+    }, 150);
   });
 
   return null;
