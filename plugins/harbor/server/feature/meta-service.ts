@@ -42,6 +42,14 @@ export interface FeatureMetaServiceDeps {
   readonly publish: () => void;
   /** Update the sidebar's counts without a host scan. */
   readonly setSummary: (featureId: string, summary: FeatureMetaSummary) => void;
+  /** Append one event to the feature's journal; optional so tests can omit it. */
+  readonly recordEvent?: (input: {
+    readonly featureId: string;
+    readonly kind: string;
+    readonly actor?: "human" | "agent" | "system";
+    readonly threadId?: string | null;
+    readonly summary?: string;
+  }) => number;
 }
 
 export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
@@ -52,6 +60,7 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
     writeContext,
     publish,
     setSummary,
+    recordEvent,
   } = deps;
 
   const afterWrite = async (featureId: string): Promise<void> => {
@@ -81,6 +90,7 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
     if (!metaStore.setBrief(featureId, brief)) {
       throw new FeatureMetaError("That requirement could not be saved.");
     }
+    recordEvent?.({ featureId, kind: "brief_updated", actor: "human", summary: brief.goal.slice(0, 140) });
     await afterWrite(featureId);
     return metaStore.brief(featureId);
   };
@@ -102,6 +112,7 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
         "That feature already has the most references it can hold.",
       );
     }
+    recordEvent?.({ featureId, kind: "ref_added", actor: "human", summary: added.title.slice(0, 140) });
     await afterWrite(featureId);
     return added;
   };
@@ -112,7 +123,10 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
   ): Promise<boolean> => {
     requireFeature(featureId);
     const removed = metaStore.removeRef(featureId, refId);
-    if (removed) await afterWrite(featureId);
+    if (removed) {
+      recordEvent?.({ featureId, kind: "ref_removed", actor: "human" });
+      await afterWrite(featureId);
+    }
     return removed;
   };
 
@@ -150,6 +164,13 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
         "That decision could not be saved: the log is full, or the decision it supersedes has already been superseded.",
       );
     }
+    recordEvent?.({
+      featureId: input.featureId,
+      kind: status === "draft" ? "decision_drafted" : "decision_recorded",
+      actor: input.author,
+      threadId: input.threadId,
+      summary: `#${added.seq} ${added.title.slice(0, 140)}`,
+    });
     await afterWrite(input.featureId);
     return added;
   };
@@ -160,7 +181,16 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
   ): Promise<boolean> => {
     requireFeature(featureId);
     const confirmed = metaStore.confirmDecision(featureId, decisionId);
-    if (confirmed) await afterWrite(featureId);
+    if (confirmed) {
+      const decision = metaStore.decisions(featureId).find((entry) => entry.id === decisionId);
+      recordEvent?.({
+        featureId,
+        kind: "decision_confirmed",
+        actor: "human",
+        summary: decision === undefined ? "" : `#${decision.seq} ${decision.title.slice(0, 140)}`,
+      });
+      await afterWrite(featureId);
+    }
     return confirmed;
   };
 
@@ -170,7 +200,10 @@ export function createFeatureMetaService(deps: FeatureMetaServiceDeps) {
   ): Promise<boolean> => {
     requireFeature(featureId);
     const removed = metaStore.removeDraft(featureId, decisionId);
-    if (removed) await afterWrite(featureId);
+    if (removed) {
+      recordEvent?.({ featureId, kind: "decision_discarded", actor: "human" });
+      await afterWrite(featureId);
+    }
     return removed;
   };
 

@@ -2,6 +2,7 @@
  * Features on the server: thin composition over refresh, provision, removal,
  * metadata, and branch-rename helpers.
  */
+import Database from "better-sqlite3";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import {
@@ -30,12 +31,19 @@ import {
 import { FEATURES_CHANNEL } from "../../lib/realtime-channels.ts";
 import type { FeatureDispatchStore } from "../../lib/stores/feature-dispatch-store.ts";
 import type { FeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
+import {
+  createFeatureStateStore,
+  FEATURE_STATE_MIGRATIONS,
+  type FeatureStateStore,
+} from "../../lib/stores/feature-state-store.ts";
 import type { FeatureRepository } from "../../lib/stores/feature-repository.ts";
 import type { FeatureStore } from "../../lib/stores/feature-store.ts";
 import { renameFeatureMemberBranch } from "./branch-rename.ts";
 import { createFeatureContextWriter } from "./context-writer.ts";
 import { createFeatureGitOps } from "./git-ops.ts";
 import { createFeatureMetaService } from "./meta-service.ts";
+import { createFeatureInbox } from "./inbox.ts";
+import { createFeatureStateService } from "./state-service.ts";
 import { createFeatureParkController } from "./park.ts";
 import { createFeaturePromoter } from "./promote.ts";
 import { createFeatureProvisioner } from "./provision.ts";
@@ -63,6 +71,7 @@ export function createFeatureService(input: {
   readonly bb: BbPluginApi;
   readonly store: FeatureStore;
   readonly metaStore: FeatureMetaStore;
+  readonly stateStore?: FeatureStateStore;
   readonly dispatchStore?: FeatureDispatchStore;
   readonly repository: FeatureRepository;
   readonly host: FeatureHost;
@@ -70,6 +79,15 @@ export function createFeatureService(input: {
 }) {
   const { bb, store, metaStore, repository, host, projectSource } = input;
   const dispatchStore = input.dispatchStore ?? repository.dispatch;
+  // Tests that compose the service without a state store get an in-memory one;
+  // production always passes the shared store from `wiring.ts`.
+  const stateStore =
+    input.stateStore ??
+    (() => {
+      const memory = new Database(":memory:");
+      for (const statement of FEATURE_STATE_MIGRATIONS) memory.exec(statement);
+      return createFeatureStateStore(memory);
+    })();
   const invalidate = (tags: readonly string[]) => {
     if (tags.length > 0) bb.rpc?.experimental_invalidate?.(tags);
   };
@@ -320,6 +338,13 @@ export function createFeatureService(input: {
     createdBranchCount,
     invalidate,
   });
+  const stateService = createFeatureStateService({
+    stateStore,
+    metaStore,
+    findFeature: (featureId) => store.find(featureId),
+    publish,
+    invalidate,
+  });
   const metaService = createFeatureMetaService({
     metaStore,
     findFeature: (featureId) => store.find(featureId),
@@ -330,6 +355,7 @@ export function createFeatureService(input: {
       cached = { ...cached, meta: { ...cached.meta, [featureId]: summary } };
       invalidate(["features", `feature:${featureId}`]);
     },
+    recordEvent: (event) => stateService.recordEvent(event),
   });
 
   const dispatchPolicy = (featureId: string): FeatureDispatchPolicy => {
@@ -524,6 +550,7 @@ export function createFeatureService(input: {
       readonly reasoningLevel?: string | null;
       readonly attachBrief?: boolean;
       readonly projectIdOverride?: string | null;
+      readonly taskId?: string | null;
     }): Promise<{ readonly threadId: string; readonly targetPath: string }> => {
       const feature = requireFeature(args.featureId);
       if (feature.state === "archived") {
@@ -629,9 +656,40 @@ export function createFeatureService(input: {
       if (!spawned.id) {
         throw new FeatureError("bb did not return a thread id.", "unavailable");
       }
+      const intentTitle = cleanTitle ?? trimmedPrompt.slice(0, 120);
+      const taskId = args.taskId?.trim() || null;
+      stateService.recordIntent({
+        threadId: spawned.id,
+        featureId: feature.id,
+        taskId,
+        title: intentTitle,
+        prompt: trimmedPrompt,
+        directory: directory.length > 0 ? directory : null,
+      });
+      if (taskId !== null) {
+        try {
+          stateService.setTaskStatus({
+            featureId: feature.id,
+            taskId,
+            status: "dispatched",
+            threadId: spawned.id,
+          });
+        } catch {
+          // A task id that no longer exists must not fail the dispatch.
+        }
+      }
+      stateService.recordEvent({
+        featureId: feature.id,
+        kind: "thread_dispatched",
+        actor: "system",
+        threadId: spawned.id,
+        summary: intentTitle,
+      });
       return { threadId: spawned.id, targetPath };
     },
     ...metaService,
+    ...stateService,
+    ...createFeatureInbox({ bb, store, metaStore, stateStore, stateService, membersOf }),
     park: parkController.park,
     unpark: parkController.unpark,
     handleThreadActivity: async (threadId: string) => {

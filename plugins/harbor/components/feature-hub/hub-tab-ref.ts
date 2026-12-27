@@ -45,6 +45,7 @@ export function hubDirectoryForWorkspace(input: {
 }
 
 const ACCEPTED_SECTIONS = new Set<string>([
+  "now",
   "threads",
   "delivery",
   "brief",

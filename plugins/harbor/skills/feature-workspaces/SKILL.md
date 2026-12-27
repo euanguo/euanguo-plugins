@@ -23,9 +23,9 @@ between `<!-- harbor:begin -->` and `<!-- harbor:end -->` — lists every reposi
 folder, its branch, its install command and the working rules, plus the
 requirement digest: the goal, acceptance criteria, open questions, references,
 and the decisions that still stand. Harbor rewrites the block whenever those
-change. Everything outside the block belongs to the user: free-form notes and
-progress. Read it, and add to it what the next session needs. Leave the managed
-block to Harbor.
+change. Everything outside the block belongs to the user: free-form notes.
+Leave the managed block to Harbor, and record progress/handoffs with
+`harbor_feature_note` rather than editing the file.
 
 `.harbor-feature.json` is the same member list as JSON, with the feature id, slug
 and suggested branch. Use it when a call needs those values.
@@ -52,9 +52,19 @@ file counts, diff stats, and nested submodule state.
 ## The requirement and the decisions
 
 The managed block is a digest. When the task depends on the full reasoning, call
-`harbor_feature_brief`: it returns the goal, non-goals, acceptance, open questions,
-blockers, every reference, and the **whole** decision log with each record's
-rationale and rejected alternatives (including drafts).
+`harbor_feature_brief`: it returns the goal, non-goals, acceptance, questions
+(open and answered), recent notes, planned tasks, blockers, every reference, and
+the **whole** decision log with each record's rationale and rejected alternatives
+(including drafts). Pass `since_version` (the `State version` from your context
+or a previous read) to get only what changed since then.
+
+- `harbor_feature_note` (`kind`: progress | handoff | blocker | finding, `body`)
+  appends a note the person sees in Feature Hub and the next thread starts with.
+- `harbor_feature_ask` (`question`, optional `context`) opens a numbered question
+  (`Q<n>`) for a person. Never silently answer an open question in your context.
+- `harbor_feature_plan` (`tasks`: `[{title, prompt, directory?}]`) proposes a
+  plan of parallel tasks; a person dispatches them from Feature Hub → Now.
+- `harbor_inbox` lists what needs a person across every feature.
 
 When a question is settled, call `harbor_feature_meta` with `action: "decide"`,
 `title`, `choice`, and optional `rationale`, `alternatives`, `impact`, and

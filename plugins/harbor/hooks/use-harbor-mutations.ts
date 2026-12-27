@@ -21,7 +21,13 @@ import type {
 import type { ManualOrderMap } from "@/lib/domain/manual-order";
 import { pinnedNeighbours } from "@/lib/domain/pinned";
 import { errorMessage } from "@/lib/domain/rpc-error";
-import type { RepositoryResult } from "@/lib/schemas/feature";
+import type {
+  FeatureLiveState,
+  FeatureNote,
+  FeatureQuestion,
+  FeatureTask,
+  RepositoryResult,
+} from "@/lib/schemas/feature";
 import type {
   NestMigrationApplyInput,
   NestMigrationApplyResult,
@@ -368,6 +374,31 @@ export interface FeaturesApi {
   metaOf: (featureId: string) => FeatureMetaSummary;
   policyOf: (featureId: string) => FeatureDispatchPolicy;
   getMeta: (featureId: string) => Promise<FeatureMeta>;
+  getState: (featureId: string) => Promise<FeatureLiveState>;
+  addNote: (
+    featureId: string,
+    kind: FeatureNote["kind"],
+    body: string,
+  ) => Promise<FeatureNote>;
+  answerQuestion: (
+    featureId: string,
+    questionId: string,
+    answer: string,
+  ) => Promise<FeatureQuestion>;
+  setPlan: (
+    featureId: string,
+    tasks: readonly {
+      readonly title: string;
+      readonly prompt: string;
+      readonly directory?: string | null;
+    }[],
+  ) => Promise<readonly FeatureTask[]>;
+  setTaskStatus: (
+    featureId: string,
+    taskId: string,
+    status: FeatureTask["status"],
+  ) => Promise<FeatureTask>;
+  dispatchTask: (featureId: string, taskId: string) => Promise<{ readonly threadId: string }>;
   saveBrief: (featureId: string, brief: BriefInput) => Promise<FeatureBrief>;
   saveDispatchPolicy: (
     featureId: string,
@@ -486,6 +517,47 @@ export function useFeatures(): FeaturesApi {
     return {
       getMeta: (featureId: string) =>
         rpc.call("featureMeta", { action: "get", featureId }) as Promise<FeatureMeta>,
+      getState: (featureId: string) =>
+        rpc.call("featureMeta", { action: "getState", featureId }).then(
+          (r) => (r as { state: FeatureLiveState }).state,
+        ),
+      addNote: (featureId: string, kind: FeatureNote["kind"], body: string) =>
+        meta<{ note: FeatureNote }>({ action: "addNote", featureId, kind, body }).then(
+          (r) => r.note,
+        ),
+      answerQuestion: (featureId: string, questionId: string, answer: string) =>
+        meta<{ question: FeatureQuestion }>({
+          action: "answerQuestion",
+          featureId,
+          questionId,
+          answer,
+        }).then((r) => r.question),
+      setPlan: (
+        featureId: string,
+        tasks: readonly {
+          readonly title: string;
+          readonly prompt: string;
+          readonly directory?: string | null;
+        }[],
+      ) =>
+        meta<{ tasks: readonly FeatureTask[] }>({
+          action: "setPlan",
+          featureId,
+          tasks: tasks.map((task) => ({
+            title: task.title,
+            prompt: task.prompt,
+            ...(task.directory === undefined ? {} : { directory: task.directory }),
+          })),
+        }).then((r) => r.tasks),
+      setTaskStatus: (featureId: string, taskId: string, status: FeatureTask["status"]) =>
+        meta<{ task: FeatureTask }>({
+          action: "setTaskStatus",
+          featureId,
+          taskId,
+          status,
+        }).then((r) => r.task),
+      dispatchTask: (featureId: string, taskId: string) =>
+        meta<{ threadId: string }>({ action: "dispatchTask", featureId, taskId }),
       saveBrief: (featureId: string, brief: BriefInput) =>
         meta<{ brief: FeatureBrief }>({
           action: "updateBrief",

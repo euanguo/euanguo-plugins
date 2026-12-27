@@ -21,6 +21,7 @@ import { buildDispatchBriefPrelude } from "../../lib/domain/feature-meta.ts";
 import { normalizeFeaturePath } from "../../lib/domain/features.ts";
 import { createFeatureDispatchStore } from "../../lib/stores/feature-dispatch-store.ts";
 import { createFeatureMetaStore } from "../../lib/stores/feature-meta-store.ts";
+import { createFeatureStateStore } from "../../lib/stores/feature-state-store.ts";
 import { createFeaturePresetStore } from "../../lib/stores/feature-preset-store.ts";
 import { createFeatureRepository } from "../../lib/stores/feature-repository.ts";
 import { createFeatureStore } from "../../lib/stores/feature-store.ts";
@@ -43,6 +44,7 @@ export function wireFeatures(input: {
   const { db, bb, worktreeHost, projectSource } = input;
   const store = createFeatureStore(db);
   const metaStore = createFeatureMetaStore(db);
+  const stateStore = createFeatureStateStore(db);
   const dispatchStore = createFeatureDispatchStore(db);
   const presets = createFeaturePresetStore(db);
   const repository = createFeatureRepository(
@@ -56,6 +58,7 @@ export function wireFeatures(input: {
     bb,
     store,
     metaStore,
+    stateStore,
     dispatchStore,
     repository,
     host: worktreeHost,
@@ -151,6 +154,25 @@ export function wireFeatures(input: {
         (candidate) => candidate.id === featureId && candidate.state !== "archived",
       );
       return feature === undefined ? null : { featureId: feature.id, name: feature.name };
+    },
+    state: {
+      notes: (featureId, limit) => service.notes(featureId, limit),
+      addNote: (input) => service.addNote({ ...input, actor: "agent" }),
+      questions: (featureId) => service.questions(featureId),
+      askQuestion: (input) => service.askQuestion({ ...input, actor: "agent" }),
+      tasks: (featureId) => service.tasks(featureId),
+      proposePlan: (featureId, tasks) => {
+        try {
+          return service.proposePlan(featureId, tasks, "agent");
+        } catch {
+          return null;
+        }
+      },
+      stateVersion: (featureId) => service.stateVersion(featureId),
+      eventsSince: (featureId, sinceVersion) => service.eventsSince(featureId, sinceVersion),
+      intentOf: (threadId) => service.intentOf(threadId),
+      recordIntent: (input) => service.recordIntent(input),
+      inbox: () => service.inbox(),
     },
     linkThread: async ({ featureId, threadId }, options) =>
       service.linkThread({ featureId, threadId, linkedBy: "agent" }, options),

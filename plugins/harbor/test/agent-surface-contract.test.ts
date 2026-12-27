@@ -140,9 +140,9 @@ function registeredTools(tier: AgentAccessTier = "full") {
 }
 
 describe("Harbor V3 consolidated agent surface", () => {
-  it("registers the exact 10 consolidated tools and maps 1:1 with the canonical spec", () => {
+  it("registers the exact 14 consolidated tools and maps 1:1 with the canonical spec", () => {
     const { toHost, registry } = registeredTools("full");
-    assert.equal(registry.tools.length, 10);
+    assert.equal(registry.tools.length, 14);
     assert.deepEqual(
       registry.tools.map((tool) => tool.name).sort(),
       [...HARBOR_AGENT_TOOL_NAMES].sort(),
@@ -158,12 +158,14 @@ describe("Harbor V3 consolidated agent surface", () => {
     assert.deepEqual(readOnly.enabledToolNames({ insideFeature: false }), [
       "harbor_sidebar_map",
       "harbor_feature_list",
+      "harbor_inbox",
     ]);
     assert.deepEqual(readOnly.enabledToolNames({ insideFeature: true }), [
       "harbor_sidebar_map",
       "harbor_feature_list",
       "harbor_feature_brief",
       "harbor_feature_git_status",
+      "harbor_inbox",
     ]);
 
     const off = registeredTools("off").registry;

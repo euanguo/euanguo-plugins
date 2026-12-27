@@ -19,10 +19,11 @@ import {
 
 export type FeatureThreadOrigin = "root" | "member" | "adopted" | "linked";
 
-export const FEATURE_HUB_SECTIONS = ["threads", "delivery", "brief"] as const;
+export const FEATURE_HUB_SECTIONS = ["now", "threads", "delivery", "brief"] as const;
 export type FeatureHubSection = (typeof FEATURE_HUB_SECTIONS)[number];
 
 const LEGACY_SECTION_MAP: Readonly<Record<string, FeatureHubSection>> = {
+  now: "now",
   threads: "threads",
   delivery: "delivery",
   changes: "delivery",
@@ -45,19 +46,18 @@ export function resolveHubSection(
 }
 
 /**
- * Default landing tab when opening Feature Hub without an explicit section:
- * - Urgent threads needing user attention always open on `Threads`.
- * - Otherwise unconfirmed agent draft decisions open on `Brief` for review.
- * - Otherwise land on `Threads` (including 0-thread starter state).
+ * Default landing tab when opening Feature Hub without an explicit section.
+ *
+ * Always `Now`: the action-oriented view that gathers what needs a person
+ * (waiting threads, draft decisions, open questions, proposed tasks), what is
+ * running, and recent notes. `Threads`, `Delivery` and `Brief` are drill-downs.
  */
-export function resolveDefaultHubSection(input: {
+export function resolveDefaultHubSection(_input?: {
   readonly needsYouCount?: number;
   readonly draftCount: number;
   readonly threadCount: number;
 }): FeatureHubSection {
-  if ((input.needsYouCount ?? 0) > 0) return "threads";
-  if (input.draftCount > 0) return "brief";
-  return "threads";
+  return "now";
 }
 
 export interface FeatureMembershipMatch {

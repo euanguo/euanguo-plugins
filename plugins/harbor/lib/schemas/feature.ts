@@ -34,6 +34,9 @@ import {
   MAX_REF_TITLE_LENGTH,
   MAX_REF_URL_LENGTH,
   MAX_REFS,
+  NOTE_KINDS,
+  QUESTION_STATUSES,
+  TASK_STATUSES,
   PARK_REASON_PRESETS,
   REF_KINDS,
 } from "../domain/constants.ts";
@@ -70,6 +73,9 @@ export {
   MAX_REF_TITLE_LENGTH,
   MAX_REF_URL_LENGTH,
   MAX_REFS,
+  NOTE_KINDS,
+  QUESTION_STATUSES,
+  TASK_STATUSES,
   PARK_REASON_PRESETS,
   REF_KINDS,
 };
@@ -277,6 +283,72 @@ export const featureDecisionInputSchema = z.object({
   impact: z.string().max(MAX_DECISION_IMPACT_LENGTH).default(""),
   supersedes: z.number().int().positive().nullable().default(null),
   threadId: z.string().nullable().default(null),
+});
+
+export const noteKindSchema = z.enum(NOTE_KINDS);
+export const questionStatusSchema = z.enum(QUESTION_STATUSES);
+export const taskStatusSchema = z.enum(TASK_STATUSES);
+
+export const featureNoteSchema = z.object({
+  id: z.string(),
+  featureId: featureIdSchema,
+  seq: z.number().int().nonnegative(),
+  threadId: z.string().nullable(),
+  directory: z.string().nullable(),
+  kind: noteKindSchema,
+  body: z.string(),
+  createdAt: z.number(),
+});
+export type FeatureNote = Readonly<z.infer<typeof featureNoteSchema>>;
+
+export const featureQuestionSchema = z.object({
+  id: z.string(),
+  featureId: featureIdSchema,
+  seq: z.number().int().nonnegative(),
+  threadId: z.string().nullable(),
+  directory: z.string().nullable(),
+  question: z.string(),
+  context: z.string(),
+  status: questionStatusSchema,
+  answer: z.string(),
+  answeredBy: z.enum(["human", "agent"]).nullable(),
+  answeredAt: z.number().nullable(),
+  createdAt: z.number(),
+});
+export type FeatureQuestion = Readonly<z.infer<typeof featureQuestionSchema>>;
+
+export const featureTaskSchema = z.object({
+  id: z.string(),
+  featureId: featureIdSchema,
+  seq: z.number().int().nonnegative(),
+  title: z.string(),
+  prompt: z.string(),
+  directory: z.string().nullable(),
+  providerId: z.string().nullable(),
+  model: z.string().nullable(),
+  reasoningLevel: z.string().nullable(),
+  status: taskStatusSchema,
+  threadId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type FeatureTask = Readonly<z.infer<typeof featureTaskSchema>>;
+
+export const featureLiveStateSchema = z.object({
+  notes: z.array(featureNoteSchema).readonly(),
+  questions: z.array(featureQuestionSchema).readonly(),
+  tasks: z.array(featureTaskSchema).readonly(),
+  stateVersion: z.number().int().nonnegative(),
+});
+export type FeatureLiveState = Readonly<z.infer<typeof featureLiveStateSchema>>;
+
+export const featureTaskInputSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(1).max(4_000),
+  directory: z.string().trim().min(1).nullable().optional(),
+  providerId: z.string().trim().min(1).max(120).nullable().optional(),
+  model: z.string().trim().min(1).max(200).nullable().optional(),
+  reasoningLevel: z.string().trim().min(1).max(60).nullable().optional(),
 });
 
 export const repositoryResultSchema = z.object({

@@ -82,6 +82,9 @@ const migrations = [
   // Appended: explicit draft vs materialized phase and retired draft root path
   // tracking for clean draft isolation and garbage collection.
   ...FEATURE_LIFECYCLE_PHASE_MIGRATIONS,
+  // Appended: live feature state — notes, questions, planned tasks, the event
+  // journal (state version) and per-thread dispatch intents.
+  ...FEATURE_STATE_MIGRATIONS,
 ];
 
 export const HARBOR_MIGRATIONS: readonly string[] = migrations;
@@ -101,6 +104,7 @@ import {
 import { createSidebarIndexService } from "./server/sidebar-index-service.ts";
 import { FEATURE_REPOSITORY_MIGRATIONS } from "./lib/stores/feature-repository.ts";
 import { FEATURE_DISPATCH_POLICY_MIGRATION } from "./lib/stores/feature-dispatch-store.ts";
+import { FEATURE_STATE_MIGRATIONS } from "./lib/stores/feature-state-store.ts";
 import {
   FEATURE_LIFECYCLE_PHASE_MIGRATIONS,
   FEATURE_THREAD_LINK_INDEX_MIGRATION,

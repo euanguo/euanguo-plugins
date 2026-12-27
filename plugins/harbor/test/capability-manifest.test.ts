@@ -41,12 +41,16 @@ const RPC_METHODS = [
 
 const EXPECTED_AGENT_TOOLS = [
   "harbor_admin_delete",
+  "harbor_feature_ask",
   "harbor_feature_brief",
   "harbor_feature_git_status",
   "harbor_feature_lifecycle",
   "harbor_feature_list",
   "harbor_feature_meta",
+  "harbor_feature_note",
+  "harbor_feature_plan",
   "harbor_feature_repos",
+  "harbor_inbox",
   "harbor_sidebar_map",
   "harbor_sidebar_organize",
   "harbor_thread_spawn",
@@ -129,6 +133,7 @@ describe("the public capability surface", () => {
       "harbor_feature_list",
       "harbor_feature_brief",
       "harbor_feature_git_status",
+      "harbor_inbox",
     ]);
 
     tier = "off";

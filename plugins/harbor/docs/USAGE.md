@@ -261,18 +261,21 @@ aliases, and any unregistered worktrees — strictly capped at 3,500 characters
 unregistered worktrees, keeping the current project context last. When Agent
 Access is `off`, Harbor contributes `null` instructions and zero skills.
 
-**A consolidated 10-tool surface handles the rest.** Rather than exposing 10
+**A consolidated 14-tool surface handles the rest.** Rather than exposing 14
 per-feature toggles and dozens of granular endpoints, Harbor exposes a single
 three-tier **Agent Access** selector under **Harbor Settings → Agent & Features**
 (stored as `agentAccess:v1`, defaulting to **`read-only`**). See
-[Agent access](../README.md#agent-access) for the complete 10-tool table.
+[Agent access](../README.md#agent-access) for the complete 14-tool table.
 
-- In **`read-only`** *(default)*, agents can inspect global structure and
-  feature lists (`harbor_sidebar_map`, `harbor_feature_list`), plus live feature
-  briefs and multi-repo git status inside features (`harbor_feature_brief`,
-  `harbor_feature_git_status`). Zero mutating tools are registered or callable.
-- In **`full`**, agents additionally receive the 6 mutation and lifecycle tools
-  (`harbor_feature_meta`, `harbor_feature_repos`, `harbor_feature_lifecycle`,
+- In **`read-only`** *(default)*, agents can inspect global structure, feature
+  lists and the cross-feature inbox (`harbor_sidebar_map`, `harbor_feature_list`,
+  `harbor_inbox`), plus the full feature context and multi-repo git status
+  inside features (`harbor_feature_brief` — brief, decisions, questions, notes,
+  tasks, and `since_version` deltas — and `harbor_feature_git_status`). Zero
+  mutating tools are registered or callable.
+- In **`full`**, agents additionally receive the 9 mutation and lifecycle tools
+  (`harbor_feature_meta`, `harbor_feature_note`, `harbor_feature_ask`,
+  `harbor_feature_plan`, `harbor_feature_repos`, `harbor_feature_lifecycle`,
   `harbor_sidebar_organize`, `harbor_thread_spawn`, `harbor_admin_delete`).
 
 Every destructive action in `full` mode stays guarded:
@@ -297,7 +300,7 @@ tools, and indexed counts:
 
 ```text
 access: read-only
-tools (4): harbor_sidebar_map, harbor_feature_list, harbor_feature_brief, harbor_feature_git_status
+tools (5): harbor_sidebar_map, harbor_feature_list, harbor_feature_brief, harbor_feature_git_status, harbor_inbox
 index: 11 projects, 2 groups, 9 repositories, 2 findings
 ```
 

@@ -24,6 +24,17 @@ const FEATURE_SKILL = "feature-workspaces";
 
 const MAX_THREAD_CONTEXT_ENTRIES = 500;
 
+function directoryOfPath(
+  members: readonly { readonly directory: string; readonly path: string }[],
+  path: string | null,
+): string | null {
+  if (path === null) return null;
+  const member = members.find(
+    (candidate) => path === candidate.path || path.startsWith(`${candidate.path}/`),
+  );
+  return member?.directory ?? null;
+}
+
 interface ThreadSessionContext {
   readonly environmentId: string | null;
   readonly insideFeature: boolean;
@@ -94,11 +105,30 @@ export function wireAgentTools(input: {
             environment: env,
           });
 
+    const statePort = features.state;
+    const state =
+      located !== null && statePort !== undefined
+        ? {
+            meta: features.meta(located.feature.id),
+            notes: statePort.notes(located.feature.id, 3),
+            questions: statePort.questions(located.feature.id),
+            tasks: statePort.tasks(located.feature.id),
+            intent: statePort.intentOf(context.thread.id),
+            stateVersion: statePort.stateVersion(located.feature.id),
+            directory: directoryOfPath(located.members, env?.path ?? null),
+          }
+        : undefined;
+
     return {
       tools: visibleTools,
       skills: insideFeature ? [FEATURE_SKILL] : [],
       ...(located !== null
-        ? { instructions: featureInstructions(located, { tier }) }
+        ? {
+            instructions: featureInstructions(located, {
+              tier,
+              ...(state === undefined ? {} : { state }),
+            }),
+          }
         : workspace === null
           ? {}
           : { instructions: workspace }),
@@ -120,6 +150,7 @@ export function wireAgentTools(input: {
       toolNames,
       projectId: context.projectId,
       environmentId,
+      insideFeature,
     });
   });
 

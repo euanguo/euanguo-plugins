@@ -63,6 +63,8 @@ export interface ContextMember {
   readonly role?: "worktree" | "ref" | "submodule";
   /** How this checkout installs its dependencies, when that can be told. */
   readonly install: string | null;
+  /** Instruction files that exist at the repository root, for root threads to read. */
+  readonly readFirst?: readonly string[];
 }
 
 export interface FeatureContext {
@@ -107,6 +109,16 @@ export function renderManagedBlock(context: FeatureContext): string {
             return `| \`${member.directory}/\` | ${neutralizeBlockMarkers(member.repository)} | ${roleLabel} | ${branchLabel} | ${member.install === null ? "—" : `\`${member.install}\``} |`;
           }),
         ].join("\n");
+  const readFirst = context.members
+    .filter((member) => (member.readFirst?.length ?? 0) > 0)
+    .map(
+      (member) =>
+        `- \`${member.directory}/\`: ${(member.readFirst ?? []).map((entry) => `\`${entry}\``).join(", ")}`,
+    );
+  const readFirstSection =
+    readFirst.length === 0
+      ? ""
+      : `## Read first in each repository\n\n${readFirst.join("\n")}\n\n`;
   const summary = context.summary?.trim() ?? "";
   const summarySection = summary.length === 0 ? "" : `${summary}\n\n`;
   const refRule = hasRef
@@ -123,7 +135,7 @@ or an existing branch.
 
 ${rows}
 
-${summarySection}## Rules for working here
+${readFirstSection}${summarySection}## Rules for working here
 
 - Name the repository in every git command: \`git -C <folder> status\`. In this
   folder itself \`git\` finds no repository, and \`git add -A\` would either fail

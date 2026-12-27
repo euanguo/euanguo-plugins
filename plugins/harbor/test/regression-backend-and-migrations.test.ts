@@ -372,18 +372,20 @@ describe("Backend, SQLite migrations, host probes, and agent security contracts"
     assert.equal(summary.repos.length, 2);
   });
 
-  it("02a2b0a: preserves 10-tool tier gating, two-step destructive confirm, prompt sanitization, and <1000-token budget", () => {
-    assert.equal(HARBOR_AGENT_TOOL_SPECS.length, 10);
+  it("02a2b0a: preserves 14-tool tier gating, two-step destructive confirm, prompt sanitization, and <1000-token budget", () => {
+    assert.equal(HARBOR_AGENT_TOOL_SPECS.length, 14);
     assert.deepEqual(toolsForAccessTier("off", { insideFeature: true }), []);
     assert.deepEqual(toolsForAccessTier("read-only", { insideFeature: true }), [
       "harbor_sidebar_map",
       "harbor_feature_list",
       "harbor_feature_brief",
       "harbor_feature_git_status",
+      "harbor_inbox",
     ]);
     assert.deepEqual(toolsForAccessTier("read-only", { insideFeature: false }), [
       "harbor_sidebar_map",
       "harbor_feature_list",
+      "harbor_inbox",
     ]);
     assert.deepEqual(
       toolsForAccessTier("full", { insideFeature: true }),

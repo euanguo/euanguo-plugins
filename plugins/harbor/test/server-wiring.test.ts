@@ -139,7 +139,7 @@ function createFakeServerHarness() {
 }
 
 describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", () => {
-  it("runs all 33 append-only migrations idempotently without bb.settings.define", async () => {
+  it("runs all 39 append-only migrations idempotently without bb.settings.define", async () => {
     const harness = createFakeServerHarness();
     plugin(harness.bb);
 
@@ -148,13 +148,14 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(harness.migratedBatches.length, 1);
 
       const statements = harness.migratedBatches[0] ?? [];
-      assert.equal(statements.length, 33);
+      assert.equal(statements.length, 39);
       assert.match(statements[0] ?? "", /CREATE TABLE IF NOT EXISTS thread_lifecycle/u);
       assert.match(statements[9] ?? "", /CREATE TABLE IF NOT EXISTS sidebar_index/u);
       assert.match(statements[10] ?? "", /CREATE TABLE IF NOT EXISTS features/u);
       assert.match(statements[27] ?? "", /ALTER TABLE project_icons ADD COLUMN source_mtime/u);
       assert.match(statements[30] ?? "", /CREATE TABLE IF NOT EXISTS feature_dispatch_policies/u);
-      assert.match(statements.at(-1) ?? "", /ALTER TABLE features ADD COLUMN draft_root_path/u);
+      assert.match(statements.at(-7) ?? "", /ALTER TABLE features ADD COLUMN draft_root_path/u);
+      assert.match(statements.at(-1) ?? "", /CREATE TABLE IF NOT EXISTS feature_thread_intents/u);
 
       // All CREATE TABLE / CREATE INDEX statements remain safe to re-execute idempotently.
       for (const sql of statements) {
@@ -190,6 +191,11 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
         "feature_presets",
         "feature_thread_links",
         "feature_dispatch_policies",
+        "feature_notes",
+        "feature_questions",
+        "feature_tasks",
+        "feature_events",
+        "feature_thread_intents",
       ]) {
         assert.equal(tables.has(expected), true, `missing expected table ${expected}`);
       }
@@ -402,7 +408,7 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(status.exitCode, 0);
       const parsedCli = JSON.parse(status.stdout) as { tier: string; tools: string[] };
       assert.equal(parsedCli.tier, "full");
-      assert.equal(parsedCli.tools.length, 10);
+      assert.equal(parsedCli.tools.length, 14);
       assert.deepEqual(
         harness.registeredServices.map((entry) => entry.name),
         ["prime-features", "prime-sidebar-index"],

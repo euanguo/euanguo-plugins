@@ -27,26 +27,20 @@ import {
   MAX_PROJECT_COLOR_ROWS,
   MAX_PROJECT_ICON_ROWS,
 } from "../lib/domain/constants.ts";
+import { featureMetaContract } from "./contract-feature-meta.ts";
 import {
   diffFileEntrySchema,
-  featureBriefInputSchema,
-  featureBriefSchema,
-  featureDecisionInputSchema,
-  featureDecisionSchema,
   featureDispatchPolicyInputSchema,
   featureDispatchPolicySchema,
   featureGitSummarySchema,
   featureHealthReportSchema,
   featureIdSchema,
   featureMemberSchema,
-  featureMetaSchema,
   featureMetaSummarySchema,
   featureNameSchema,
   featurePresetRepoSchema,
   featurePresetSchema,
-  featureRefInputSchema,
   featureRefLinkSchema,
-  featureRefSchema,
   featureRepoRoleSchema,
   featureSchema,
   repoSpecInputSchema,
@@ -740,44 +734,7 @@ export const harborRpcContract = defineRpcContract({
     ]),
   },
 
-  featureMeta: {
-    input: z.discriminatedUnion("action", [
-      z.object({ action: z.literal("get"), featureId: featureIdSchema }),
-      z.object({
-        action: z.literal("updateBrief"),
-        featureId: featureIdSchema,
-        brief: featureBriefInputSchema,
-      }),
-      z.object({
-        action: z.literal("addExternalLink"),
-        featureId: featureIdSchema,
-        ref: featureRefInputSchema,
-      }),
-      z.object({
-        action: z.literal("removeExternalLink"),
-        featureId: featureIdSchema,
-        refId: z.string().min(1),
-      }),
-      z.object({ action: z.literal("addDecision"), ...featureDecisionInputSchema.shape }),
-      z.object({
-        action: z.literal("confirmDecision"),
-        featureId: featureIdSchema,
-        decisionId: z.string().min(1),
-      }),
-      z.object({
-        action: z.literal("deleteDecisionDraft"),
-        featureId: featureIdSchema,
-        decisionId: z.string().min(1),
-      }),
-    ]),
-    output: z.union([
-      featureMetaSchema,
-      z.object({ brief: featureBriefSchema }),
-      z.object({ ref: featureRefSchema }),
-      z.object({ decision: featureDecisionSchema }),
-      z.object({ ok: z.boolean() }),
-    ]),
-  },
+  featureMeta: featureMetaContract,
 
   featurePresets: {
     input: z.discriminatedUnion("action", [

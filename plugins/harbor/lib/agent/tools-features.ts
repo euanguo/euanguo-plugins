@@ -14,21 +14,26 @@ import type {
   FeatureMeta,
   FeatureRef,
 } from "../domain/feature-meta.ts";
+import type { FeatureInboxEntry } from "../domain/feature-state.ts";
 import type { Feature, FeatureMember, FeatureRefLink } from "../domain/features.ts";
 import { describeActionError } from "../domain/rpc-error.ts";
 import {
-  BRIEF_SECTIONS,
   describeFeatureOutcomes,
-  describeMeta,
   featureInstructions,
   type FeatureRepositoryOutcome,
   type FeatureThreadSummaryRow,
   type LocatedFeatureContext,
 } from "./feature-formatters.ts";
+import { registerFeatureReadTools } from "./tools-feature-read.ts";
+import {
+  registerFeatureStateTools,
+  type FeatureStatePort,
+} from "./tools-feature-state.ts";
 import { quoteName } from "./instructions.ts";
 import { resolveFeatureByTarget, resolveProjects } from "./resolve-targets.ts";
 import { confirmStepGate, type AgentToolRegistry } from "./toolkit.ts";
 
+export type { FeatureStatePort };
 export {
   describeFeatureOutcomes,
   featureInstructions,
@@ -208,7 +213,11 @@ export interface FeatureAgentPort {
     threadId: string,
     options?: { readonly skipPublish?: boolean },
   ) => Promise<boolean>;
+  /** Live feature state (notes, questions, tasks, events); optional so older test stubs still work. */
+  readonly state?: FeatureStatePort;
 }
+
+export type { FeatureInboxEntry };
 
 const DEFAULT_FEATURE_LIST_CONCISE_THRESHOLD = 10;
 
@@ -401,65 +410,7 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
     },
   });
 
-  registry.register({
-    name: "harbor_feature_brief",
-    description:
-      "Read a feature's requirement brief, links, decision log, dispatch defaults, and active threads. Accepts feature_id as id, slug, or name (omit for this thread's feature). Select sections or verbosity/decision filters to keep output focused and skip slow thread scans when not needed.",
-    parameters: z.object({
-      feature_id: z
-        .string()
-        .min(1)
-        .optional()
-        .describe("Feature id, slug, or name from harbor_feature_list. Omit for this thread's feature."),
-      sections: z
-        .array(z.enum(BRIEF_SECTIONS))
-        .min(1)
-        .max(5)
-        .optional()
-        .describe("Include only requested sections; omit 'threads' to avoid scanning live threads."),
-      decision_status: z
-        .enum(["all", "confirmed", "draft"])
-        .default("all")
-        .describe("Filter decision log entries by status."),
-      decision_limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(100)
-        .optional()
-        .describe("Return at most the N most recent matching decisions."),
-      verbosity: z
-        .enum(["detailed", "concise"])
-        .default("detailed")
-        .describe("Concise omits threads (unless requested in sections) and full decision rationales."),
-    }),
-    async execute(params, context) {
-      const target = await resolveFeatureTarget(port, params.feature_id, context.threadId);
-      if ("error" in target) return target.error;
-
-      const wantedSections = new Set<(typeof BRIEF_SECTIONS)[number]>(
-        params.sections && params.sections.length > 0 ? params.sections : BRIEF_SECTIONS,
-      );
-      const shouldFetchThreads =
-        wantedSections.has("threads") &&
-        (params.sections?.includes("threads") === true || params.verbosity !== "concise");
-
-      const fleet =
-        shouldFetchThreads && port.listFeatureThreads
-          ? await port.listFeatureThreads(target.featureId).catch(() => [])
-          : [];
-      const policy = wantedSections.has("dispatch")
-        ? (port.dispatchPolicy?.(target.featureId) ?? null)
-        : null;
-
-      return describeMeta(port.meta(target.featureId), fleet, policy, {
-        sections: wantedSections,
-        decisionStatus: params.decision_status,
-        decisionLimit: params.decision_limit,
-        concise: params.verbosity === "concise",
-      });
-    },
-  });
+  registerFeatureReadTools(registry, port);
 
   registry.register({
     name: "harbor_feature_meta",
@@ -861,4 +812,6 @@ export function registerFeatureTools(registry: AgentToolRegistry, port: FeatureA
         .join("\n");
     },
   });
+
+  registerFeatureStateTools(registry, port);
 }

@@ -53,6 +53,12 @@ export interface InstructionInput {
   readonly projectId: string | null;
   /** environmentId of the thread, used to pick the active workspace. */
   readonly environmentId?: string | null;
+  /**
+   * Inside a Harbor feature the per-thread Feature Context Card already says
+   * where the thread runs; skip the project/workspace lines so the budget goes
+   * to the feature's own context.
+   */
+  readonly insideFeature?: boolean;
 }
 
 /**
@@ -70,7 +76,9 @@ export function agentInstructions(input: InstructionInput): string | null {
     },
   ];
 
-  if (input.index === null) {
+  if (input.insideFeature === true) {
+    // The Feature Context Card is the location line for feature threads.
+  } else if (input.index === null) {
     sections.push({
       rank: DROP_SECOND,
       text: "Sidebar index not loaded yet; call harbor_sidebar_map if needed.",

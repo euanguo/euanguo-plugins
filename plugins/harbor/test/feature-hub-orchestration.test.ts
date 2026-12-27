@@ -163,15 +163,15 @@ describe("Feature Hub canonical membership & 3-tab routing", () => {
   it("prioritizes urgent threads over draft decisions when picking the default 3-tab landing section", () => {
     assert.equal(
       resolveDefaultHubSection({ needsYouCount: 2, draftCount: 3, threadCount: 4 }),
-      "threads",
+      "now",
     );
     assert.equal(
       resolveDefaultHubSection({ needsYouCount: 0, draftCount: 2, threadCount: 4 }),
-      "brief",
+      "now",
     );
     assert.equal(
       resolveDefaultHubSection({ needsYouCount: 0, draftCount: 0, threadCount: 0 }),
-      "threads",
+      "now",
     );
     assert.equal(resolveHubSection("overview"), "brief");
     assert.equal(resolveHubSection("decisions"), "brief");

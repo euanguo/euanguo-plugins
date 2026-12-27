@@ -2,10 +2,18 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { toast } from "sonner";
 
 import { OverviewBriefSection } from "@/components/feature-hub/overview-brief-section";
+import type { FeatureLiveState } from "@/lib/schemas/feature";
 import { OverviewReferencesSection } from "@/components/feature-hub/overview-references-section";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@bb-ui/select";
 import { Textarea } from "@bb-ui/textarea";
 import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import {
@@ -36,11 +44,13 @@ function authorLabel(author: FeatureDecision["author"]): string {
 export function FeatureHubBrief({
   featureId,
   meta,
+  state,
   api,
   onReloadMeta,
 }: {
   readonly featureId: string;
   readonly meta: FeatureMeta | null;
+  readonly state?: FeatureLiveState | null;
   readonly api: FeaturesApi;
   readonly onReloadMeta: () => void;
 }) {
@@ -52,6 +62,48 @@ export function FeatureHubBrief({
   const [impact, setImpact] = useState("");
   const [supersedesSeq, setSupersedesSeq] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  const [answers, setAnswers] = useState<Readonly<Record<string, string>>>({});
+  const [noteKind, setNoteKind] = useState<"progress" | "handoff" | "blocker" | "finding">("progress");
+  const [noteBody, setNoteBody] = useState("");
+
+  const questions = state?.questions ?? [];
+  const openQuestions = questions.filter((question) => question.status === "open");
+  const answeredQuestions = questions.filter((question) => question.status === "answered");
+  const notes = [...(state?.notes ?? [])].reverse();
+
+  const handleAnswer = (questionId: string) => {
+    const answer = (answers[questionId] ?? "").trim();
+    if (answer.length === 0 || busy) return;
+    setBusy(true);
+    void api
+      .answerQuestion(featureId, questionId, answer)
+      .then(() => {
+        toast.success("Answer saved.");
+        setAnswers((prev) => ({ ...prev, [questionId]: "" }));
+        onReloadMeta();
+      })
+      .catch((err: unknown) =>
+        toast.error(err instanceof Error ? err.message : "Could not save the answer."),
+      )
+      .finally(() => setBusy(false));
+  };
+
+  const handleAddNote = () => {
+    const body = noteBody.trim();
+    if (body.length === 0 || busy) return;
+    setBusy(true);
+    void api
+      .addNote(featureId, noteKind, body)
+      .then(() => {
+        toast.success("Note added.");
+        setNoteBody("");
+        onReloadMeta();
+      })
+      .catch((err: unknown) =>
+        toast.error(err instanceof Error ? err.message : "Could not add the note."),
+      )
+      .finally(() => setBusy(false));
+  };
 
   const editorRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
@@ -239,6 +291,136 @@ export function FeatureHubBrief({
         onMutated={onReloadMeta}
         api={api}
       />
+
+      {/* Questions for a person */}
+      <section className="grid gap-1.5 rounded-md border border-border p-2.5">
+        <h3 className="text-xs font-semibold text-foreground">
+          Questions{openQuestions.length > 0 ? ` (${openQuestions.length} open)` : ""}
+        </h3>
+        {questions.length === 0 ? (
+          <p className="text-2xs text-muted-foreground">
+            Threads ask questions here with harbor_feature_ask; they show up for every sibling thread.
+          </p>
+        ) : (
+          <ul className="grid gap-1.5">
+            {[...openQuestions, ...answeredQuestions].map((question) => (
+              <li
+                key={question.id}
+                className="grid gap-1 rounded-md border border-border/80 bg-background p-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-medium text-foreground">
+                    Q{question.seq}: {question.question}
+                  </span>
+                  <span
+                    className={cn(
+                      "shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium",
+                      question.status === "open"
+                        ? "harbor-badge-warning"
+                        : "harbor-badge-success",
+                    )}
+                  >
+                    {question.status}
+                  </span>
+                </div>
+                {question.context.length > 0 ? (
+                  <p className="whitespace-pre-wrap text-2xs text-muted-foreground">
+                    {question.context}
+                  </p>
+                ) : null}
+                {question.status === "answered" ? (
+                  <p className="whitespace-pre-wrap text-2xs text-foreground/90">
+                    {question.answer}
+                  </p>
+                ) : (
+                  <div className="flex items-end gap-1.5">
+                    <Textarea
+                      value={answers[question.id] ?? ""}
+                      onChange={(event) =>
+                        setAnswers((prev) => ({
+                          ...prev,
+                          [question.id]: event.target.value,
+                        }))
+                      }
+                      placeholder="Answer…"
+                      rows={2}
+                      className="min-h-14 flex-1 text-xs"
+                    />
+                    <Button
+                      size="sm"
+                      className="h-6 px-2 text-2xs"
+                      disabled={busy || (answers[question.id] ?? "").trim().length === 0}
+                      onClick={() => handleAnswer(question.id)}
+                    >
+                      Answer
+                    </Button>
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Notes / progress log */}
+      <section className="grid gap-1.5 rounded-md border border-border p-2.5">
+        <h3 className="text-xs font-semibold text-foreground">
+          Notes{notes.length > 0 ? ` (${notes.length})` : ""}
+        </h3>
+        <div className="flex items-end gap-1.5">
+          <Select
+            value={noteKind}
+            onValueChange={(value) => setNoteKind(value as typeof noteKind)}
+          >
+            <SelectTrigger aria-label="Note kind" className="h-7 w-[92px] px-1.5 text-2xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="progress" className="text-xs">progress</SelectItem>
+              <SelectItem value="handoff" className="text-xs">handoff</SelectItem>
+              <SelectItem value="blocker" className="text-xs">blocker</SelectItem>
+              <SelectItem value="finding" className="text-xs">finding</SelectItem>
+            </SelectContent>
+          </Select>
+          <Textarea
+            value={noteBody}
+            onChange={(event) => setNoteBody(event.target.value)}
+            placeholder="Add a note for the next thread…"
+            rows={2}
+            className="min-h-14 flex-1 text-xs"
+          />
+          <Button
+            size="sm"
+            className="h-6 px-2 text-2xs"
+            disabled={busy || noteBody.trim().length === 0}
+            onClick={handleAddNote}
+          >
+            Add
+          </Button>
+        </div>
+        {notes.length === 0 ? (
+          <p className="text-2xs text-muted-foreground">
+            Progress, handoffs, blockers and findings recorded by threads appear here.
+          </p>
+        ) : (
+          <ul className="grid gap-1.5">
+            {notes.map((note) => (
+              <li key={note.id} className="rounded-md border border-border/80 bg-background p-2">
+                <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <span className="font-medium uppercase">{note.kind}</span>
+                  {note.directory !== null ? (
+                    <span className="font-mono">{note.directory}/</span>
+                  ) : null}
+                  <span>#{note.seq}</span>
+                </div>
+                <p className="whitespace-pre-wrap text-2xs text-foreground/90">
+                  {note.body}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {/* Decision Log + collapsible Record drawer */}
       <section className="grid gap-2 rounded-md border border-border p-2.5">

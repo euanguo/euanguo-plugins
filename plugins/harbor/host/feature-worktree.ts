@@ -488,6 +488,25 @@ export async function inspectWorktrees(input: {
  * only when it is missing, or gains the import line when a person's own file
  * lacks it.
  */
+/** Instruction files an agent should read first in a repository, when present. */
+function instructionFilesIn(repoPath: string): string[] {
+  const candidates: [string, string][] = [
+    ["CLAUDE.md", "CLAUDE.md"],
+    ["AGENTS.md", "AGENTS.md"],
+    [".claude/CLAUDE.md", ".claude/CLAUDE.md"],
+    [".claude/rules", ".claude/rules/"],
+  ];
+  const found: string[] = [];
+  for (const [relative, label] of candidates) {
+    try {
+      if (existsSync(join(repoPath, relative))) found.push(label);
+    } catch {
+      // An unreadable path is simply not listed.
+    }
+  }
+  return found;
+}
+
 export async function writeFeatureContext(input: {
   readonly featureDirectory: string;
   readonly id: string;
@@ -508,13 +527,17 @@ export async function writeFeatureContext(input: {
   }[];
 }): Promise<{ status: "ok" } | { status: "failed"; message: string }> {
   const { featureDirectory } = input;
-  const members: ContextMember[] = input.members.map((member) => ({
-    directory: member.directory,
-    repository: member.repository,
-    branch: member.branch,
-    ...(member.role === undefined ? {} : { role: member.role }),
-    install: member.role === "ref" ? null : installCommandFor(member.path),
-  }));
+  const members: ContextMember[] = input.members.map((member) => {
+    const readFirst = instructionFilesIn(member.path);
+    return {
+      directory: member.directory,
+      repository: member.repository,
+      branch: member.branch,
+      ...(member.role === undefined ? {} : { role: member.role }),
+      install: member.role === "ref" ? null : installCommandFor(member.path),
+      ...(readFirst.length === 0 ? {} : { readFirst }),
+    };
+  });
   const context = {
     id: input.id,
     name: input.name,

@@ -3,11 +3,13 @@ import {
   experimental_useFixedTabTarget as useFixedTabTarget,
   experimental_useSidebarThreads as useSidebarThreads,
   useBbContext,
+  useBbNavigate,
   type ExperimentalThreadTabProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 
 import { FeatureHubBrief } from "@/components/feature-hub/feature-hub-brief";
+import { FeatureHubNow } from "@/components/feature-hub/feature-hub-now";
 import { FeatureHubDelivery } from "@/components/feature-hub/feature-hub-delivery";
 import { FeatureHubThreads } from "@/components/feature-hub/feature-hub-threads";
 import {
@@ -39,6 +41,7 @@ import { useFeatures } from "@/hooks/use-harbor-mutations";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
 import { resolveDefaultHubSection } from "@/lib/domain/feature-membership";
 import type { FeatureMeta } from "@/lib/domain/feature-meta";
+import type { FeatureLiveState } from "@/lib/schemas/feature";
 import type {
   FeatureThreadFilter,
   FeatureThreadGrouping,
@@ -80,6 +83,7 @@ export function FeatureHubContent({
 }: FeatureHubContentProps) {
   const api = useFeatures();
   const bbContext = useBbContext();
+  const navigate = useBbNavigate();
   const workspaceIndex = useWorkspaceIndex();
   const { threads } = useSidebarThreads();
   const feature = api.byId.get(featureId) ?? null;
@@ -116,6 +120,7 @@ export function FeatureHubContent({
   >(null);
   const [headerDialog, setHeaderDialog] = useState<HubHeaderActionDialog>(null);
   const [fullMeta, setFullMeta] = useState<FeatureMeta | null>(null);
+  const [liveState, setLiveState] = useState<FeatureLiveState | null>(null);
   const [metaNonce, setMetaNonce] = useState(0);
 
   const reloadMeta = useCallback(() => setMetaNonce((n) => n + 1), []);
@@ -135,7 +140,7 @@ export function FeatureHubContent({
   const metaSummary = api.metaOf(featureId);
   const metaVersion = `${metaSummary.decisionCount}:${metaSummary.activeDecisionCount}:${metaSummary.draftCount}:${metaSummary.refCount}:${metaSummary.openQuestionCount}:${metaSummary.blockerCount}:${metaSummary.hasRequirement ? 1 : 0}:${metaSummary.acceptanceSet ? 1 : 0}:${metaSummary.lastDecisionAt ?? 0}`;
 
-  const { getMeta } = api;
+  const { getMeta, getState } = api;
   useEffect(() => {
     let cancelled = false;
     void getMeta(featureId)
@@ -145,10 +150,17 @@ export function FeatureHubContent({
       .catch(() => {
         if (!cancelled) setFullMeta(null);
       });
+    void getState(featureId)
+      .then((loaded) => {
+        if (!cancelled) setLiveState(loaded);
+      })
+      .catch(() => {
+        if (!cancelled) setLiveState(null);
+      });
     return () => {
       cancelled = true;
     };
-  }, [featureId, getMeta, metaNonce, metaVersion]);
+  }, [featureId, getMeta, getState, metaNonce, metaVersion]);
 
   const defaultSection = resolveDefaultHubSection({
     needsYouCount: board?.counts.needsYou ?? 0,
@@ -247,6 +259,14 @@ export function FeatureHubContent({
     ).length ?? 0;
   const deliveryBadge = (gitSummary?.dirtyRepoCount ?? 0) + dirtyLinkedCount;
 
+  const openQuestionCount = (liveState?.questions ?? []).filter(
+    (question) => question.status === "open",
+  ).length;
+  const suggestedTaskCount = (liveState?.tasks ?? []).filter(
+    (task) => task.status === "suggested",
+  ).length;
+  const nowBadge = needsYouCount + metaSummary.draftCount + openQuestionCount;
+
   const tabs: {
     readonly id: FeatureHubSection;
     readonly label: string;
@@ -254,6 +274,18 @@ export function FeatureHubContent({
     readonly warnBadge?: boolean;
     readonly badgeTitle?: string;
   }[] = [
+    {
+      id: "now",
+      label: "Now",
+      badge: nowBadge + suggestedTaskCount,
+      warnBadge: needsYouCount > 0 || metaSummary.draftCount > 0 || openQuestionCount > 0,
+      badgeTitle:
+        nowBadge > 0
+          ? `${needsYouCount} waiting thread${needsYouCount === 1 ? "" : "s"}, ${metaSummary.draftCount} draft decision${metaSummary.draftCount === 1 ? "" : "s"}, ${openQuestionCount} open question${openQuestionCount === 1 ? "" : "s"}`
+          : suggestedTaskCount > 0
+            ? `${suggestedTaskCount} proposed task${suggestedTaskCount === 1 ? "" : "s"}`
+            : undefined,
+    },
     {
       id: "threads",
       label: "Threads",
@@ -474,7 +506,7 @@ export function FeatureHubContent({
           <div className="flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5">
             <TabsList
               aria-label="Feature Hub sections"
-              className="grid h-auto min-h-7 min-w-0 flex-1 grid-cols-3 gap-1 bg-transparent p-0"
+              className="grid h-auto min-h-7 min-w-0 flex-1 grid-cols-4 gap-1 bg-transparent p-0"
             >
               {tabs.map((tab) => (
                 <TabsTrigger
@@ -502,6 +534,27 @@ export function FeatureHubContent({
 
           {/* Active tab body: forceMount preserves draft state across tab switches */}
           <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+            <TabsContent
+              value="now"
+              forceMount
+              className="mt-0 min-h-0 flex-1 flex-col overflow-hidden data-[state=active]:flex data-[state=inactive]:hidden"
+            >
+              <FeatureHubNow
+                feature={feature}
+                meta={fullMeta}
+                state={liveState}
+                board={board}
+                api={api}
+                onOpenThread={(threadId) => {
+                  if (bbContext.threadId !== threadId) navigate.toThread(threadId);
+                }}
+                onOpenBrief={() => selectTab("brief")}
+                onOpenThreads={() => selectTab("threads")}
+                onOpenDelivery={() => selectTab("delivery")}
+                onReload={reloadMeta}
+              />
+            </TabsContent>
+
             <TabsContent
               value="threads"
               forceMount
@@ -559,6 +612,7 @@ export function FeatureHubContent({
                 <FeatureHubBrief
                   featureId={feature.id}
                   meta={fullMeta}
+                  state={liveState}
                   api={api}
                   onReloadMeta={reloadMeta}
                 />

@@ -52,6 +52,8 @@ export interface ThreadSpawnPort {
     readonly reasoningLevel?: string | null;
     readonly attachBrief?: boolean;
     readonly projectIdOverride?: string | null;
+    /** A suggested task from harbor_feature_plan being dispatched. */
+    readonly taskId?: string | null;
   }) => Promise<{ readonly threadId: string; readonly targetPath: string }>;
   readonly threadLocation: (threadId: string) => Promise<ThreadLocation>;
   readonly environment: (
@@ -71,6 +73,11 @@ const singleSpawnFields = {
     .min(1)
     .optional()
     .describe("Optional feature id, slug, or name from harbor_feature_list."),
+  task_id: z
+    .string()
+    .min(1)
+    .optional()
+    .describe("Optional suggested task id from harbor_feature_plan to dispatch and mark dispatched."),
   folder: z
     .string()
     .min(1)
@@ -128,6 +135,7 @@ interface SingleSpawnRequest {
   readonly prompt: string;
   readonly title?: string;
   readonly feature_id?: string;
+  readonly task_id?: string;
   readonly folder?: string;
   readonly environment_id?: string;
   readonly project?: string;
@@ -265,6 +273,7 @@ async function runSingleSpawn(
         reasoningLevel: req.reasoning_level ?? null,
         ...(req.include_brief === undefined ? {} : { attachBrief: req.include_brief }),
         projectIdOverride,
+        ...(req.task_id === undefined ? {} : { taskId: req.task_id }),
       });
       return {
         ok: true,

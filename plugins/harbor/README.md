@@ -108,7 +108,7 @@ this repository, in the workspace the fork was extracted from.
 Since that baseline, Harbor V3 added the separated **Features | Projects**
 top-level scopes, active-first worktree tiering with batch pruning, the
 canonical **Feature Hub** and cross-repo **Delivery Matrix**, three-tier **Agent
-Access** over a consolidated 10-tool surface, a streamlined 3-section **Harbor
+Access** over a consolidated 14-tool surface, a streamlined 3-section **Harbor
 Settings** workbench, and migration onto BB's canonical `@bb-ui/*` shared
 primitives.
 
@@ -298,9 +298,13 @@ The tool table is driven by one canonical specification
 | --- | --- | --- | --- |
 | `harbor_sidebar_map` | `read-only` | global | Read groups, projects, workspaces, diagnostics, and repository identity IDs (with `group`/`project`/`sections`/`verbosity`/`refresh` controls). |
 | `harbor_feature_list` | `read-only` | global | List features with `state`/`query` filters, `concise`/`detailed` verbosity, folder paths, and attached members. |
-| `harbor_feature_brief` | `read-only` | inside feature | Read requirement brief, references, decision log (filterable by status/limit/sections), and active feature threads (lazy-loaded unless skipped). |
+| `harbor_feature_brief` | `read-only` | inside feature | Read the full feature context: requirement brief, references, decision log, open/answered questions, recent notes, planned tasks, active threads, and (with `since_version`) the events that changed since a version. |
+| `harbor_inbox` | `read-only` | global | List what needs a person across every feature: waiting/failed threads, draft decisions, open questions, proposed tasks, blockers, and parked features due to wake. |
 | `harbor_feature_git_status` | `read-only` | inside feature | Inspect live multi-repo branch, diff stats, upstream ahead/behind, role (`worktree` vs `ref`), and submodule status across one or batch `feature_ids`. |
 | `harbor_feature_meta` | `full` | inside feature | Update requirement brief (`brief`), record draft decisions (`decide`) for confirmation in Feature Hub, or attach references (`link` / `links`). |
+| `harbor_feature_note` | `full` | inside feature | Append a progress / handoff / blocker / finding note to the feature's shared note log. |
+| `harbor_feature_ask` | `full` | inside feature | Ask the person a structured question (`Q<n>`) that sibling threads see in their context and a person answers in Feature Hub. |
+| `harbor_feature_plan` | `full` | inside feature | Propose a plan of parallel tasks (title, prompt, repository folder, optional model) for a person to review and dispatch from Feature Hub → Now. |
 | `harbor_feature_repos` | `full` | inside feature | Add writable worktrees or concurrent read-only `ref` links (`add`), rename branches (`rename_branch`), upgrade refs concurrently (`upgrade_ref`), or batch-remove worktrees (`remove`, requires `acknowledged: true`). |
 | `harbor_feature_lifecycle` | `full` | global | `create`, `rename`, `materialize`, `finish` (two-step `acknowledged`), `park`, `unpark`, `reopen`, `promote`, `adopt`, `link_thread`, `unlink_thread`, or `delete` (two-step `acknowledged`), with single or batch `feature_ids` / `thread_ids`. |
 | `harbor_sidebar_organize` | `full` | global | Reversible sidebar & thread organization (single or batch `assignments` / `aliases` / `group_names` / `renames` / `thread_ids`, accepting names or IDs): `project_rename`, `project_set_group`, `group_create`, `group_rename`, `workspace_set_alias`, `thread_settle`, `thread_snooze`, `thread_pin`, `thread_rename`. |

@@ -411,12 +411,16 @@ defaulting to **`read-only`**:
 - **`off`**: registers zero active session tools, injects zero skills, and
   contributes `null` system instructions.
 - **`read-only`** *(default)*: exposes only read-only inspection tools
-  (`harbor_sidebar_map`, `harbor_feature_list`, plus `harbor_feature_brief` —
-  including dispatch defaults and active feature thread list — and
+  (`harbor_sidebar_map`, `harbor_feature_list`, `harbor_inbox`, plus
+  `harbor_feature_brief` — the full feature context: brief, decisions,
+  questions, notes, tasks, active threads, and `since_version` deltas — and
   `harbor_feature_git_status` inside feature folders, adopted worktrees, or
   linked threads) with compact sidebar context kept under 1,000 tokens.
-- **`full`**: enables all 10 consolidated Harbor tools, adding
-  `harbor_feature_meta` (`brief`, `decide`, `link`), `harbor_feature_repos`,
+- **`full`**: enables all 14 consolidated Harbor tools, adding
+  `harbor_feature_meta` (`brief`, `decide`, `link`), `harbor_feature_note`
+  (shared progress/handoff/blocker/finding log), `harbor_feature_ask`
+  (structured `Q<n>` questions for a person), `harbor_feature_plan` (proposed
+  parallel tasks dispatched from Feature Hub → Now), `harbor_feature_repos`,
   `harbor_feature_lifecycle` (supporting single or batch `feature_ids`,
   including `finish` / `park` / `unpark` / `reopen` / `delete` /
   `link_thread` / `unlink_thread`), `harbor_sidebar_organize` (single and

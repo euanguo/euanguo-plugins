@@ -269,6 +269,91 @@ export function featureHandlers(deps: {
           return {
             ok: await service.removeDraft(input.featureId, input.decisionId),
           };
+        case "getState":
+          return {
+            state: {
+              notes: [...service.notes(input.featureId)],
+              questions: [...service.questions(input.featureId)],
+              tasks: [...service.tasks(input.featureId)],
+              stateVersion: service.stateVersion(input.featureId),
+            },
+          };
+        case "addNote":
+          return {
+            note: service.addNote({
+              featureId: input.featureId,
+              threadId: null,
+              directory: null,
+              note: { kind: input.kind, body: input.body },
+              actor: "human",
+            }),
+          };
+        case "askQuestion":
+          return {
+            question: service.askQuestion({
+              featureId: input.featureId,
+              threadId: null,
+              directory: null,
+              question: { question: input.question, context: input.context },
+              actor: "human",
+            }),
+          };
+        case "answerQuestion":
+          return {
+            question: service.answerQuestion({
+              featureId: input.featureId,
+              questionId: input.questionId,
+              answer: input.answer,
+              answeredBy: "human",
+            }),
+          };
+        case "setPlan":
+          return {
+            tasks: [
+              ...service.proposePlan(
+                input.featureId,
+                input.tasks.map((task) => ({
+                  title: task.title,
+                  prompt: task.prompt,
+                  directory: task.directory ?? null,
+                  providerId: task.providerId ?? null,
+                  model: task.model ?? null,
+                  reasoningLevel: task.reasoningLevel ?? null,
+                })),
+                "human",
+              ),
+            ],
+          };
+        case "setTaskStatus":
+          return {
+            task: service.setTaskStatus({
+              featureId: input.featureId,
+              taskId: input.taskId,
+              status: input.status,
+            }),
+          };
+        case "dispatchTask": {
+          const task = service
+            .tasks(input.featureId)
+            .find((candidate) => candidate.id === input.taskId);
+          if (task === undefined) {
+            throw new Error("That suggested task no longer exists.");
+          }
+          if (task.status !== "suggested") {
+            throw new Error(`That task is already ${task.status}.`);
+          }
+          const dispatched = await service.dispatchThread({
+            featureId: input.featureId,
+            directory: task.directory,
+            prompt: task.prompt,
+            title: task.title,
+            providerId: task.providerId,
+            model: task.model,
+            reasoningLevel: task.reasoningLevel,
+            taskId: task.id,
+          });
+          return { threadId: dispatched.threadId };
+        }
       }
     },
 

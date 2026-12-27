@@ -417,16 +417,18 @@ describe("agent-access domain model", () => {
     assert.deepEqual(toolsForAccessTier("read-only", { insideFeature: false }), [
       "harbor_sidebar_map",
       "harbor_feature_list",
+      "harbor_inbox",
     ]);
     assert.deepEqual(toolsForAccessTier("read-only", { insideFeature: true }), [
       "harbor_sidebar_map",
       "harbor_feature_list",
       "harbor_feature_brief",
       "harbor_feature_git_status",
+      "harbor_inbox",
     ]);
 
-    assert.equal(toolsForAccessTier("full", { insideFeature: false }).length, 6);
-    assert.equal(toolsForAccessTier("full", { insideFeature: true }).length, 10);
+    assert.equal(toolsForAccessTier("full", { insideFeature: false }).length, 7);
+    assert.equal(toolsForAccessTier("full", { insideFeature: true }).length, 14);
     assert.deepEqual(
       toolsForAccessTier("full", { insideFeature: true }),
       HARBOR_AGENT_TOOL_NAMES,
@@ -613,7 +615,7 @@ describe("agent-access KV store and RPC handlers", () => {
       assert.equal(cli.exitCode, 0);
       const parsed = JSON.parse(cli.stdout) as { tier: string; tools: string[] };
       assert.equal(parsed.tier, "full");
-      assert.equal(parsed.tools.length, 10);
+      assert.equal(parsed.tools.length, 14);
     } finally {
       for (const cb of disposeCallbacks) cb();
       db.close();
