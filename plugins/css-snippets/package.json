@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-css-snippets",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Named CSS snippets for BB: paste your own styles, order them, and switch each one on or off.",
   "keywords": [
     "bb",

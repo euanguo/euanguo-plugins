@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-default-full-access",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Default BB New Thread composers to Full Access across providers while keeping Accept Edits and Approve for me selectable.",
   "license": "MIT",
   "author": "euanguo",
