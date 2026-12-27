@@ -1,6 +1,13 @@
 import { LOCAL_STORAGE_KEY, STYLE_ELEMENT_ID } from "./constants.ts";
-import { composeCss, normalizeConfig } from "./snippets.ts";
-import type { CssSnippetsConfig, CssValidation } from "./types.ts";
+import {
+  composeSnapshotCss,
+  normalizeSnapshot,
+} from "./snippets.ts";
+import type {
+  CssSnippetsConfig,
+  CssSnippetsSnapshot,
+  CssValidation,
+} from "./types.ts";
 
 /**
  * Browser-side injection. One <style> element, updated in place: re-creating it
@@ -11,24 +18,33 @@ function getDocument(): Document | null {
   return typeof document === "undefined" ? null : document;
 }
 
-export function readCachedConfig(): CssSnippetsConfig {
-  if (typeof localStorage === "undefined") return normalizeConfig(null);
+export function readCachedSnapshot(): CssSnippetsSnapshot {
+  if (typeof localStorage === "undefined") return normalizeSnapshot(null);
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (!raw) return normalizeConfig(null);
-    return normalizeConfig(JSON.parse(raw));
+    if (!raw) return normalizeSnapshot(null);
+    return normalizeSnapshot(JSON.parse(raw));
   } catch {
-    return normalizeConfig(null);
+    return normalizeSnapshot(null);
   }
 }
 
-export function writeCachedConfig(config: CssSnippetsConfig): void {
+export function writeCachedSnapshot(snapshot: CssSnippetsSnapshot): void {
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(config));
+    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(snapshot));
   } catch {
     // Private mode or a full quota: the server copy still drives the next load.
   }
+}
+
+export function readCachedConfig(): CssSnippetsConfig {
+  return readCachedSnapshot().config;
+}
+
+export function writeCachedConfig(config: CssSnippetsConfig): void {
+  const cached = readCachedSnapshot();
+  writeCachedSnapshot({ ...cached, config });
 }
 
 function ensureStyleElement(doc: Document): HTMLStyleElement {
@@ -41,11 +57,11 @@ function ensureStyleElement(doc: Document): HTMLStyleElement {
   return style;
 }
 
-/** Applies the config to the DOM. Returns the CSS that is now live. */
-export function applyConfigToDom(config: CssSnippetsConfig): string {
+/** Applies the snapshot (external sources + local snippets) to the DOM. Returns live CSS. */
+export function applySnapshotToDom(snapshot: CssSnippetsSnapshot): string {
   const doc = getDocument();
   if (!doc) return "";
-  const css = composeCss(config);
+  const css = composeSnapshotCss(snapshot);
   const existing = doc.getElementById(STYLE_ELEMENT_ID);
 
   if (css.length === 0) {
@@ -56,6 +72,11 @@ export function applyConfigToDom(config: CssSnippetsConfig): string {
   const style = existing instanceof HTMLStyleElement ? existing : ensureStyleElement(doc);
   if (style.textContent !== css) style.textContent = css;
   return css;
+}
+
+export function applyConfigToDom(config: CssSnippetsConfig): string {
+  const cached = readCachedSnapshot();
+  return applySnapshotToDom({ ...cached, config });
 }
 
 export function removeInjectedStyle(): void {

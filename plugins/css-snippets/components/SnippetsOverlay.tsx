@@ -2,28 +2,27 @@ import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { useCallback, useEffect } from "react";
 import { CONFIG_CHANNEL } from "../lib/constants.ts";
 import {
-  applyConfigToDom,
-  readCachedConfig,
+  applySnapshotToDom,
+  readCachedSnapshot,
   removeInjectedStyle,
-  writeCachedConfig,
+  writeCachedSnapshot,
 } from "../lib/runtime-dom.ts";
 import type { cssSnippetsRpcContract } from "../server/contract.ts";
 
 /**
  * Headless app-wide injector. It renders nothing: its only job is to keep the
- * single `<style id="bb-css-snippets">` element equal to the server config, and
- * to follow changes made in another window. The settings page applies edits
- * optimistically on its own, so this overlay only handles boot and fan-out.
+ * single `<style id="bb-css-snippets">` element equal to the server snapshot
+ * (external sources + local snippets), and to follow updates pushed over realtime.
  */
 export function SnippetsOverlay() {
   const rpc = useRpc<typeof cssSnippetsRpcContract>();
 
   const syncFromServer = useCallback(() => {
     void rpc
-      .call("getConfig", {})
-      .then((config) => {
-        writeCachedConfig(config);
-        applyConfigToDom(config);
+      .call("getSnapshot", {})
+      .then((snapshot) => {
+        writeCachedSnapshot(snapshot);
+        applySnapshotToDom(snapshot);
       })
       .catch(() => {
         // The cached copy is already injected; a transient RPC failure is fine.
@@ -31,7 +30,7 @@ export function SnippetsOverlay() {
   }, [rpc]);
 
   useEffect(() => {
-    applyConfigToDom(readCachedConfig());
+    applySnapshotToDom(readCachedSnapshot());
     syncFromServer();
     // Disabling or removing the plugin must take its stylesheet with it.
     return () => {

@@ -3,12 +3,12 @@
 // Registers:
 //   1. `experimental_appOverlay` — headless injector that owns a single
 //      <style id="bb-css-snippets"> element and keeps it in sync with the
-//      server config, whichever theme is active.
+//      server snapshot (external sources + local snippets), whichever theme is active.
 //   2. `settingsSection` — the snippet manager in Settings -> Plugins ->
-//      CSS Snippets: name, order, enable, edit, import/export.
+//      CSS Snippets: external sources, local snippets, order, enable, import/export.
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import { SnippetsOverlay } from "./components/SnippetsOverlay.tsx";
-import { applyConfigToDom, readCachedConfig } from "./lib/runtime-dom.ts";
+import { applySnapshotToDom, readCachedSnapshot } from "./lib/runtime-dom.ts";
 
 const SnippetsSettings = experimental_lazy(() =>
   import("./components/SnippetsSettings.tsx").then((m) => ({
@@ -16,9 +16,9 @@ const SnippetsSettings = experimental_lazy(() =>
   })),
 );
 
-// Inject the cached copy as soon as the bundle loads so a reload never flashes
-// an unstyled page before React mounts.
-applyConfigToDom(readCachedConfig());
+// Inject the cached snapshot as soon as the bundle loads so a reload never flashes
+// unstyled content before React mounts.
+applySnapshotToDom(readCachedSnapshot());
 
 export default definePluginApp((app) => {
   app.slots.experimental_appOverlay({

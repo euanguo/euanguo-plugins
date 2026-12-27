@@ -10,11 +10,15 @@ import {
   composeCss,
   createDefaultConfig,
   moveSnippet,
+  moveSource,
   normalizeConfig,
+  normalizeSnapshot,
   normalizeSnippets,
+  normalizeSourceOverrides,
+  normalizeSources,
   orderSnippets,
 } from "../lib/snippets.ts";
-import type { CssSnippet } from "../lib/types.ts";
+import type { CssSnippet, CssSnippetSource, ResolvedCssSource } from "../lib/types.ts";
 
 const NOW = 1_700_000_000_000;
 
@@ -171,4 +175,127 @@ test("checkCssBalance catches the paste mistakes people actually make", () => {
   assert.equal(checkCssBalance("a { } }").ok, false);
   assert.equal(checkCssBalance("a { content: \"x }").ok, false);
   assert.equal(checkCssBalance("a { } /* open").ok, false);
+});
+
+test("normalizeSources, normalizeSourceOverrides and normalizeSnapshot handle legacy payloads", () => {
+  assert.deepEqual(normalizeSources("bad", NOW), []);
+  const sources = normalizeSources(
+    [
+      { id: "a", path: "  /tmp/a  ", label: "A", enabled: true, watch: false, order: 9 },
+      { id: "a", path: "/tmp/b", label: "", enabled: false },
+      { id: "skip", path: "   " },
+    ],
+    NOW,
+  );
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].path, "/tmp/a");
+  assert.equal(sources[0].watch, false);
+  assert.equal(sources[0].order, 0);
+  assert.notEqual(sources[0].id, sources[1].id);
+  assert.equal(sources[1].enabled, false);
+
+  assert.deepEqual(normalizeSourceOverrides({ "a::1": false, "b::2": "yes", "": true }), {
+    "a::1": false,
+  });
+
+  const legacySnapshot = normalizeSnapshot(
+    { version: 1, enabled: true, snippets: [{ id: "l1", name: "L1", css: ".l{}" }], updatedAt: NOW },
+    NOW,
+  );
+  assert.equal(legacySnapshot.sources.length, 0);
+  assert.deepEqual(legacySnapshot.config.sources, []);
+  assert.equal(legacySnapshot.config.snippets.length, 1);
+});
+
+test("moveSource reorders and composeCss orders external sources before local snippets", () => {
+  const srcList: CssSnippetSource[] = [
+    { id: "s1", path: "/a", label: "One", enabled: true, watch: true, order: 0, createdAt: NOW, updatedAt: NOW },
+    { id: "s2", path: "/b", label: "Two", enabled: true, watch: true, order: 1, createdAt: NOW, updatedAt: NOW },
+  ];
+  const moved = moveSource(srcList, "s2", -1, NOW + 1);
+  assert.deepEqual(moved.map((s) => [s.id, s.order]), [["s2", 0], ["s1", 1]]);
+
+  const resolved: ResolvedCssSource[] = [
+    {
+      id: "s2",
+      path: "/b",
+      resolvedPath: "/b",
+      label: "Two",
+      kind: "directory",
+      enabled: true,
+      watch: true,
+      order: 0,
+      manifests: ["/b/m.json"],
+      warnings: [],
+      error: null,
+      snippets: [
+        {
+          key: "s2::k1",
+          sourceId: "s2",
+          sourceLabel: "Two",
+          manifestPath: "/b/m.json",
+          cssFilePath: null,
+          id: "k1",
+          name: "Ext */ Evil",
+          description: "",
+          css: ".ext { color: green }",
+          defaultEnabled: true,
+          enabled: true,
+          error: null,
+        },
+        {
+          key: "s2::k2",
+          sourceId: "s2",
+          sourceLabel: "Two",
+          manifestPath: "/b/m.json",
+          cssFilePath: null,
+          id: "k2",
+          name: "Broken",
+          description: "",
+          css: ".broken {}",
+          defaultEnabled: true,
+          enabled: true,
+          error: "missing",
+        },
+      ],
+    },
+    {
+      id: "s1",
+      path: "/a",
+      resolvedPath: "/a",
+      label: "One",
+      kind: "file",
+      enabled: false,
+      watch: true,
+      order: 1,
+      manifests: [],
+      warnings: [],
+      error: null,
+      snippets: [
+        {
+          key: "s1::k3",
+          sourceId: "s1",
+          sourceLabel: "One",
+          manifestPath: "/a",
+          cssFilePath: null,
+          id: "k3",
+          name: "DisabledSource",
+          description: "",
+          css: ".off {}",
+          defaultEnabled: true,
+          enabled: true,
+          error: null,
+        },
+      ],
+    },
+  ];
+  const cfg = {
+    ...createDefaultConfig(NOW),
+    snippets: [snippet({ id: "local", name: "Local", css: ".local { color: red }", order: 0 })],
+  };
+  const css = composeCss(cfg, resolved);
+  assert.ok(css.indexOf(".ext { color: green }") < css.indexOf(".local { color: red }"));
+  assert.ok(!css.includes(".broken {}"));
+  assert.ok(!css.includes(".off {}"));
+  assert.equal(css.match(/\*\//g)?.length, 2);
 });

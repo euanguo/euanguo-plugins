@@ -1,0 +1,30 @@
+/* 1. BB 上游折叠通知预览：块级 [data-markdown-preview] 改 inline，让外层 .truncate 正常绘制省略号 */
+body.bb-app-shell .flex.min-w-0.items-baseline.truncate > .min-w-0.truncate > [data-markdown-preview] {
+  display: inline;
+}
+
+/* 2. Sent to / Message from 行：允许线程引用 pill 在 flex 行内收缩并绘制省略号（兼容原生 BB 与 inline-mentions） */
+body.bb-app-shell span.inline-flex.min-w-0.max-w-full.items-center.gap-1.overflow-hidden.whitespace-nowrap > .prompt-mention-pill {
+  display: inline-flex !important;
+  align-items: center !important;
+  flex: 0 1 auto !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+body.bb-app-shell span.inline-flex.min-w-0.max-w-full.items-center.gap-1.overflow-hidden.whitespace-nowrap > .prompt-mention-pill > :is([data-icon-root], svg, img) {
+  flex: 0 0 auto !important;
+}
+body.bb-app-shell span.inline-flex.min-w-0.max-w-full.items-center.gap-1.overflow-hidden.whitespace-nowrap > .prompt-mention-pill::before {
+  flex: 0 0 auto !important;
+  margin-right: 0 !important;
+  transform: none !important;
+  align-self: center !important;
+}
+body.bb-app-shell span.inline-flex.min-w-0.max-w-full.items-center.gap-1.overflow-hidden.whitespace-nowrap > .prompt-mention-pill > span:not([data-icon-root]):not([data-plugin-icon-asset]) {
+  display: block !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}

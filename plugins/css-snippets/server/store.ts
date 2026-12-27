@@ -2,13 +2,18 @@ import type { Database } from "better-sqlite3";
 import {
   createDefaultConfig,
   makeSnippetId,
+  makeSourceId,
   normalizeConfig,
   normalizeSnippets,
+  normalizeSourceOverrides,
+  normalizeSources,
 } from "../lib/snippets.ts";
 import type {
   CssSnippet,
+  CssSnippetSource,
   CssSnippetsConfig,
   SaveConfigInput,
+  SaveSourcesInput,
 } from "../lib/types.ts";
 import { cssSnippetsConfigSchema } from "./contract.ts";
 
@@ -28,12 +33,13 @@ export interface SnippetsStoreLoggerLike {
 export interface CssSnippetsStore {
   getConfig(): CssSnippetsConfig;
   saveConfig(input: SaveConfigInput): CssSnippetsConfig;
+  saveSources(input: SaveSourcesInput): CssSnippetsConfig;
   importConfig(json: string): CssSnippetsConfig;
 }
 
 /**
- * Persistence is one JSON document in a key/value table: snippets are few, the
- * whole list has to move atomically, and a reorder touches every row anyway.
+ * Persistence is one JSON document in a key/value table: snippets and sources
+ * are few, the whole list moves atomically, and a reorder touches every row anyway.
  * A payload that fails validation is backed up rather than deleted.
  */
 export function createCssSnippetsStore(
@@ -62,7 +68,11 @@ export function createCssSnippetsStore(
   }
 
   function persist(config: CssSnippetsConfig): CssSnippetsConfig {
-    const validated = cssSnippetsConfigSchema.parse(config);
+    const validated = cssSnippetsConfigSchema.parse({
+      ...config,
+      sources: config.sources ?? [],
+      sourceOverrides: config.sourceOverrides ?? {},
+    });
     upsertStmt.run(CONFIG_KEY, JSON.stringify(validated), validated.updatedAt);
     return validated;
   }
@@ -72,7 +82,13 @@ export function createCssSnippetsStore(
     if (!row) return createDefaultConfig();
     try {
       const parsed = cssSnippetsConfigSchema.safeParse(JSON.parse(row.value));
-      if (parsed.success) return parsed.data;
+      if (parsed.success) {
+        return {
+          ...parsed.data,
+          sources: parsed.data.sources ?? [],
+          sourceOverrides: parsed.data.sourceOverrides ?? {},
+        };
+      }
       backupCorrupt(row.value, "schema validation failed");
     } catch (error) {
       backupCorrupt(row.value, `JSON parse error: ${String(error)}`);
@@ -81,7 +97,7 @@ export function createCssSnippetsStore(
   }
 
   /** Carries `createdAt` across a save so reordering never resets history. */
-  function materialize(
+  function materializeSnippets(
     drafts: SaveConfigInput["snippets"],
     previous: readonly CssSnippet[],
     now: number,
@@ -105,27 +121,99 @@ export function createCssSnippetsStore(
     });
   }
 
+  function materializeSources(
+    drafts: SaveSourcesInput["sources"],
+    previous: readonly CssSnippetSource[],
+    now: number,
+  ): CssSnippetSource[] {
+    const byId = new Map(previous.map((source) => [source.id, source]));
+    const seen = new Set<string>();
+    return drafts.map((draft, index) => {
+      const before = byId.get(draft.id);
+      let id = draft.id;
+      if (seen.has(id)) id = makeSourceId();
+      seen.add(id);
+      return {
+        id,
+        path: draft.path,
+        label: draft.label,
+        enabled: draft.enabled,
+        watch: draft.watch,
+        order: index,
+        createdAt: before?.createdAt ?? now,
+        updatedAt: now,
+      };
+    });
+  }
+
   return {
     getConfig,
     saveConfig(input) {
       const now = Date.now();
       const previous = getConfig();
+      const sources =
+        input.sources !== undefined
+          ? materializeSources(input.sources, previous.sources ?? [], now)
+          : (previous.sources ?? []);
+      const sourceOverrides =
+        input.sourceOverrides !== undefined
+          ? normalizeSourceOverrides(input.sourceOverrides)
+          : (previous.sourceOverrides ?? {});
       return persist({
         version: 1,
         enabled: input.enabled,
-        snippets: materialize(input.snippets, previous.snippets, now),
+        snippets: materializeSnippets(input.snippets, previous.snippets, now),
+        sources,
+        sourceOverrides,
+        updatedAt: now,
+      });
+    },
+    saveSources(input) {
+      const now = Date.now();
+      const previous = getConfig();
+      const nextSources = materializeSources(input.sources, previous.sources ?? [], now);
+      const activeIds = new Set(nextSources.map((source) => source.id));
+      const rawOverrides = normalizeSourceOverrides(input.sourceOverrides);
+      const prunedOverrides: Record<string, boolean> = {};
+      for (const [key, value] of Object.entries(rawOverrides)) {
+        const sep = key.indexOf("::");
+        if (sep > 0 && activeIds.has(key.slice(0, sep))) {
+          prunedOverrides[key] = value;
+        }
+      }
+      return persist({
+        version: 1,
+        enabled: previous.enabled,
+        snippets: previous.snippets,
+        sources: nextSources,
+        sourceOverrides: prunedOverrides,
         updatedAt: now,
       });
     },
     importConfig(json) {
       const parsed = JSON.parse(json) as unknown;
       const now = Date.now();
+      const previous = getConfig();
+      const record =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? (parsed as Record<string, unknown>)
+          : {};
       const config = normalizeConfig(parsed, now);
       const snippets = normalizeSnippets(config.snippets, now);
+      // Preserve external sources when importing a legacy snippet-only backup.
+      const sources = Array.isArray(record.sources)
+        ? normalizeSources(record.sources, now)
+        : (previous.sources ?? []);
+      const sourceOverrides =
+        record.sourceOverrides && typeof record.sourceOverrides === "object"
+          ? normalizeSourceOverrides(record.sourceOverrides)
+          : (previous.sourceOverrides ?? {});
       return persist({
         version: 1,
         enabled: config.enabled,
         snippets,
+        sources,
+        sourceOverrides,
         updatedAt: now,
       });
     },

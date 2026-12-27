@@ -1,31 +1,33 @@
 # CSS Snippets
 
-Write your own CSS for BB, in named pieces you can reorder and switch off.
+Write your own CSS for BB in named pieces, or subscribe to local JSON manifests
+(and referenced `.css` files) tracked in your own Git repository.
 
 ## What you get
 
-**A list, not a blob.** Every snippet has a name, its own switch, and a place in
-the order. Turn one off to test whether it caused a problem, without losing the
-text.
+**External snippet sources.** Add one or more paths (directories or `.json`
+files) on the BB server host. Manifests reuse the plugin's export format and
+also support relative `file` references to standalone `.css` files for clean
+syntax highlighting and Git diffs.
 
-**Order is priority.** Snippets are concatenated top to bottom, so a later one
-overrides an earlier one. Up and down buttons move a snippet; the list you see is
-the cascade you get.
+**Non-destructive local overrides.** Toggle individual external snippets on or
+off without editing the source JSON files. Copy any external snippet into your
+local list if you want to customize it further.
 
-**A master switch.** Off means nothing is injected — useful when a snippet breaks
-the layout and you need the UI back to find the switch.
+**Live refresh and watching.** Enabled sources can watch for file changes
+(debounced) or be refreshed manually. A broken or missing path reports its
+error inline without breaking other sources or local snippets.
 
-**Instant preview.** Edits apply as you type, before they are saved. A reload
-never flashes unstyled content, because the last known copy is applied before the
-app renders.
+**Predictable cascade.** Enabled external sources apply first (in list order),
+followed by local manual snippets (highest priority). A master switch turns
+everything off at once.
 
-**Structural checks.** Unbalanced braces, an unclosed comment or an unclosed
-quote is reported with its line number. The check never blocks a save: half-typed
-CSS is a normal state.
+**Instant preview & structural checks.** Edits apply as you type, cached
+snapshots inject before first paint on reload, and unbalanced braces, quotes,
+or comments are highlighted without blocking saves.
 
-**Import and export.** Export copies the whole list as JSON, with names and
-switches but no ids. Import replaces the list. Good for backups and for sharing a
-fix.
+**Import and export.** Export copies local snippets as JSON. Importing replaces
+local snippets while preserving configured external sources.
 
 ## Where it sits
 
@@ -33,14 +35,10 @@ Settings → Plugins → CSS Snippets. Nothing appears in the sidebar or the thr
 
 ## How it works
 
-The plugin owns a single `<style id="bb-css-snippets">` element and keeps it in
-sync with a small config stored in BB's SQLite. It never touches a theme's CSS
-file, so a skin update cannot wipe your snippets, and switching themes does not
-turn them off.
-
-Because it targets BB's rendered DOM, a BB release that renames the elements your
-selectors point at can break a snippet until you update it. The plugin itself
-keeps working.
+The plugin owns a single `<style id="bb-css-snippets">` element synced from
+BB's SQLite store plus any resolved external sources. It never touches a
+theme's CSS file, so a skin update cannot wipe your snippets, and switching
+themes does not turn them off.
 
 ## Requirements
 

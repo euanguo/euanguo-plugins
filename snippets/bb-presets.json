@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "enabled": true,
+  "snippets": [
+    {
+      "id": "user-message-full-width",
+      "name": "用户消息：全宽 + 主题色块",
+      "description": "让用户消息与 AI 回复同宽，并使用主题色浅底纹便于滚动时快速区分。",
+      "file": "./css/user-message-full-width.css",
+      "enabled": true
+    },
+    {
+      "id": "fix-collapsed-preview-and-sent-to-ellipsis",
+      "name": "修复系统折叠预览与 Sent to 引用硬截断",
+      "description": "修复 BB 折叠通知预览块级 [data-markdown-preview] 与 Sent to / Message from 引用 pill 溢出时硬裁剪且不显示省略号的问题。",
+      "file": "./css/fix-collapsed-preview-and-sent-to-ellipsis.css",
+      "enabled": true
+    }
+  ]
+}

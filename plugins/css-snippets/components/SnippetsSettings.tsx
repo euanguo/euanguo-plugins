@@ -32,9 +32,9 @@ import {
   SAVE_DEBOUNCE_MS,
 } from "../lib/constants.ts";
 import {
-  applyConfigToDom,
+  applySnapshotToDom,
   parseCssInBrowser,
-  writeCachedConfig,
+  writeCachedSnapshot,
 } from "../lib/runtime-dom.ts";
 import {
   checkCssBalance,
@@ -42,27 +42,36 @@ import {
   moveSnippet,
   orderSnippets,
   totalCssLength,
+  totalExternalCssLength,
 } from "../lib/snippets.ts";
-import type { CssSnippet, CssSnippetsConfig } from "../lib/types.ts";
+import type {
+  CssSnippet,
+  CssSnippetSourceDraft,
+  CssSnippetsConfig,
+  CssSnippetsSnapshot,
+  CssSourceOverrides,
+  ResolvedExternalSnippet,
+} from "../lib/types.ts";
 import type { cssSnippetsRpcContract } from "../server/contract.ts";
+import { SourcesSection } from "./SourcesSection.tsx";
 
 type SaveStatus = "loading" | "idle" | "saving" | "saved" | "error";
 
 const EXAMPLE_SNIPPET = {
   name: "用户消息：全宽 + 主题色块",
   css: `/* 用户消息与 AI 同宽；滚动时用大面积主题色块一眼区分 */
-[data-message-column]:not([data-message-column=\"assistant\"]) > .group\\/message {
+[data-message-column]:not([data-message-column="assistant"]) > .group\\/message {
   margin-left: 0 !important;
   width: 100% !important;
   max-width: 100% !important;
   align-items: stretch !important;
 }
-[data-message-column]:not([data-message-column=\"assistant\"]) > .group\\/message > div {
+[data-message-column]:not([data-message-column="assistant"]) > .group\\/message > div {
   width: 100% !important;
   max-width: 100% !important;
   align-items: stretch !important;
 }
-[data-message-column]:not([data-message-column=\"assistant\"]) > .group\\/message > div > div:first-child {
+[data-message-column]:not([data-message-column="assistant"]) > .group\\/message > div > div:first-child {
   background: color-mix(in oklab, var(--primary) 12%, transparent) !important;
   border: none !important;
   box-shadow: none !important;
@@ -86,8 +95,9 @@ function toDraft(snippet: CssSnippet) {
 
 export function SnippetsSettings() {
   const rpc = useRpc<typeof cssSnippetsRpcContract>();
-  const [config, setConfig] = useState<CssSnippetsConfig | null>(null);
+  const [snapshot, setSnapshot] = useState<CssSnippetsSnapshot | null>(null);
   const [status, setStatus] = useState<SaveStatus>("loading");
+  const [refreshing, setRefreshing] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string[]>([]);
   const [pendingDelete, setPendingDelete] = useState<CssSnippet | null>(null);
@@ -96,38 +106,70 @@ export function SnippetsSettings() {
   const [importError, setImportError] = useState<string | null>(null);
   const [exported, setExported] = useState(false);
 
-  const latestRef = useRef<CssSnippetsConfig | null>(null);
+  const latestRef = useRef<CssSnippetsSnapshot | null>(null);
   const dirtyRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const adopt = useCallback((next: CssSnippetsConfig, options?: { dirty?: boolean }) => {
-    latestRef.current = next;
-    dirtyRef.current = options?.dirty ?? false;
-    setConfig(next);
-    writeCachedConfig(next);
-    applyConfigToDom(next);
-  }, []);
+  const adoptSnapshot = useCallback(
+    (next: CssSnippetsSnapshot, options?: { dirty?: boolean }) => {
+      latestRef.current = next;
+      dirtyRef.current = options?.dirty ?? false;
+      setSnapshot(next);
+      writeCachedSnapshot(next);
+      applySnapshotToDom(next);
+    },
+    [],
+  );
+
+  const mergeServerSources = useCallback(
+    (nextServer: CssSnippetsSnapshot) => {
+      const current = latestRef.current;
+      if (dirtyRef.current && current) {
+        adoptSnapshot(
+          {
+            config: {
+              ...current.config,
+              sources: nextServer.config.sources ?? [],
+              sourceOverrides: nextServer.config.sourceOverrides ?? {},
+            },
+            sources: nextServer.sources,
+            loadedAt: nextServer.loadedAt,
+          },
+          { dirty: true },
+        );
+        return;
+      }
+      adoptSnapshot(nextServer);
+    },
+    [adoptSnapshot],
+  );
 
   const flush = useCallback(async () => {
     const next = latestRef.current;
     if (!next) return;
     setStatus("saving");
     try {
-      const saved = await rpc.call("saveConfig", {
-        enabled: next.enabled,
-        snippets: next.snippets.map(toDraft),
+      const savedConfig = await rpc.call("saveConfig", {
+        enabled: next.config.enabled,
+        snippets: next.config.snippets.map(toDraft),
       });
-      // A newer edit landed while the save was in flight: keep it, and let the
-      // next debounce write the newer document instead.
       if (latestRef.current !== next) return;
-      adopt(saved);
+      adoptSnapshot({
+        ...next,
+        config: {
+          ...savedConfig,
+          sources: savedConfig.sources ?? next.config.sources ?? [],
+          sourceOverrides:
+            savedConfig.sourceOverrides ?? next.config.sourceOverrides ?? {},
+        },
+      });
       setSaveError(null);
       setStatus("saved");
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : String(error));
       setStatus("error");
     }
-  }, [adopt, rpc]);
+  }, [adoptSnapshot, rpc]);
 
   const scheduleSave = useCallback(
     (immediate = false) => {
@@ -145,28 +187,30 @@ export function SnippetsSettings() {
     [flush],
   );
 
-  const commit = useCallback(
-    (next: CssSnippetsConfig, options?: { immediate?: boolean }) => {
-      adopt(next, { dirty: true });
+  const commitConfig = useCallback(
+    (nextConfig: CssSnippetsConfig, options?: { immediate?: boolean }) => {
+      const current = latestRef.current;
+      if (!current) return;
+      adoptSnapshot({ ...current, config: nextConfig }, { dirty: true });
       setSaveError(null);
       setStatus("saving");
       scheduleSave(options?.immediate ?? false);
     },
-    [adopt, scheduleSave],
+    [adoptSnapshot, scheduleSave],
   );
 
   const refreshFromServer = useCallback(() => {
     void rpc
-      .call("getConfig", {})
+      .call("getSnapshot", {})
       .then((next) => {
-        adopt(next);
+        adoptSnapshot(next);
         setStatus("idle");
       })
       .catch((error) => {
         setSaveError(error instanceof Error ? error.message : String(error));
         setStatus("error");
       });
-  }, [adopt, rpc]);
+  }, [adoptSnapshot, rpc]);
 
   useEffect(() => {
     refreshFromServer();
@@ -184,31 +228,84 @@ export function SnippetsSettings() {
     refreshFromServer();
   });
 
+  const handleSaveSources = useCallback(
+    (nextSources: CssSnippetSourceDraft[], nextOverrides: CssSourceOverrides) => {
+      setSaveError(null);
+      setStatus("saving");
+      void rpc
+        .call("saveSources", {
+          sources: nextSources,
+          sourceOverrides: nextOverrides,
+        })
+        .then((nextServer) => {
+          mergeServerSources(nextServer);
+          setStatus("saved");
+        })
+        .catch((error) => {
+          setSaveError(error instanceof Error ? error.message : String(error));
+          setStatus("error");
+        });
+    },
+    [mergeServerSources, rpc],
+  );
+
+  const handleRefreshSources = useCallback(() => {
+    setRefreshing(true);
+    setSaveError(null);
+    void rpc
+      .call("refreshSources", {})
+      .then((nextServer) => {
+        mergeServerSources(nextServer);
+        setStatus("saved");
+      })
+      .catch((error) => {
+        setSaveError(error instanceof Error ? error.message : String(error));
+        setStatus("error");
+      })
+      .finally(() => {
+        setRefreshing(false);
+      });
+  }, [mergeServerSources, rpc]);
+
+  const config = snapshot?.config ?? null;
   const snippets = useMemo(
     () => (config ? orderSnippets(config.snippets) : []),
     [config],
   );
-  const enabledCount = snippets.filter((snippet) => snippet.enabled).length;
-  const activeCount = config?.enabled ? enabledCount : 0;
-  const cssBytes = totalCssLength(snippets);
+  const resolvedSources = snapshot?.sources ?? [];
+  const configuredSources = config?.sources ?? [];
+  const sourceOverrides = config?.sourceOverrides ?? {};
+
+  const localEnabledCount = snippets.filter((snippet) => snippet.enabled).length;
+  const localActiveCount = config?.enabled ? localEnabledCount : 0;
+  const externalActiveCount = config?.enabled
+    ? resolvedSources.reduce(
+        (sum, source) =>
+          source.enabled
+            ? sum + source.snippets.filter((item) => item.enabled && !item.error).length
+            : sum,
+        0,
+      )
+    : 0;
+  const cssBytes = totalCssLength(snippets) + totalExternalCssLength(resolvedSources);
 
   const updateSnippet = useCallback(
     (id: string, patch: Partial<Pick<CssSnippet, "name" | "css" | "enabled">>) => {
-      const current = latestRef.current;
+      const current = latestRef.current?.config;
       if (!current) return;
-      commit({
+      commitConfig({
         ...current,
         snippets: current.snippets.map((snippet) =>
           snippet.id === id ? { ...snippet, ...patch, updatedAt: Date.now() } : snippet,
         ),
       });
     },
-    [commit],
+    [commitConfig],
   );
 
   const addSnippet = useCallback(
     (preset?: { name: string; css: string }) => {
-      const current = latestRef.current;
+      const current = latestRef.current?.config;
       if (!current) return;
       if (current.snippets.length >= MAX_SNIPPETS) return;
       const now = Date.now();
@@ -221,17 +318,24 @@ export function SnippetsSettings() {
         createdAt: now,
         updatedAt: now,
       };
-      commit({ ...current, snippets: [...orderSnippets(current.snippets), snippet] });
+      commitConfig({ ...current, snippets: [...orderSnippets(current.snippets), snippet] });
       setExpanded((previous) => [...previous, snippet.id]);
     },
-    [commit],
+    [commitConfig],
+  );
+
+  const handleCopyExternalToLocal = useCallback(
+    (snippet: ResolvedExternalSnippet) => {
+      addSnippet({ name: snippet.name, css: snippet.css });
+    },
+    [addSnippet],
   );
 
   const deleteSnippet = useCallback(
     (id: string) => {
-      const current = latestRef.current;
+      const current = latestRef.current?.config;
       if (!current) return;
-      commit(
+      commitConfig(
         {
           ...current,
           snippets: orderSnippets(current.snippets)
@@ -243,28 +347,28 @@ export function SnippetsSettings() {
       setExpanded((previous) => previous.filter((entry) => entry !== id));
       setPendingDelete(null);
     },
-    [commit],
+    [commitConfig],
   );
 
   const move = useCallback(
     (id: string, delta: -1 | 1) => {
-      const current = latestRef.current;
+      const current = latestRef.current?.config;
       if (!current) return;
-      commit(
+      commitConfig(
         { ...current, snippets: moveSnippet(current.snippets, id, delta) },
         { immediate: true },
       );
     },
-    [commit],
+    [commitConfig],
   );
 
   const toggleMaster = useCallback(
     (enabled: boolean) => {
-      const current = latestRef.current;
+      const current = latestRef.current?.config;
       if (!current) return;
-      commit({ ...current, enabled }, { immediate: true });
+      commitConfig({ ...current, enabled }, { immediate: true });
     },
-    [commit],
+    [commitConfig],
   );
 
   const toggleExpanded = useCallback((id: string) => {
@@ -276,7 +380,7 @@ export function SnippetsSettings() {
   }, []);
 
   const handleExport = useCallback(async () => {
-    const current = latestRef.current;
+    const current = latestRef.current?.config;
     if (!current) return;
     const payload = {
       version: 1,
@@ -299,14 +403,20 @@ export function SnippetsSettings() {
     setImportError(null);
     try {
       const imported = await rpc.call("importConfig", { json: importText });
-      adopt(imported);
+      const current = latestRef.current;
+      adoptSnapshot({
+        config: imported,
+        sources: current?.sources ?? [],
+        loadedAt: Date.now(),
+      });
       setStatus("saved");
       setImportOpen(false);
       setImportText("");
+      handleRefreshSources();
     } catch (error) {
       setImportError(error instanceof Error ? error.message : String(error));
     }
-  }, [adopt, importText, rpc]);
+  }, [adoptSnapshot, handleRefreshSources, importText, rpc]);
 
   if (!config) {
     return (
@@ -321,7 +431,7 @@ export function SnippetsSettings() {
       <section className={SETTINGS_CARD_CLASS}>
         <SettingsWithControl
           label="启用片段注入"
-          description="总开关。关掉后所有片段都不生效，内容保留；打开后立即恢复。"
+          description="总开关。关掉后所有外部源和本地片段都不生效，内容保留；打开后立即恢复。"
         >
           <Switch
             checked={config.enabled}
@@ -331,7 +441,7 @@ export function SnippetsSettings() {
         </SettingsWithControl>
         <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-2xs text-subtle-foreground">
           <span>
-            {snippets.length} 个片段 · {activeCount} 个生效 · {formatBytes(cssBytes)}
+            外部 {configuredSources.length} 个源（{externalActiveCount} 个生效） · 本地 {snippets.length} 个（{localActiveCount} 个生效） · {formatBytes(cssBytes)}
           </span>
           <span className="ml-auto inline-flex items-center gap-1">
             {status === "saving" ? (
@@ -359,12 +469,22 @@ export function SnippetsSettings() {
         ) : null}
       </section>
 
+      <SourcesSection
+        sources={configuredSources}
+        resolvedSources={resolvedSources}
+        sourceOverrides={sourceOverrides}
+        refreshing={refreshing}
+        onRefresh={handleRefreshSources}
+        onSaveSources={handleSaveSources}
+        onCopyToLocal={handleCopyExternalToLocal}
+      />
+
       <section className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
-            <h3 className="text-sm font-semibold text-foreground">片段</h3>
+            <h3 className="text-sm font-semibold text-foreground">本地片段</h3>
             <p className="mt-0.5 text-xs text-subtle-foreground/75">
-              按列表顺序拼接，越靠下优先级越高。
+              拼接在外部片段源之后，优先级更高；越靠下优先级越高。
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -389,7 +509,7 @@ export function SnippetsSettings() {
 
         {snippets.length === 0 ? (
           <EmptyStatePanel>
-            <p className="text-sm text-muted-foreground">还没有片段。</p>
+            <p className="text-sm text-muted-foreground">还没有本地片段。</p>
             <p className="mt-1 text-xs text-subtle-foreground/75">
               一个片段就是一段 CSS，开关和顺序由你决定。
             </p>
@@ -444,9 +564,9 @@ export function SnippetsSettings() {
       <Dialog open={importOpen} onOpenChange={setImportOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>导入片段</DialogTitle>
+            <DialogTitle>导入本地片段</DialogTitle>
             <DialogDescription>
-              粘贴导出的 JSON。导入会替换当前所有片段。
+              粘贴导出的 JSON。导入会替换当前所有本地片段（已配置的外部片段源保留）。
             </DialogDescription>
           </DialogHeader>
           <Textarea

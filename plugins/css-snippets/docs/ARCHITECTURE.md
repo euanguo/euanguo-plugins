@@ -2,9 +2,17 @@
 
 ## 1. What this plugin is
 
-A theme-independent CSS injector for BB. The user keeps a list of named CSS
-snippets, each with its own switch, and a single master switch. Nothing here
-knows about palettes: the injected stylesheet applies whatever theme is active.
+A theme-independent CSS injector for BB. It combines two ordered layers behind
+one master switch:
+
+1. **External snippet sources** — absolute or `~/` paths on the BB server host
+   pointing to JSON manifest files or directories containing JSON manifests
+   (each snippet can inline `css` or reference a relative `.css` `file`).
+2. **Local manual snippets** — edited directly in Settings and concatenated
+   after external sources so personal overrides always win.
+
+Nothing here knows about palettes: the injected stylesheet applies whatever
+theme is active.
 
 Deliberately out of scope:
 
@@ -12,116 +20,116 @@ Deliberately out of scope:
 - It does not read or rewrite another plugin's managed theme files
   (`chatgpt-skin` owns `~/.bb/theme/ChatGPT-Studio/theme.css`; this plugin never
   touches it, which is exactly why it survives a skin save).
-- It does not scope snippets per project or per theme. One list, one cascade.
+- It never writes back to external source files; per-snippet toggles live in
+  `sourceOverrides` inside SQLite.
 
 ## 2. Data model
 
 ```ts
-interface CssSnippet {
-  id: string;          // stable, server-assigned
-  name: string;        // shown in the list and as the CSS comment header
-  css: string;
+interface CssSnippetSource {
+  id: string;
+  path: string;        // absolute or ~/... path on the BB server host
+  label: string;       // optional display name
   enabled: boolean;
+  watch: boolean;      // debounced fs.watch
   order: number;       // 0-based; array position is the source of truth
   createdAt: number;
   updatedAt: number;
 }
 
+type CssSourceOverrides = Record<string, boolean>; // `${sourceId}::${snippetId}`
+
 interface CssSnippetsConfig {
   version: 1;
   enabled: boolean;    // master switch
   snippets: CssSnippet[];
+  sources?: CssSnippetSource[];
+  sourceOverrides?: CssSourceOverrides;
   updatedAt: number;
+}
+
+interface CssSnippetsSnapshot {
+  config: CssSnippetsConfig;
+  sources: ResolvedCssSource[]; // loaded read-only from disk
+  loadedAt: number;
 }
 ```
 
-`order` is derived, never trusted: `normalizeSnippets` renumbers from array
-position, and `saveConfig` renumbers again on the server. Two sources of truth
-for ordering would eventually disagree.
+External manifest format (compatible with JSON export):
 
-## 3. Storage
+```json
+{
+  "version": 1,
+  "enabled": true,
+  "snippets": [
+    {
+      "id": "optional-stable-id",
+      "name": "Snippet name",
+      "description": "Optional summary",
+      "file": "./css/example.css",
+      "enabled": true
+    }
+  ]
+}
+```
 
-One JSON document in `css_snippets_kv` (`key`, `value`, `updated_at`).
+- Directory scans ignore unrelated `.json` files without a `snippets` array
+  (such as `package.json` or `tsconfig.json`), skip `.git` / `node_modules` /
+  `dist` / `.bb` / dotfiles, and block symlinks or relative `file` paths that
+  escape the source root.
+- Single-file sources resolve relative `file` entries against the manifest's
+  parent directory and report invalid JSON or missing `snippets` explicitly.
+- When `id` is omitted, a deterministic fallback id is derived from the relative
+  manifest path and snippet name so local overrides survive reloads.
 
-A reorder touches every row, the list is small, and the whole document has to
-move atomically — a normalized table would buy nothing and cost a transaction.
-A payload that fails schema validation is copied to
-`config_v1__corrupt_<timestamp>` before the plugin falls back to an empty
-config, so a bad migration never silently destroys the user's CSS.
+## 3. Storage & Sync
+
+One JSON document in `css_snippets_kv` (`key`, `value`, `updated_at`). Legacy
+v1 rows without `sources` / `sourceOverrides` normalize cleanly. A payload that
+fails validation is backed up to `config_v1__corrupt_<timestamp>` before falling
+back to defaults.
+
+- `saveConfig` preserves `sources` / `sourceOverrides` when omitted.
+- `saveSources` persists source paths + overrides, prunes overrides for removed
+  sources, re-syncs file watchers, and publishes `CONFIG_CHANNEL`.
+- `importConfig` preserves existing external sources when importing a legacy
+  snippet-only JSON backup.
+- `server/sources.ts` runs debounced `fs.watch` (300 ms) on enabled watched
+  sources, watching the parent directory for single-file sources so atomic
+  editor saves keep firing. Changes publish `CONFIG_CHANNEL` only when the
+  resolved SHA-256 fingerprint changes. Watchers close cleanly in `bb.onDispose`.
 
 ## 4. Injection pipeline
 
-There are three entry points, in order of when they run:
+1. **Module load** (`app.tsx`) — `applySnapshotToDom(readCachedSnapshot())`
+   reads the localStorage mirror (also accepting legacy `CssSnippetsConfig`
+   payloads) and injects before React mounts.
+2. **Overlay** (`components/SnippetsOverlay.tsx`) — fetches `getSnapshot`,
+   updates the mirror and `<style id="bb-css-snippets">`, re-fetches on
+   `CONFIG_CHANNEL`, and removes the `<style>` on unmount.
+3. **Settings page** (`components/SnippetsSettings.tsx` +
+   `components/SourcesSection.tsx`) — manages external sources, local override
+   switches, read-only preview, copy-to-local, and manual snippet editing.
 
-1. **Module load** (`app.tsx`) — `applyConfigToDom(readCachedConfig())` reads the
-   localStorage mirror and injects before React mounts, so a reload never
-   flashes unstyled content.
-2. **Overlay** (`components/SnippetsOverlay.tsx`) — an `experimental_appOverlay`
-   component that renders `null`. It fetches the server config once, writes the
-   mirror, applies the stylesheet, and re-fetches on the realtime channel. Its
-   effect cleanup removes the `<style>`, so disabling or removing the plugin
-   takes its CSS with it.
-3. **Settings page** — applies edits optimistically on every keystroke, before
-   the debounced save. The overlay is not involved, so typing never waits on an
-   RPC round trip.
+## 5. Cascade semantics
 
-`applyConfigToDom` owns exactly one element, `<style id="bb-css-snippets"
-data-plugin="css-snippets">`, and mutates `textContent` in place. Re-creating
-the element would re-run every rule and cause a visible flash; comparing the
-string first avoids needless style recalculations.
+`composeCss(config, resolvedSources)` orders:
 
-## 5. Save and sync
+1. Enabled external sources ascending by `order` (skipping snippets with errors
+   or disabled effectively via `sourceOverrides[key] ?? defaultEnabled`).
+2. Enabled local snippets ascending by `order` (highest priority).
 
-```
-edit → commit(next)            optimistic: state + localStorage + <style>
-     → debounce 500ms
-     → rpc saveConfig({ enabled, snippets: drafts })
-     → server renumbers, stamps timestamps, persists, publishes realtime
-     → response adopted only if no newer edit landed while in flight
-```
+Disabled master switch or empty output removes `<style id="bb-css-snippets">`.
 
-- Reorders, the master switch and deletes save immediately; text edits debounce.
-- `latestRef.current !== next` after an await means the user kept typing, so the
-  stale response is dropped instead of clobbering the newer draft.
-- A dirty window ignores realtime fan-out from another window until its own save
-  lands, so an open editor is never rewritten mid-sentence.
-- Unmount flushes a pending edit.
-
-## 6. Cascade semantics
-
-`composeCss` sorts ascending by `order`, keeps `enabled` snippets with non-empty
-CSS, and prefixes each with `/* <name> */`. Later snippets win — that is the
-order the list shows, top to bottom. The name is escaped (`*/` → `* /`, newlines
-→ spaces) so a snippet name can never terminate the comment and inject raw CSS
-outside its own block.
-
-Disabled snippets and a disabled master switch both produce `""`, which removes
-the element rather than injecting an empty stylesheet.
-
-## 7. Validation
-
-Two layers, both advisory — an invalid snippet still saves, because half-written
-CSS is a normal editing state:
-
-- `checkCssBalance` (pure, tested): balanced braces and quotes, skipping comment
-  and string contents. Reports the line number.
-- `parseCssInBrowser`: `CSSStyleSheet.replaceSync`, which throws on rules the
-  browser rejects outright. Silently dropped properties are not errors.
-
-## 8. Limits
+## 6. Limits
 
 | Limit | Value | Why |
 | --- | --- | --- |
-| Snippets | 100 | Keeps the settings list and the composed stylesheet sane |
-| One snippet | 64 KB | A runaway paste fails loudly instead of bloating every page |
-| Total CSS | 256 KB | Same ceiling BB uses for its own custom CSS |
-| Name | 60 chars | Fits one row |
-
-## 9. Extension points
-
-- **CLI**: `bb css-snippets list/add/enable/disable/remove` over the same store.
-- **Agent tool**: let a thread add a snippet after diagnosing a layout problem.
-- **Scopes**: per-project or per-theme lists, if global ever proves too blunt.
-
-None of these require changing the storage shape: `enabled` + `order` already
-express everything the UI needs.
+| Local snippets | 100 | Keeps the settings list and composed stylesheet sane |
+| External sources | 20 | Bounds filesystem watchers and scan work |
+| JSON files / dir source | 30 | Caps directory scanning (depth <= 2) |
+| Manifest file | 512 KB | Prevents huge accidental JSON parses |
+| One snippet / `.css` file | 64 KB | Bounds individual entries |
+| Total CSS (budget target) | 256 KB | Matches BB's own custom CSS ceiling |
+| Name / label | 60 chars | Fits one row |
+| Source path | 512 chars | Fits typical filesystem paths |
