@@ -9,7 +9,7 @@ export const STYLE_ELEMENT_ID = "bb-css-snippets";
 /** Local mirror of the server config / snapshot, so a reload injects before React mounts. */
 export const LOCAL_STORAGE_KEY = "bb.plugin.css-snippets.config.v1";
 
-/** Hard ceilings. They keep one runaway paste or directory scan from bloating BB. */
+/** Hard ceilings. They keep one runaway paste, directory scan, or HTTP body from bloating BB. */
 export const MAX_SNIPPETS = 100;
 export const MAX_SNIPPET_CSS_LENGTH = 64 * 1024;
 export const MAX_TOTAL_CSS_LENGTH = 256 * 1024;
@@ -18,13 +18,15 @@ export const MAX_SNIPPET_DESCRIPTION_LENGTH = 200;
 
 /** External snippet source ceilings. */
 export const MAX_SOURCES = 20;
-export const MAX_SOURCE_PATH_LENGTH = 512;
+export const MAX_SOURCE_PATH_LENGTH = 1024;
 export const MAX_SOURCE_LABEL_LENGTH = 60;
 export const MAX_SOURCE_JSON_FILES = 30;
 export const MAX_SOURCE_SCAN_DEPTH = 2;
 export const MAX_MANIFEST_BYTES = 512 * 1024;
 export const MAX_SOURCE_OVERRIDES = 1000;
 export const SOURCE_WATCH_DEBOUNCE_MS = 300;
+export const REMOTE_FETCH_TIMEOUT_MS = 10_000;
+export const MAX_REMOTE_REDIRECTS = 5;
 
 /** Debounce before a draft is written back to the server. */
 export const SAVE_DEBOUNCE_MS = 500;

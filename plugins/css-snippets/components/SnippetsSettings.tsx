@@ -1,4 +1,5 @@
 import {
+  experimental_SourceCode as SourceCode,
   experimental_copyToClipboard,
   useRealtime,
   useRpc,
@@ -446,7 +447,7 @@ export function SnippetsSettings() {
           <span className="ml-auto inline-flex items-center gap-1">
             {status === "saving" ? (
               <>
-                <Icon name="Loader2" className="size-3 animate-spin" />
+                <Icon name="Spinner" className="size-3 animate-spin" />
                 保存中…
               </>
             ) : null}
@@ -617,6 +618,7 @@ function SnippetCard({
   onMove,
   onDelete,
 }: SnippetCardProps) {
+  const [preview, setPreview] = useState(false);
   const validation = useMemo(() => {
     const structural = checkCssBalance(snippet.css);
     if (!structural.ok) return structural;
@@ -689,15 +691,51 @@ function SnippetCard({
 
       {open ? (
         <div className="space-y-1.5 border-t border-border px-2.5 py-2">
-          <Textarea
-            value={snippet.css}
-            onChange={(event) => onChange({ css: event.target.value })}
-            rows={Math.min(Math.max(snippet.css.split("\n").length + 1, 6), 24)}
-            spellCheck={false}
-            className="font-mono text-xs leading-relaxed"
-            placeholder=".selector { property: value; }"
-            aria-label="片段 CSS"
-          />
+          <div className="flex items-center justify-end gap-1">
+            <Button
+              variant={preview ? "ghost" : "secondary"}
+              size="sm"
+              className="h-6 px-2 text-2xs"
+              onClick={() => setPreview(false)}
+            >
+              <Icon name="Edit" className="mr-1 size-3" />
+              编辑
+            </Button>
+            <Button
+              variant={preview ? "secondary" : "ghost"}
+              size="sm"
+              className="h-6 px-2 text-2xs"
+              onClick={() => setPreview(true)}
+            >
+              <Icon name="Code" className="mr-1 size-3" />
+              高亮预览
+            </Button>
+          </div>
+          {preview ? (
+            snippet.css.trim().length > 0 ? (
+              <div className="max-h-72 overflow-auto rounded-md border border-border">
+                <SourceCode
+                  content={snippet.css}
+                  path={`${snippet.id}.css`}
+                  overflow="scroll"
+                />
+              </div>
+            ) : (
+              <p className="rounded-md border border-border bg-surface-recessed px-2.5 py-3 text-xs text-subtle-foreground">
+                暂无 CSS 内容，切回「编辑」输入后再预览。
+              </p>
+            )
+          ) : (
+            <Textarea
+              value={snippet.css}
+              onChange={(event) => onChange({ css: event.target.value })}
+              rows={Math.min(Math.max(snippet.css.split("\n").length + 1, 6), 24)}
+              spellCheck={false}
+              className="font-mono text-xs leading-relaxed"
+              placeholder=".selector { property: value; }"
+              aria-label="片段 CSS"
+            />
+          )}
           <div className="flex items-center justify-between gap-2 text-2xs">
             <span className={validation.ok ? "text-subtle-foreground" : "text-destructive"}>
               {validation.ok ? "结构检查通过" : validation.message}

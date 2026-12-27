@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { experimental_SourceCode as SourceCode } from "@get-bb/plugin-sdk/app";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -22,7 +23,12 @@ import {
   MAX_SOURCE_LABEL_LENGTH,
   MAX_SOURCE_PATH_LENGTH,
 } from "../lib/constants.ts";
-import { makeSourceId, moveSource, orderSources } from "../lib/snippets.ts";
+import {
+  isRemoteSourcePath,
+  makeSourceId,
+  moveSource,
+  orderSources,
+} from "../lib/snippets.ts";
 import type {
   CssSnippetSource,
   CssSnippetSourceDraft,
@@ -66,8 +72,15 @@ function toSourceDraft(source: CssSnippetSource): CssSnippetSourceDraft {
   };
 }
 
+function formatFetchTime(ts: number): string {
+  const date = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
 function fileBaseName(filePath: string): string {
-  const parts = filePath.split(/[\\/]/);
+  const cleaned = filePath.replace(/\/+$/, "");
+  const parts = cleaned.split(/[\\/]/);
   return parts[parts.length - 1] || filePath;
 }
 
@@ -118,7 +131,7 @@ export function SourcesSection({
   const submitForm = () => {
     const trimmedPath = form.path.trim();
     if (!trimmedPath) {
-      setFormError("请输入服务端本机路径（绝对路径或以 ~/ 开头）");
+      setFormError("请输入 HTTPS 链接（GitHub 或 JSON 直链）或服务端本机路径");
       return;
     }
     const drafts = orderedSources.map(toSourceDraft);
@@ -214,7 +227,7 @@ export function SourcesSection({
         <div className="min-w-0">
           <h3 className="text-sm font-semibold text-foreground">外部片段源</h3>
           <p className="mt-0.5 text-xs text-subtle-foreground/75">
-            从 BB 服务端本机路径加载 JSON 清单（支持目录或单个 .json，及同目录 .css 外链）；开关覆盖仅存本地，不改写源文件。
+            支持 GitHub 仓库目录/文件链接（tree/ 或 blob/）、任意 HTTPS JSON 直链（含相对 .css），以及 BB 服务端本机路径；开关覆盖仅存本地。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -226,7 +239,7 @@ export function SourcesSection({
               disabled={refreshing}
             >
               <Icon
-                name={refreshing ? "Loader2" : "RefreshCw"}
+                name={refreshing ? "Spinner" : "FolderSync"}
                 className={refreshing ? "mr-1.5 size-3.5 animate-spin" : "mr-1.5 size-3.5"}
               />
               刷新
@@ -248,7 +261,7 @@ export function SourcesSection({
         <EmptyStatePanel>
           <p className="text-sm text-muted-foreground">还没有外部片段源。</p>
           <p className="mt-1 text-xs text-subtle-foreground/75">
-            添加包含 JSON 清单的目录或单个 .json 文件（兼容本插件导出格式，也支持 file 引用 .css）。
+            填入 GitHub / HTTPS 链接或本机目录路径，自动识别清单 JSON 与同目录 .css 文件。
           </p>
         </EmptyStatePanel>
       ) : (
@@ -297,13 +310,22 @@ export function SourcesSection({
                           已停用
                         </Badge>
                       ) : null}
-                      {resolved?.kind === "directory" ? (
+                      {resolved?.kind === "url" ? (
+                        <Badge variant="secondary" className="shrink-0 text-2xs">
+                          HTTPS
+                        </Badge>
+                      ) : resolved?.kind === "directory" ? (
                         <Badge variant="secondary" className="shrink-0 text-2xs">
                           目录
                         </Badge>
                       ) : resolved?.kind === "file" ? (
                         <Badge variant="secondary" className="shrink-0 text-2xs">
                           JSON
+                        </Badge>
+                      ) : null}
+                      {resolved?.fromCache ? (
+                        <Badge variant="outline" className="shrink-0 text-2xs">
+                          缓存
                         </Badge>
                       ) : null}
                     </div>
@@ -338,7 +360,7 @@ export function SourcesSection({
                     onClick={() => openEdit(source)}
                     aria-label="编辑源"
                   >
-                    <Icon name="Pencil" className="size-3.5" />
+                    <Icon name="Edit" className="size-3.5" />
                   </Button>
                   <Switch
                     checked={source.enabled}
@@ -363,17 +385,24 @@ export function SourcesSection({
                         {resolved?.manifests.length
                           ? `已识别 ${resolved.manifests.length} 个清单`
                           : "未识别到清单"}
+                        {resolved?.kind === "url" && resolved.fetchedAt
+                          ? ` · ${resolved.fromCache ? "沿用缓存" : "上次同步"} ${formatFetchTime(resolved.fetchedAt)}`
+                          : ""}
                       </span>
-                      <label className="inline-flex items-center gap-1.5">
-                        <span>自动监听变更</span>
-                        <Switch
-                          checked={source.watch}
-                          onCheckedChange={(checked) =>
-                            toggleSourceWatch(source.id, checked)
-                          }
-                          aria-label="自动监听变更"
-                        />
-                      </label>
+                      {resolved?.kind === "url" || isRemoteSourcePath(source.path) ? (
+                        <span>远端更新后点「刷新」同步</span>
+                      ) : (
+                        <label className="inline-flex items-center gap-1.5">
+                          <span>自动监听变更</span>
+                          <Switch
+                            checked={source.watch}
+                            onCheckedChange={(checked) =>
+                              toggleSourceWatch(source.id, checked)
+                            }
+                            aria-label="自动监听变更"
+                          />
+                        </label>
+                      )}
                     </div>
 
                     {resolved?.error ? (
@@ -458,10 +487,16 @@ export function SourcesSection({
                                 <div className="space-y-1 border-t border-border/80 px-2.5 py-2">
                                   {snippet.error ? (
                                     <p className="text-xs text-destructive">{snippet.error}</p>
+                                  ) : snippet.css.trim().length > 0 ? (
+                                    <div className="max-h-72 overflow-auto rounded-md border border-border">
+                                      <SourceCode
+                                        content={snippet.css}
+                                        path={snippet.cssFilePath ?? `${snippet.id}.css`}
+                                        overflow="scroll"
+                                      />
+                                    </div>
                                   ) : (
-                                    <pre className="max-h-60 overflow-auto rounded-md border border-border bg-surface-recessed p-2 font-mono text-2xs leading-relaxed text-foreground">
-                                      {snippet.css}
-                                    </pre>
+                                    <p className="text-xs text-subtle-foreground">该片段内容为空。</p>
                                   )}
                                   <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-subtle-foreground">
                                     <span className="truncate font-mono">
@@ -491,13 +526,13 @@ export function SourcesSection({
           <DialogHeader>
             <DialogTitle>{form.id ? "编辑外部片段源" : "添加外部片段源"}</DialogTitle>
             <DialogDescription>
-              填写 BB 服务端本机上的绝对路径或 ~/ 路径，支持单个 .json 清单或包含多个 JSON 的目录。
+              支持 GitHub 目录（tree/）、文件（blob/）、任意 HTTPS JSON 直链，以及 BB 服务端本机路径（绝对路径或 ~/ 开头）。
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1">
               <label className="text-xs font-medium text-foreground" htmlFor="css-source-path">
-                路径
+                路径或 HTTPS 链接
               </label>
               <Input
                 id="css-source-path"
@@ -507,7 +542,7 @@ export function SourcesSection({
                   setForm((prev) => ({ ...prev, path: event.target.value }));
                   setFormError(null);
                 }}
-                placeholder="~/repos/euanguo-plugins/snippets 或 /abs/path/presets.json"
+                placeholder="https://github.com/org/repo/tree/main/snippets 或 ~/path/to/snippets"
                 className="font-mono text-xs"
               />
             </div>
@@ -525,21 +560,27 @@ export function SourcesSection({
                 placeholder="例如：个人仓库预设"
               />
             </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <div>
-                <p className="text-xs font-medium text-foreground">自动监听文件变更</p>
-                <p className="text-2xs text-subtle-foreground">
-                  修改 JSON 或引用的 .css 后自动重新加载并推送到页面。
-                </p>
+            {isRemoteSourcePath(form.path) ? (
+              <p className="pt-1 text-2xs text-subtle-foreground">
+                远程 HTTPS 源支持断网缓存（保存后立即拉取，修改远端后点「刷新」同步）。
+              </p>
+            ) : (
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <div>
+                  <p className="text-xs font-medium text-foreground">自动监听文件变更</p>
+                  <p className="text-2xs text-subtle-foreground">
+                    修改 JSON 或引用的 .css 后自动重新加载并推送到页面。
+                  </p>
+                </div>
+                <Switch
+                  checked={form.watch}
+                  onCheckedChange={(checked) =>
+                    setForm((prev) => ({ ...prev, watch: checked }))
+                  }
+                  aria-label="自动监听文件变更"
+                />
               </div>
-              <Switch
-                checked={form.watch}
-                onCheckedChange={(checked) =>
-                  setForm((prev) => ({ ...prev, watch: checked }))
-                }
-                aria-label="自动监听文件变更"
-              />
-            </div>
+            )}
             {formError ? <p className="text-xs text-destructive">{formError}</p> : null}
           </div>
           <DialogFooter>

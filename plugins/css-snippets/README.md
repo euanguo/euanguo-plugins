@@ -30,9 +30,13 @@ docs/ARCHITECTURE.md        design notes and limits
 
 ## External source manifest format
 
-A source path (absolute or `~/...` on the BB server host) may be either a
-single `.json` manifest or a directory containing manifests (scanned up to depth
-2; unrelated JSON files without a `snippets` array are ignored).
+A source may be a remote HTTPS URL (`https://github.com/<owner>/<repo>/tree/<ref>/<dir>`,
+`https://github.com/<owner>/<repo>/blob/<ref>/<path>.json`, or any direct HTTPS
+`.json` URL) or a local path (absolute or `~/...` on the BB server host)
+pointing to a single `.json` manifest or a directory containing manifests
+(scanned up to depth 2; unrelated JSON files without a `snippets` array are
+ignored). Remote HTTPS fetches enforce SSRF checks and cache the last successful
+snapshot in SQLite for offline resilience.
 
 ```json
 {

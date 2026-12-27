@@ -5,9 +5,10 @@
 A theme-independent CSS injector for BB. It combines two ordered layers behind
 one master switch:
 
-1. **External snippet sources** — absolute or `~/` paths on the BB server host
-   pointing to JSON manifest files or directories containing JSON manifests
-   (each snippet can inline `css` or reference a relative `.css` `file`).
+1. **External snippet sources** — HTTPS URLs (direct JSON, GitHub `blob/`
+   `.json`, or GitHub `tree/` directories) or absolute / `~/` paths on the BB
+   server host (each snippet can inline `css` or reference a relative `.css`
+   `file`).
 2. **Local manual snippets** — edited directly in Settings and concatenated
    after external sources so personal overrides always win.
 
@@ -95,9 +96,16 @@ back to defaults.
 - `importConfig` preserves existing external sources when importing a legacy
   snippet-only JSON backup.
 - `server/sources.ts` runs debounced `fs.watch` (300 ms) on enabled watched
-  sources, watching the parent directory for single-file sources so atomic
+  local sources, watching the parent directory for single-file sources so atomic
   editor saves keep firing. Changes publish `CONFIG_CHANNEL` only when the
   resolved SHA-256 fingerprint changes. Watchers close cleanly in `bb.onDispose`.
+- `server/remote-sources.ts` validates HTTPS-only URLs with DNS + IP SSRF
+  blocking (loopback, RFC1918, CGNAT, link-local, multicast, IPv4-mapped IPv6),
+  follows at most 5 manual redirects (re-validating every hop), enforces
+  same-origin prefix containment on relative `.css` `file` references, caps
+  response streams (`512 KB` manifest / `64 KB` CSS, 10 s timeout), and stores
+  last-known-good snapshots under `remote_cache_v1` in `css_snippets_kv`.
+  `saveSources` prunes cache entries for deleted or repointed sources.
 
 ## 4. Injection pipeline
 
@@ -109,7 +117,9 @@ back to defaults.
    `CONFIG_CHANNEL`, and removes the `<style>` on unmount.
 3. **Settings page** (`components/SnippetsSettings.tsx` +
    `components/SourcesSection.tsx`) — manages external sources, local override
-   switches, read-only preview, copy-to-local, and manual snippet editing.
+   switches, host-owned `experimental_SourceCode` CSS syntax-highlighted
+   read-only previews, copy-to-local, and manual snippet editing with a
+   toggleable `experimental_SourceCode` preview.
 
 ## 5. Cascade semantics
 

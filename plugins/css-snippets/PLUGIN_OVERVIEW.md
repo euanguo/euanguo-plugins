@@ -5,18 +5,22 @@ Write your own CSS for BB in named pieces, or subscribe to local JSON manifests
 
 ## What you get
 
-**External snippet sources.** Add one or more paths (directories or `.json`
-files) on the BB server host. Manifests reuse the plugin's export format and
-also support relative `file` references to standalone `.css` files for clean
-syntax highlighting and Git diffs.
+**External snippet sources.** Add one or more HTTPS URLs (GitHub `tree/`
+directories, `blob/` JSON files, or direct raw JSON URLs) or local paths on the
+BB server host. Manifests reuse the plugin's export format and also support
+relative `file` references to standalone `.css` files for clean syntax
+highlighting and Git diffs.
 
-**Non-destructive local overrides.** Toggle individual external snippets on or
-off without editing the source JSON files. Copy any external snippet into your
-local list if you want to customize it further.
+**Offline-safe caching & live watching.** Remote HTTPS sources are cached in
+BB's SQLite store so styling survives restarts or offline periods, with
+SSRF-safe HTTPS validation. Local sources can watch for file changes
+(debounced). Every source can be refreshed manually.
 
-**Live refresh and watching.** Enabled sources can watch for file changes
-(debounced) or be refreshed manually. A broken or missing path reports its
-error inline without breaking other sources or local snippets.
+**Non-destructive local overrides & syntax highlighting.** Toggle individual
+external snippets on or off without editing the source JSON files. External
+read-only snippets and toggleable local snippet previews reuse BB's native
+`experimental_SourceCode` CSS highlighter, and any external snippet can be
+copied into your local list.
 
 **Predictable cascade.** Enabled external sources apply first (in list order),
 followed by local manual snippets (highest priority). A master switch turns
@@ -42,4 +46,5 @@ themes does not turn them off.
 
 ## Requirements
 
-BB 0.51 or newer. No account, no network access, no external service.
+BB 0.51 or newer. No account required. Network access is used only for HTTPS
+snippet sources you explicitly add.

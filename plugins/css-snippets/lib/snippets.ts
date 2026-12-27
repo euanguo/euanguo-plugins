@@ -58,6 +58,11 @@ export function makeExternalSnippetKey(sourceId: string, snippetId: string): str
   return `${sourceId}::${snippetId}`;
 }
 
+export function isRemoteSourcePath(rawPath: string): boolean {
+  const lower = rawPath.trim().toLowerCase();
+  return lower.startsWith("https://") || lower.startsWith("http://");
+}
+
 function clampText(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
 }

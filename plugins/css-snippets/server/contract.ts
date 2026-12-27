@@ -75,7 +75,7 @@ export const resolvedCssSourceSchema = z.object({
   path: z.string(),
   resolvedPath: z.string(),
   label: z.string(),
-  kind: z.enum(["file", "directory", "missing", "invalid"]),
+  kind: z.enum(["file", "directory", "url", "missing", "invalid"]),
   enabled: z.boolean(),
   watch: z.boolean(),
   order: z.number().int().nonnegative(),
@@ -83,6 +83,8 @@ export const resolvedCssSourceSchema = z.object({
   snippets: z.array(resolvedExternalSnippetSchema),
   warnings: z.array(z.string()),
   error: z.string().nullable(),
+  fetchedAt: z.number().int().nonnegative().optional(),
+  fromCache: z.boolean().optional(),
 });
 
 export const cssSnippetsSnapshotSchema = z.object({

@@ -8,9 +8,9 @@ published plugin tarball stays minimal.
 
 1. Open **Settings → Plugins → CSS Snippets**.
 2. Under **外部片段源**, click **添加路径**.
-3. Enter the absolute path to this directory (or `bb-presets.json` directly) on
-   the machine running the BB server, for example:
-   `/path/to/euanguo-plugins/snippets`
+3. Paste the repository HTTPS URL (recommended):
+   `https://github.com/euanguo/euanguo-plugins/tree/main/snippets`
+   (or a local path on the BB server host, e.g. `/path/to/euanguo-plugins/snippets`).
 4. Toggle individual snippets on or off locally — overrides are stored in BB's
    SQLite database and never modify these tracked files.
 

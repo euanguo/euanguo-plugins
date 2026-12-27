@@ -11,12 +11,12 @@ export interface CssSnippet {
 
 export interface CssSnippetSource {
   id: string;
-  /** Absolute path or ~/... path on the BB server host (file or directory). */
+  /** HTTPS URL (direct JSON or GitHub blob/tree link) or absolute / ~/... path on the BB server host. */
   path: string;
-  /** Optional display name; falls back to basename when blank. */
+  /** Optional display name; falls back to basename/repo segment when blank. */
   label: string;
   enabled: boolean;
-  /** Watch the file/directory and push updates when files change. */
+  /** Watch local file/directory for changes (ignored for remote HTTPS sources). */
   watch: boolean;
   /** 0-based position in the external source cascade. Lower runs first. */
   order: number;
@@ -57,7 +57,7 @@ export interface ResolvedCssSource {
   path: string;
   resolvedPath: string;
   label: string;
-  kind: "file" | "directory" | "missing" | "invalid";
+  kind: "file" | "directory" | "url" | "missing" | "invalid";
   enabled: boolean;
   watch: boolean;
   order: number;
@@ -65,6 +65,8 @@ export interface ResolvedCssSource {
   snippets: ResolvedExternalSnippet[];
   warnings: string[];
   error: string | null;
+  fetchedAt?: number;
+  fromCache?: boolean;
 }
 
 export interface CssSnippetsSnapshot {

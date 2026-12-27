@@ -12,10 +12,12 @@ import type {
   CssSnippet,
   CssSnippetSource,
   CssSnippetsConfig,
+  ResolvedCssSource,
   SaveConfigInput,
   SaveSourcesInput,
 } from "../lib/types.ts";
-import { cssSnippetsConfigSchema } from "./contract.ts";
+import { cssSnippetsConfigSchema, resolvedCssSourceSchema } from "./contract.ts";
+import { z } from "zod";
 
 export const SNIPPETS_STORE_MIGRATION = `CREATE TABLE IF NOT EXISTS css_snippets_kv (
   key        TEXT PRIMARY KEY,
@@ -24,7 +26,10 @@ export const SNIPPETS_STORE_MIGRATION = `CREATE TABLE IF NOT EXISTS css_snippets
 )`;
 
 const CONFIG_KEY = "config_v1";
+const REMOTE_CACHE_KEY = "remote_cache_v1";
 const CORRUPT_BACKUP_PREFIX = "config_v1__corrupt_";
+
+const remoteCacheSchema = z.record(z.string(), resolvedCssSourceSchema);
 
 export interface SnippetsStoreLoggerLike {
   warn(message: string): void;
@@ -35,12 +40,15 @@ export interface CssSnippetsStore {
   saveConfig(input: SaveConfigInput): CssSnippetsConfig;
   saveSources(input: SaveSourcesInput): CssSnippetsConfig;
   importConfig(json: string): CssSnippetsConfig;
+  getRemoteCache(): Record<string, ResolvedCssSource>;
+  setRemoteCache(cache: Record<string, ResolvedCssSource>): void;
 }
 
 /**
  * Persistence is one JSON document in a key/value table: snippets and sources
  * are few, the whole list moves atomically, and a reorder touches every row anyway.
- * A payload that fails validation is backed up rather than deleted.
+ * Remote HTTPS caches live separately under `remote_cache_v1` so network refreshes
+ * never rewrite user config timestamps.
  */
 export function createCssSnippetsStore(
   db: Database,
@@ -96,6 +104,23 @@ export function createCssSnippetsStore(
     return createDefaultConfig();
   }
 
+  function getRemoteCache(): Record<string, ResolvedCssSource> {
+    const row = selectStmt.get(REMOTE_CACHE_KEY) as { value: string } | undefined;
+    if (!row) return {};
+    try {
+      const parsed = remoteCacheSchema.safeParse(JSON.parse(row.value));
+      if (parsed.success) return parsed.data;
+    } catch (error) {
+      log?.warn(`css-snippets: invalid remote cache ignored: ${String(error)}`);
+    }
+    return {};
+  }
+
+  function setRemoteCache(cache: Record<string, ResolvedCssSource>): void {
+    const validated = remoteCacheSchema.parse(cache);
+    upsertStmt.run(REMOTE_CACHE_KEY, JSON.stringify(validated), Date.now());
+  }
+
   /** Carries `createdAt` across a save so reordering never resets history. */
   function materializeSnippets(
     drafts: SaveConfigInput["snippets"],
@@ -148,6 +173,8 @@ export function createCssSnippetsStore(
 
   return {
     getConfig,
+    getRemoteCache,
+    setRemoteCache,
     saveConfig(input) {
       const now = Date.now();
       const previous = getConfig();
@@ -172,15 +199,26 @@ export function createCssSnippetsStore(
       const now = Date.now();
       const previous = getConfig();
       const nextSources = materializeSources(input.sources, previous.sources ?? [], now);
-      const activeIds = new Set(nextSources.map((source) => source.id));
+      const activeById = new Map(nextSources.map((source) => [source.id, source]));
       const rawOverrides = normalizeSourceOverrides(input.sourceOverrides);
       const prunedOverrides: Record<string, boolean> = {};
       for (const [key, value] of Object.entries(rawOverrides)) {
         const sep = key.indexOf("::");
-        if (sep > 0 && activeIds.has(key.slice(0, sep))) {
+        if (sep > 0 && activeById.has(key.slice(0, sep))) {
           prunedOverrides[key] = value;
         }
       }
+      // Prune cached remote payloads whose source was removed or repointed.
+      const prevCache = getRemoteCache();
+      const nextCache: Record<string, ResolvedCssSource> = {};
+      for (const [id, entry] of Object.entries(prevCache)) {
+        const active = activeById.get(id);
+        if (active && active.path === entry.path) {
+          nextCache[id] = entry;
+        }
+      }
+      setRemoteCache(nextCache);
+
       return persist({
         version: 1,
         enabled: previous.enabled,
