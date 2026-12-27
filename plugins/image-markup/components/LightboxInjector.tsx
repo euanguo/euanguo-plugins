@@ -528,16 +528,62 @@ export function LightboxInjector() {
       }, 100);
     };
 
+    const nodeCouldAffectLightbox = (node: Node): boolean => {
+      if (!(node instanceof Element)) return false;
+      if (isOwnMarkupNode(node)) return false;
+      if (
+        node.matches(DIALOG_SELECTOR) ||
+        node.tagName === "IMG" ||
+        node.hasAttribute("data-bb-portaled-overlay")
+      ) {
+        return true;
+      }
+      if (node.firstElementChild === null) return false;
+      return Boolean(
+        node.querySelector(
+          `${DIALOG_SELECTOR}, [data-bb-portaled-overlay], img`,
+        ),
+      );
+    };
+
+    const mutationCouldAffectLightbox = (mutation: MutationRecord): boolean => {
+      if (isIgnorableMutation(mutation)) return false;
+      if (mutation.type !== "childList") return true;
+      const activeDialog = activeRef.current?.dialog;
+      if (activeDialog && mutation.removedNodes.length > 0) {
+        for (const removed of mutation.removedNodes) {
+          if (removed === activeDialog || removed.contains(activeDialog)) {
+            return true;
+          }
+        }
+      }
+      for (const added of mutation.addedNodes) {
+        if (nodeCouldAffectLightbox(added)) return true;
+      }
+      if (activeDialog && mutation.target instanceof Element) {
+        if (
+          mutation.target === activeDialog ||
+          activeDialog.contains(mutation.target)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     scanNow();
     const observer = new MutationObserver((mutations) => {
-      if (mutations.every(isIgnorableMutation)) return;
+      if (!mutations.some(mutationCouldAffectLightbox)) return;
       schedule();
     });
+    // isIgnorableMutation only inspects DIALOG_SELECTOR / img / portaled overlay
+    // attributes; watching class/style/hidden globally triggers work on every
+    // streaming animation frame.
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["role", "aria-modal", "src", "style", "class", "hidden"],
+      attributeFilter: ["role", "aria-modal", "src"],
     });
     window.addEventListener("resize", schedule, { passive: true });
     return () => {
