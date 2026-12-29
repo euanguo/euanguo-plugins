@@ -1,0 +1,693 @@
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import path from "node:path";
+import {
+  DEFAULT_IGNORED_DIRS,
+  isSecretPath,
+  normalizeRelativePosixPath,
+} from "../shared/policy-rules.ts";
+import type { RepoFingerprint } from "../shared/types.ts";
+import {
+  assertSafeRefArg,
+  fileHasNulInHead,
+  filterExistingCommitShas,
+  GitExecError,
+  isInsideDirectory,
+  resolveContainedRealPath,
+  runGit,
+  runGitBuffer,
+  sliceUtf8Buffer,
+} from "./git-exec.ts";
+
+const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const IGNORED_DIR_SET = new Set<string>(DEFAULT_IGNORED_DIRS);
+
+export interface ScannedRepoOutput {
+  repoPath: string;
+  displayName: string;
+  fingerprint: {
+    rootCommitShas: string[];
+    normalizedRemoteUrl: string | null;
+    isShallow: boolean;
+    dietMode: boolean;
+    headSha: string | null;
+    currentBranch: string | null;
+    defaultBranch: string | null;
+  };
+  dirtyCount: number;
+  untrackedCount: number;
+  scannedAtMs: number;
+}
+
+/**
+ * Normalize SSH/HTTPS/git remote URLs into a scheme-independent canonical form
+ * (`<lowercase-host>[:non-default-port]/<path-without-.git>`) without credentials.
+ */
+export function normalizeRemoteUrl(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const stripGitSuffix = (p: string) => p.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
+
+  // file:// or absolute local path
+  if (trimmed.startsWith("file://")) {
+    return `file:///${stripGitSuffix(trimmed.slice("file://".length))}`;
+  }
+  if (trimmed.startsWith("/")) {
+    return `file:///${stripGitSuffix(trimmed)}`;
+  }
+
+  // SCP-like syntax: [user@]host:path
+  const scpMatch = /^(?:[^@/\s]+@)?([a-zA-Z0-9.-]+|\[[^\]]+\]):([^/\s].*)$/.exec(trimmed);
+  if (scpMatch && !/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    const host = scpMatch[1]!.toLowerCase();
+    const repoPath = stripGitSuffix(scpMatch[2]!);
+    return repoPath ? `${host}/${repoPath}`.slice(0, 1024) : null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const scheme = parsed.protocol.toLowerCase();
+    const host = parsed.hostname.toLowerCase();
+    if (!host) return null;
+    let port = parsed.port;
+    if (
+      (scheme === "https:" && port === "443") ||
+      (scheme === "http:" && port === "80") ||
+      ((scheme === "ssh:" || scheme === "git+ssh:") && port === "22") ||
+      (scheme === "git:" && port === "9418")
+    ) {
+      port = "";
+    }
+    const repoPath = stripGitSuffix(decodeURIComponent(parsed.pathname));
+    if (!repoPath) return null;
+    const hostPort = port ? `${host}:${port}` : host;
+    return `${hostPort}/${repoPath}`.slice(0, 1024);
+  } catch {
+    return trimmed.replace(/\.git$/i, "").replace(/\/+$/, "").slice(0, 1024);
+  }
+}
+
+export function countPorcelainStatus(porcelainZ: string): {
+  readonly dirtyCount: number;
+  readonly untrackedCount: number;
+} {
+  if (!porcelainZ) return { dirtyCount: 0, untrackedCount: 0 };
+  const tokens = porcelainZ.split("\0");
+  let dirtyCount = 0;
+  let untrackedCount = 0;
+  let i = 0;
+  while (i < tokens.length) {
+    const record = tokens[i] ?? "";
+    i += 1;
+    if (record.length < 4) continue;
+    const xy = record.slice(0, 2);
+    if (xy === "??") {
+      untrackedCount += 1;
+    } else {
+      dirtyCount += 1;
+      if (xy[0] === "R" || xy[0] === "C" || xy[1] === "R" || xy[1] === "C") {
+        // Rename/copy records carry an extra NUL-terminated original path token.
+        i += 1;
+      }
+    }
+  }
+  return { dirtyCount, untrackedCount };
+}
+
+export async function probeRepoFingerprint(
+  repoPath: string,
+  signal?: AbortSignal,
+): Promise<RepoFingerprint> {
+  const [rootsRes, remoteRes, shallowRes, dietRes, headRes, branchRes, originHeadRes] =
+    await Promise.all([
+      runGit({
+        cwd: repoPath,
+        args: ["rev-list", "--max-parents=0", "--branches", "--tags"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      }),
+      runGit({
+        cwd: repoPath,
+        args: ["config", "--get", "remote.origin.url"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      }),
+      runGit({
+        cwd: repoPath,
+        args: ["rev-parse", "--is-shallow-repository"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      }),
+      runGit({
+        cwd: repoPath,
+        args: ["config", "--get", "gangway.diet"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      }),
+      runGit({
+        cwd: repoPath,
+        args: ["rev-parse", "--verify", "--quiet", "HEAD"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      }),
+      runGit({
+        cwd: repoPath,
+        args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      }),
+      runGit({
+        cwd: repoPath,
+        args: ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      }),
+    ]);
+
+  const headShaRaw = headRes.exitCode === 0 ? headRes.stdout.trim() : "";
+  const headSha = /^[0-9a-f]{40,64}$/i.test(headShaRaw) ? headShaRaw : null;
+
+  const rootSet = new Set<string>();
+  if (rootsRes.exitCode === 0) {
+    for (const line of rootsRes.stdout.split(/\r?\n/)) {
+      const sha = line.trim();
+      if (/^[0-9a-f]{40,64}$/i.test(sha)) rootSet.add(sha);
+    }
+  }
+  if (rootSet.size === 0 && headSha !== null) {
+    const headRootsRes = await runGit({
+      cwd: repoPath,
+      args: ["rev-list", "--max-parents=0", headSha],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    });
+    if (headRootsRes.exitCode === 0) {
+      for (const line of headRootsRes.stdout.split(/\r?\n/)) {
+        const sha = line.trim();
+        if (/^[0-9a-f]{40,64}$/i.test(sha)) rootSet.add(sha);
+      }
+    }
+  }
+  const rootCommitShas = [...rootSet].sort().slice(0, 64);
+
+  const currentBranchRaw = branchRes.exitCode === 0 ? branchRes.stdout.trim() : "";
+  const currentBranch = currentBranchRaw.length > 0 ? currentBranchRaw.slice(0, 256) : null;
+
+  let defaultBranch: string | null = null;
+  if (originHeadRes.exitCode === 0) {
+    const raw = originHeadRes.stdout.trim();
+    if (raw.startsWith("origin/")) {
+      defaultBranch = raw.slice("origin/".length) || null;
+    } else if (raw.length > 0) {
+      defaultBranch = raw;
+    }
+  }
+  if (defaultBranch === null) {
+    const checkMain = await runGit({
+      cwd: repoPath,
+      args: ["rev-parse", "--verify", "--quiet", "refs/heads/main"],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    });
+    if (checkMain.exitCode === 0) {
+      defaultBranch = "main";
+    } else {
+      const checkMaster = await runGit({
+        cwd: repoPath,
+        args: ["rev-parse", "--verify", "--quiet", "refs/heads/master"],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      });
+      defaultBranch = checkMaster.exitCode === 0 ? "master" : currentBranch;
+    }
+  }
+
+  return {
+    rootCommitShas,
+    normalizedRemoteUrl:
+      remoteRes.exitCode === 0 ? normalizeRemoteUrl(remoteRes.stdout) : null,
+    isShallow: shallowRes.exitCode === 0 && shallowRes.stdout.trim() === "true",
+    dietMode: dietRes.exitCode === 0 && dietRes.stdout.trim().toLowerCase() === "true",
+    headSha,
+    currentBranch,
+    defaultBranch: defaultBranch ? defaultBranch.slice(0, 256) : null,
+  };
+}
+
+async function probeSingleRepo(
+  repoPath: string,
+  signal?: AbortSignal,
+): Promise<ScannedRepoOutput> {
+  const [fingerprint, statusRes] = await Promise.all([
+    probeRepoFingerprint(repoPath, signal),
+    runGit({
+      cwd: repoPath,
+      args: ["status", "--porcelain=v1", "-z", "-uall"],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    }),
+  ]);
+  const counts = statusRes.exitCode === 0
+    ? countPorcelainStatus(statusRes.stdout)
+    : { dirtyCount: 0, untrackedCount: 0 };
+
+  return {
+    repoPath: path.resolve(repoPath),
+    displayName: path.basename(path.resolve(repoPath)) || path.resolve(repoPath),
+    fingerprint: {
+      rootCommitShas: [...fingerprint.rootCommitShas],
+      normalizedRemoteUrl: fingerprint.normalizedRemoteUrl,
+      isShallow: fingerprint.isShallow,
+      dietMode: fingerprint.dietMode,
+      headSha: fingerprint.headSha,
+      currentBranch: fingerprint.currentBranch,
+      defaultBranch: fingerprint.defaultBranch,
+    },
+    dirtyCount: counts.dirtyCount,
+    untrackedCount: counts.untrackedCount,
+    scannedAtMs: Date.now(),
+  };
+}
+
+function hasGitMarker(dirPath: string): boolean {
+  try {
+    const stat = lstatSync(path.join(dirPath, ".git"));
+    return stat.isDirectory() || stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function scanRepos(
+  input: {
+    readonly searchRoots: readonly string[];
+    readonly maxDepth?: number;
+    readonly maxRepos?: number;
+  },
+  signal?: AbortSignal,
+): Promise<{ repos: ScannedRepoOutput[]; truncated: boolean }> {
+  const maxDepth = input.maxDepth ?? 4;
+  const maxRepos = input.maxRepos ?? 100;
+  const repos: ScannedRepoOutput[] = [];
+  const visitedDirs = new Set<string>();
+  const seenRepos = new Set<string>();
+  let truncated = false;
+
+  for (const rawRoot of input.searchRoots) {
+    if (signal?.aborted) break;
+    if (repos.length >= maxRepos) {
+      truncated = true;
+      break;
+    }
+
+    let realRoot: string;
+    try {
+      const stat = lstatSync(rawRoot);
+      if (!stat.isDirectory() && !stat.isSymbolicLink()) continue;
+      realRoot = realpathSync(rawRoot);
+    } catch {
+      continue;
+    }
+
+    const queue: Array<{ dir: string; realDir: string; depth: number }> = [
+      { dir: path.resolve(rawRoot), realDir: realRoot, depth: 0 },
+    ];
+
+    while (queue.length > 0) {
+      if (signal?.aborted) break;
+      const current = queue.shift()!;
+      if (visitedDirs.has(current.realDir)) continue;
+      visitedDirs.add(current.realDir);
+
+      if (hasGitMarker(current.realDir)) {
+        if (!seenRepos.has(current.realDir)) {
+          if (repos.length >= maxRepos) {
+            truncated = true;
+            break;
+          }
+          seenRepos.add(current.realDir);
+          try {
+            const info = await probeSingleRepo(current.realDir, signal);
+            repos.push(info);
+          } catch {
+            /* skip unreadable/broken repositories during discovery */
+          }
+        }
+        continue;
+      }
+
+      if (current.depth >= maxDepth) continue;
+
+      let entries;
+      try {
+        entries = readdirSync(current.realDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      for (const entry of entries) {
+        if (IGNORED_DIR_SET.has(entry.name)) continue;
+        if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+        const childPath = path.join(current.realDir, entry.name);
+        let childReal: string;
+        try {
+          childReal = realpathSync(childPath);
+          const stat = lstatSync(childReal);
+          if (!stat.isDirectory()) continue;
+        } catch {
+          continue;
+        }
+        // Reject symlinks escaping the configured searchRoot.
+        if (!isInsideDirectory(realRoot, childReal)) continue;
+        if (!visitedDirs.has(childReal)) {
+          queue.push({ dir: childPath, realDir: childReal, depth: current.depth + 1 });
+        }
+      }
+    }
+  }
+
+  return { repos, truncated };
+}
+
+export async function inspectRepo(
+  input: {
+    readonly repoPath: string;
+    readonly includeRefs?: boolean;
+    readonly maxRefs?: number;
+  },
+  signal?: AbortSignal,
+): Promise<{
+  repo: ScannedRepoOutput;
+  refs: Array<{ name: string; sha: string; isHead: boolean }>;
+  haveShas: string[];
+}> {
+  const repoPath = path.resolve(input.repoPath);
+  const topRes = await runGit({
+    cwd: repoPath,
+    args: ["rev-parse", "--show-toplevel"],
+    ...(signal ? { signal } : {}),
+  });
+  if (topRes.exitCode !== 0) {
+    throw new GitExecError("GIT_FAILED", `Not a git repository: ${repoPath}`);
+  }
+
+  const repo = await probeSingleRepo(repoPath, signal);
+  const includeRefs = input.includeRefs ?? true;
+  const maxRefs = input.maxRefs ?? 100;
+
+  const refs: Array<{ name: string; sha: string; isHead: boolean }> = [];
+  const haveSet = new Set<string>();
+  if (repo.fingerprint.headSha) {
+    haveSet.add(repo.fingerprint.headSha);
+  }
+
+  if (includeRefs) {
+    const refRes = await runGit({
+      cwd: repoPath,
+      args: [
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname)%00%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)",
+        "refs/heads",
+        "refs/gangway",
+        "refs/tags",
+      ],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    });
+
+    if (refRes.exitCode === 0 && refRes.stdout.length > 0) {
+      const currentFullRef = repo.fingerprint.currentBranch
+        ? `refs/heads/${repo.fingerprint.currentBranch}`
+        : null;
+      const defaultFullRef = repo.fingerprint.defaultBranch
+        ? `refs/heads/${repo.fingerprint.defaultBranch}`
+        : null;
+
+      const parsed: Array<{ name: string; sha: string; isHead: boolean; priority: number }> = [];
+      for (const line of refRes.stdout.split(/\r?\n/)) {
+        if (!line) continue;
+        const nulIdx = line.indexOf("\0");
+        if (nulIdx <= 0) continue;
+        const name = line.slice(0, nulIdx);
+        const sha = line.slice(nulIdx + 1).trim();
+        if (!/^[0-9a-f]{40,64}$/i.test(sha)) continue;
+        const isHead =
+          currentFullRef !== null
+            ? name === currentFullRef
+            : repo.fingerprint.headSha !== null && sha === repo.fingerprint.headSha;
+        let priority = 3;
+        if (name === currentFullRef) priority = 0;
+        else if (name === defaultFullRef) priority = 1;
+        else if (name.startsWith("refs/gangway/")) priority = 2;
+        parsed.push({ name, sha, isHead, priority });
+      }
+
+      parsed.sort((a, b) => a.priority - b.priority);
+      for (const item of parsed.slice(0, maxRefs)) {
+        refs.push({ name: item.name, sha: item.sha, isHead: item.isHead });
+        if (haveSet.size < maxRefs) {
+          haveSet.add(item.sha);
+        }
+      }
+    }
+  }
+
+  return {
+    repo,
+    refs,
+    haveShas: [...haveSet].slice(0, maxRefs),
+  };
+}
+
+export async function readDiff(
+  input: {
+    readonly repoPath: string;
+    readonly target: "commits" | "working_tree" | "file";
+    readonly sourceRef?: string;
+    readonly baseShas?: readonly string[];
+    readonly filePath?: string;
+    readonly statOnly?: boolean;
+    readonly maxBytes?: number;
+  },
+  signal?: AbortSignal,
+): Promise<{
+  target: "commits" | "working_tree" | "file";
+  aheadCount: number;
+  behindCount: number;
+  commits: Array<{ sha: string; subject: string; authorDateIso: string }>;
+  patch: string | null;
+  isBinary: boolean;
+  truncated: boolean;
+}> {
+  const repoPath = path.resolve(input.repoPath);
+  const maxBytes = input.maxBytes ?? 64_000;
+
+  if (input.target === "commits") {
+    const sourceRef = assertSafeRefArg(input.sourceRef ?? "HEAD", "sourceRef");
+    const srcRes = await runGit({
+      cwd: repoPath,
+      args: ["rev-parse", "--verify", "--quiet", `${sourceRef}^{commit}`],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    });
+    if (srcRes.exitCode !== 0) {
+      return {
+        target: "commits",
+        aheadCount: 0,
+        behindCount: 0,
+        commits: [],
+        patch: null,
+        isBinary: false,
+        truncated: false,
+      };
+    }
+    const sourceSha = srcRes.stdout.trim();
+    const validBases = input.baseShas
+      ? await filterExistingCommitShas(repoPath, input.baseShas, signal)
+      : [];
+
+    const aheadStdin = [sourceSha, ...validBases.map((sha) => `^${sha}`)].join("\n") + "\n";
+    const aheadCountRes = await runGit({
+      cwd: repoPath,
+      args: ["rev-list", "--count", "--stdin"],
+      stdin: aheadStdin,
+      ...(signal ? { signal } : {}),
+    });
+    const aheadCount = Number.parseInt(aheadCountRes.stdout.trim(), 10) || 0;
+
+    let behindCount = 0;
+    if (validBases.length > 0) {
+      const behindStdin = [...validBases, `^${sourceSha}`].join("\n") + "\n";
+      const behindCountRes = await runGit({
+        cwd: repoPath,
+        args: ["rev-list", "--count", "--stdin"],
+        stdin: behindStdin,
+        ...(signal ? { signal } : {}),
+      });
+      behindCount = Number.parseInt(behindCountRes.stdout.trim(), 10) || 0;
+    }
+
+    const commitShasRes = await runGit({
+      cwd: repoPath,
+      args: ["rev-list", "--max-count=200", "--stdin"],
+      stdin: aheadStdin,
+      ...(signal ? { signal } : {}),
+    });
+    const shas = commitShasRes.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => /^[0-9a-f]{40,64}$/i.test(s));
+
+    const commits: Array<{ sha: string; subject: string; authorDateIso: string }> = [];
+    if (shas.length > 0) {
+      const logRes = await runGit({
+        cwd: repoPath,
+        args: ["log", "--no-walk=unsorted", "--stdin", "--format=%H%x00%s%x00%aI%x1e"],
+        stdin: `${shas.join("\n")}\n`,
+        ...(signal ? { signal } : {}),
+      });
+      for (const rec of logRes.stdout.split("\x1e")) {
+        const cleaned = rec.replace(/^\r?\n+/, "");
+        if (!cleaned) continue;
+        const parts = cleaned.split("\0");
+        const sha = parts[0]?.trim() ?? "";
+        if (!/^[0-9a-f]{40,64}$/i.test(sha)) continue;
+        commits.push({
+          sha,
+          subject: (parts[1] ?? "").slice(0, 512),
+          authorDateIso: (parts[2] ?? "").trim().slice(0, 64),
+        });
+      }
+    }
+
+    return {
+      target: "commits",
+      aheadCount,
+      behindCount,
+      commits,
+      patch: null,
+      isBinary: false,
+      truncated: aheadCount > commits.length,
+    };
+  }
+
+  const headRes = await runGit({
+    cwd: repoPath,
+    args: ["rev-parse", "--verify", "--quiet", "HEAD"],
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  const baseRef = headRes.exitCode === 0 ? headRes.stdout.trim() : EMPTY_TREE_SHA;
+
+  if (input.target === "working_tree") {
+    const diffArgs = input.statOnly
+      ? ["diff", "--no-ext-diff", "--no-textconv", "--stat", baseRef, "--"]
+      : ["diff", "--no-ext-diff", "--no-textconv", baseRef, "--"];
+    const res = await runGitBuffer({
+      cwd: repoPath,
+      args: diffArgs,
+      stopCaptureAtBytes: maxBytes + 1,
+      ...(signal ? { signal } : {}),
+    });
+    const isBinary = res.stdout.includes(0);
+    if (isBinary) {
+      return {
+        target: "working_tree",
+        aheadCount: 0,
+        behindCount: 0,
+        commits: [],
+        patch: null,
+        isBinary: true,
+        truncated: false,
+      };
+    }
+    const truncated = res.captureTruncated || res.stdout.length > maxBytes;
+    const sliced = sliceUtf8Buffer(res.stdout, maxBytes);
+    return {
+      target: "working_tree",
+      aheadCount: 0,
+      behindCount: 0,
+      commits: [],
+      patch: sliced.toString("utf8"),
+      isBinary: false,
+      truncated,
+    };
+  }
+
+  // target === "file"
+  if (!input.filePath) {
+    throw new GitExecError("GIT_INVALID_ARG", "filePath is required when target is 'file'.");
+  }
+  const normalized = normalizeRelativePosixPath(input.filePath);
+  if (!normalized.ok) {
+    throw new GitExecError("GIT_INVALID_ARG", `Invalid filePath: ${normalized.reason}`);
+  }
+  if (isSecretPath(normalized.path)) {
+    throw new GitExecError("GIT_INVALID_ARG", `SECRET_BLOCKED: refusing to read diff of ${normalized.path}`);
+  }
+
+  const candidateAbs = path.join(repoPath, normalized.path);
+  const { resolvedPath } = resolveContainedRealPath(repoPath, candidateAbs);
+  const fileExists = existsSync(resolvedPath);
+  if (fileExists && fileHasNulInHead(resolvedPath)) {
+    return {
+      target: "file",
+      aheadCount: 0,
+      behindCount: 0,
+      commits: [],
+      patch: null,
+      isBinary: true,
+      truncated: false,
+    };
+  }
+
+  const diffArgs = input.statOnly
+    ? ["diff", "--no-ext-diff", "--no-textconv", "--stat", baseRef, "--", normalized.path]
+    : ["diff", "--no-ext-diff", "--no-textconv", baseRef, "--", normalized.path];
+
+  const res = await runGitBuffer({
+    cwd: repoPath,
+    args: diffArgs,
+    stopCaptureAtBytes: maxBytes + 1,
+    ...(signal ? { signal } : {}),
+  });
+
+  if (res.stdout.includes(0)) {
+    return {
+      target: "file",
+      aheadCount: 0,
+      behindCount: 0,
+      commits: [],
+      patch: null,
+      isBinary: true,
+      truncated: false,
+    };
+  }
+
+  const rawText = res.stdout.toString("utf8");
+  if (/^Binary files .+ and .+ differ$/m.test(rawText) || /^GIT binary patch$/m.test(rawText)) {
+    return {
+      target: "file",
+      aheadCount: 0,
+      behindCount: 0,
+      commits: [],
+      patch: null,
+      isBinary: true,
+      truncated: false,
+    };
+  }
+
+  const truncated = res.captureTruncated || res.stdout.length > maxBytes;
+  const sliced = sliceUtf8Buffer(res.stdout, maxBytes);
+  return {
+    target: "file",
+    aheadCount: 0,
+    behindCount: 0,
+    commits: [],
+    patch: sliced.toString("utf8"),
+    isBinary: false,
+    truncated,
+  };
+}

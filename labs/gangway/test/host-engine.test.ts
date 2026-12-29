@@ -1,0 +1,834 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, it } from "node:test";
+import type {
+  ExperimentalHostWatchEvent,
+  ExperimentalHostWatchListener,
+} from "@get-bb/plugin-sdk/host";
+import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
+import hostEntry from "../host.ts";
+import { normalizeRemoteUrl } from "../src/host/git-probe.ts";
+import { runGit, withRepoMutex } from "../src/host/git-exec.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "gangway-test-"): string {
+  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function git(cwd: string, args: string[], envExtra?: Record<string, string>): string {
+  return execFileSync("git", ["-c", "core.quotepath=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      LC_ALL: "C",
+      GIT_AUTHOR_NAME: "Test User",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test User",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+      ...envExtra,
+    },
+  }).trim();
+}
+
+function initRepo(dir: string, branch = "main"): void {
+  mkdirSync(dir, { recursive: true });
+  git(dir, ["init", "-b", branch]);
+  git(dir, ["config", "user.name", "Test User"]);
+  git(dir, ["config", "user.email", "test@example.com"]);
+}
+
+function commitFile(
+  dir: string,
+  relPath: string,
+  content: string | Buffer,
+  message: string,
+  mode?: number,
+): string {
+  const full = path.join(dir, relPath);
+  mkdirSync(path.dirname(full), { recursive: true });
+  writeFileSync(full, content);
+  if (mode !== undefined) chmodSync(full, mode);
+  git(dir, ["add", "--", relPath]);
+  git(dir, ["commit", "-m", message]);
+  return git(dir, ["rev-parse", "HEAD"]);
+}
+
+function sha256(buf: Buffer | string): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+async function waitForBundleDone(
+  harness: ReturnType<typeof experimental_createHostEntryHarness<typeof hostEntry.contract, NonNullable<typeof hostEntry.experimental_signals>>>,
+  jobId: string,
+) {
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    const status = await harness.experimental_call("bundleJobStatus", { jobId });
+    if (status.phase !== "packing" && status.phase !== "queued") {
+      return status;
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error(`Timed out waiting for bundle job ${jobId}`);
+}
+
+describe("host-engine: harness, capabilities & watcher", () => {
+  it("runs probeCapabilities and watchRepo/unwatchRepo forwarding signals cleanly", async () => {
+    const dataDir = makeTempDir("gw-data-");
+    const tempDir = makeTempDir("gw-tmp-");
+    const repoDir = makeTempDir("gw-repo-");
+    initRepo(repoDir);
+
+    let emitEvent: ((ev: ExperimentalHostWatchEvent) => void | Promise<void>) | null = null;
+    let watchDisposed = 0;
+
+    const harness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir, tempDir },
+      experimental_watch: async (_opts, listener: ExperimentalHostWatchListener) => {
+        emitEvent = listener;
+        return {
+          dispose: async () => {
+            watchDisposed += 1;
+          },
+        };
+      },
+    });
+
+    try {
+      const caps = await harness.experimental_call("probeCapabilities", {});
+      assert.equal(caps.nodeVersion, process.version);
+      assert.ok(caps.gitVersion?.includes("git version"));
+      assert.ok(caps.supportedEncodings.includes("gzip"));
+      assert.ok(caps.supportedEncodings.includes("identity"));
+
+      const watched = await harness.experimental_call("watchRepo", {
+        watchId: "w-1",
+        repoPath: repoDir,
+      });
+      assert.equal(watched.active, true);
+      const listener = emitEvent as ExperimentalHostWatchListener | null;
+      assert.ok(listener);
+
+      await listener({
+        kind: "changed",
+        changes: [{ path: "src/app.ts", type: "update" }],
+      });
+      await listener({ kind: "rescan-required" });
+      await listener({ kind: "watch-error", message: "fd limit reached" });
+
+      const signals = harness.experimental_getSignals();
+      assert.equal(signals.length, 3);
+      assert.equal(signals[0]?.signal, "repoChanged");
+      assert.equal(signals[0]?.payload.kind, "changed");
+      assert.equal(signals[1]?.signal, "repoChanged");
+      if (signals[1]?.signal === "repoChanged") {
+        assert.equal(signals[1].payload.kind, "rescan-required");
+      }
+      assert.equal(signals[2]?.signal, "repoChanged");
+      if (signals[2]?.signal === "repoChanged") {
+        assert.equal(signals[2].payload.kind, "watch-error");
+      }
+
+      const unwatched = await harness.experimental_call("unwatchRepo", { watchId: "w-1" });
+      assert.equal(unwatched.disposed, true);
+      assert.equal(watchDisposed, 1);
+
+      // Re-watch and verify harness dispose releases remaining watches cleanly
+      await harness.experimental_call("watchRepo", { watchId: "w-2", repoPath: repoDir });
+    } finally {
+      await harness.experimental_dispose();
+    }
+
+    assert.equal(watchDisposed, 2);
+    assert.equal(harness.experimental_getRetainedWorkerLeaseCount(), 0);
+  });
+});
+
+describe("host-engine: scanRepos, fingerprint, inspectRepo & readDiff", () => {
+  it("normalizes SSH/HTTPS remotes consistently and distinguishes distinct orgs", () => {
+    assert.equal(
+      normalizeRemoteUrl("git@github.com:Example-Org/Acme-App.git"),
+      "github.com/Example-Org/Acme-App",
+    );
+    assert.equal(
+      normalizeRemoteUrl("https://GitHub.COM/Example-Org/Acme-App"),
+      "github.com/Example-Org/Acme-App",
+    );
+    assert.equal(
+      normalizeRemoteUrl("ssh://git@github.com:22/Example-Org/Acme-App.git/"),
+      "github.com/Example-Org/Acme-App",
+    );
+    assert.equal(
+      normalizeRemoteUrl("https://user:secret@github.com/org-a/app.git"),
+      "github.com/org-a/app",
+    );
+    assert.notEqual(
+      normalizeRemoteUrl("https://github.com/org-a/app.git"),
+      normalizeRemoteUrl("https://github.com/org-b/app.git"),
+    );
+  });
+
+  it("scans unborn, multi-root orphan, shallow/diet repos, skips ignored dirs and escaping symlinks", async () => {
+    const root = makeTempDir("gw-scan-");
+    const outside = makeTempDir("gw-outside-");
+    const dataDir = makeTempDir("gw-data-");
+
+    // 1. Unborn empty repo
+    const unborn = path.join(root, "unborn-app");
+    initRepo(unborn);
+
+    // 2. Multi-root orphan repo with distinct remote org-a
+    const multi = path.join(root, "acme-app");
+    initRepo(multi);
+    const root1 = commitFile(multi, "a.txt", "hello\n", "root 1");
+    git(multi, ["remote", "add", "origin", "git@github.com:org-a/acme-app.git"]);
+    git(multi, ["checkout", "--orphan", "orphan-docs"]);
+    git(multi, ["rm", "-rf", "."]);
+    const root2 = commitFile(multi, "docs.md", "docs\n", "root 2");
+    git(multi, ["checkout", "main"]);
+    git(multi, ["config", "gangway.diet", "true"]);
+
+    // 3. Same-template repo with different remote org-b
+    const templateClone = path.join(root, "acme-web");
+    git(root, ["clone", multi, templateClone]);
+    git(templateClone, ["remote", "set-url", "origin", "https://github.com/org-b/acme-web.git"]);
+
+    // 4. Shallow clone
+    const shallowSrc = path.join(root, "shallow-src");
+    initRepo(shallowSrc);
+    commitFile(shallowSrc, "f.txt", "v1\n", "c1");
+    commitFile(shallowSrc, "f.txt", "v2\n", "c2");
+    commitFile(shallowSrc, "f.txt", "v3\n", "c3");
+    const shallow = path.join(root, "shallow-copy");
+    git(root, ["clone", "--depth=1", `file://${shallowSrc}`, shallow]);
+
+    // 5. Ignored node_modules nested repo & escaping symlink
+    const nmRepo = path.join(root, "node_modules", "ignored-repo");
+    initRepo(nmRepo);
+    const extRepo = path.join(outside, "external-repo");
+    initRepo(extRepo);
+    symlinkSync(extRepo, path.join(root, "escape-link"));
+
+    const harness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir, tempDir: makeTempDir("gw-tmp-") },
+    });
+
+    try {
+      const scanned = await harness.experimental_call("scanRepos", {
+        searchRoots: [root],
+        maxDepth: 3,
+        maxRepos: 20,
+      });
+
+      const byName = new Map(scanned.repos.map((r) => [r.displayName, r]));
+      assert.equal(byName.has("ignored-repo"), false);
+      assert.equal(byName.has("external-repo"), false);
+      assert.equal(byName.has("escape-link"), false);
+
+      const unbornInfo = byName.get("unborn-app")!;
+      assert.ok(unbornInfo);
+      assert.deepEqual(unbornInfo.fingerprint.rootCommitShas, []);
+      assert.equal(unbornInfo.fingerprint.headSha, null);
+
+      const multiInfo = byName.get("acme-app")!;
+      assert.ok(multiInfo);
+      assert.deepEqual(
+        multiInfo.fingerprint.rootCommitShas,
+        [root1, root2].sort(),
+      );
+      assert.equal(multiInfo.fingerprint.normalizedRemoteUrl, "github.com/org-a/acme-app");
+      assert.equal(multiInfo.fingerprint.dietMode, true);
+
+      const webInfo = byName.get("acme-web")!;
+      assert.ok(webInfo);
+      assert.equal(webInfo.fingerprint.normalizedRemoteUrl, "github.com/org-b/acme-web");
+      assert.notEqual(
+        webInfo.fingerprint.normalizedRemoteUrl,
+        multiInfo.fingerprint.normalizedRemoteUrl,
+      );
+
+      const shallowInfo = byName.get("shallow-copy")!;
+      assert.ok(shallowInfo);
+      assert.equal(shallowInfo.fingerprint.isShallow, true);
+
+      // maxRepos truncation check
+      const limited = await harness.experimental_call("scanRepos", {
+        searchRoots: [root],
+        maxDepth: 3,
+        maxRepos: 2,
+      });
+      assert.equal(limited.repos.length, 2);
+      assert.equal(limited.truncated, true);
+
+      // inspectRepo priority ordering & maxRefs
+      git(multi, ["branch", "feat-old"]);
+      const headSha = git(multi, ["rev-parse", "HEAD"]);
+      git(multi, ["update-ref", "refs/gangway/host-a/main", headSha]);
+      const inspected = await harness.experimental_call("inspectRepo", {
+        repoPath: multi,
+        includeRefs: true,
+        maxRefs: 3,
+      });
+      assert.equal(inspected.refs.length, 3);
+      assert.equal(inspected.refs[0]?.name, "refs/heads/main");
+      assert.equal(inspected.refs[0]?.isHead, true);
+      assert.equal(inspected.refs[1]?.name, "refs/gangway/host-a/main");
+      assert.ok(inspected.haveShas.length <= 3);
+    } finally {
+      await harness.experimental_dispose();
+    }
+  });
+
+  it("reads commits, working_tree, Chinese UTF-8 file diff, binary NUL detection, and truncation", async () => {
+    const repo = makeTempDir("gw-diff-");
+    initRepo(repo);
+    const c1 = commitFile(repo, "说明文档.txt", "第一行\n", "initial");
+    const c2 = commitFile(repo, "说明文档.txt", "第一行\n第二行\n", "second");
+    commitFile(repo, "bin.dat", Buffer.from([1, 2, 0, 3, 4]), "add binary");
+
+    writeFileSync(path.join(repo, "说明文档.txt"), "第一行\n第二行\n" + "内容行".repeat(600) + "\n");
+    writeFileSync(path.join(repo, "bin.dat"), Buffer.from([9, 8, 0, 7, 6]));
+    writeFileSync(path.join(repo, ".env"), "API_KEY=secret\n");
+
+    const harness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir: makeTempDir("gw-data-"), tempDir: makeTempDir("gw-tmp-") },
+    });
+
+    try {
+      const commits = await harness.experimental_call("readDiff", {
+        repoPath: repo,
+        target: "commits",
+        baseShas: [c1, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"],
+      });
+      assert.equal(commits.aheadCount, 2);
+      assert.equal(commits.behindCount, 0);
+      assert.ok(commits.commits.some((c) => c.sha === c2));
+
+      const wtStat = await harness.experimental_call("readDiff", {
+        repoPath: repo,
+        target: "working_tree",
+        statOnly: true,
+      });
+      assert.ok(wtStat.patch?.includes("说明文档.txt"));
+
+      const fileDiff = await harness.experimental_call("readDiff", {
+        repoPath: repo,
+        target: "file",
+        filePath: "说明文档.txt",
+        maxBytes: 1024,
+      });
+      assert.equal(fileDiff.isBinary, false);
+      assert.equal(fileDiff.truncated, true);
+      assert.ok(fileDiff.patch && Buffer.byteLength(fileDiff.patch, "utf8") <= 1024);
+
+      const binDiff = await harness.experimental_call("readDiff", {
+        repoPath: repo,
+        target: "file",
+        filePath: "bin.dat",
+      });
+      assert.equal(binDiff.isBinary, true);
+      assert.equal(binDiff.patch, null);
+
+      await assert.rejects(
+        () => harness.experimental_call("readDiff", {
+          repoPath: repo,
+          target: "file",
+          filePath: ".env",
+        }),
+        /SECRET_BLOCKED/,
+      );
+    } finally {
+      await harness.experimental_dispose();
+    }
+  });
+});
+
+describe("host-engine: bundles, chunking, CAS, cloneFromBundle, deleteRef & cleanup", () => {
+  it("packs async bundle filtering bad haveShas, streams chunks idempotently, applies CAS, detects empty bundle, clones safely, and cleans LRU", async () => {
+    const src = makeTempDir("gw-src-");
+    const dst = makeTempDir("gw-dst-");
+    const allowedRoot = makeTempDir("gw-clones-");
+    const outsideRoot = makeTempDir("gw-outside-");
+    const srcData = makeTempDir("gw-src-data-");
+    const dstData = makeTempDir("gw-dst-data-");
+
+    initRepo(src);
+    const c1 = commitFile(src, "app.txt", "v1\n".repeat(400), "c1");
+    rmSync(dst, { recursive: true, force: true });
+    git(path.dirname(dst), ["clone", src, dst]);
+    git(dst, ["config", "user.name", "Test User"]);
+    git(dst, ["config", "user.email", "test@example.com"]);
+
+    const c2 = commitFile(src, "app.txt", "v2\n".repeat(400) + "extra\n", "c2");
+    const blobOid = git(src, ["rev-parse", "HEAD:app.txt"]);
+
+    const srcHarness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir: srcData, tempDir: makeTempDir("gw-t1-") },
+    });
+    const dstHarness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir: dstData, tempDir: makeTempDir("gw-t2-") },
+    });
+
+    try {
+      // 1. Incremental bundle with unknown SHA + blob OID in haveShas (must NOT fatal!)
+      const start = await srcHarness.experimental_call("startBundleJob", {
+        jobId: "job-inc",
+        repoPath: src,
+        wantRefs: ["refs/heads/main"],
+        haveShas: [c1, blobOid, "1111111111111111111111111111111111111111"],
+      });
+      assert.equal(start.phase, "packing");
+
+      const done = await waitForBundleDone(srcHarness, "job-inc");
+      assert.equal(done.phase, "completed");
+      assert.equal(done.empty, false);
+      assert.ok(done.rawBytes > 0);
+      assert.ok(done.bundleSha256);
+      assert.equal(srcHarness.experimental_getRetainedWorkerLeaseCount(), 0);
+
+      // 2. Empty bundle when target already has HEAD
+      await srcHarness.experimental_call("startBundleJob", {
+        jobId: "job-empty",
+        repoPath: src,
+        wantRefs: ["refs/heads/main"],
+        haveShas: [c2],
+      });
+      const emptyDone = await waitForBundleDone(srcHarness, "job-empty");
+      assert.equal(emptyDone.phase, "completed");
+      assert.equal(emptyDone.empty, true);
+      assert.equal(emptyDone.rawBytes, 0);
+      assert.equal(emptyDone.bundleSha256, null);
+
+      // 3. Stream chunks in small pieces + test idempotent resume + digest mismatch rejection
+      const chunkLen = 1024;
+      const chunks: Awaited<ReturnType<typeof srcHarness.experimental_call<"readChunk">>>[] = [];
+      let offset = 0;
+      let idx = 0;
+      while (true) {
+        const ch = await srcHarness.experimental_call("readChunk", {
+          jobId: "job-inc",
+          artifactKind: "bundle",
+          chunkIndex: idx,
+          offsetBytes: offset,
+          lengthBytes: chunkLen,
+        });
+        chunks.push(ch);
+        offset += ch.byteLength;
+        idx += 1;
+        if (ch.eof) break;
+      }
+      assert.equal(offset, done.rawBytes);
+
+      // Reject corrupt chunk digest
+      await assert.rejects(
+        () => dstHarness.experimental_call("writeChunk", {
+          jobId: "job-inc",
+          artifactKind: "bundle",
+          chunkIndex: 0,
+          totalChunks: chunks.length,
+          chunkSha256: "0".repeat(64),
+          payloadBase64: chunks[0]!.payloadBase64,
+        }),
+        /CHUNK_DIGEST_MISMATCH/,
+      );
+
+      for (const ch of chunks) {
+        const wr = await dstHarness.experimental_call("writeChunk", {
+          jobId: "job-inc",
+          artifactKind: "bundle",
+          chunkIndex: ch.chunkIndex,
+          totalChunks: chunks.length,
+          chunkSha256: ch.chunkSha256,
+          payloadBase64: ch.payloadBase64,
+        });
+        assert.equal(wr.accepted, true);
+        assert.equal(wr.alreadyPresent, false);
+      }
+      // Resend chunk 0 => idempotent alreadyPresent: true
+      const dup = await dstHarness.experimental_call("writeChunk", {
+        jobId: "job-inc",
+        artifactKind: "bundle",
+        chunkIndex: 0,
+        totalChunks: chunks.length,
+        chunkSha256: chunks[0]!.chunkSha256,
+        payloadBase64: chunks[0]!.payloadBase64,
+      });
+      assert.equal(dup.alreadyPresent, true);
+
+      // 4. Reject non-gangway ref update
+      await assert.rejects(
+        () => dstHarness.experimental_call("applyBundle", {
+          jobId: "job-inc",
+          repoPath: dst,
+          expectedBundleSha256: done.bundleSha256!,
+          refUpdates: [{ sourceRef: "refs/heads/main", targetRef: "refs/heads/main", expectedOldSha: null }],
+        }),
+        /POLICY_DENIED/,
+      );
+
+      // 5. Apply cleanly into refs/gangway/host-a/main with expectedOldSha: null
+      const applied = await dstHarness.experimental_call("applyBundle", {
+        jobId: "job-inc",
+        repoPath: dst,
+        expectedBundleSha256: done.bundleSha256!,
+        refUpdates: [
+          { sourceRef: "refs/heads/main", targetRef: "refs/gangway/host-a/main", expectedOldSha: null },
+        ],
+      });
+      assert.equal(applied.appliedRefs[0]?.newSha, c2);
+
+      // 6. CAS guard blocks silent overwrite when expectedOldSha is null or wrong
+      await assert.rejects(
+        () => dstHarness.experimental_call("applyBundle", {
+          jobId: "job-inc",
+          repoPath: dst,
+          expectedBundleSha256: done.bundleSha256!,
+          refUpdates: [
+            { sourceRef: "refs/heads/main", targetRef: "refs/gangway/host-a/main", expectedOldSha: null },
+          ],
+        }),
+        /CONFLICT_CAS/,
+      );
+
+      // 7. deleteRef safety
+      await assert.rejects(
+        () => dstHarness.experimental_call("deleteRef", { repoPath: dst, refName: "refs/heads/main" }),
+        /POLICY_DENIED/,
+      );
+      const del = await dstHarness.experimental_call("deleteRef", {
+        repoPath: dst,
+        refName: "refs/gangway/host-a/main",
+      });
+      assert.equal(del.deleted, true);
+
+      // 8. Full bundle + cloneFromBundle + symlink escape block + dietMode
+      await srcHarness.experimental_call("startBundleJob", {
+        jobId: "job-full",
+        repoPath: src,
+        wantRefs: ["refs/heads/main"],
+        haveShas: [],
+      });
+      const fullDone = await waitForBundleDone(srcHarness, "job-full");
+      assert.equal(fullDone.phase, "completed");
+      assert.ok(fullDone.bundleSha256);
+
+      // Reject shallowDepth=1 smoke (creates prerequisite bundle cleanly without crashing)
+      await srcHarness.experimental_call("startBundleJob", {
+        jobId: "job-shallow",
+        repoPath: src,
+        wantRefs: ["refs/heads/main"],
+        haveShas: [],
+        shallowDepth: 1,
+      });
+      const shallowDone = await waitForBundleDone(srcHarness, "job-shallow");
+      assert.equal(shallowDone.phase, "completed");
+      assert.ok(shallowDone.rawBytes > 0 && shallowDone.rawBytes <= fullDone.rawBytes);
+
+      const cloneDest = path.join(allowedRoot, "migrated-app");
+      const cloned = await srcHarness.experimental_call("cloneFromBundle", {
+        jobId: "job-full",
+        targetRepoPath: cloneDest,
+        allowedCloneRoots: [allowedRoot],
+        expectedBundleSha256: fullDone.bundleSha256!,
+        dietMode: true,
+      });
+      assert.equal(cloned.headSha, c2);
+      assert.equal(cloned.dietMode, true);
+      assert.equal(git(cloneDest, ["config", "--get", "gangway.diet"]), "true");
+
+      // Symlink parent escape blocked
+      symlinkSync(outsideRoot, path.join(allowedRoot, "sneaky-link"));
+      await assert.rejects(
+        () => srcHarness.experimental_call("cloneFromBundle", {
+          jobId: "job-full",
+          targetRepoPath: path.join(allowedRoot, "sneaky-link", "pwned"),
+          allowedCloneRoots: [allowedRoot],
+          expectedBundleSha256: fullDone.bundleSha256!,
+        }),
+        /PATH_OUTSIDE_ROOT/,
+      );
+
+      // Outside root blocked
+      await assert.rejects(
+        () => srcHarness.experimental_call("cloneFromBundle", {
+          jobId: "job-full",
+          targetRepoPath: path.join(outsideRoot, "direct-escape"),
+          allowedCloneRoots: [allowedRoot],
+          expectedBundleSha256: fullDone.bundleSha256!,
+        }),
+        /PATH_OUTSIDE_ROOT/,
+      );
+
+      // 9. cleanupTransfers respects preserveJobIds and maxAgeMs/maxTotalBytes
+      const oldDir = path.join(srcData, "transfers", "job-old");
+      mkdirSync(oldDir, { recursive: true });
+      writeFileSync(path.join(oldDir, "blob.bin"), Buffer.alloc(4096, 1));
+      const oldDate = new Date(Date.now() - 10_000);
+      utimesSync(path.join(oldDir, "blob.bin"), oldDate, oldDate);
+      utimesSync(oldDir, oldDate, oldDate);
+
+      const gc = await srcHarness.experimental_call("cleanupTransfers", {
+        preserveJobIds: ["job-full", "job-inc"],
+        maxAgeMs: 5_000,
+      });
+      assert.ok(gc.removedCount >= 1);
+      assert.equal(existsSync(oldDir), false);
+      assert.equal(existsSync(path.join(srcData, "transfers", "job-full")), true);
+      assert.equal(existsSync(path.join(srcData, "transfers", "job-inc")), true);
+    } finally {
+      await srcHarness.experimental_dispose();
+      await dstHarness.experimental_dispose();
+    }
+  });
+});
+
+describe("host-engine: file manifest, delta patch/full, worktrees & mutex/retry", () => {
+  it("handles NFC/NFD Chinese paths, chmod 0755, deletions, secrets, submodules, LFS, binary, symlinks, patch-vs-full & CAS", async () => {
+    const src = makeTempDir("gw-dsrc-");
+    const subRepo = makeTempDir("gw-sub-");
+    const outside = makeTempDir("gw-out-");
+    const dataDir = makeTempDir("gw-ddata-");
+
+    initRepo(subRepo);
+    const subHead = commitFile(subRepo, "sub.txt", "sub\n", "sub init");
+
+    initRepo(src);
+    const largeLines = Array.from({ length: 400 }, (_, i) => `line-${i}-payload-content-alpha-beta`).join("\n") + "\n";
+    commitFile(src, "large.txt", largeLines, "add large");
+    commitFile(src, "remove-me.txt", "bye\n", "add removable");
+    commitFile(src, "run.sh", "#!/bin/sh\necho old\n", "add script", 0o755);
+    commitFile(src, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n", "add gitattributes");
+    git(src, ["update-index", "--add", "--cacheinfo", `160000,${subHead},vendor-sub`]);
+    git(src, ["commit", "-m", "add submodule gitlink"]);
+    const baseSha = git(src, ["rev-parse", "HEAD"]);
+    const baseLargeOid = git(src, ["rev-parse", "HEAD:large.txt"]);
+
+    // Modify large.txt with 1 small line change -> patch should beat 0.65 * full
+    writeFileSync(path.join(src, "large.txt"), largeLines + "ONE_SMALL_ADDITION\n");
+    // Delete remove-me.txt
+    rmSync(path.join(src, "remove-me.txt"));
+    // Update executable script
+    writeFileSync(path.join(src, "run.sh"), "#!/bin/sh\necho new\n");
+    chmodSync(path.join(src, "run.sh"), 0o755);
+    // Add Chinese path (NFD input if normalized)
+    const chineseNfc = "笔记/示例文件.txt".normalize("NFC");
+    const chineseNfd = "café.txt".normalize("NFD");
+    mkdirSync(path.join(src, "笔记"), { recursive: true });
+    writeFileSync(path.join(src, chineseNfc), "中文内容\n");
+    writeFileSync(path.join(src, chineseNfd), "coffee\n");
+    // Add LFS file, binary file, .env (secret), .env.example (safe), escaping symlink, ignored file
+    writeFileSync(path.join(src, "asset.bin"), Buffer.from([0x01, 0x00, 0x02]));
+    writeFileSync(path.join(src, ".env"), "SECRET=123\n");
+    writeFileSync(path.join(src, ".env.example"), "SECRET=changeme\n");
+    writeFileSync(path.join(outside, "leak.txt"), "top-secret");
+    symlinkSync(path.join(outside, "leak.txt"), path.join(src, "evil-link.txt"));
+    mkdirSync(path.join(src, "node_modules", "pkg"), { recursive: true });
+    writeFileSync(path.join(src, "node_modules", "pkg", "index.js"), "ignored");
+
+    const harness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir, tempDir: makeTempDir("gw-dtmp-") },
+    });
+
+    try {
+      const manifest = await harness.experimental_call("collectFileManifest", {
+        repoPath: src,
+        includeUntracked: true,
+      });
+
+      assert.ok(manifest.skippedSecretCount >= 1);
+      assert.ok(manifest.skippedIgnoredCount >= 1);
+      const byPath = new Map(manifest.entries.map((e) => [e.relativePathNfc, e]));
+      assert.equal(byPath.has(".env"), false);
+      assert.equal(byPath.has(".env.example"), true);
+      assert.equal(byPath.has("evil-link.txt"), false);
+      assert.equal(byPath.get("asset.bin")?.isLfs, true);
+      assert.equal(byPath.get("asset.bin")?.isBinary, true);
+      assert.equal(byPath.get("run.sh")?.mode, "100755");
+      assert.equal(byPath.get("remove-me.txt")?.status, "D");
+      assert.equal(byPath.get("café.txt")?.relativePathNfc, "café.txt".normalize("NFC"));
+      assert.equal(byPath.get("large.txt")?.baseBlobOid, baseLargeOid);
+
+      // Submodule gitlink modified => explicitly skipped & counted
+      git(src, ["clone", subRepo, path.join(src, "vendor-sub")]);
+      commitFile(path.join(src, "vendor-sub"), "dirty.txt", "changed\n", "sub commit");
+      const manifestSub = await harness.experimental_call("collectFileManifest", {
+        repoPath: src,
+        includeUntracked: true,
+      });
+      assert.ok(manifestSub.skippedSubmoduleCount >= 1);
+
+      // maxFileBytes guard
+      await assert.rejects(
+        () => harness.experimental_call("packFileDelta", {
+          jobId: "job-too-big",
+          repoPath: src,
+          paths: ["large.txt"],
+          maxFileBytes: 100,
+        }),
+        /SIZE_GUARD/,
+      );
+
+      // Pack delta with knownTargetBaseOids so large.txt uses patch
+      const packed = await harness.experimental_call("packFileDelta", {
+        jobId: "job-delta",
+        repoPath: src,
+        paths: ["large.txt", "remove-me.txt", "run.sh", chineseNfc, ".env", ".env.example"],
+        knownTargetBaseOids: { "large.txt": baseLargeOid },
+        preferredEncoding: "zstd",
+      });
+      assert.equal(packed.patchCount, 1);
+      assert.deepEqual(packed.skippedSecretPaths, [".env"]);
+      assert.equal(packed.fileCount, 5);
+
+      // Apply to staging_patch
+      const staged = await harness.experimental_call("applyFileDelta", {
+        jobId: "job-delta",
+        repoPath: src,
+        expectedArtifactSha256: packed.artifactSha256,
+        encoding: packed.encoding,
+        destination: "staging_patch",
+      });
+      assert.ok(staged.stagingPatchPath && existsSync(staged.stagingPatchPath));
+
+      // Create isolated worktree and apply delta + verify chmod + deletion + CAS conflict
+      const wt = await harness.experimental_call("createIsolatedWorktree", {
+        worktreeId: "wt-delta-1",
+        jobId: "job-delta",
+        repoPath: src,
+        baseRef: baseSha,
+      });
+      assert.ok(existsSync(wt.worktreePath));
+
+      // Tamper remove-me.txt in target worktree to verify deletion CAS conflict!
+      writeFileSync(path.join(wt.worktreePath, "remove-me.txt"), "modified-locally\n");
+      const applied = await harness.experimental_call("applyFileDelta", {
+        jobId: "job-delta",
+        repoPath: src,
+        targetWorktreePath: wt.worktreePath,
+        expectedArtifactSha256: packed.artifactSha256,
+        encoding: packed.encoding,
+        destination: "isolated_worktree",
+        expectedTargetHashes: {
+          "remove-me.txt": sha256("bye\n"),
+        },
+      });
+      assert.deepEqual(applied.conflicts, ["remove-me.txt"]);
+      assert.equal(existsSync(path.join(wt.worktreePath, "remove-me.txt")), true);
+      assert.ok(readFileSync(path.join(wt.worktreePath, "large.txt"), "utf8").endsWith("ONE_SMALL_ADDITION\n"));
+      assert.equal(statSync(path.join(wt.worktreePath, "run.sh")).mode & 0o111, 0o111);
+      assert.equal(readFileSync(path.join(wt.worktreePath, chineseNfc), "utf8"), "中文内容\n");
+      assert.equal(existsSync(path.join(wt.worktreePath, ".env")), false);
+      assert.equal(existsSync(path.join(wt.worktreePath, ".env.example")), true);
+
+      // Case-insensitive collision preflight check
+      writeFileSync(path.join(src, "CaseItem.ts"), "a\n");
+      const caseCollided = await harness.experimental_call("packFileDelta", {
+        jobId: "job-case",
+        repoPath: src,
+        paths: ["CaseItem.ts", "caseitem.ts"],
+        preferredEncoding: "gzip",
+      });
+      await assert.rejects(
+        () => harness.experimental_call("applyFileDelta", {
+          jobId: "job-case",
+          repoPath: src,
+          targetWorktreePath: wt.worktreePath,
+          expectedArtifactSha256: caseCollided.artifactSha256,
+          encoding: caseCollided.encoding,
+          destination: "isolated_worktree",
+        }),
+        /CASE_COLLISION/,
+      );
+
+      // Worktree list & safe removal
+      const list = await harness.experimental_call("listManagedWorktrees", { repoPath: src });
+      assert.equal(list.worktrees.length, 1);
+      assert.equal(list.worktrees[0]?.worktreeId, "wt-delta-1");
+
+      await assert.rejects(
+        () => harness.experimental_call("removeIsolatedWorktree", {
+          worktreeId: "wt-delta-1",
+          repoPath: src,
+          worktreePath: outside,
+        }),
+        /PATH_OUTSIDE_ROOT/,
+      );
+
+      const removed = await harness.experimental_call("removeIsolatedWorktree", {
+        worktreeId: "wt-delta-1",
+        repoPath: src,
+        worktreePath: wt.worktreePath,
+      });
+      assert.equal(removed.removed, true);
+      assert.equal(removed.pruned, true);
+      assert.equal(existsSync(wt.worktreePath), false);
+    } finally {
+      await harness.experimental_dispose();
+    }
+  });
+
+  it("serializes mutating operations via withRepoMutex and retries transient index.lock", async () => {
+    const repo = makeTempDir("gw-mutex-");
+    initRepo(repo);
+    commitFile(repo, "a.txt", "init\n", "init");
+
+    const events: string[] = [];
+    await Promise.all([
+      withRepoMutex(repo, async () => {
+        events.push("start-1");
+        await new Promise((r) => setTimeout(r, 40));
+        events.push("end-1");
+      }),
+      withRepoMutex(repo, async () => {
+        events.push("start-2");
+        events.push("end-2");
+      }),
+    ]);
+    assert.deepEqual(events, ["start-1", "end-1", "start-2", "end-2"]);
+
+    // Transient index.lock retry
+    const lockPath = path.join(repo, ".git", "index.lock");
+    writeFileSync(path.join(repo, "b.txt"), "new\n");
+    writeFileSync(lockPath, "");
+    const timer = setTimeout(() => {
+      rmSync(lockPath, { force: true });
+    }, 80);
+    try {
+      const res = await runGit({
+        cwd: repo,
+        args: ["add", "b.txt"],
+        retryIndexLock: true,
+      });
+      assert.equal(res.exitCode, 0);
+    } finally {
+      clearTimeout(timer);
+      rmSync(lockPath, { force: true });
+    }
+  });
+});

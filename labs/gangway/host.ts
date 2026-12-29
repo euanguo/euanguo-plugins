@@ -1,40 +1,36 @@
 import { execFileSync } from "node:child_process";
-import zlib from "node:zlib";
 import { experimental_defineHostEntry } from "@get-bb/plugin-sdk/host";
 import { gangwayHostContract, gangwayHostSignals } from "./src/shared/contract.ts";
 import { DEFAULT_LAN_CHUNK_BYTES } from "./src/shared/policy-rules.ts";
 import type { HostCapabilities, SupportedEncoding } from "./src/shared/types.ts";
+import {
+  applyBundle,
+  cloneFromBundle,
+  createBundleJobManager,
+  deleteRef,
+} from "./src/host/bundle-ops.ts";
+import {
+  applyFileDelta,
+  collectFileManifest,
+  detectSupportedEncodings,
+  packFileDelta,
+} from "./src/host/file-delta.ts";
+import { inspectRepo, readDiff, scanRepos } from "./src/host/git-probe.ts";
+import { cleanupTransfers, readChunk, writeChunk } from "./src/host/transfer-store.ts";
+import { createRepoWatcherManager } from "./src/host/watcher.ts";
+import {
+  createIsolatedWorktree,
+  listManagedWorktrees,
+  removeIsolatedWorktree,
+} from "./src/host/worktree-ops.ts";
 
-function notImplemented(method: string): never {
-  throw new Error(`NOT_IMPLEMENTED_YET: host handler "${method}" is scheduled for Wave 2A.`);
-}
+const bundleJobs = createBundleJobManager();
+const watchers = createRepoWatcherManager();
+let lastDataDir: string | null = null;
 
-function detectSupportedEncodings(): SupportedEncoding[] {
-  const encodings: SupportedEncoding[] = [];
-  const zlibAny = zlib as typeof zlib & {
-    zstdCompressSync?: (input: Buffer) => Buffer;
-    zstdDecompressSync?: (input: Buffer) => Buffer;
-  };
-  if (
-    typeof zlibAny.zstdCompressSync === "function" &&
-    typeof zlibAny.zstdDecompressSync === "function"
-  ) {
-    try {
-      const sample = Buffer.from("gangway-zstd-probe");
-      const compressed = zlibAny.zstdCompressSync(sample);
-      const restored = zlibAny.zstdDecompressSync(compressed);
-      if (sample.equals(restored)) {
-        encodings.push("zstd");
-      }
-    } catch {
-      /* fall through to gzip/identity */
-    }
-  }
-  if (typeof zlib.gzipSync === "function" && typeof zlib.gunzipSync === "function") {
-    encodings.push("gzip");
-  }
-  encodings.push("identity");
-  return encodings;
+function rememberDataDir(dataDir: string): string {
+  lastDataDir = dataDir;
+  return dataDir;
 }
 
 function detectGitVersion(): string | null {
@@ -67,28 +63,79 @@ export default experimental_defineHostEntry({
   contract: gangwayHostContract,
   experimental_signals: gangwayHostSignals,
   handlers: {
-    probeCapabilities: () => probeHostCapabilities(),
-    scanRepos: () => notImplemented("scanRepos"),
-    inspectRepo: () => notImplemented("inspectRepo"),
-    startBundleJob: () => notImplemented("startBundleJob"),
-    bundleJobStatus: () => notImplemented("bundleJobStatus"),
-    readChunk: () => notImplemented("readChunk"),
-    writeChunk: () => notImplemented("writeChunk"),
-    applyBundle: () => notImplemented("applyBundle"),
-    collectFileManifest: () => notImplemented("collectFileManifest"),
-    packFileDelta: () => notImplemented("packFileDelta"),
-    applyFileDelta: () => notImplemented("applyFileDelta"),
-    createIsolatedWorktree: () => notImplemented("createIsolatedWorktree"),
-    removeIsolatedWorktree: () => notImplemented("removeIsolatedWorktree"),
-    listManagedWorktrees: () => notImplemented("listManagedWorktrees"),
-    watchRepo: () => notImplemented("watchRepo"),
-    unwatchRepo: () => notImplemented("unwatchRepo"),
-    cleanupTransfers: () => notImplemented("cleanupTransfers"),
-    readDiff: () => notImplemented("readDiff"),
-    cloneFromBundle: () => notImplemented("cloneFromBundle"),
-    deleteRef: () => notImplemented("deleteRef"),
+    probeCapabilities: (_input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return probeHostCapabilities();
+    },
+    scanRepos: (input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return scanRepos(input, context.signal);
+    },
+    inspectRepo: (input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return inspectRepo(input, context.signal);
+    },
+    startBundleJob: (input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return bundleJobs.startBundleJob(input, context);
+    },
+    bundleJobStatus: (input, context) =>
+      bundleJobs.bundleJobStatus(rememberDataDir(context.experimental_paths.dataDir), input),
+    readChunk: (input, context) =>
+      readChunk(rememberDataDir(context.experimental_paths.dataDir), input),
+    writeChunk: (input, context) =>
+      writeChunk(rememberDataDir(context.experimental_paths.dataDir), input),
+    applyBundle: (input, context) =>
+      applyBundle(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
+    collectFileManifest: (input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return collectFileManifest(input, context.signal);
+    },
+    packFileDelta: (input, context) =>
+      packFileDelta(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
+    applyFileDelta: (input, context) =>
+      applyFileDelta(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
+    createIsolatedWorktree: (input, context) =>
+      createIsolatedWorktree(
+        rememberDataDir(context.experimental_paths.dataDir),
+        input,
+        context.signal,
+      ),
+    removeIsolatedWorktree: (input, context) =>
+      removeIsolatedWorktree(
+        rememberDataDir(context.experimental_paths.dataDir),
+        input,
+        context.signal,
+      ),
+    listManagedWorktrees: (input, context) =>
+      listManagedWorktrees(rememberDataDir(context.experimental_paths.dataDir), input),
+    watchRepo: (input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return watchers.watchRepo(input, context);
+    },
+    unwatchRepo: (input) => watchers.unwatchRepo(input),
+    cleanupTransfers: (input, context) => {
+      const dataDir = rememberDataDir(context.experimental_paths.dataDir);
+      const preserved = [...new Set([...input.preserveJobIds, ...bundleJobs.getActiveJobIds()])];
+      return cleanupTransfers(dataDir, { ...input, preserveJobIds: preserved });
+    },
+    readDiff: (input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return readDiff(input, context.signal);
+    },
+    cloneFromBundle: (input, context) =>
+      cloneFromBundle(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
+    deleteRef: (input, context) => {
+      rememberDataDir(context.experimental_paths.dataDir);
+      return deleteRef(input, context.signal);
+    },
   },
-  dispose: () => {
-    /* Wave 2A will release active watchers, jobs, and worker leases here. */
+  dispose: async () => {
+    await watchers.disposeAll();
+    const activeIds = bundleJobs.getActiveJobIds();
+    await bundleJobs.disposeAll();
+    if (lastDataDir !== null) {
+      cleanupTransfers(lastDataDir, { preserveJobIds: activeIds });
+    }
   },
 });

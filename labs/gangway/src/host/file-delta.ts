@@ -1,0 +1,848 @@
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  realpathSync,
+} from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import zlib from "node:zlib";
+import {
+  DEFAULT_MAX_FILE_MB,
+  isIgnoredPath,
+  isSecretPath,
+  MIB,
+  normalizeRelativePosixPath,
+  PATCH_RATIO_THRESHOLD,
+} from "../shared/policy-rules.ts";
+import type { SupportedEncoding, WorkingFileStatus } from "../shared/types.ts";
+import {
+  assertSafeId,
+  BINARY_PROBE_BYTES,
+  fileHasNulInHead,
+  GitExecError,
+  isInsideDirectory,
+  resolveContainedRealPath,
+  runGit,
+  runGitBuffer,
+  withRepoMutex,
+} from "./git-exec.ts";
+import {
+  assembleVerifiedArtifact,
+  atomicWriteFile,
+  ensureTransfersDir,
+  getSourceArtifactPath,
+  sha256FileHex,
+  sha256Hex,
+} from "./transfer-store.ts";
+
+const FRAME_MAGIC = Buffer.from("GWD1", "ascii");
+const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
+
+type ZlibWithZstd = typeof zlib & {
+  zstdCompressSync?: (input: Buffer) => Buffer;
+  zstdDecompressSync?: (input: Buffer, options?: { maxOutputLength?: number }) => Buffer;
+};
+
+interface DeltaFrameEntryHeader {
+  path: string;
+  status: WorkingFileStatus;
+  mode: string;
+  kind: "full" | "patch" | "delete";
+  byteLength: number;
+  sha256: string | null;
+  baseBlobOid?: string | null;
+}
+
+interface DeltaFrameHeader {
+  version: 1;
+  entries: DeltaFrameEntryHeader[];
+}
+
+export function detectSupportedEncodings(): SupportedEncoding[] {
+  const encodings: SupportedEncoding[] = [];
+  const z = zlib as ZlibWithZstd;
+  if (typeof z.zstdCompressSync === "function" && typeof z.zstdDecompressSync === "function") {
+    try {
+      const sample = Buffer.from("gangway-zstd-probe");
+      const compressed = z.zstdCompressSync(sample);
+      const restored = z.zstdDecompressSync(compressed);
+      if (sample.equals(restored)) {
+        encodings.push("zstd");
+      }
+    } catch {
+      /* fall through to gzip/identity */
+    }
+  }
+  if (typeof zlib.gzipSync === "function" && typeof zlib.gunzipSync === "function") {
+    encodings.push("gzip");
+  }
+  encodings.push("identity");
+  return encodings;
+}
+
+function negotiateEncoding(preferred: SupportedEncoding | undefined): SupportedEncoding {
+  const supported = detectSupportedEncodings();
+  if (preferred && supported.includes(preferred)) {
+    return preferred;
+  }
+  return supported[0] ?? "identity";
+}
+
+function compressBuffer(input: Buffer, encoding: SupportedEncoding): Buffer {
+  const z = zlib as ZlibWithZstd;
+  if (encoding === "zstd" && typeof z.zstdCompressSync === "function") {
+    return z.zstdCompressSync(input);
+  }
+  if (encoding === "gzip") {
+    return zlib.gzipSync(input);
+  }
+  return input;
+}
+
+function decompressBuffer(input: Buffer, encoding: SupportedEncoding): Buffer {
+  const z = zlib as ZlibWithZstd;
+  if (encoding === "zstd") {
+    if (typeof z.zstdDecompressSync !== "function") {
+      throw new GitExecError("GIT_FAILED", "zstd decompression is not supported on this host.");
+    }
+    return z.zstdDecompressSync(input, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+  }
+  if (encoding === "gzip") {
+    return zlib.gunzipSync(input, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+  }
+  if (input.length > MAX_DECOMPRESSED_BYTES) {
+    throw new GitExecError("GIT_FAILED", "Delta frame exceeds max decompressed size limit.");
+  }
+  return input;
+}
+
+function encodeDeltaFrame(entries: DeltaFrameEntryHeader[], payloads: Buffer[]): Buffer {
+  const headerBuf = Buffer.from(
+    JSON.stringify({ version: 1, entries } satisfies DeltaFrameHeader),
+    "utf8",
+  );
+  const lengthBuf = Buffer.allocUnsafe(4);
+  lengthBuf.writeUInt32BE(headerBuf.length, 0);
+  return Buffer.concat([FRAME_MAGIC, lengthBuf, headerBuf, ...payloads]);
+}
+
+function decodeDeltaFrame(raw: Buffer): {
+  header: DeltaFrameHeader;
+  payloads: Buffer[];
+} {
+  if (raw.length < 8 || !raw.subarray(0, 4).equals(FRAME_MAGIC)) {
+    throw new GitExecError("GIT_FAILED", "Invalid delta frame header magic.");
+  }
+  const headerLen = raw.readUInt32BE(4);
+  if (8 + headerLen > raw.length) {
+    throw new GitExecError("GIT_FAILED", "Truncated delta frame header.");
+  }
+  const header = JSON.parse(raw.subarray(8, 8 + headerLen).toString("utf8")) as DeltaFrameHeader;
+  if (!header || header.version !== 1 || !Array.isArray(header.entries)) {
+    throw new GitExecError("GIT_FAILED", "Unsupported delta frame version.");
+  }
+  let cursor = 8 + headerLen;
+  const payloads: Buffer[] = [];
+  for (const entry of header.entries) {
+    if (
+      typeof entry.byteLength !== "number" ||
+      entry.byteLength < 0 ||
+      cursor + entry.byteLength > raw.length
+    ) {
+      throw new GitExecError("GIT_FAILED", `Corrupt delta frame payload for ${entry.path}.`);
+    }
+    payloads.push(raw.subarray(cursor, cursor + entry.byteLength));
+    cursor += entry.byteLength;
+  }
+  if (cursor !== raw.length) {
+    throw new GitExecError("GIT_FAILED", "Delta frame has unexpected trailing bytes.");
+  }
+  return { header, payloads };
+}
+
+interface ParsedStatusEntry {
+  readonly rawPath: string;
+  readonly rawOriginalPath?: string;
+  readonly status: WorkingFileStatus;
+  readonly isUntracked: boolean;
+}
+
+function parsePorcelainStatusEntries(porcelainZ: string): ParsedStatusEntry[] {
+  const out: ParsedStatusEntry[] = [];
+  const tokens = porcelainZ.split("\0");
+  let i = 0;
+  while (i < tokens.length) {
+    const record = tokens[i] ?? "";
+    i += 1;
+    if (record.length < 4) continue;
+    const x = record[0]!;
+    const y = record[1]!;
+    const rawPath = record.slice(3);
+
+    if (x === "?" && y === "?") {
+      out.push({ rawPath, status: "A", isUntracked: true });
+      continue;
+    }
+    if (x === "R" || y === "R") {
+      const rawOriginalPath = tokens[i] ?? "";
+      i += 1;
+      out.push({ rawPath, rawOriginalPath, status: "R", isUntracked: false });
+      continue;
+    }
+    if (x === "C" || y === "C") {
+      const rawOriginalPath = tokens[i] ?? "";
+      i += 1;
+      out.push({ rawPath, rawOriginalPath, status: "A", isUntracked: false });
+      continue;
+    }
+    if (y === "D" || x === "D") {
+      out.push({ rawPath, status: "D", isUntracked: false });
+      continue;
+    }
+    if (x === "A" || y === "A") {
+      out.push({ rawPath, status: "A", isUntracked: false });
+      continue;
+    }
+    out.push({ rawPath, status: "M", isUntracked: false });
+  }
+  return out;
+}
+
+interface IndexEntryInfo {
+  readonly mode: string;
+  readonly blobOid: string;
+}
+
+async function readIndexMap(
+  repoPath: string,
+  paths?: readonly string[],
+  signal?: AbortSignal,
+): Promise<Map<string, IndexEntryInfo>> {
+  const args = paths && paths.length > 0 ? ["ls-files", "-s", "-z", "--", ...paths] : ["ls-files", "-s", "-z"];
+  const res = await runGit({
+    cwd: repoPath,
+    args,
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  const map = new Map<string, IndexEntryInfo>();
+  if (res.exitCode !== 0 || !res.stdout) return map;
+  for (const rec of res.stdout.split("\0")) {
+    if (!rec) continue;
+    const tabIdx = rec.indexOf("\t");
+    if (tabIdx <= 0) continue;
+    const meta = rec.slice(0, tabIdx).trim().split(/\s+/);
+    const mode = meta[0] ?? "";
+    const blobOid = meta[1] ?? "";
+    const stage = meta[2] ?? "0";
+    if (stage !== "0" && map.has(rec.slice(tabIdx + 1).normalize("NFC"))) continue;
+    const norm = normalizeRelativePosixPath(rec.slice(tabIdx + 1));
+    if (norm.ok && blobOid) {
+      map.set(norm.path, { mode, blobOid });
+    }
+  }
+  return map;
+}
+
+async function detectLfsPaths(
+  repoPath: string,
+  rawPaths: readonly string[],
+  signal?: AbortSignal,
+): Promise<Set<string>> {
+  const lfsSet = new Set<string>();
+  if (rawPaths.length === 0) return lfsSet;
+  const res = await runGit({
+    cwd: repoPath,
+    args: ["check-attr", "--stdin", "-z", "filter"],
+    stdin: `${rawPaths.join("\0")}\0`,
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  if (res.exitCode !== 0 || !res.stdout) return lfsSet;
+  const parts = res.stdout.split("\0");
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const filePath = parts[i] ?? "";
+    const value = parts[i + 2] ?? "";
+    if (value === "lfs") {
+      const norm = normalizeRelativePosixPath(filePath);
+      if (norm.ok) lfsSet.add(norm.path);
+    }
+  }
+  return lfsSet;
+}
+
+export async function collectFileManifest(
+  input: {
+    readonly repoPath: string;
+    readonly paths?: readonly string[];
+    readonly extraIgnoreGlobs?: readonly string[];
+    readonly includeUntracked?: boolean;
+    readonly maxFiles?: number;
+  },
+  signal?: AbortSignal,
+) {
+  const repoPath = path.resolve(input.repoPath);
+  const realRepoRoot = realpathSync(repoPath);
+  const includeUntracked = input.includeUntracked ?? true;
+  const extraIgnoreGlobs = input.extraIgnoreGlobs ?? [];
+  const maxFiles = input.maxFiles ?? 2000;
+
+  let pathFilter: Set<string> | null = null;
+  if (input.paths && input.paths.length > 0) {
+    pathFilter = new Set();
+    for (const p of input.paths) {
+      const norm = normalizeRelativePosixPath(p);
+      if (norm.ok) pathFilter.add(norm.path);
+    }
+  }
+
+  const [headRes, statusRes, indexMap] = await Promise.all([
+    runGit({
+      cwd: repoPath,
+      args: ["rev-parse", "--verify", "--quiet", "HEAD"],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    }),
+    runGit({
+      cwd: repoPath,
+      args: ["status", "--porcelain=v1", "-z", includeUntracked ? "-uall" : "-uno"],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    }),
+    readIndexMap(repoPath, undefined, signal),
+  ]);
+
+  const headSha = headRes.exitCode === 0 ? headRes.stdout.trim() || null : null;
+  const rawEntries = parsePorcelainStatusEntries(statusRes.stdout);
+  const candidateRawPaths = rawEntries.map((e) => e.rawPath);
+  const lfsSet = await detectLfsPaths(repoPath, candidateRawPaths, signal);
+
+  let skippedSecretCount = 0;
+  let skippedIgnoredCount = 0;
+  let skippedSubmoduleCount = 0;
+  let truncated = false;
+
+  const entries: Array<{
+    relativePathNfc: string;
+    status: WorkingFileStatus;
+    mode: string;
+    sizeBytes: number;
+    baseBlobOid: string | null;
+    sha256: string | null;
+    isBinary: boolean;
+    isUntracked: boolean;
+    isSubmodule: boolean;
+    isLfs: boolean;
+    originalPathNfc?: string;
+  }> = [];
+
+  for (const item of rawEntries) {
+    const norm = normalizeRelativePosixPath(item.rawPath);
+    if (!norm.ok) {
+      skippedIgnoredCount += 1;
+      continue;
+    }
+    const relNfc = norm.path;
+    const origNorm = item.rawOriginalPath
+      ? normalizeRelativePosixPath(item.rawOriginalPath)
+      : null;
+    const origNfc = origNorm?.ok ? origNorm.path : undefined;
+
+    if (pathFilter && !pathFilter.has(relNfc) && !(origNfc && pathFilter.has(origNfc))) {
+      continue;
+    }
+    if (isIgnoredPath(relNfc, extraIgnoreGlobs)) {
+      skippedIgnoredCount += 1;
+      continue;
+    }
+    if (isSecretPath(relNfc) || (origNfc && isSecretPath(origNfc))) {
+      skippedSecretCount += 1;
+      continue;
+    }
+
+    const indexInfo = indexMap.get(relNfc);
+    if (indexInfo?.mode === "160000") {
+      skippedSubmoduleCount += 1;
+      continue;
+    }
+
+    if (item.status === "D") {
+      if (entries.length >= maxFiles) {
+        truncated = true;
+        break;
+      }
+      entries.push({
+        relativePathNfc: relNfc,
+        status: "D",
+        mode: indexInfo?.mode || "100644",
+        sizeBytes: 0,
+        baseBlobOid: indexInfo?.blobOid ?? null,
+        sha256: null,
+        isBinary: false,
+        isUntracked: false,
+        isSubmodule: false,
+        isLfs: lfsSet.has(relNfc),
+      });
+      continue;
+    }
+
+    // Use raw path on disk to work accurately on both NFD macOS and NFC Linux.
+    const candidateAbs = path.join(realRepoRoot, item.rawPath);
+    let resolvedReal: string;
+    try {
+      const checked = resolveContainedRealPath(realRepoRoot, candidateAbs);
+      resolvedReal = checked.resolvedPath;
+    } catch {
+      skippedIgnoredCount += 1;
+      continue;
+    }
+
+    let stat;
+    try {
+      stat = lstatSync(resolvedReal);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      try {
+        const targetReal = realpathSync(resolvedReal);
+        if (!isInsideDirectory(realRepoRoot, targetReal)) {
+          skippedIgnoredCount += 1;
+          continue;
+        }
+      } catch {
+        skippedIgnoredCount += 1;
+        continue;
+      }
+      // Skip symlinks from regular file delta manifests.
+      skippedIgnoredCount += 1;
+      continue;
+    }
+    if (stat.isDirectory()) {
+      if (existsSync(path.join(resolvedReal, ".git"))) {
+        skippedSubmoduleCount += 1;
+      } else {
+        skippedIgnoredCount += 1;
+      }
+      continue;
+    }
+    if (!stat.isFile()) continue;
+
+    if (entries.length >= maxFiles) {
+      truncated = true;
+      break;
+    }
+
+    const digest = await sha256FileHex(resolvedReal);
+    const mode = (stat.mode & 0o111) !== 0 ? "100755" : indexInfo?.mode === "100755" ? "100755" : "100644";
+    entries.push({
+      relativePathNfc: relNfc,
+      status: item.status,
+      mode,
+      sizeBytes: stat.size,
+      baseBlobOid: indexInfo?.blobOid ?? null,
+      sha256: digest,
+      isBinary: fileHasNulInHead(resolvedReal),
+      isUntracked: item.isUntracked,
+      isSubmodule: false,
+      isLfs: lfsSet.has(relNfc),
+      ...(origNfc ? { originalPathNfc: origNfc } : {}),
+    });
+  }
+
+  return {
+    repoPath,
+    headSha,
+    entries,
+    skippedSecretCount,
+    skippedIgnoredCount,
+    skippedSubmoduleCount,
+    truncated,
+  };
+}
+
+export async function packFileDelta(
+  dataDir: string,
+  input: {
+    readonly jobId: string;
+    readonly repoPath: string;
+    readonly paths: readonly string[];
+    readonly knownTargetBaseOids?: Readonly<Record<string, string>>;
+    readonly preferredEncoding?: SupportedEncoding;
+    readonly maxFileBytes?: number;
+  },
+  signal?: AbortSignal,
+) {
+  const jobId = assertSafeId(input.jobId, "jobId");
+  const repoPath = path.resolve(input.repoPath);
+  const realRepoRoot = realpathSync(repoPath);
+  const maxFileBytes = input.maxFileBytes ?? DEFAULT_MAX_FILE_MB * MIB;
+  const encoding = negotiateEncoding(input.preferredEncoding);
+
+  const normalizedPaths: string[] = [];
+  const seen = new Set<string>();
+  const skippedSecretPaths: string[] = [];
+
+  for (const raw of input.paths) {
+    const norm = normalizeRelativePosixPath(raw);
+    if (!norm.ok) {
+      throw new GitExecError("GIT_INVALID_ARG", `Invalid delta path "${raw}": ${norm.reason}`);
+    }
+    if (seen.has(norm.path)) continue;
+    seen.add(norm.path);
+    if (isSecretPath(norm.path)) {
+      skippedSecretPaths.push(norm.path);
+      continue;
+    }
+    normalizedPaths.push(norm.path);
+  }
+
+  const indexMap = normalizedPaths.length > 0
+    ? await readIndexMap(repoPath, normalizedPaths, signal)
+    : new Map<string, IndexEntryInfo>();
+
+  const frameEntries: DeltaFrameEntryHeader[] = [];
+  const payloads: Buffer[] = [];
+  let totalRawBytes = 0;
+  let patchCount = 0;
+
+  for (const relPath of normalizedPaths) {
+    const indexInfo = indexMap.get(relPath);
+    if (indexInfo?.mode === "160000") {
+      continue;
+    }
+
+    const candidateAbs = path.join(realRepoRoot, relPath);
+    const { resolvedPath } = resolveContainedRealPath(realRepoRoot, candidateAbs);
+
+    let stat;
+    try {
+      stat = lstatSync(resolvedPath);
+    } catch {
+      // Missing on disk => deletion entry
+      frameEntries.push({
+        path: relPath,
+        status: "D",
+        mode: indexInfo?.mode || "100644",
+        kind: "delete",
+        byteLength: 0,
+        sha256: null,
+        baseBlobOid: indexInfo?.blobOid ?? null,
+      });
+      continue;
+    }
+
+    if (stat.isSymbolicLink()) {
+      throw new GitExecError(
+        "GIT_INVALID_ARG",
+        `SYMLINK_BLOCKED: refusing to pack symlink ${relPath}.`,
+      );
+    }
+    if (!stat.isFile()) {
+      continue;
+    }
+    if (stat.size > maxFileBytes) {
+      throw new GitExecError(
+        "GIT_FAILED",
+        `SIZE_GUARD: ${relPath} (${stat.size} B) exceeds maxFileBytes (${maxFileBytes} B).`,
+      );
+    }
+
+    const fullBuf = await fs.readFile(resolvedPath);
+    const fullSha = sha256Hex(fullBuf);
+    const isBinary = fullBuf.subarray(0, BINARY_PROBE_BYTES).includes(0);
+    const mode = (stat.mode & 0o111) !== 0 ? "100755" : "100644";
+    totalRawBytes += fullBuf.length;
+
+    const knownBaseOid = input.knownTargetBaseOids?.[relPath]?.toLowerCase();
+    const canTryPatch =
+      !isBinary &&
+      indexInfo !== undefined &&
+      knownBaseOid !== undefined &&
+      knownBaseOid === indexInfo.blobOid.toLowerCase();
+
+    let chosenPatch: Buffer | null = null;
+    if (canTryPatch) {
+      const diffRes = await runGitBuffer({
+        cwd: repoPath,
+        args: ["diff", "--no-ext-diff", "--no-textconv", "--", relPath],
+        allowNonZeroExit: true,
+        ...(signal ? { signal } : {}),
+      });
+      if (diffRes.exitCode === 0 && diffRes.stdout.length > 0 && !diffRes.stdout.includes(0)) {
+        const compressedPatchSize = compressBuffer(diffRes.stdout, encoding).length;
+        const compressedFullSize = compressBuffer(fullBuf, encoding).length;
+        if (compressedPatchSize < PATCH_RATIO_THRESHOLD * compressedFullSize) {
+          chosenPatch = diffRes.stdout;
+        }
+      }
+    }
+
+    if (chosenPatch !== null) {
+      frameEntries.push({
+        path: relPath,
+        status: "M",
+        mode,
+        kind: "patch",
+        byteLength: chosenPatch.length,
+        sha256: fullSha,
+        baseBlobOid: indexInfo!.blobOid,
+      });
+      payloads.push(chosenPatch);
+      patchCount += 1;
+    } else {
+      frameEntries.push({
+        path: relPath,
+        status: indexInfo ? "M" : "A",
+        mode,
+        kind: "full",
+        byteLength: fullBuf.length,
+        sha256: fullSha,
+        baseBlobOid: indexInfo?.blobOid ?? null,
+      });
+      payloads.push(fullBuf);
+    }
+  }
+
+  const rawFrame = encodeDeltaFrame(frameEntries, payloads);
+  const packed = compressBuffer(rawFrame, encoding);
+
+  ensureTransfersDir(dataDir, jobId);
+  const artifactPath = getSourceArtifactPath(dataDir, jobId, "delta");
+  await atomicWriteFile(artifactPath, packed);
+  const artifactSha256 = sha256Hex(packed);
+
+  return {
+    jobId,
+    encoding,
+    rawBytes: totalRawBytes,
+    packedBytes: packed.length,
+    artifactSha256,
+    fileCount: frameEntries.length,
+    patchCount,
+    skippedSecretPaths: skippedSecretPaths.slice(0, 512),
+  };
+}
+
+function assertNoCaseCollision(entries: readonly DeltaFrameEntryHeader[]): void {
+  const folded = new Map<string, string>();
+  for (const entry of entries) {
+    const key = entry.path.normalize("NFC").toLowerCase();
+    const prev = folded.get(key);
+    if (prev !== undefined && prev !== entry.path) {
+      throw new GitExecError(
+        "GIT_FAILED",
+        `CASE_COLLISION: "${prev}" and "${entry.path}" collide on case-insensitive filesystems.`,
+      );
+    }
+    folded.set(key, entry.path);
+  }
+}
+
+async function currentFileShaOrNull(absPath: string): Promise<string | null> {
+  try {
+    const stat = lstatSync(absPath);
+    if (stat.isSymbolicLink()) {
+      throw new GitExecError("GIT_INVALID_ARG", `SYMLINK_BLOCKED: ${absPath} is a symlink.`);
+    }
+    if (!stat.isFile()) return null;
+    return await sha256FileHex(absPath);
+  } catch (err) {
+    if (err instanceof GitExecError) throw err;
+    return null;
+  }
+}
+
+export async function applyFileDelta(
+  dataDir: string,
+  input: {
+    readonly jobId: string;
+    readonly repoPath: string;
+    readonly targetWorktreePath?: string;
+    readonly expectedArtifactSha256: string;
+    readonly encoding: SupportedEncoding;
+    readonly destination: "isolated_worktree" | "staging_patch" | "direct_worktree";
+    readonly expectedTargetHashes?: Readonly<Record<string, string | null>>;
+  },
+  signal?: AbortSignal,
+) {
+  const jobId = assertSafeId(input.jobId, "jobId");
+  const artifactPath = await assembleVerifiedArtifact(
+    dataDir,
+    jobId,
+    "delta",
+    input.expectedArtifactSha256,
+  );
+  const packed = await fs.readFile(artifactPath);
+  const decompressed = decompressBuffer(packed, input.encoding);
+  const { header, payloads } = decodeDeltaFrame(decompressed);
+
+  for (const entry of header.entries) {
+    const norm = normalizeRelativePosixPath(entry.path);
+    if (!norm.ok) {
+      throw new GitExecError("GIT_INVALID_ARG", `Invalid entry path "${entry.path}": ${norm.reason}`);
+    }
+    entry.path = norm.path;
+    if (isSecretPath(entry.path)) {
+      throw new GitExecError("GIT_INVALID_ARG", `SECRET_BLOCKED: refusing to apply secret path ${entry.path}.`);
+    }
+  }
+  assertNoCaseCollision(header.entries);
+
+  if (input.destination === "staging_patch") {
+    const stagingDir = path.join(path.resolve(dataDir), "staging", jobId);
+    await fs.mkdir(stagingDir, { recursive: true, mode: 0o700 });
+    const patchSections: string[] = [];
+    let appliedCount = 0;
+    let deletedCount = 0;
+
+    for (let i = 0; i < header.entries.length; i += 1) {
+      const entry = header.entries[i]!;
+      const payload = payloads[i]!;
+      if (entry.kind === "patch") {
+        patchSections.push(payload.toString("utf8"));
+        appliedCount += 1;
+      } else if (entry.kind === "full") {
+        const destFile = path.join(stagingDir, "files", entry.path);
+        const { resolvedPath } = resolveContainedRealPath(path.join(stagingDir, "files"), destFile);
+        await atomicWriteFile(resolvedPath, payload, entry.mode === "100755" ? 0o755 : 0o644);
+        appliedCount += 1;
+      } else {
+        patchSections.push(`# DELETE ${entry.path}\n`);
+        deletedCount += 1;
+      }
+    }
+
+    const stagingPatchPath = path.join(stagingDir, "changes.patch");
+    await atomicWriteFile(stagingPatchPath, patchSections.join("\n"));
+    await atomicWriteFile(
+      path.join(stagingDir, "manifest.json"),
+      JSON.stringify({ jobId, entries: header.entries }, null, 2),
+    );
+    return {
+      jobId,
+      appliedCount,
+      deletedCount,
+      stagingPatchPath,
+      targetPath: stagingDir,
+      conflicts: [] as string[],
+    };
+  }
+
+  let targetRootRaw: string;
+  if (input.destination === "isolated_worktree") {
+    if (!input.targetWorktreePath) {
+      throw new GitExecError(
+        "GIT_INVALID_ARG",
+        "targetWorktreePath is required when destination is isolated_worktree.",
+      );
+    }
+    const worktreesRoot = path.join(path.resolve(dataDir), "worktrees");
+    const checked = resolveContainedRealPath(worktreesRoot, input.targetWorktreePath);
+    targetRootRaw = checked.resolvedPath;
+  } else {
+    targetRootRaw = path.resolve(input.targetWorktreePath ?? input.repoPath);
+  }
+  const realTargetRoot = realpathSync(targetRootRaw);
+
+  return withRepoMutex(realTargetRoot, async () => {
+    const conflicts: string[] = [];
+    let appliedCount = 0;
+    let deletedCount = 0;
+    const tempPatchDir = path.join(path.resolve(dataDir), "staging", `.tmp-${jobId}-${Date.now()}`);
+
+    try {
+      for (let i = 0; i < header.entries.length; i += 1) {
+        const entry = header.entries[i]!;
+        const payload = payloads[i]!;
+        const candidateAbs = path.join(realTargetRoot, entry.path);
+        const { resolvedPath } = resolveContainedRealPath(realTargetRoot, candidateAbs);
+
+        const currentHash = await currentFileShaOrNull(resolvedPath);
+        if (
+          input.expectedTargetHashes &&
+          Object.prototype.hasOwnProperty.call(input.expectedTargetHashes, entry.path)
+        ) {
+          const expected = input.expectedTargetHashes[entry.path];
+          const normalizedExpected = expected ? expected.toLowerCase() : null;
+          if (currentHash !== normalizedExpected) {
+            conflicts.push(entry.path);
+            continue;
+          }
+        }
+
+        if (entry.kind === "delete") {
+          if (existsSync(resolvedPath)) {
+            await fs.unlink(resolvedPath);
+            deletedCount += 1;
+          }
+          continue;
+        }
+
+        if (entry.kind === "patch") {
+          await fs.mkdir(tempPatchDir, { recursive: true, mode: 0o700 });
+          const patchFile = path.join(tempPatchDir, `item-${i}.patch`);
+          await atomicWriteFile(patchFile, payload);
+
+          const checkRes = await runGit({
+            cwd: realTargetRoot,
+            args: ["apply", "--check", patchFile],
+            allowNonZeroExit: true,
+            ...(signal ? { signal } : {}),
+          });
+          if (checkRes.exitCode !== 0) {
+            conflicts.push(entry.path);
+            continue;
+          }
+
+          await runGit({
+            cwd: realTargetRoot,
+            args: ["apply", patchFile],
+            retryIndexLock: true,
+            ...(signal ? { signal } : {}),
+          });
+
+          if (entry.sha256) {
+            const afterSha = await sha256FileHex(resolvedPath);
+            if (afterSha !== entry.sha256.toLowerCase()) {
+              throw new GitExecError(
+                "GIT_FAILED",
+                `PATCH_HASH_MISMATCH: applied patch for ${entry.path} produced ${afterSha}, expected ${entry.sha256}.`,
+              );
+            }
+          }
+          chmodSync(resolvedPath, entry.mode === "100755" ? 0o755 : 0o644);
+          appliedCount += 1;
+          continue;
+        }
+
+        // kind === "full"
+        if (entry.sha256) {
+          const payloadSha = sha256Hex(payload);
+          if (payloadSha !== entry.sha256.toLowerCase()) {
+            throw new GitExecError(
+              "GIT_FAILED",
+              `PAYLOAD_DIGEST_MISMATCH: ${entry.path} expected ${entry.sha256}, got ${payloadSha}.`,
+            );
+          }
+        }
+        const targetMode = entry.mode === "100755" ? 0o755 : 0o644;
+        await atomicWriteFile(resolvedPath, payload, targetMode);
+        chmodSync(resolvedPath, targetMode);
+        appliedCount += 1;
+      }
+    } finally {
+      await fs.rm(tempPatchDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+
+    return {
+      jobId,
+      appliedCount,
+      deletedCount,
+      stagingPatchPath: null,
+      targetPath: realTargetRoot,
+      conflicts: conflicts.slice(0, 512),
+    };
+  });
+}
