@@ -43,6 +43,8 @@ export interface OffloadVerifyRequest {
   readonly title?: string | null;
   readonly autoCleanup?: boolean;
   readonly profile?: ThrottleProfile;
+  readonly approvalRequestId?: string | null;
+  readonly approvalAlreadyGranted?: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -86,7 +88,8 @@ export class OffloadManager {
   private readonly generateId: (prefix: string) => string;
 
   private readonly tracked = new Map<string, TrackedOffloadRecord>();
-  private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
+  private persistChain: Promise<void> = Promise.resolve();
 
   constructor(deps: {
     readonly store: GangwayStore;
@@ -108,38 +111,43 @@ export class OffloadManager {
     this.generateId = deps.generateId ?? ((prefix) => `${prefix}_${randomUUID().slice(0, 12)}`);
   }
 
-  async hydrate(): Promise<void> {
-    if (this.hydrated || !this.kv) return;
-    this.hydrated = true;
-    try {
-      const saved = await this.kv.get(OFFLOAD_KV_KEY);
-      if (Array.isArray(saved)) {
-        for (const item of saved) {
-          if (item && typeof item === "object") {
-            const rec = item as Partial<TrackedOffloadRecord>;
-            if (
-              typeof rec.threadId === "string" &&
-              typeof rec.worktreeId === "string" &&
-              typeof rec.hostId === "string" &&
-              typeof rec.repoPath === "string" &&
-              typeof rec.worktreePath === "string"
-            ) {
-              this.tracked.set(rec.threadId, {
-                threadId: rec.threadId,
-                worktreeId: rec.worktreeId,
-                hostId: rec.hostId,
-                repoPath: rec.repoPath,
-                worktreePath: rec.worktreePath,
-                autoCleanup: rec.autoCleanup !== false,
-                createdAtMs: typeof rec.createdAtMs === "number" ? rec.createdAtMs : this.now(),
-              });
+  hydrate(): Promise<void> {
+    if (!this.kv) return Promise.resolve();
+    if (!this.hydratePromise) {
+      this.hydratePromise = (async () => {
+        try {
+          const saved = await this.kv!.get(OFFLOAD_KV_KEY);
+          if (Array.isArray(saved)) {
+            for (const item of saved) {
+              if (item && typeof item === "object") {
+                const rec = item as Partial<TrackedOffloadRecord>;
+                if (
+                  typeof rec.threadId === "string" &&
+                  typeof rec.worktreeId === "string" &&
+                  typeof rec.hostId === "string" &&
+                  typeof rec.repoPath === "string" &&
+                  typeof rec.worktreePath === "string"
+                ) {
+                  this.tracked.set(rec.threadId, {
+                    threadId: rec.threadId,
+                    worktreeId: rec.worktreeId,
+                    hostId: rec.hostId,
+                    repoPath: rec.repoPath,
+                    worktreePath: rec.worktreePath,
+                    autoCleanup: rec.autoCleanup !== false,
+                    createdAtMs: typeof rec.createdAtMs === "number" ? rec.createdAtMs : this.now(),
+                  });
+                }
+              }
             }
           }
+        } catch {
+          // Reset single-flight promise so subsequent calls can retry hydration.
+          this.hydratePromise = null;
         }
-      }
-    } catch {
-      // Best-effort hydration; active run continues cleanly.
+      })();
     }
+    return this.hydratePromise;
   }
 
   getTracked(threadId: string): TrackedOffloadRecord | null {
@@ -169,6 +177,8 @@ export class OffloadManager {
       caller: req.caller,
       threadId: req.parentThreadId,
       profile: req.profile,
+      approvalRequestId: req.approvalRequestId,
+      approvalAlreadyGranted: req.approvalAlreadyGranted,
       signal: req.signal,
     });
 
@@ -335,12 +345,17 @@ export class OffloadManager {
     return true;
   }
 
-  private async persistTracked(): Promise<void> {
-    if (!this.kv) return;
-    try {
-      await this.kv.set(OFFLOAD_KV_KEY, [...this.tracked.values()]);
-    } catch {
-      // Best-effort persistence.
-    }
+  private persistTracked(): Promise<void> {
+    if (!this.kv) return Promise.resolve();
+    const next = this.persistChain.then(async () => {
+      const snapshot = [...this.tracked.values()];
+      try {
+        await this.kv!.set(OFFLOAD_KV_KEY, snapshot);
+      } catch {
+        // Best-effort persistence.
+      }
+    });
+    this.persistChain = next;
+    return next;
   }
 }

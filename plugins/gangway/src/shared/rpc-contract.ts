@@ -30,6 +30,39 @@ export const TransferDestinationSchema = z.enum([
   "isolated_worktree",
   "staging_patch",
 ]);
+export const JobDestinationSchema = z.enum([
+  "isolated_ref",
+  "isolated_worktree",
+  "staging_patch",
+  "direct_worktree",
+]);
+export const PolicyTierSchema = z.enum([
+  "tier0_readonly",
+  "tier1_isolated",
+  "tier2_approval",
+]);
+export const ApprovalActionSchema = z.enum([
+  "transfer",
+  "migrate",
+  "offload_verify",
+  "direct_apply",
+]);
+export const ApprovalPayloadSchema = z.strictObject({
+  requestId: z.string().min(1).max(128),
+  action: ApprovalActionSchema,
+  tier: PolicyTierSchema,
+  sourceHostId: HostIdSchema,
+  targetHostId: HostIdSchema,
+  destination: JobDestinationSchema,
+  summary: z.string().max(1024),
+  estimatedWireBytes: z.number().int().nonnegative(),
+  fileCount: z.number().int().nonnegative(),
+  commitCount: z.number().int().nonnegative(),
+  samplePaths: z.array(z.string().max(512)).max(200),
+  reasons: z.array(z.string().max(512)).max(12),
+  alternativeIsolatedOption: z.string().max(256).nullable(),
+  moreCount: z.number().int().nonnegative(),
+});
 export const MigrationStrategySchema = z.enum(["full", "shallow", "code_only"]);
 export const ThrottleProfileSchema = z.enum([
   "auto",
@@ -101,7 +134,7 @@ export const TransferJobRecordSchema = z.strictObject({
   jobId: JobIdSchema,
   direction: TransferDirectionSchema,
   mode: TransferModeSchema,
-  destination: TransferDestinationSchema,
+  destination: JobDestinationSchema,
   sourceHostId: HostIdSchema,
   sourceRepoPath: RepoPathSchema,
   targetHostId: HostIdSchema,
@@ -180,6 +213,7 @@ export const gangwayUiContract = {
     output: z.strictObject({
       machines: z.array(MachineInfoSchema).max(64),
       repos: z.array(PeerRepoMatchSchema).max(200),
+      defaultAllowedCloneRoots: z.array(RepoPathSchema).max(32),
       scannedAtMs: EpochMsSchema,
       stale: z.boolean(),
     }),
@@ -257,11 +291,54 @@ export const gangwayUiContract = {
       paths: z.array(RelativePathSchema).max(512).optional(),
       migrationStrategy: MigrationStrategySchema.optional(),
       dryRun: z.boolean().optional(),
+      threadId: z.string().min(1).max(128).optional(),
+      projectId: z.string().min(1).max(128).optional(),
+      verifyPrompt: z.string().trim().min(1).max(4000).optional(),
+      approvalRequestId: z.string().min(1).max(128).optional(),
     }),
     output: z.strictObject({
       job: TransferJobRecordSchema.nullable(),
       estimatedWireBytes: z.number().int().nonnegative(),
       requiresApproval: z.boolean(),
+      approval: z
+        .strictObject({
+          requestId: z.string().min(1).max(128),
+          summary: ApprovalPayloadSchema,
+        })
+        .nullable()
+        .optional(),
+      message: z.string().max(512),
+    }),
+  },
+  approvalResolve: {
+    input: z.strictObject({
+      requestId: z.string().min(1).max(128),
+      decision: z.enum(["approved", "rejected", "fallback_isolated"]),
+    }),
+    output: z.strictObject({
+      requestId: z.string().min(1).max(128),
+      outcome: z.enum(["approved", "rejected", "cancelled"]),
+      fallbackIsolated: z.boolean(),
+      message: z.string().max(512),
+    }),
+  },
+  manualRepoLinkSet: {
+    input: z.discriminatedUnion("action", [
+      z.strictObject({
+        action: z.literal("link"),
+        instanceAId: z.string().min(1).max(256),
+        instanceBId: z.string().min(1).max(256),
+        repoKey: z.string().min(1).max(256).optional(),
+      }),
+      z.strictObject({
+        action: z.literal("unlink"),
+        linkId: z.string().min(1).max(128),
+      }),
+    ]),
+    output: z.strictObject({
+      linked: z.boolean(),
+      linkId: z.string().max(128).nullable(),
+      repoKey: z.string().max(256).nullable(),
       message: z.string().max(512),
     }),
   },
@@ -319,6 +396,7 @@ export const gangwayUiContract = {
     }),
     output: z.strictObject({
       machines: z.array(MachineInfoSchema).max(64),
+      defaultAllowedCloneRoots: z.array(RepoPathSchema).max(32),
     }),
   },
   machineConfigSet: {
@@ -335,3 +413,4 @@ export const gangwayUiContract = {
 } as const;
 
 export type GangwayUiContract = typeof gangwayUiContract;
+export type ApprovalPayloadDto = z.infer<typeof ApprovalPayloadSchema>;

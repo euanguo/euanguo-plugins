@@ -7,7 +7,7 @@ Multi-machine repository topology, adaptive incremental sync, and zero-GitHub mi
 ## Overview & Architecture
 
 - User-facing overview: [`PLUGIN_OVERVIEW.md`](PLUGIN_OVERVIEW.md)
-- Architecture, RPC contracts (13 UI RPC, 20 Host RPC, 5 ACI tools, 10 CLI subcommands), and safety invariants: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- Architecture, RPC contracts (15 UI RPC, 20 Host RPC, 5 ACI tools, 10 CLI subcommands), and safety invariants: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 
 ## Development
 

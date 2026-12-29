@@ -4,7 +4,6 @@ import {
   experimental_useQuestionFormHost,
   type PluginPendingInteractionProps,
 } from "@get-bb/plugin-sdk/app";
-import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
@@ -17,6 +16,7 @@ import {
 import { Icon } from "@bb-ui/icon";
 import { Separator } from "@bb-ui/separator";
 import { cn } from "../../../bb-ui/lib/utils.ts";
+import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
 import {
   buildApprovalValue,
   formatApprovalActionLabel,
@@ -188,7 +188,7 @@ export function ApprovalCard({
               ))}
               {payload.moreCount > 0 ? (
                 <div className="pt-0.5 font-sans text-foreground">
-                  + {payload.moreCount} more
+                  另有 {payload.moreCount} 个文件
                 </div>
               ) : null}
             </div>
@@ -201,11 +201,7 @@ export function ApprovalCard({
           </p>
         ) : null}
 
-        {error ? (
-          <Alert variant="destructive">
-            <AlertDescription className="text-xs">{error}</AlertDescription>
-          </Alert>
-        ) : null}
+        {error ? <ErrorRecoveryCard error={error} compact /> : null}
 
         <Separator />
 

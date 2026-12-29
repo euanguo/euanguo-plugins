@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
 import { Input } from "@bb-ui/input";
@@ -25,10 +25,11 @@ import {
   TableHeader,
   TableRow,
 } from "@bb-ui/table";
-import type { MachineInfo, MachineRole } from "../../shared/types.ts";
+import type { MachineRole } from "../../shared/types.ts";
 import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
 import { formatBytes, formatMachineRoleLabel } from "../format.ts";
 import {
+  useGangwayMachineConfig,
   useGangwayRpc,
   useGangwayTrafficLedger,
 } from "../hooks/use-gangway-rpc.ts";
@@ -57,39 +58,29 @@ function parseRootsInput(raw: string): string[] {
 export function SettingsSection() {
   const rpc = useGangwayRpc();
   const ledger = useGangwayTrafficLedger(30);
+  const machineConfig = useGangwayMachineConfig({ enabled: true });
 
-  const [machines, setMachines] = useState<readonly MachineInfo[]>([]);
-  const [machinesLoading, setMachinesLoading] = useState(true);
-  const [machinesError, setMachinesError] = useState<unknown>(null);
+  const machines = machineConfig.machines;
+  const machinesLoading = machineConfig.isLoading;
+  const machinesError = machineConfig.error;
   const [rootsDraft, setRootsDraft] = useState<Record<string, string>>({});
   const [savingHostId, setSavingHostId] = useState<string | null>(null);
   const [savedNoticeHostId, setSavedNoticeHostId] = useState<string | null>(null);
 
-  const loadMachines = useCallback(async () => {
-    setMachinesLoading(true);
-    setMachinesError(null);
-    try {
-      const res = await rpc.call("machineConfigGet", {});
-      setMachines(res.machines);
-      setRootsDraft((prev) => {
-        const next: Record<string, string> = { ...prev };
-        for (const m of res.machines) {
-          if (next[m.hostId] === undefined) {
-            next[m.hostId] = m.allowedCloneRoots.join(", ");
-          }
-        }
-        return next;
-      });
-    } catch (err) {
-      setMachinesError(err);
-    } finally {
-      setMachinesLoading(false);
-    }
-  }, [rpc]);
-
   useEffect(() => {
-    void loadMachines();
-  }, [loadMachines]);
+    if (machines.length === 0) return;
+    setRootsDraft((prev) => {
+      let changed = false;
+      const next: Record<string, string> = { ...prev };
+      for (const m of machines) {
+        if (next[m.hostId] === undefined) {
+          next[m.hostId] = m.allowedCloneRoots.join(", ");
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [machines]);
 
   async function updateMachine(
     hostId: string,
@@ -110,14 +101,12 @@ export function SettingsSection() {
           ? { allowedCloneRoots: [...patch.allowedCloneRoots] }
           : {}),
       });
-      setMachines((prev) =>
-        prev.map((m) => (m.hostId === hostId ? res.machine : m)),
-      );
       setRootsDraft((prev) => ({
         ...prev,
         [hostId]: res.machine.allowedCloneRoots.join(", "),
       }));
       setSavedNoticeHostId(hostId);
+      await machineConfig.refresh();
     } catch (err) {
       experimental_showErrorToast({
         error: err,
@@ -144,7 +133,7 @@ export function SettingsSection() {
           <div className="py-2">
             <ErrorRecoveryCard
               error={machinesError}
-              onRecover={() => void loadMachines()}
+              onRecover={() => void machineConfig.refresh()}
               compact
             />
           </div>

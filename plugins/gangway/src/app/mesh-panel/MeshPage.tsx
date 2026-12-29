@@ -1,12 +1,22 @@
 import { useMemo, useState } from "react";
 import {
   experimental_showErrorToast,
+  useBbNavigate,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@bb-ui/card";
+import { Checkbox } from "@bb-ui/checkbox";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@bb-ui/dialog";
 import { EmptyState } from "@bb-ui/empty-state";
 import { Icon } from "@bb-ui/icon";
 import { Progress } from "@bb-ui/progress";
@@ -28,15 +38,19 @@ import type {
   TransferJobRecord,
   WorktreeInfo,
 } from "../../shared/types.ts";
+import type { ApprovalPayloadDto } from "../../shared/rpc-contract.ts";
+import { ApprovalConfirmDialog } from "../components/ApprovalConfirmDialog.tsx";
 import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
 import {
   formatBytes,
+  formatJobModeLabel,
   formatJobPhaseLabel,
   formatMachineRoleLabel,
   formatMatchStatusLabel,
   formatRelativeOrLocalTime,
   formatRttMs,
   isActiveJobPhase,
+  isResumableErrorCategory,
   isResumableJobPhase,
 } from "../format.ts";
 import {
@@ -67,6 +81,7 @@ function estimateJobRate(job: TransferJobRecord): string | null {
 
 export function MeshPage(_props: PluginNavPanelProps) {
   const rpc = useGangwayRpc();
+  const navigate = useBbNavigate();
   const topology = useGangwayTopology({ enabled: true });
   const jobsState = useGangwayJobs({ enabled: true, limit: 100 });
   const worktreesState = useGangwayWorktrees({ enabled: true });
@@ -76,6 +91,18 @@ export function MeshPage(_props: PluginNavPanelProps) {
   const [migrateRepoKey, setMigrateRepoKey] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const [pendingApproval, setPendingApproval] = useState<{
+    readonly payload: ApprovalPayloadDto;
+    readonly retry: (approvalRequestId: string) => Promise<void>;
+  } | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState<unknown>(null);
+
+  const [linkRepo, setLinkRepo] = useState<PeerRepoMatch | null>(null);
+  const [linkSelectedIds, setLinkSelectedIds] = useState<string[]>([]);
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkError, setLinkError] = useState<unknown>(null);
 
   const machineMap = useMemo(() => {
     const map = new Map<string, MachineInfo>();
@@ -109,7 +136,50 @@ export function MeshPage(_props: PluginNavPanelProps) {
     setMigrateOpen(true);
   }
 
-  async function handleQuickSync(repo: PeerRepoMatch) {
+  function openLinkDialog(repo: PeerRepoMatch) {
+    setLinkRepo(repo);
+    setLinkError(null);
+    const defaults: string[] = [];
+    const seenHosts = new Set<string>();
+    for (const inst of repo.instances) {
+      if (!seenHosts.has(inst.hostId)) {
+        seenHosts.add(inst.hostId);
+        defaults.push(inst.instanceId);
+        if (defaults.length === 2) break;
+      }
+    }
+    if (defaults.length < 2) {
+      for (const inst of repo.instances) {
+        if (!defaults.includes(inst.instanceId)) {
+          defaults.push(inst.instanceId);
+          if (defaults.length === 2) break;
+        }
+      }
+    }
+    setLinkSelectedIds(defaults);
+  }
+
+  async function handleConfirmManualLink() {
+    if (!linkRepo || linkSelectedIds.length !== 2) return;
+    setLinkBusy(true);
+    setLinkError(null);
+    try {
+      const res = await rpc.call("manualRepoLinkSet", {
+        action: "link",
+        instanceAId: linkSelectedIds[0]!,
+        instanceBId: linkSelectedIds[1]!,
+      });
+      setNotice(res.message);
+      setLinkRepo(null);
+      await topology.refresh(true);
+    } catch (err) {
+      setLinkError(err);
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function runQuickSync(repo: PeerRepoMatch, approvalRequestId?: string) {
     if (repo.instances.length < 2) return;
     const source =
       repo.instances.find((inst) => machineMap.get(inst.hostId)?.online) ??
@@ -121,24 +191,38 @@ export function MeshPage(_props: PluginNavPanelProps) {
       ) ?? repo.instances.find((inst) => inst.hostId !== source.hostId);
     if (!target) return;
 
+    const res = await rpc.call("transferStart", {
+      action: "pull",
+      sourceHostId: source.hostId,
+      sourceRepoPath: source.repoPath,
+      targetHostId: target.hostId,
+      targetRepoPath: target.repoPath,
+      mode: "commits",
+      destination: "isolated_ref",
+      ...(source.fingerprint.currentBranch
+        ? { sourceBranch: source.fingerprint.currentBranch }
+        : {}),
+      ...(approvalRequestId ? { approvalRequestId } : {}),
+    });
+    if (res.requiresApproval && res.approval) {
+      setApprovalError(null);
+      setPendingApproval({
+        payload: res.approval.summary,
+        retry: (reqId) => runQuickSync(repo, reqId),
+      });
+      return;
+    }
+    setPendingApproval(null);
+    setNotice(res.message);
+    setActiveTab("transfers");
+    void jobsState.refresh(true);
+  }
+
+  async function handleQuickSync(repo: PeerRepoMatch) {
     setBusyKey(`sync:${repo.repoKey}`);
     setNotice(null);
     try {
-      const res = await rpc.call("transferStart", {
-        action: "pull",
-        sourceHostId: source.hostId,
-        sourceRepoPath: source.repoPath,
-        targetHostId: target.hostId,
-        targetRepoPath: target.repoPath,
-        mode: "commits",
-        destination: "isolated_ref",
-        ...(source.fingerprint.currentBranch
-          ? { sourceBranch: source.fingerprint.currentBranch }
-          : {}),
-      });
-      setNotice(res.message);
-      setActiveTab("transfers");
-      void jobsState.refresh(true);
+      await runQuickSync(repo);
     } catch (err) {
       experimental_showErrorToast({
         error: err,
@@ -146,6 +230,29 @@ export function MeshPage(_props: PluginNavPanelProps) {
       });
     } finally {
       setBusyKey(null);
+    }
+  }
+
+  async function handleApprovalDecision(
+    decision: "approved" | "rejected" | "fallback_isolated",
+  ) {
+    if (!pendingApproval) return;
+    setApprovalBusy(true);
+    setApprovalError(null);
+    try {
+      const resolved = await rpc.call("approvalResolve", {
+        requestId: pendingApproval.payload.requestId,
+        decision,
+      });
+      if (decision === "rejected" || resolved.outcome !== "approved") {
+        setPendingApproval(null);
+        return;
+      }
+      await pendingApproval.retry(resolved.requestId);
+    } catch (err) {
+      setApprovalError(err);
+    } finally {
+      setApprovalBusy(false);
     }
   }
 
@@ -361,7 +468,7 @@ export function MeshPage(_props: PluginNavPanelProps) {
                           : "sync"
                         : repo.status === "unmatched"
                           ? "migrate"
-                          : "view";
+                          : "link";
 
                     return (
                       <TableRow
@@ -412,8 +519,8 @@ export function MeshPage(_props: PluginNavPanelProps) {
                                 {inst.dirtyCount > 0
                                   ? `${inst.dirtyCount} 未提交`
                                   : "干净"}
-                                {inst.fingerprint.isShallow ? " · shallow" : ""}
-                                {inst.fingerprint.dietMode ? " · diet" : ""}
+                                {inst.fingerprint.isShallow ? " · 浅克隆" : ""}
+                                {inst.fingerprint.dietMode ? " · 精简" : ""}
                               </div>
                             </TableCell>
                           );
@@ -438,6 +545,15 @@ export function MeshPage(_props: PluginNavPanelProps) {
                               onClick={() => openMigrateFor(repo.repoKey)}
                             >
                               迁移到此机
+                            </Button>
+                          ) : primaryAction === "link" ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openLinkDialog(repo)}
+                            >
+                              确认配对
                             </Button>
                           ) : (
                             <Button
@@ -486,10 +602,15 @@ export function MeshPage(_props: PluginNavPanelProps) {
                         ? 100
                         : 0;
                   const active = isActiveJobPhase(job.phase);
-                  const hasInlineRecovery =
-                    job.phase === "failed" && Boolean(job.errorMessage);
-                  const resumable =
-                    isResumableJobPhase(job.phase) && !hasInlineRecovery;
+                  const resumable = isResumableJobPhase(job.phase);
+                  const failedResumable =
+                    job.phase === "failed" &&
+                    isResumableErrorCategory(job.errorCategory) &&
+                    job.totalChunks > 0;
+                  const failedNeedsSettings =
+                    job.phase === "failed" &&
+                    (job.errorCategory === "path_outside_root" ||
+                      job.errorCategory === "policy_denied");
                   const rate = active ? estimateJobRate(job) : null;
 
                   return (
@@ -505,7 +626,7 @@ export function MeshPage(_props: PluginNavPanelProps) {
                               {formatJobPhaseLabel(job.phase)}
                             </Badge>
                             <span className="text-xs text-muted-foreground">
-                              {job.mode}
+                              {formatJobModeLabel(job.mode)}
                             </span>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
@@ -519,7 +640,7 @@ export function MeshPage(_props: PluginNavPanelProps) {
                                   void handleJobControl(job.jobId, "resume")
                                 }
                               >
-                                Resume
+                                继续传输
                               </Button>
                             ) : null}
                             {active ? (
@@ -532,7 +653,7 @@ export function MeshPage(_props: PluginNavPanelProps) {
                                   void handleJobControl(job.jobId, "cancel")
                                 }
                               >
-                                Cancel
+                                取消
                               </Button>
                             ) : null}
                           </div>
@@ -555,10 +676,20 @@ export function MeshPage(_props: PluginNavPanelProps) {
                           <ErrorRecoveryCard
                             error={job.errorMessage}
                             category={job.errorCategory}
-                            onRecover={() =>
-                              void handleJobControl(job.jobId, "resume")
+                            onRecover={
+                              failedResumable
+                                ? () => void handleJobControl(job.jobId, "resume")
+                                : failedNeedsSettings
+                                  ? () => navigate.experimental_toSettings()
+                                  : handleRefreshAll
                             }
-                            recoverLabel="Resume"
+                            recoverLabel={
+                              failedResumable
+                                ? "继续传输"
+                                : failedNeedsSettings
+                                  ? "查看设置"
+                                  : "刷新拓扑"
+                            }
                             compact
                           />
                         ) : null}
@@ -622,7 +753,7 @@ export function MeshPage(_props: PluginNavPanelProps) {
                           disabled={busyKey === `wt:${wt.worktreeId}`}
                           onClick={() => void handleCleanupWorktree(wt)}
                         >
-                          Clean up
+                          清理
                         </Button>
                       </TableCell>
                     </TableRow>
@@ -639,11 +770,110 @@ export function MeshPage(_props: PluginNavPanelProps) {
         onOpenChange={setMigrateOpen}
         machines={topology.machines}
         repos={topology.repos}
+        defaultAllowedCloneRoots={topology.defaultAllowedCloneRoots}
         initialRepoKey={migrateRepoKey}
         onStarted={(message) => {
           setNotice(message);
           setActiveTab("transfers");
           void jobsState.refresh(true);
+        }}
+      />
+
+      <Dialog
+        open={Boolean(linkRepo)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !linkBusy) setLinkRepo(null);
+        }}
+      >
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>手动确认仓库配对</DialogTitle>
+            <DialogDescription>
+              {linkRepo?.reason ?? "勾选两个确认为同一项目的仓库副本以建立配对关系。"}
+            </DialogDescription>
+          </DialogHeader>
+          {linkRepo ? (
+            <div className="space-y-2">
+              {linkRepo.instances.map((inst) => {
+                const checked = linkSelectedIds.includes(inst.instanceId);
+                return (
+                  <div
+                    key={inst.instanceId}
+                    className="flex items-start gap-2.5 rounded-md border border-border p-3 text-xs"
+                  >
+                    <Checkbox
+                      checked={checked}
+                      disabled={linkBusy}
+                      aria-label={`选择 ${hostLabel(inst.hostId)} ${inst.repoPath}`}
+                      onCheckedChange={(val) => {
+                        setLinkSelectedIds((prev) => {
+                          if (val === true) {
+                            if (prev.includes(inst.instanceId)) return prev;
+                            return prev.length >= 2
+                              ? [prev[1]!, inst.instanceId]
+                              : [...prev, inst.instanceId];
+                          }
+                          return prev.filter((id) => id !== inst.instanceId);
+                        });
+                      }}
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="font-medium text-foreground">
+                        {hostLabel(inst.hostId)} · {inst.fingerprint.currentBranch ?? "无分支"}
+                      </div>
+                      <div className="truncate font-mono text-muted-foreground">
+                        {inst.repoPath}
+                      </div>
+                      <div className="text-muted-foreground">
+                        远端地址：{inst.fingerprint.normalizedRemoteUrl ?? "未配置"}
+                      </div>
+                      <div className="truncate font-mono text-muted-foreground">
+                        根提交：
+                        {inst.fingerprint.rootCommitShas.length > 0
+                          ? inst.fingerprint.rootCommitShas
+                              .slice(0, 3)
+                              .map((s) => s.slice(0, 8))
+                              .join("，")
+                          : "无"}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {linkError ? <ErrorRecoveryCard error={linkError} compact /> : null}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={linkBusy}
+              onClick={() => setLinkRepo(null)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              disabled={linkBusy || linkSelectedIds.length !== 2}
+              onClick={() => void handleConfirmManualLink()}
+            >
+              {linkBusy ? "正在配对…" : "确认配对"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <ApprovalConfirmDialog
+        open={Boolean(pendingApproval)}
+        payload={pendingApproval?.payload ?? null}
+        busy={approvalBusy}
+        error={approvalError}
+        onDecision={(decision) => void handleApprovalDecision(decision)}
+        onClose={() => {
+          if (pendingApproval) {
+            void handleApprovalDecision("rejected");
+          }
         }}
       />
     </div>

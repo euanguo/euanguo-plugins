@@ -72,6 +72,7 @@ export function PeerContextPopup() {
   const [stickyChecked, setStickyChecked] = useState(false);
   const [savingSticky, setSavingSticky] = useState(false);
   const [stickyError, setStickyError] = useState<unknown>(null);
+  const insertedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setStickyChecked(Boolean(threadSummary.binding?.sticky));
@@ -189,16 +190,8 @@ export function PeerContextPopup() {
     });
     const label = formatPeerMentionLabel(candidate.machineLabel, candidate.branch);
 
-    composer.insert([
-      {
-        provider: GANGWAY_MENTION_PROVIDER_ID,
-        id,
-        label,
-      },
-      " ",
-    ]);
-
-    let stickyFailed = false;
+    // Save sticky binding BEFORE inserting the chip so failed retries never
+    // duplicate mention chips in the composer draft.
     if (threadId && stickyChecked) {
       setSavingSticky(true);
       try {
@@ -214,20 +207,38 @@ export function PeerContextPopup() {
         });
         setOptimisticThreadBinding(threadId, res.binding);
       } catch (err) {
-        stickyFailed = true;
         setStickyError(err);
         experimental_showErrorToast({
           error: err,
-          fallbackMessage: "已插入对端引用，但保存固定绑定失败",
+          fallbackMessage: "保存固定绑定失败，请重试",
         });
+        return;
       } finally {
         setSavingSticky(false);
       }
     }
 
-    if (!stickyFailed) {
-      composer.experimental_closePopup();
+    const alreadyInDraft =
+      insertedIdsRef.current.has(id) ||
+      composer.draft.mentions.some(
+        (m) =>
+          m.kind === "plugin" &&
+          m.provider === GANGWAY_MENTION_PROVIDER_ID &&
+          m.id === id,
+      );
+    if (!alreadyInDraft) {
+      insertedIdsRef.current.add(id);
+      composer.insert([
+        {
+          provider: GANGWAY_MENTION_PROVIDER_ID,
+          id,
+          label,
+        },
+        " ",
+      ]);
     }
+
+    composer.experimental_closePopup();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -468,7 +479,7 @@ export function PeerContextPopup() {
               htmlFor="gangway-sticky-binding"
               className="cursor-pointer text-xs font-normal text-muted-foreground"
             >
-              在本线程保持固定 (Sticky)
+              在本线程保持固定
             </Label>
           </div>
         ) : (

@@ -1449,7 +1449,7 @@ describe("PolicyGate, ApprovalBridge (<=16 KiB), ErrorClassifier & BudgetLimiter
       binaryRelayReady: false,
     });
     assert.equal(selected.transport.kind, "bb-host-rpc");
-    assert.ok(selected.fallbackReason?.includes("M4"));
+    assert.ok(selected.fallbackReason?.includes("not enabled yet"));
 
     const relay = new HttpBinaryRelayTransport("https://relay.example.test");
     await assert.rejects(() => relay.probe(), /NOT_IMPLEMENTED_YET/);
@@ -1516,6 +1516,578 @@ describe("PolicyGate, ApprovalBridge (<=16 KiB), ErrorClassifier & BudgetLimiter
     assert.equal(res.fallbackIsolated, true);
     assert.ok(res.payload.alternativeIsolatedOption);
 
+    db.close();
+  });
+});
+
+describe("Final Seal regressions (P0-1, P0-3, P1-1, P1-4, P1-5)", () => {
+  it("P0-1: executeMigration({ dryRun: true }) returns estimate with zero writes, jobs, or source registration", async () => {
+    const { db, store } = createMemoryStore();
+    const writeMethods: string[] = [];
+    let sourceAdded = false;
+    const client: HostRpcClient = {
+      async call(method) {
+        if (
+          method === "startBundleJob" ||
+          method === "packFileDelta" ||
+          method === "cloneFromBundle" ||
+          method === "applyFileDelta"
+        ) {
+          writeMethods.push(method);
+        }
+        if (method === "probeCapabilities") return makeCaps() as never;
+        if (method === "inspectRepo") {
+          return {
+            repo: {
+              repoPath: "/repos/acme-app",
+              displayName: "acme-app",
+              fingerprint: {
+                rootCommitShas: ["a".repeat(40)],
+                normalizedRemoteUrl: "github.com/example/acme-app",
+                isShallow: false,
+                dietMode: false,
+                headSha: "b".repeat(40),
+                currentBranch: "main",
+                defaultBranch: "main",
+              },
+              dirtyCount: 0,
+              untrackedCount: 0,
+              scannedAtMs: Date.now(),
+            },
+            refs: [{ name: "refs/heads/main", sha: "b".repeat(40), isHead: true }],
+            haveShas: ["b".repeat(40)],
+            estimatedCommitCount: 3,
+            estimatedCommitBytes: 4096,
+          } as never;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    };
+    const { transport } = selectTransport({ rpcClient: client });
+    const coordinator = new TransferCoordinator({
+      store,
+      transport,
+      hostClient: client,
+      policyGate: new PolicyGate(),
+      projectsAdapter: {
+        async addLocalPathSource() {
+          sourceAdded = true;
+          return { added: true };
+        },
+      },
+      settingsProvider: () => defaultSettings({ allowedCloneRoots: ["/repos"] }),
+    });
+    const res = await coordinator.executeMigration({
+      strategy: "shallow",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/acme-app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/acme-app-copy",
+      projectId: "proj_sample0001",
+      dryRun: true,
+      caller: "ui",
+    });
+    assert.equal(res.status, "dry_run");
+    assert.equal(res.job, null);
+    assert.ok((res.estimate?.estimatedWireBytes ?? 0) > 0);
+    assert.deepEqual(writeMethods, []);
+    assert.equal(store.listSyncJobs().length, 0);
+    assert.equal(sourceAdded, false);
+    db.close();
+  });
+
+  it("P0-3: non-thread approval tokens bind canonical digest, expire after 10m, and consume exactly once", async () => {
+    let clockMs = 1_700_000_000_000;
+    const { db, store } = createMemoryStore(() => clockMs);
+    const bridge = new ApprovalBridge({ store, ui: null, now: () => clockMs });
+    const binding = {
+      action: "migrate" as const,
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/acme-app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/acme-app-copy",
+      strategy: "shallow",
+      destination: "isolated_worktree",
+    };
+
+    const pending = await bridge.requestApproval({
+      action: "migrate",
+      tier: "tier2_approval",
+      sourceHostId: "host_alpha",
+      targetHostId: "host_beta",
+      destination: "isolated_worktree",
+      summary: "Migrate large repo",
+      estimatedWireBytes: 30 * MIB,
+      fileCount: 0,
+      commitCount: 10,
+      samplePaths: ["/repos/acme-app-copy"],
+      reasons: ["Exceeds wire guard"],
+      threadId: null,
+      binding,
+    });
+    assert.equal(pending.status, "requires_ui_dialog");
+    assert.equal(store.getApprovalDecision(pending.requestId)?.outcome, "pending");
+
+    const resolved = bridge.resolvePendingApproval({
+      requestId: pending.requestId,
+      decision: "approved",
+    });
+    assert.equal(resolved.ok, true);
+
+    // Tampered target path MUST be rejected.
+    const tampered = bridge.consumeApprovedRequest({
+      requestId: pending.requestId,
+      binding: { ...binding, targetRepoPath: "/repos/evil-other" },
+    });
+    assert.equal(tampered.ok, false);
+
+    // Exact binding succeeds once.
+    const ok = bridge.consumeApprovedRequest({
+      requestId: pending.requestId,
+      binding,
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(store.getApprovalDecision(pending.requestId)?.outcome, "consumed");
+
+    // Replay MUST fail.
+    const replay = bridge.consumeApprovedRequest({
+      requestId: pending.requestId,
+      binding,
+    });
+    assert.equal(replay.ok, false);
+
+    // Expiration check (10m TTL).
+    const expiring = await bridge.requestApproval({
+      action: "migrate",
+      tier: "tier2_approval",
+      sourceHostId: "host_alpha",
+      targetHostId: "host_beta",
+      destination: "isolated_worktree",
+      summary: "Expire test",
+      estimatedWireBytes: 30 * MIB,
+      fileCount: 0,
+      commitCount: 1,
+      samplePaths: [],
+      reasons: ["Over guard"],
+      threadId: null,
+      binding,
+    });
+    clockMs += 11 * 60 * 1000;
+    const expiredResolve = bridge.resolvePendingApproval({
+      requestId: expiring.requestId,
+      decision: "approved",
+    });
+    assert.equal(expiredResolve.ok, false);
+    db.close();
+  });
+
+  it("P1-1: TopologyRegistry ignores single non-Git personal dirs without flipping stale/offline and prunes deleted DB rows", async () => {
+    const { db, store } = createMemoryStore();
+    store.updateMachineRuntime({ hostId: "host_alpha", label: "Alpha", online: true });
+    // Pre-seed a deleted repo row that MUST be pruned after a clean scan.
+    store.upsertRepoInstance(
+      makeRepoInstance("host_alpha", "/repos/deleted-old", { displayName: "deleted-old" }),
+    );
+
+    const projectSources = Array.from({ length: 25 }, (_, i) => ({
+      hostId: "host_alpha",
+      path: `/repos/repo-${i}`,
+      type: "local_path" as const,
+    }));
+    projectSources.push({
+      hostId: "host_alpha",
+      path: "/repos/personal-workspace",
+      type: "local_path",
+    });
+
+    const hostClient: HostRpcClient = {
+      async call(method, input) {
+        if (method === "probeCapabilities") return makeCaps() as never;
+        if (method === "inspectRepo") {
+          const rp = (input as { repoPath: string }).repoPath;
+          if (rp.endsWith("personal-workspace")) {
+            throw new Error(`GIT_FAILED: Not a git repository: ${rp}`);
+          }
+          return {
+            repo: {
+              repoPath: rp,
+              displayName: path.basename(rp),
+              fingerprint: {
+                rootCommitShas: [sha256Hex(Buffer.from(rp)).slice(0, 40)],
+                normalizedRemoteUrl: `github.com/example/${path.basename(rp)}`,
+                isShallow: false,
+                dietMode: false,
+                headSha: "1".repeat(40),
+                currentBranch: "main",
+                defaultBranch: "main",
+              },
+              dirtyCount: 0,
+              untrackedCount: 0,
+              scannedAtMs: Date.now(),
+            },
+            refs: [],
+            haveShas: [],
+          } as never;
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+
+    const registry = new TopologyRegistry({
+      store,
+      hostClient: hostClient as never,
+      sdk: {
+        async listHosts() {
+          return [{ id: "host_alpha", name: "Alpha", connected: true }];
+        },
+        async listProjects() {
+          return [
+            {
+              id: "proj_sample0001",
+              name: "Sample",
+              gitRemoteUrl: null,
+              sources: projectSources,
+            },
+          ];
+        },
+      },
+    });
+    const topo = await registry.getTopology({ forceRefresh: true });
+    assert.equal(topo.repos.length, 25);
+    assert.equal(topo.stale, false);
+    assert.equal(topo.machines.find((m) => m.hostId === "host_alpha")?.online, true);
+    assert.equal(store.getRepoInstance("host_alpha", "/repos/deleted-old"), null);
+    db.close();
+  });
+
+  it("P1-4: packing timeout marks DB failed, resumeJob transitions missing-artifact jobs to failed, and prevents concurrent re-entry", async () => {
+    const { db, store } = createMemoryStore();
+    const client: HostRpcClient = {
+      async call(method) {
+        if (method === "probeCapabilities") return makeCaps() as never;
+        if (method === "inspectRepo") {
+          return {
+            repo: {
+              repoPath: "/repos/app",
+              displayName: "app",
+              fingerprint: {
+                rootCommitShas: ["a".repeat(40)],
+                normalizedRemoteUrl: "github.com/example/app",
+                isShallow: false,
+                dietMode: false,
+                headSha: "b".repeat(40),
+                currentBranch: "main",
+                defaultBranch: "main",
+              },
+              dirtyCount: 0,
+              untrackedCount: 0,
+              scannedAtMs: Date.now(),
+            },
+            refs: [{ name: "refs/heads/main", sha: "b".repeat(40), isHead: true }],
+            haveShas: [],
+            estimatedCommitCount: 1,
+            estimatedCommitBytes: 1024,
+          } as never;
+        }
+        if (method === "startBundleJob") {
+          const err = new Error("Packing timed out");
+          err.name = "TimeoutError";
+          throw err;
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const { transport } = selectTransport({ rpcClient: client });
+    const coordinator = new TransferCoordinator({
+      store,
+      transport,
+      hostClient: client,
+      policyGate: new PolicyGate(),
+      settingsProvider: () => defaultSettings(),
+    });
+    const failedPack = await coordinator.executeSync({
+      direction: "pull",
+      mode: "commits",
+      destination: "isolated_ref",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/app",
+      caller: "ui",
+    });
+    assert.equal(failedPack.status, "failed");
+    assert.equal(failedPack.job?.phase, "failed");
+
+    // Pre-seed a stale paused job lacking prepared artifacts -> resumeJob must flip DB phase to "failed".
+    store.createSyncJob(
+      {
+        jobId: "job_stale_paused",
+        direction: "pull",
+        mode: "commits",
+        destination: "isolated_ref",
+        sourceHostId: "host_alpha",
+        sourceRepoPath: "/repos/app",
+        targetHostId: "host_beta",
+        targetRepoPath: "/repos/app",
+        sourceBranch: "main",
+        targetRef: null,
+        worktreePath: null,
+        phase: "paused",
+        encoding: "zstd",
+        chunkSizeBytes: 131072,
+        totalChunks: 0,
+        completedChunks: 0,
+        rawBytes: 0,
+        wireBytesTransferred: 0,
+        errorCategory: "timeout",
+        errorMessage: "old timeout",
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+        completedAtMs: null,
+      },
+      { kind: "sync", doubleHop: false, commitPending: true },
+    );
+    const resumed = await coordinator.resumeJob("job_stale_paused");
+    assert.equal(resumed.status, "failed");
+    assert.equal(store.getSyncJob("job_stale_paused")?.phase, "failed");
+
+    // Pre-probe offline error must return structured failed (never uncaught throw).
+    const offlineClient: HostRpcClient = {
+      async call() {
+        throw new Error("ECONNREFUSED peer unreachable");
+      },
+    };
+    const offlineCoord = new TransferCoordinator({
+      store,
+      transport: selectTransport({ rpcClient: offlineClient }).transport,
+      hostClient: offlineClient,
+      policyGate: new PolicyGate(),
+      settingsProvider: () => defaultSettings({ allowedCloneRoots: ["/repos"] }),
+    });
+    const offlineSync = await offlineCoord.executeSync({
+      direction: "pull",
+      mode: "commits",
+      destination: "isolated_ref",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/app",
+      caller: "ui",
+    });
+    assert.equal(offlineSync.status, "failed");
+    assert.equal(offlineSync.error?.category, "offline");
+    const offlineMig = await offlineCoord.executeMigration({
+      strategy: "shallow",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/app-copy",
+      caller: "ui",
+    });
+    assert.equal(offlineMig.status, "failed");
+    assert.equal(offlineMig.error?.category, "offline");
+
+    // TARGET_NOT_EMPTY must classify as policy_denied with 4-step reassurance.
+    const tne = classifyError(new Error("TARGET_NOT_EMPTY: /repos/app already exists"));
+    assert.equal(tne.category, "policy_denied");
+    assert.ok(tne.dataReassurance.includes("overwritten"));
+
+    // Concurrent resumeJob(jobId) must reject the second re-entrant call without double probing.
+    let probeCount = 0;
+    let releaseProbe!: () => void;
+    const gatePromise = new Promise<void>((r) => {
+      releaseProbe = r;
+    });
+    store.createSyncJob(
+      {
+        jobId: "job_concurrent_resume",
+        direction: "pull",
+        mode: "commits",
+        destination: "isolated_ref",
+        sourceHostId: "host_alpha",
+        sourceRepoPath: "/repos/app",
+        targetHostId: "host_beta",
+        targetRepoPath: "/repos/app",
+        sourceBranch: "main",
+        targetRef: null,
+        worktreePath: null,
+        phase: "paused",
+        encoding: "zstd",
+        chunkSizeBytes: 131072,
+        totalChunks: 1,
+        completedChunks: 0,
+        rawBytes: 100,
+        wireBytesTransferred: 0,
+        errorCategory: "offline",
+        errorMessage: "transient drop",
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+        completedAtMs: null,
+      },
+      {
+        kind: "sync",
+        doubleHop: false,
+        commitPending: true,
+        bundleRawBytes: 100,
+        bundleSha256: "a".repeat(64),
+        bundleTransferred: true,
+        bundleApplied: false,
+        refUpdates: [],
+      },
+    );
+    const slowClient: HostRpcClient = {
+      async call(method) {
+        if (method === "probeCapabilities") {
+          probeCount += 1;
+          await gatePromise;
+          return makeCaps() as never;
+        }
+        if (method === "applyBundle") {
+          return { jobId: "job_concurrent_resume", appliedRefs: [], empty: true } as never;
+        }
+        if (method === "cleanupTransfers") {
+          return { removedCount: 0, reclaimedBytes: 0 } as never;
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const slowCoord = new TransferCoordinator({
+      store,
+      transport: selectTransport({ rpcClient: slowClient }).transport,
+      hostClient: slowClient,
+      policyGate: new PolicyGate(),
+      settingsProvider: () => defaultSettings(),
+    });
+    const first = slowCoord.resumeJob("job_concurrent_resume");
+    const second = await slowCoord.resumeJob("job_concurrent_resume");
+    assert.equal(second.status, "paused");
+    assert.ok(second.message.includes("already actively running"));
+    releaseProbe();
+    const firstRes = await first;
+    assert.equal(firstRes.status, "completed");
+    assert.equal(probeCount, 2); // 1 source + 1 target (single resume invocation)
+    db.close();
+  });
+
+  it("P1-5: approved directOverwrite passes direct_worktree with CAS hashes and records destination honestly", async () => {
+    const { db, store } = createMemoryStore();
+    const capturedApplies: Array<{ destination: string; expectedTargetHashes?: unknown }> = [];
+    let createdWorktree = false;
+    const client: HostRpcClient = {
+      async call(method, input) {
+        if (method === "probeCapabilities") return makeCaps() as never;
+        if (method === "collectFileManifest") {
+          const rp = (input as { repoPath: string }).repoPath;
+          const isSrc = rp.endsWith("/src");
+          return {
+            repoPath: rp,
+            headSha: "a".repeat(40),
+            entries: [
+              {
+                relativePathNfc: "a.ts",
+                status: "M",
+                mode: "100644",
+                sizeBytes: 12,
+                baseBlobOid: null,
+                sha256: isSrc ? "1".repeat(64) : "2".repeat(64),
+                isBinary: false,
+                isUntracked: false,
+                isSubmodule: false,
+                isLfs: false,
+              },
+            ],
+            skippedSecretCount: 0,
+            skippedIgnoredCount: 0,
+            skippedSubmoduleCount: 0,
+            truncated: false,
+          } as never;
+        }
+        if (method === "packFileDelta") {
+          return {
+            jobId: (input as { jobId: string }).jobId,
+            encoding: "zstd",
+            rawBytes: 12,
+            packedBytes: 12,
+            artifactSha256: "3".repeat(64),
+            fileCount: 1,
+            patchCount: 0,
+            skippedSecretPaths: [],
+          } as never;
+        }
+        if (method === "readChunk") {
+          return {
+            jobId: (input as { jobId: string }).jobId,
+            chunkIndex: 0,
+            byteLength: 12,
+            chunkSha256: sha256Hex(Buffer.from("hello world!")),
+            payloadBase64: Buffer.from("hello world!").toString("base64"),
+            eof: true,
+          } as never;
+        }
+        if (method === "writeChunk") {
+          return {
+            jobId: (input as { jobId: string }).jobId,
+            chunkIndex: 0,
+            accepted: true,
+            alreadyPresent: false,
+            completedChunks: 1,
+          } as never;
+        }
+        if (method === "createIsolatedWorktree") {
+          createdWorktree = true;
+          throw new Error("should not create isolated worktree for approved directOverwrite");
+        }
+        if (method === "applyFileDelta") {
+          const inp = input as { destination: string; expectedTargetHashes?: unknown };
+          capturedApplies.push(inp);
+          return {
+            jobId: (input as { jobId: string }).jobId,
+            appliedCount: 1,
+            deletedCount: 0,
+            stagingPatchPath: null,
+            targetPath: "/repos/dst",
+            conflicts: [],
+          } as never;
+        }
+        if (method === "cleanupTransfers") {
+          return { removedCount: 0, reclaimedBytes: 0 } as never;
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const { transport } = selectTransport({ rpcClient: client });
+    const coordinator = new TransferCoordinator({
+      store,
+      transport,
+      hostClient: client,
+      policyGate: new PolicyGate(),
+      approvalBridge: new ApprovalBridge({
+        store,
+        ui: {
+          async requestInput() {
+            return { outcome: "submitted", value: { approved: true } };
+          },
+        },
+      }),
+      settingsProvider: () => defaultSettings(),
+    });
+    const res = await coordinator.executeSync({
+      direction: "pull",
+      mode: "files",
+      destination: "isolated_worktree",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/src",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/dst",
+      directOverwrite: true,
+      caller: "cli",
+      threadId: "thr_sample0001",
+    });
+    assert.equal(res.status, "completed");
+    assert.equal(createdWorktree, false);
+    assert.equal(res.job?.destination, "direct_worktree");
+    assert.equal(capturedApplies[0]?.destination, "direct_worktree");
+    assert.deepEqual(capturedApplies[0]?.expectedTargetHashes, { "a.ts": "2".repeat(64) });
     db.close();
   });
 });

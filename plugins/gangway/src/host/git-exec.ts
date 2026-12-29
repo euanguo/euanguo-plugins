@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { isPathWithinAllowedRoots } from "../shared/policy-rules.ts";
 import { delayWithAbort } from "../shared/runtime-utils.ts";
 
 const DEFAULT_GIT_TIMEOUT_MS = 30_000;
@@ -498,19 +497,32 @@ export function realpathNearestExisting(targetPath: string): string | null {
   }
 }
 
+const ALLOWED_ROOT_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function hasSafeAbsoluteSyntax(rawPath: string): boolean {
+  if (typeof rawPath !== "string" || rawPath.length === 0) return false;
+  if (ALLOWED_ROOT_CONTROL_CHAR_RE.test(rawPath)) return false;
+  if (!path.isAbsolute(rawPath)) return false;
+  const segments = rawPath.replace(/\\/g, "/").split("/");
+  return !segments.includes("..");
+}
+
 /**
- * Verify `targetPath` is both lexically and after `realpathSync` resolution of
- * its nearest existing ancestor strictly anchored inside `allowedRoots`.
+ * Verify `targetPath` resolves strictly inside one of `allowedRoots` after
+ * canonicalizing both paths via `realpathNearestExisting` (preventing macOS
+ * `/var` <-> `/private/var` and `/tmp` <-> `/private/tmp` lexical mismatches
+ * while still rejecting `..`, control chars, and dangling/escaping symlinks).
  */
 export function isRealPathWithinAllowedRoots(
   targetPath: string,
   allowedRoots: readonly string[],
 ): boolean {
-  if (!path.isAbsolute(targetPath)) return false;
-  if (!isPathWithinAllowedRoots(targetPath, allowedRoots)) return false;
+  if (!hasSafeAbsoluteSyntax(targetPath)) return false;
   const resolvedTarget = realpathNearestExisting(targetPath);
   if (!resolvedTarget) return false;
-  for (const root of allowedRoots) {
+  for (const rawRoot of allowedRoots) {
+    const root = rawRoot.trim();
+    if (!hasSafeAbsoluteSyntax(root)) continue;
     const resolvedRoot = realpathNearestExisting(root);
     if (!resolvedRoot) continue;
     if (isInsideDirectory(resolvedRoot, resolvedTarget)) {

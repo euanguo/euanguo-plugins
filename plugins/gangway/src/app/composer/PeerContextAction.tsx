@@ -3,7 +3,6 @@ import {
   experimental_useCommandShortcut,
   useComposer,
 } from "@get-bb/plugin-sdk/app";
-import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import {
   COARSE_POINTER_ICON_SIZE_CLASS,
@@ -42,8 +41,9 @@ export function PeerContextAction() {
   });
 
   const stickyActive = Boolean(binding?.sticky);
-  const activeCount = draftMentions.length + (stickyActive && draftMentions.length === 0 ? 1 : 0);
-  const isActive = draftMentions.length > 0 || stickyActive;
+  // Match PeerContextBanner item count semantics: draft mentions + sticky binding.
+  const activeCount = draftMentions.length + (stickyActive ? 1 : 0);
+  const isActive = activeCount > 0;
 
   const tooltipText = isActive
     ? `对端上下文已挂载 (${activeCount})`
@@ -73,13 +73,11 @@ export function PeerContextAction() {
               className={COARSE_POINTER_ICON_SIZE_CLASS}
               aria-hidden="true"
             />
-            {activeCount > 0 ? (
-              <Badge
-                variant="secondary"
-                className="ml-1 px-1 py-0 text-[10px] leading-4 tabular-nums"
-              >
-                {activeCount}
-              </Badge>
+            {isActive ? (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-1.5 top-1.5 size-2 rounded-full bg-primary"
+              />
             ) : null}
           </Button>
         </TooltipTrigger>

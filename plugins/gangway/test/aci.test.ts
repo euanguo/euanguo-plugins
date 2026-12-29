@@ -26,6 +26,7 @@ import type {
   TransferJobRecord,
   WorktreeInfo,
 } from "../src/shared/types.ts";
+import { readDiffSummary } from "../src/server/aci/context.ts";
 import {
   CONCISE_BUDGET_BYTES,
   formatCurrentRepoToon,
@@ -36,6 +37,7 @@ import {
   formatTrafficToon,
   formatWorktreesToon,
   REMOTE_SPILL_DIR,
+  REMOTE_SPILL_MAX_SLOTS,
   SPILL_MAX_FILES,
   SPILL_THRESHOLD_BYTES,
   spillOversizedOutput,
@@ -901,7 +903,7 @@ describe("OffloadManager lifecycle", () => {
 });
 
 describe("Full server.ts integration via createFakePluginHost", () => {
-  it("wires all 13 UI RPCs, 5 ACI tools, mention provider, 10 CLI commands, whileWatched & workerExit", async () => {
+  it("wires all 15 UI RPCs, 5 ACI tools, mention provider, 10 CLI commands, whileWatched & workerExit", async () => {
     const rpcCalls: Array<{ method: string; hostId: string; input: unknown }> = [];
     const mockHost = createMockHostRpc(rpcCalls);
     const fakeDataDir = makeTempDir("gw-fake-host-");
@@ -987,8 +989,8 @@ describe("Full server.ts integration via createFakePluginHost", () => {
     });
     await plugin(spiedBb);
 
-    // 1. All 13 UI RPC methods registered and zero NOT_IMPLEMENTED_YET errors.
-    assert.equal(Object.keys(gangwayUiContract).length, 13);
+    // 1. All 15 UI RPC methods registered and zero NOT_IMPLEMENTED_YET errors.
+    assert.equal(Object.keys(gangwayUiContract).length, 15);
     assert.equal(harness.inspection.registrations.agentTools.length, 5);
     assert.equal(harness.inspection.registrations.mentionProviders.length, 1);
     assert.equal(harness.inspection.registrations.mentionProviders[0]!.id, GANGWAY_MENTION_PROVIDER_ID);
@@ -1255,6 +1257,206 @@ describe("Full server.ts integration via createFakePluginHost", () => {
     assert.equal(resumeAfter?.errorCategory, "offline");
 
     // 6. Clean disposal.
+    await harness.lifecycle.dispose();
+  });
+
+  it("P1-2: OffloadManager.hydrate() prevents race when settled fires while kv.get is in flight", async () => {
+    const { store, close } = createSqliteStore();
+    const cleanedWorktrees: string[] = [];
+    const kvData: unknown = [
+      {
+        threadId: "thr_child_race",
+        worktreeId: "wt_race_01",
+        hostId: "host_beta",
+        repoPath: "/repos/acme-app",
+        worktreePath: "/tmp/wt/wt_race_01",
+        autoCleanup: true,
+        createdAtMs: Date.now(),
+      },
+    ];
+    const offload = new OffloadManager({
+      store,
+      coordinator: {
+        async cleanupWorktree(input: { worktreeId: string }) {
+          cleanedWorktrees.push(input.worktreeId);
+          return { removed: true, pruned: true };
+        },
+      } as never,
+      hostClient: { async call() { throw new Error("unused"); } },
+      getSdk: () => null,
+      kv: {
+        async get() {
+          await new Promise((r) => setTimeout(r, 30));
+          return kvData;
+        },
+        async set() {},
+        async delete() {},
+      } as never,
+    });
+    void offload.hydrate();
+    await new Promise((r) => setTimeout(r, 5));
+    const cleaned = await offload.handleThreadSettled({
+      thread: { id: "thr_child_race" },
+      outcome: "completed",
+    } as never);
+    assert.equal(cleaned, true);
+    assert.deepEqual(cleanedWorktrees, ["wt_race_01"]);
+    close();
+  });
+
+  it("P0-3/P1-6/P1-9: verifies defaultAllowedCloneRoots, manualRepoLinkSet, approvalResolve, and CLI flags", async () => {
+    const fakeDataDir = makeTempDir("gw-fake-seal-");
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "gangway",
+      dataDir: fakeDataDir,
+      agentSkillIds: ["gangway"],
+      settings: {
+        throttleProfile: "auto",
+        wireGuardMb: 20,
+        meteredWireGuardMb: 5,
+        maxFileMb: 10,
+        defaultIgnoreGlobs: "",
+        allowedCloneRoots: "/repos/global",
+      },
+      experimental_callHostRpc: async (call) => {
+        if (call.method === "probeCapabilities") {
+          return makeCaps();
+        }
+        if (call.method === "scanRepos") {
+          return { repos: [], truncated: false };
+        }
+        throw new Error(`unexpected ${call.method}`);
+      },
+    });
+    await plugin(bb);
+    const topo = (await harness.callRpc("topologyGet", { forceRefresh: true })) as {
+      defaultAllowedCloneRoots: string[];
+    };
+    assert.deepEqual(topo.defaultAllowedCloneRoots, ["/repos/global"]);
+    const mc = (await harness.callRpc("machineConfigGet", {})) as {
+      defaultAllowedCloneRoots: string[];
+    };
+    assert.deepEqual(mc.defaultAllowedCloneRoots, ["/repos/global"]);
+
+    const linkRes = (await harness.callRpc("manualRepoLinkSet", {
+      action: "link",
+      instanceAId: "host_alpha:/repos/a",
+      instanceBId: "host_beta:/repos/b",
+    })) as { linked: boolean; linkId: string | null };
+    assert.equal(linkRes.linked, true);
+    assert.ok(linkRes.linkId);
+    const unlinkRes = (await harness.callRpc("manualRepoLinkSet", {
+      action: "unlink",
+      linkId: linkRes.linkId!,
+    })) as { linked: boolean };
+    assert.equal(unlinkRes.linked, false);
+
+    // Non-existent approval request returns cancelled cleanly.
+    const apprRes = (await harness.callRpc("approvalResolve", {
+      requestId: "appr_missing",
+      decision: "approved",
+    })) as { outcome: string };
+    assert.equal(apprRes.outcome, "cancelled");
+
+    // Verify dead --include-secrets flag removed and --yes added on CLI pull/push.
+    const pullCmd = harness.inspection.registrations.cli!.commands.find((c) => c.name === "pull");
+    assert.ok(pullCmd);
+    const pullSrc = readFileSync(path.join(PKG_ROOT, "src/server/aci/cli.ts"), "utf8");
+    assert.equal(pullSrc.includes('"include-secrets"'), false);
+    assert.equal(pullSrc.includes("yes: {"), true);
+    assert.equal(pullSrc.includes("input.options.force || true"), false);
+
+    // P1-7: readDiffSummary("working_tree") must pass filtered slicedFiles paths to readDiff.
+    let seenReadDiffPaths: unknown;
+    await readDiffSummary({
+      hostClient: {
+        async call(method, input) {
+          if (method === "collectFileManifest") {
+            const inp = input as { repoPath: string };
+            return {
+              repoPath: inp.repoPath,
+              headSha: "a".repeat(40),
+              entries: inp.repoPath.includes("peer")
+                ? [
+                    {
+                      relativePathNfc: "a.ts",
+                      status: "M",
+                      mode: "100644",
+                      sizeBytes: 10,
+                      baseBlobOid: null,
+                      sha256: "1".repeat(64),
+                      isBinary: false,
+                      isUntracked: false,
+                      isSubmodule: false,
+                      isLfs: false,
+                    },
+                    {
+                      relativePathNfc: "b.ts",
+                      status: "M",
+                      mode: "100644",
+                      sizeBytes: 10,
+                      baseBlobOid: null,
+                      sha256: "2".repeat(64),
+                      isBinary: false,
+                      isUntracked: false,
+                      isSubmodule: false,
+                      isLfs: false,
+                    },
+                  ]
+                : [],
+              skippedSecretCount: 0,
+              skippedIgnoredCount: 0,
+              skippedSubmoduleCount: 0,
+              truncated: false,
+            } as never;
+          }
+          if (method === "readDiff") {
+            seenReadDiffPaths = (input as { paths?: unknown }).paths;
+            return {
+              target: "working_tree",
+              aheadCount: 0,
+              behindCount: 0,
+              commits: [],
+              patch: "diff --git a/a.ts b/a.ts\n",
+              isBinary: false,
+              truncated: false,
+            } as never;
+          }
+          throw new Error(`unexpected ${method}`);
+        },
+      },
+      ignoreGlobs: [],
+      localHostId: "host_alpha",
+      localRepoPath: "/repos/local",
+      peerHostId: "host_beta",
+      peerRepoPath: "/repos/peer",
+      target: "working_tree",
+      paths: ["a.ts"],
+      statOnly: false,
+    });
+    assert.deepEqual(seenReadDiffPaths, ["a.ts"]);
+
+    // P2-8: remote spills use bounded rolling slot filenames.
+    assert.ok(REMOTE_SPILL_MAX_SLOTS >= 10 && REMOTE_SPILL_MAX_SLOTS <= 40);
+    const writtenRemotePaths: string[] = [];
+    for (let i = 0; i < REMOTE_SPILL_MAX_SLOTS + 2; i += 1) {
+      const outcome = await spillOversizedOutput({
+        prefix: "diff-working_tree",
+        summaryLines: ["summary"],
+        content: "x".repeat(SPILL_THRESHOLD_BYTES + 100),
+        threadHostId: "host_beta",
+        primaryHostId: "host_alpha",
+        getStorageDir: () => fakeDataDir,
+        filesApi: {
+          async write(args) {
+            writtenRemotePaths.push(args.path);
+          },
+        },
+      });
+      assert.equal(outcome.location, "remote");
+    }
+    assert.equal(new Set(writtenRemotePaths).size, REMOTE_SPILL_MAX_SLOTS);
+
     await harness.lifecycle.dispose();
   });
 });

@@ -104,6 +104,38 @@ function repoCacheKey(hostId: string, repoPath: string): string {
   return buildRepoInstanceId(hostId, repoPath);
 }
 
+/**
+ * Distinguish single-path non-Git / deleted directory errors from true host
+ * or transport failures so online machines never flip stale/offline because of
+ * one personal non-Git workspace or removed path.
+ */
+function isNonGitOrMissingPathError(err: unknown): boolean {
+  const name = err instanceof Error ? err.name : "";
+  const message = err instanceof Error ? err.message : String(err);
+  const lower = `${name} ${message}`.toLowerCase();
+  if (
+    name === "TimeoutError" ||
+    name === "AbortError" ||
+    lower.includes("timed out") ||
+    lower.includes("timeout") ||
+    lower.includes("offline") ||
+    lower.includes("disconnected") ||
+    lower.includes("worker exited") ||
+    lower.includes("econn") ||
+    lower.includes("ehostunreach") ||
+    lower.includes("enetunreach")
+  ) {
+    return false;
+  }
+  return (
+    lower.includes("not a git repository") ||
+    lower.includes("enoent") ||
+    lower.includes("enotdir") ||
+    lower.includes("no such file or directory") ||
+    lower.includes("does not exist")
+  );
+}
+
 async function withBoundedTimeout<T>(
   timeoutMs: number,
   parentSignal: AbortSignal | undefined,
@@ -297,9 +329,12 @@ export class TopologyRegistry {
 
     let anyStale = false;
     const allInstancesById = new Map<string, RepoInstance>();
-    // Seed with stored instances for non-targeted or offline hosts.
+    // Only seed stored instances for hosts not included in this scan pass.
+    // Scanned hosts return fresh instances (or stale SQLite fallback on host errors).
     for (const inst of this.store.listRepoInstances(input.hostId ? { hostId: input.hostId } : {})) {
-      allInstancesById.set(inst.instanceId, inst);
+      if (!hostIds.has(inst.hostId)) {
+        allInstancesById.set(inst.instanceId, inst);
+      }
     }
 
     await Promise.all(
@@ -531,7 +566,7 @@ export class TopologyRegistry {
         const idx = nextIdx;
         nextIdx += 1;
         const [id, target] = missingTargets[idx]!;
-        const res = await this.probeSingleRepo({
+        const outcome = await this.probeSingleRepoDetailed({
           hostId: input.hostId,
           repoPath: target.repoPath,
           projectId: target.projectId,
@@ -540,10 +575,10 @@ export class TopologyRegistry {
           signal: input.signal,
           markOfflineOnError: false,
         });
-        if (res) {
-          collected.set(id, res);
-          if (res.stale) hadHostError = true;
-        } else {
+        if (outcome.instance) {
+          collected.set(id, outcome.instance);
+          if (outcome.instance.stale) hadHostError = true;
+        } else if (!outcome.pathMissingOrNotGit) {
           hadHostError = true;
         }
       }
@@ -579,6 +614,19 @@ export class TopologyRegistry {
       }
     }
 
+    // When the host scan completed without host/transport errors, prune stale
+    // DB rows for repositories that no longer exist on disk or in projects.
+    if (!hadHostError && (probedCaps || collected.size > 0 || searchRoots.length === 0)) {
+      const keepIds = [...collected.keys()];
+      this.store.deleteMissingRepoInstances(input.hostId, keepIds);
+      const prefix = `${input.hostId}:`;
+      for (const cachedKey of [...this.repoCache.keys()]) {
+        if (cachedKey.startsWith(prefix) && !collected.has(cachedKey)) {
+          this.repoCache.delete(cachedKey);
+        }
+      }
+    }
+
     const anyStale = hadHostError || repos.some((r) => r.stale);
     this.hostCache.set(input.hostId, {
       value: repos,
@@ -597,6 +645,19 @@ export class TopologyRegistry {
     readonly signal?: AbortSignal;
     readonly markOfflineOnError?: boolean;
   }): Promise<RepoInstance | null> {
+    const res = await this.probeSingleRepoDetailed(input);
+    return res.instance;
+  }
+
+  private async probeSingleRepoDetailed(input: {
+    readonly hostId: string;
+    readonly repoPath: string;
+    readonly projectId?: string | null;
+    readonly displayName?: string | null;
+    readonly fallbackRemoteUrl?: string | null;
+    readonly signal?: AbortSignal;
+    readonly markOfflineOnError?: boolean;
+  }): Promise<{ readonly instance: RepoInstance | null; readonly pathMissingOrNotGit: boolean }> {
     const key = repoCacheKey(input.hostId, input.repoPath);
     const startMs = this.now();
 
@@ -668,8 +729,12 @@ export class TopologyRegistry {
         expiresAtMs: this.now() + this.ttlMs,
         stale: false,
       });
-      return instance;
-    } catch {
+      return { instance, pathMissingOrNotGit: false };
+    } catch (err) {
+      if (isNonGitOrMissingPathError(err)) {
+        this.repoCache.delete(key);
+        return { instance: null, pathMissingOrNotGit: true };
+      }
       this.store.markRepoInstanceStale(input.hostId, input.repoPath);
       if (input.markOfflineOnError !== false) {
         this.store.updateMachineRuntime({ hostId: input.hostId, online: false });
@@ -682,9 +747,9 @@ export class TopologyRegistry {
           expiresAtMs: this.now() + Math.min(this.ttlMs, 5_000),
           stale: true,
         });
-        return staleInstance;
+        return { instance: staleInstance, pathMissingOrNotGit: false };
       }
-      return null;
+      return { instance: null, pathMissingOrNotGit: false };
     }
   }
 }

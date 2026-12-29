@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
 import {
@@ -27,6 +28,8 @@ import type {
   PeerRepoMatch,
   RepoInstance,
 } from "../../shared/types.ts";
+import type { ApprovalPayloadDto } from "../../shared/rpc-contract.ts";
+import { ApprovalConfirmDialog } from "../components/ApprovalConfirmDialog.tsx";
 import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
 import { formatBytes } from "../format.ts";
 import { useGangwayRpc } from "../hooks/use-gangway-rpc.ts";
@@ -36,6 +39,7 @@ interface MigrateDialogProps {
   readonly onOpenChange: (open: boolean) => void;
   readonly machines: readonly MachineInfo[];
   readonly repos: readonly PeerRepoMatch[];
+  readonly defaultAllowedCloneRoots?: readonly string[];
   readonly initialRepoKey?: string | null;
   readonly initialTargetHostId?: string | null;
   readonly onStarted?: (message: string) => void;
@@ -46,11 +50,13 @@ export function MigrateDialog({
   onOpenChange,
   machines,
   repos,
+  defaultAllowedCloneRoots = [],
   initialRepoKey = null,
   initialTargetHostId = null,
   onStarted,
 }: MigrateDialogProps) {
   const rpc = useGangwayRpc();
+  const navigate = useBbNavigate();
 
   const sourceOptions = useMemo<
     readonly { readonly key: string; readonly repoKey: string; readonly instance: RepoInstance; readonly label: string }[]
@@ -84,10 +90,20 @@ export function MigrateDialog({
   const [dryRunLoading, setDryRunLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [pendingApproval, setPendingApproval] = useState<ApprovalPayloadDto | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState<unknown>(null);
+
+  const effectiveRootsFor = (machine: MachineInfo | null | undefined): readonly string[] =>
+    machine && machine.allowedCloneRoots.length > 0
+      ? machine.allowedCloneRoots
+      : defaultAllowedCloneRoots;
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setPendingApproval(null);
+    setApprovalError(null);
     const defaultSource =
       (initialRepoKey
         ? sourceOptions.find((opt) => opt.repoKey === initialRepoKey)
@@ -106,12 +122,12 @@ export function MigrateDialog({
     setTargetHostId(candidateTarget?.hostId ?? "");
 
     if (candidateTarget && defaultSource) {
-      const root = candidateTarget.allowedCloneRoots[0] ?? "";
+      const root = effectiveRootsFor(candidateTarget)[0] ?? "";
       const repoLeaf = defaultSource.instance.displayName.replace(/[^\w.-]+/g, "-");
       setTargetPath(root ? `${root.replace(/\/+$/, "")}/${repoLeaf}` : "");
     }
     setStrategy("shallow");
-  }, [initialRepoKey, initialTargetHostId, machines, open, sourceOptions]);
+  }, [defaultAllowedCloneRoots, initialRepoKey, initialTargetHostId, machines, open, sourceOptions]);
 
   const selectedSource = useMemo(
     () => sourceOptions.find((opt) => opt.key === selectedSourceKey) ?? null,
@@ -121,17 +137,24 @@ export function MigrateDialog({
     () => machines.find((m) => m.hostId === targetHostId) ?? null,
     [machines, targetHostId],
   );
+  const effectiveAllowedRoots = useMemo(
+    () =>
+      targetMachine && targetMachine.allowedCloneRoots.length > 0
+        ? targetMachine.allowedCloneRoots
+        : defaultAllowedCloneRoots,
+    [defaultAllowedCloneRoots, targetMachine],
+  );
 
   const rootCheckValid = useMemo(() => {
     if (!targetPath.trim()) return false;
-    if (!targetMachine || targetMachine.allowedCloneRoots.length === 0) {
+    if (effectiveAllowedRoots.length === 0) {
       return false;
     }
     return isPathWithinAllowedRoots(
       targetPath.trim(),
-      targetMachine.allowedCloneRoots,
+      effectiveAllowedRoots,
     );
-  }, [targetMachine, targetPath]);
+  }, [effectiveAllowedRoots, targetPath]);
 
   const sameHostSelected =
     Boolean(selectedSource && targetMachine) &&
@@ -180,34 +203,69 @@ export function MigrateDialog({
     };
   }, [open, rpc, sameHostSelected, selectedSource, strategy, targetMachine, targetPath]);
 
+  async function submitMigration(approvalRequestId?: string) {
+    if (!selectedSource || !targetMachine || !targetPath.trim()) return;
+    const res = await rpc.call("transferStart", {
+      action: "migrate",
+      sourceHostId: selectedSource.instance.hostId,
+      sourceRepoPath: selectedSource.instance.repoPath,
+      targetHostId: targetMachine.hostId,
+      targetRepoPath: targetPath.trim(),
+      mode: strategy === "code_only" ? "files" : "commits",
+      destination: "isolated_ref",
+      ...(selectedSource.instance.fingerprint.currentBranch
+        ? { sourceBranch: selectedSource.instance.fingerprint.currentBranch }
+        : {}),
+      migrationStrategy: strategy,
+      ...(approvalRequestId ? { approvalRequestId } : {}),
+    });
+    if (res.requiresApproval && res.approval) {
+      setPendingApproval(res.approval.summary);
+      setApprovalError(null);
+      return;
+    }
+    setPendingApproval(null);
+    onStarted?.(
+      res.requiresApproval
+        ? `${res.message}（预估 ${formatBytes(res.estimatedWireBytes)}，请在确认提示中核对）`
+        : res.message,
+    );
+    onOpenChange(false);
+  }
+
   async function handleSubmit() {
     if (!selectedSource || !targetMachine || !targetPath.trim()) return;
     setSubmitting(true);
     setError(null);
     try {
-      const res = await rpc.call("transferStart", {
-        action: "migrate",
-        sourceHostId: selectedSource.instance.hostId,
-        sourceRepoPath: selectedSource.instance.repoPath,
-        targetHostId: targetMachine.hostId,
-        targetRepoPath: targetPath.trim(),
-        mode: strategy === "code_only" ? "files" : "commits",
-        destination: "isolated_ref",
-        ...(selectedSource.instance.fingerprint.currentBranch
-          ? { sourceBranch: selectedSource.instance.fingerprint.currentBranch }
-          : {}),
-        migrationStrategy: strategy,
-      });
-      onStarted?.(
-        res.requiresApproval
-          ? `${res.message}（预估 ${formatBytes(res.estimatedWireBytes)}，请在确认提示中核对）`
-          : res.message,
-      );
-      onOpenChange(false);
+      await submitMigration();
     } catch (err) {
       setError(err);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleApprovalDecision(
+    decision: "approved" | "rejected" | "fallback_isolated",
+  ) {
+    if (!pendingApproval) return;
+    setApprovalBusy(true);
+    setApprovalError(null);
+    try {
+      const resolved = await rpc.call("approvalResolve", {
+        requestId: pendingApproval.requestId,
+        decision,
+      });
+      if (decision === "rejected" || resolved.outcome !== "approved") {
+        setPendingApproval(null);
+        return;
+      }
+      await submitMigration(resolved.requestId);
+    } catch (err) {
+      setApprovalError(err);
+    } finally {
+      setApprovalBusy(false);
     }
   }
 
@@ -218,6 +276,7 @@ export function MigrateDialog({
     !submitting;
 
   return (
+    <>
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
@@ -242,11 +301,8 @@ export function MigrateDialog({
                   if (other) {
                     setTargetHostId(other.hostId);
                     const leaf = next.instance.displayName.replace(/[^\w.-]+/g, "-");
-                    setTargetPath(
-                      other.allowedCloneRoots[0]
-                        ? `${other.allowedCloneRoots[0].replace(/\/+$/, "")}/${leaf}`
-                        : "",
-                    );
+                    const root = effectiveRootsFor(other)[0] ?? "";
+                    setTargetPath(root ? `${root.replace(/\/+$/, "")}/${leaf}` : "");
                   }
                 }
               }}
@@ -271,14 +327,13 @@ export function MigrateDialog({
               onValueChange={(nextHost) => {
                 setTargetHostId(nextHost);
                 const machine = machines.find((m) => m.hostId === nextHost);
-                if (machine && selectedSource && machine.allowedCloneRoots[0]) {
+                const root = effectiveRootsFor(machine)[0] ?? "";
+                if (machine && selectedSource && root) {
                   const leaf = selectedSource.instance.displayName.replace(
                     /[^\w.-]+/g,
                     "-",
                   );
-                  setTargetPath(
-                    `${machine.allowedCloneRoots[0].replace(/\/+$/, "")}/${leaf}`,
-                  );
+                  setTargetPath(`${root.replace(/\/+$/, "")}/${leaf}`);
                 }
               }}
             >
@@ -310,18 +365,30 @@ export function MigrateDialog({
               placeholder="/repos/acme-app"
               className="font-mono"
             />
-            {targetMachine && targetMachine.allowedCloneRoots.length > 0 ? (
+            {effectiveAllowedRoots.length > 0 ? (
               <p className="text-xs text-muted-foreground">
-                允许的克隆根目录：{targetMachine.allowedCloneRoots.join("，")}
+                允许的克隆根目录：{effectiveAllowedRoots.join("，")}
               </p>
             ) : (
-              <p className="text-xs text-amber-600 dark:text-amber-400">
-                该设备尚未配置允许的克隆根目录，请先在 Gangway 设置中登记至少一个目录。
-              </p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
+                <span>
+                  尚未为该设备或全局设置配置允许的克隆根目录。
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    onOpenChange(false);
+                    navigate.experimental_toSettings();
+                  }}
+                >
+                  打开 Gangway 设置
+                </Button>
+              </div>
             )}
             {targetPath.trim() &&
-            targetMachine &&
-            targetMachine.allowedCloneRoots.length > 0 &&
+            effectiveAllowedRoots.length > 0 &&
             !rootCheckValid ? (
               <p className="text-xs text-destructive">
                 目标路径不在该设备允许的克隆根目录内。
@@ -344,7 +411,7 @@ export function MigrateDialog({
                 />
                 <div className="min-w-0 space-y-0.5">
                   <Label htmlFor="gangway-strategy-shallow" className="cursor-pointer">
-                    浅克隆 (shallow · 推荐)
+                    浅克隆（推荐）
                   </Label>
                   <p className="text-xs text-muted-foreground">
                     保留最新提交与 Git 结构，显著减少带宽占用。
@@ -359,10 +426,10 @@ export function MigrateDialog({
                 />
                 <div className="min-w-0 space-y-0.5">
                   <Label htmlFor="gangway-strategy-code-only" className="cursor-pointer">
-                    仅代码快照 (code_only)
+                    仅代码快照
                   </Label>
                   <p className="text-xs text-amber-600 dark:text-amber-400">
-                    注意：该模式为非完整 Git 历史快照，不会迁移历史提交记录。
+                    注意：该模式为非完整历史快照，不会迁移历史提交记录。
                   </p>
                 </div>
               </div>
@@ -374,10 +441,10 @@ export function MigrateDialog({
                 />
                 <div className="min-w-0 space-y-0.5">
                   <Label htmlFor="gangway-strategy-full" className="cursor-pointer">
-                    完整历史 (full)
+                    完整历史
                   </Label>
                   <p className="text-xs text-muted-foreground">
-                    迁移完整提交图，适合主力机归档或需要全量 `git log`/`blame` 的场景。
+                    迁移完整提交图，适合主力机归档或需要完整变更历史的场景。
                   </p>
                 </div>
               </div>
@@ -400,9 +467,7 @@ export function MigrateDialog({
                 {targetMachine?.metered ? " · 目标设备为计量网络" : ""}
               </p>
               <p className="text-muted-foreground">
-                默认排除项：不传 <code>.git</code>（<code>code_only</code>{" "}
-                模式）、<code>node_modules</code>、构建缓存及 <code>.env</code>{" "}
-                / 私钥等凭据文件。
+                默认排除项：不传仓库历史目录（仅代码快照模式）、依赖目录、构建缓存及环境变量或私钥等凭据文件。
               </p>
             </AlertDescription>
           </Alert>
@@ -428,5 +493,19 @@ export function MigrateDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+
+    <ApprovalConfirmDialog
+      open={Boolean(pendingApproval)}
+      payload={pendingApproval}
+      busy={approvalBusy}
+      error={approvalError}
+      onDecision={(decision) => void handleApprovalDecision(decision)}
+      onClose={() => {
+        if (pendingApproval) {
+          void handleApprovalDecision("rejected");
+        }
+      }}
+    />
+    </>
   );
 }

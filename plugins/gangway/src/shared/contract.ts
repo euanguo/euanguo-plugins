@@ -426,6 +426,7 @@ export const gangwayHostContract = {
       sourceRef: RefNameSchema.optional(),
       baseShas: z.array(ShaSchema).max(500).optional(),
       filePath: RelativePathSchema.optional(),
+      paths: z.array(RelativePathSchema).max(500).optional(),
       statOnly: z.boolean().optional(),
       maxBytes: z.number().int().min(1024).max(1_000_000).optional(),
     }),

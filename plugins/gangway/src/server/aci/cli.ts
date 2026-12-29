@@ -114,9 +114,9 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
       type: "boolean",
       description: "Request explicit human-confirmed direct working-tree overwrite (CLI/UI only)",
     },
-    "include-secrets": {
+    yes: {
       type: "boolean",
-      description: "Request explicit human-confirmed secret transfer (CLI/UI only)",
+      description: "Explicitly confirm actions above the wire-guard threshold when running outside a thread",
     },
     json: { type: "boolean", description: "Emit JSON output" },
   } as const;
@@ -173,7 +173,7 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
           paths: input.options.path.length > 0 ? input.options.path : undefined,
           dryRun: input.options["dry-run"],
           directOverwrite: input.options["direct-overwrite"],
-          includeSecrets: input.options["include-secrets"],
+          approvalAlreadyGranted: Boolean(input.options.yes),
           caller: "cli",
           threadId: local.threadId,
           signal: ctx.signal,
@@ -191,9 +191,11 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
           throw new PluginCliError(result.message, {
             code: result.error?.category ?? result.status,
             hint:
-              result.status === "paused" && result.job
-                ? `Run \`bb gangway jobs --action resume --job ${result.job.jobId}\`.`
-                : result.error?.primaryActionLabel ?? "Inspect `bb gangway jobs` or retry with --dry-run.",
+              result.status === "requires_ui_dialog"
+                ? "Re-run with --yes to confirm this transfer outside a thread, or confirm inside a BB thread."
+                : result.status === "paused" && result.job
+                  ? `Run \`bb gangway jobs --action resume --job ${result.job.jobId}\`.`
+                  : result.error?.primaryActionLabel ?? "Inspect `bb gangway jobs` or retry with --dry-run.",
           });
         }
         return { exitCode: 0, stdout: formatSyncResultToon(result) };
@@ -368,6 +370,7 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
           branch: { type: "string", description: "Optional source branch" },
           depth: { type: "integer", min: 1, max: 1000, description: "Shallow clone depth" },
           project: { type: "string", description: "Project ID to register the new local_path source under" },
+          yes: { type: "boolean", description: "Explicitly confirm migration above the wire-guard threshold when running outside a thread" },
           json: { type: "boolean", description: "Emit JSON output" },
         },
         async run(input, ctx) {
@@ -390,6 +393,7 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
             shallowDepth: input.options.depth,
             projectId:
               input.options.project ?? (explicitSourceOverride ? null : local.projectId),
+            approvalAlreadyGranted: Boolean(input.options.yes),
             caller: "cli",
             threadId: local.threadId,
             signal: ctx.signal,
@@ -400,8 +404,10 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
             throw new PluginCliError(result.message, {
               code: result.error?.category ?? result.status,
               hint:
-                result.error?.primaryActionLabel ??
-                "Ensure --target-repo is within the target machine's allowedCloneRoots.",
+                result.status === "requires_ui_dialog"
+                  ? "Re-run with --yes to confirm this migration outside a thread, or confirm inside a BB thread."
+                  : result.error?.primaryActionLabel ??
+                    "Ensure --target-repo is within the target machine's allowedCloneRoots.",
             });
           }
           return {
@@ -440,6 +446,7 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
           prompt: { type: "string", description: "Optional prompt for spawned verification child thread" },
           "no-cleanup": { type: "boolean", description: "Keep isolated worktree after thread settles" },
           "dry-run": { type: "boolean", description: "Estimate only without creating worktree" },
+          yes: { type: "boolean", description: "Explicitly confirm offload above the wire-guard threshold when running outside a thread" },
           json: { type: "boolean", description: "Emit JSON output" },
         },
         async run(input, ctx) {
@@ -479,6 +486,7 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
             sourceBranch: input.options.branch,
             paths: input.options.path.length > 0 ? input.options.path : undefined,
             dryRun: input.options["dry-run"],
+            approvalAlreadyGranted: Boolean(input.options.yes),
             caller: "cli",
             parentThreadId: local.threadId,
             projectId: local.projectId,
@@ -486,6 +494,7 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
             autoCleanup: !input.options["no-cleanup"],
             signal: ctx.signal,
           });
+          if (!input.options["dry-run"]) notifyChanged();
           if (input.options.json) return jsonOut(offload);
           if (
             offload.status !== "completed" &&
@@ -494,7 +503,10 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
           ) {
             throw new PluginCliError(offload.message, {
               code: offload.syncResult.error?.category ?? offload.status,
-              hint: offload.syncResult.error?.primaryActionLabel ?? "Retry with --dry-run.",
+              hint:
+                offload.status === "requires_ui_dialog"
+                  ? "Re-run with --yes to confirm this offload outside a thread, or confirm inside a BB thread."
+                  : offload.syncResult.error?.primaryActionLabel ?? "Retry with --dry-run.",
             });
           }
           return {
@@ -631,7 +643,7 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
               worktreeId: input.options.worktree,
               repoPath: input.options.repo ?? record?.repoPath ?? fallback?.repoPath ?? undefined,
               worktreePath: input.options["worktree-path"] ?? record?.worktreePath ?? undefined,
-              force: input.options.force || true,
+              force: Boolean(input.options.force),
               signal: ctx.signal,
             });
             notifyChanged();

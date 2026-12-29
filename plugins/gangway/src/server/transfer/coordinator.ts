@@ -10,6 +10,7 @@ import {
 import { delayWithAbort, normalizeComparePath } from "../../shared/runtime-utils.ts";
 import type {
   GangwaySettingsSnapshot,
+  JobDestination,
   MigrationStrategy,
   SupportedEncoding,
   ThrottleProfile,
@@ -22,9 +23,11 @@ import type {
 } from "../../shared/types.ts";
 import {
   ApprovalBridge,
+  type ApprovalOperationBinding,
   type ApprovalRequestResult,
 } from "../policy/approval.ts";
 import {
+  buildClassifiedError,
   classifyError,
   type ClassifiedError,
 } from "../policy/error-classifier.ts";
@@ -100,6 +103,7 @@ export interface ExecuteSyncRequest {
   readonly includeSecrets?: boolean;
   readonly directOverwrite?: boolean;
   readonly profile?: ThrottleProfile;
+  readonly approvalRequestId?: string | null;
   readonly approvalAlreadyGranted?: boolean;
   readonly signal?: AbortSignal;
 }
@@ -113,9 +117,11 @@ export interface ExecuteMigrationRequest {
   readonly sourceBranch?: string | null;
   readonly projectId?: string | null;
   readonly shallowDepth?: number;
+  readonly dryRun?: boolean;
   readonly caller: PolicyCaller;
   readonly threadId?: string | null;
   readonly profile?: ThrottleProfile;
+  readonly approvalRequestId?: string | null;
   readonly approvalAlreadyGranted?: boolean;
   readonly signal?: AbortSignal;
 }
@@ -543,17 +549,38 @@ export class TransferCoordinator {
       };
     }
 
-    const estimate = await this.estimateTransfer({
-      sourceHostId: req.sourceHostId,
-      sourceRepoPath: req.sourceRepoPath,
-      targetHostId: req.targetHostId,
-      targetRepoPath: req.targetRepoPath,
-      mode: req.mode,
-      sourceBranch: req.sourceBranch,
-      paths: req.paths,
-      profile: req.profile,
-      signal: req.signal,
-    });
+    let estimate: TransferEstimate;
+    try {
+      estimate = await this.estimateTransfer({
+        sourceHostId: req.sourceHostId,
+        sourceRepoPath: req.sourceRepoPath,
+        targetHostId: req.targetHostId,
+        targetRepoPath: req.targetRepoPath,
+        mode: req.mode,
+        sourceBranch: req.sourceBranch,
+        paths: req.paths,
+        profile: req.profile,
+        signal: req.signal,
+      });
+    } catch (err) {
+      const classified = classifyError(err);
+      return {
+        status: "failed",
+        job: null,
+        estimate: null,
+        decision: initialDecision,
+        approval: null,
+        error: classified,
+        sourceRegistered: false,
+        message: formatErrorMessage(classified),
+      };
+    }
+
+    let effectiveDestination: JobDestination = req.directOverwrite
+      ? "direct_worktree"
+      : req.destination;
+    let effectiveDirectOverwrite =
+      Boolean(req.directOverwrite) && req.caller !== "agent";
 
     const wireDecision = this.policyGate.evaluate({
       action: req.direction,
@@ -561,8 +588,8 @@ export class TransferCoordinator {
       sourceHostId: req.sourceHostId,
       targetHostId: req.targetHostId,
       targetRepoPath: req.targetRepoPath,
-      destination: req.directOverwrite ? "direct_worktree" : req.destination,
-      directOverwrite: req.directOverwrite,
+      destination: effectiveDestination,
+      directOverwrite: effectiveDirectOverwrite,
       includeSecrets: req.includeSecrets,
       paths: req.paths,
       doubleHop,
@@ -588,39 +615,80 @@ export class TransferCoordinator {
 
     if (!wireDecision.allowed) {
       if (wireDecision.requiresApproval && this.approvalBridge) {
-        const approval = await this.approvalBridge.requestApproval({
-          action: req.directOverwrite ? "direct_apply" : "transfer",
-          tier: wireDecision.tier,
+        const approvalBinding: ApprovalOperationBinding = {
+          action: effectiveDirectOverwrite ? "direct_apply" : req.direction,
           sourceHostId: req.sourceHostId,
+          sourceRepoPath: req.sourceRepoPath,
           targetHostId: req.targetHostId,
-          destination: req.directOverwrite ? "direct_worktree" : req.destination,
-          summary: `${req.direction.toUpperCase()} (${req.mode}) from ${req.sourceHostId} to ${req.targetHostId}`,
-          estimatedWireBytes: wireDecision.estimatedWireBytes,
-          fileCount: estimate.fileCount,
-          commitCount: estimate.commitCount,
-          samplePaths: req.paths ?? [],
-          reasons: wireDecision.reasons,
-          threadId: req.threadId,
-          signal: req.signal,
-        });
-        if (approval.status !== "approved") {
-          if (approval.fallbackIsolated && req.directOverwrite) {
-            return this.executeSync({
-              ...req,
-              destination: "isolated_worktree",
-              directOverwrite: false,
-            });
+          targetRepoPath: req.targetRepoPath,
+          mode: req.mode,
+          destination: effectiveDestination,
+          sourceBranch: req.sourceBranch ?? null,
+          targetBranch: req.targetBranch ?? null,
+          paths: req.paths ?? null,
+          directOverwrite: effectiveDirectOverwrite,
+          includeSecrets: req.includeSecrets,
+        };
+        if (req.approvalRequestId) {
+          const consumed = this.approvalBridge.consumeApprovedRequest({
+            requestId: req.approvalRequestId,
+            binding: approvalBinding,
+          });
+          if (!consumed.ok) {
+            const err = buildClassifiedError("policy_denied", consumed.message);
+            return {
+              status: "denied",
+              job: null,
+              estimate,
+              decision: wireDecision,
+              approval: null,
+              error: err,
+              sourceRegistered: false,
+              message: consumed.message,
+            };
           }
-          return {
-            status: approval.status,
-            job: null,
-            estimate,
-            decision: wireDecision,
-            approval,
-            error: wireDecision.classifiedError,
-            sourceRegistered: false,
-            message: approval.decision.reason ?? `Transfer ${approval.status}.`,
-          };
+          if (consumed.fallbackIsolated) {
+            effectiveDestination = "isolated_worktree";
+            effectiveDirectOverwrite = false;
+          }
+        } else {
+          const approval = await this.approvalBridge.requestApproval({
+            action: effectiveDirectOverwrite ? "direct_apply" : "transfer",
+            tier: wireDecision.tier,
+            sourceHostId: req.sourceHostId,
+            targetHostId: req.targetHostId,
+            destination: effectiveDestination,
+            summary: `${req.direction.toUpperCase()} (${req.mode}) from ${req.sourceHostId} to ${req.targetHostId}`,
+            estimatedWireBytes: wireDecision.estimatedWireBytes,
+            fileCount: estimate.fileCount,
+            commitCount: estimate.commitCount,
+            samplePaths: req.paths ?? [],
+            reasons: wireDecision.reasons,
+            threadId: req.threadId,
+            binding: approvalBinding,
+            signal: req.signal,
+          });
+          if (approval.status !== "approved") {
+            if (approval.fallbackIsolated && effectiveDirectOverwrite) {
+              return this.executeSync({
+                ...req,
+                destination: "isolated_worktree",
+                directOverwrite: false,
+                approvalRequestId: undefined,
+                approvalAlreadyGranted: true,
+              });
+            }
+            return {
+              status: approval.status,
+              job: null,
+              estimate,
+              decision: wireDecision,
+              approval,
+              error: wireDecision.classifiedError,
+              sourceRegistered: false,
+              message: approval.decision.reason ?? `Transfer ${approval.status}.`,
+            };
+          }
         }
       } else {
         return {
@@ -639,11 +707,26 @@ export class TransferCoordinator {
     // Begin actual sync job.
     const jobId = this.generateId("job");
     const startedAtMs = this.now();
-    const probe = await this.transport.probe({
-      sourceHostId: req.sourceHostId,
-      targetHostId: req.targetHostId,
-      signal: req.signal,
-    });
+    let probe;
+    try {
+      probe = await this.transport.probe({
+        sourceHostId: req.sourceHostId,
+        targetHostId: req.targetHostId,
+        signal: req.signal,
+      });
+    } catch (err) {
+      const classified = classifyError(err);
+      return {
+        status: "failed",
+        job: null,
+        estimate,
+        decision: wireDecision,
+        approval: null,
+        error: classified,
+        sourceRegistered: false,
+        message: formatErrorMessage(classified),
+      };
+    }
     const encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
     const congestion = new AdaptiveCongestionController({
       profile: wireDecision.effectiveProfile,
@@ -668,7 +751,7 @@ export class TransferCoordinator {
         jobId,
         direction: req.direction,
         mode: req.mode,
-        destination: req.destination,
+        destination: effectiveDestination,
         sourceHostId: req.sourceHostId,
         sourceRepoPath: req.sourceRepoPath,
         targetHostId: req.targetHostId,
@@ -995,7 +1078,7 @@ export class TransferCoordinator {
             resumeState: state,
           });
 
-          if (req.destination === "isolated_worktree") {
+          if (effectiveDestination === "isolated_worktree") {
             const worktreeId = this.generateId("wt");
             const baseRef = targetRefFinal ?? "HEAD";
             const createdWt = await this.hostClient.call(
@@ -1035,7 +1118,13 @@ export class TransferCoordinator {
               ...(worktreePathFinal ? { targetWorktreePath: worktreePathFinal } : {}),
               expectedArtifactSha256: packed.artifactSha256,
               encoding: packed.encoding,
-              destination: toFileDeltaDestination(req.destination),
+              destination: effectiveDirectOverwrite
+                ? "direct_worktree"
+                : toFileDeltaDestination(
+                    effectiveDestination === "direct_worktree"
+                      ? "staging_patch"
+                      : effectiveDestination,
+                  ),
               expectedTargetHashes: diff.expectedTargetHashes,
             },
             { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
@@ -1092,9 +1181,10 @@ export class TransferCoordinator {
     } catch (err) {
       const classified = classifyError(err);
       const isCancelled = isAbortError(err) || classified.category === "cancelled";
+      const hasResumeArtifact = Boolean(state.bundleSha256 || state.deltaSha256);
       const nextPhase = isCancelled
         ? "cancelled"
-        : isResumableCategory(classified.category)
+        : isResumableCategory(classified.category) && hasResumeArtifact
           ? "paused"
           : "failed";
 
@@ -1185,13 +1275,8 @@ export class TransferCoordinator {
     }
 
     const rpcTimeoutEst = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
-    const probe = await this.transport.probe({
-      sourceHostId: req.sourceHostId,
-      targetHostId: req.targetHostId,
-      signal: req.signal,
-    });
-    const encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
-
+    let probe;
+    let encoding: SupportedEncoding;
     let estRawBytes = 0;
     let estCompressedBytes: number | undefined;
     let estCommitCount = 0;
@@ -1202,55 +1287,76 @@ export class TransferCoordinator {
     let prefetchedWantRef: string | null = null;
     let prefetchedHeadSha: string | null = null;
 
-    if (req.strategy === "code_only") {
-      const extraIgnoreGlobs = splitIgnoreGlobs(settings);
-      const srcManifest = await this.hostClient.call(
-        "collectFileManifest",
-        {
-          repoPath: req.sourceRepoPath,
-          mode: "code_only_snapshot",
-          extraIgnoreGlobs,
-          includeUntracked: true,
-        },
-        { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeoutEst },
-      );
-      const safeEntries = srcManifest.entries.filter(
-        (e) => !e.isSubmodule && e.status !== "D" && !isSecretPath(e.relativePathNfc),
-      );
-      prefetchedCodeOnlyPaths = safeEntries.map((e) => e.relativePathNfc);
-      estFileCount = safeEntries.length;
-      estRawBytes = safeEntries.reduce((sum, e) => sum + e.sizeBytes, 0);
-      estCompressedBytes = Math.ceil(estRawBytes * estimateCompressedRatio(encoding, false));
-      estSamplePaths = prefetchedCodeOnlyPaths.slice(0, 20);
-    } else {
-      const srcInfo = await this.hostClient.call(
-        "inspectRepo",
-        { repoPath: req.sourceRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
-        { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeoutEst },
-      );
-      prefetchedHeadSha = srcInfo.repo.fingerprint.headSha;
-      prefetchedBranch =
-        req.sourceBranch ??
-        srcInfo.repo.fingerprint.currentBranch ??
-        srcInfo.repo.fingerprint.defaultBranch ??
-        null;
-      prefetchedWantRef = resolveWantRef(prefetchedBranch, prefetchedHeadSha);
-      if (prefetchedWantRef) {
-        const estimated = await this.hostClient.call(
-          "inspectRepo",
+    try {
+      probe = await this.transport.probe({
+        sourceHostId: req.sourceHostId,
+        targetHostId: req.targetHostId,
+        signal: req.signal,
+      });
+      encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
+
+      if (req.strategy === "code_only") {
+        const extraIgnoreGlobs = splitIgnoreGlobs(settings);
+        const srcManifest = await this.hostClient.call(
+          "collectFileManifest",
           {
             repoPath: req.sourceRepoPath,
-            includeRefs: false,
-            maxRefs: MAX_INSPECT_REFS,
-            estimateWantRef: prefetchedWantRef,
-            estimateHaveShas: [],
-            ...(req.strategy === "shallow" ? { estimateShallowDepth: req.shallowDepth ?? 1 } : {}),
+            mode: "code_only_snapshot",
+            extraIgnoreGlobs,
+            includeUntracked: true,
           },
           { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeoutEst },
         );
-        estRawBytes = estimated.estimatedCommitBytes ?? 0;
-        estCommitCount = estimated.estimatedCommitCount ?? (estRawBytes > 0 ? 1 : 0);
+        const safeEntries = srcManifest.entries.filter(
+          (e) => !e.isSubmodule && e.status !== "D" && !isSecretPath(e.relativePathNfc),
+        );
+        prefetchedCodeOnlyPaths = safeEntries.map((e) => e.relativePathNfc);
+        estFileCount = safeEntries.length;
+        estRawBytes = safeEntries.reduce((sum, e) => sum + e.sizeBytes, 0);
+        estCompressedBytes = Math.ceil(estRawBytes * estimateCompressedRatio(encoding, false));
+        estSamplePaths = prefetchedCodeOnlyPaths.slice(0, 20);
+      } else {
+        const srcInfo = await this.hostClient.call(
+          "inspectRepo",
+          { repoPath: req.sourceRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
+          { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeoutEst },
+        );
+        prefetchedHeadSha = srcInfo.repo.fingerprint.headSha;
+        prefetchedBranch =
+          req.sourceBranch ??
+          srcInfo.repo.fingerprint.currentBranch ??
+          srcInfo.repo.fingerprint.defaultBranch ??
+          null;
+        prefetchedWantRef = resolveWantRef(prefetchedBranch, prefetchedHeadSha);
+        if (prefetchedWantRef) {
+          const estimated = await this.hostClient.call(
+            "inspectRepo",
+            {
+              repoPath: req.sourceRepoPath,
+              includeRefs: false,
+              maxRefs: MAX_INSPECT_REFS,
+              estimateWantRef: prefetchedWantRef,
+              estimateHaveShas: [],
+              ...(req.strategy === "shallow" ? { estimateShallowDepth: req.shallowDepth ?? 1 } : {}),
+            },
+            { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeoutEst },
+          );
+          estRawBytes = estimated.estimatedCommitBytes ?? 0;
+          estCommitCount = estimated.estimatedCommitCount ?? (estRawBytes > 0 ? 1 : 0);
+        }
       }
+    } catch (err) {
+      const classified = classifyError(err);
+      return {
+        status: "failed",
+        job: null,
+        estimate: null,
+        decision: initialDecision,
+        approval: null,
+        error: classified,
+        sourceRegistered: false,
+        message: formatErrorMessage(classified),
+      };
     }
 
     const decision = this.policyGate.evaluate({
@@ -1271,40 +1377,100 @@ export class TransferCoordinator {
         : { rawBytes: estRawBytes }),
     });
 
+    const migrateEstimate: TransferEstimate = {
+      rawBytes: estRawBytes,
+      estimatedCompressedBytes: estCompressedBytes ?? estRawBytes,
+      estimatedWireBytes: decision.estimatedWireBytes,
+      encoding,
+      doubleHop,
+      commitCount: estCommitCount,
+      fileCount: estFileCount,
+      skippedSecretCount: 0,
+      skippedIgnoredCount: 0,
+      fastLane: estRawBytes < FAST_LANE_BYTES,
+      exceedsWireGuard: decision.estimatedWireBytes > decision.wireGuardBytes,
+      wireGuardBytes: decision.wireGuardBytes,
+    };
+
+    // Short-circuit strictly before approval, job creation, packing, writing, or source registration.
+    if (req.dryRun) {
+      return {
+        status: "dry_run",
+        job: null,
+        estimate: migrateEstimate,
+        decision,
+        approval: null,
+        error: null,
+        sourceRegistered: false,
+        message: `Dry run complete: ${estCommitCount} commit ref(s), ${estFileCount} file(s), ~${decision.estimatedWireBytes} wire bytes.`,
+      };
+    }
+
     if (!decision.allowed && decision.requiresApproval) {
       if (this.approvalBridge) {
-        const approval = await this.approvalBridge.requestApproval({
+        const approvalBinding: ApprovalOperationBinding = {
           action: "migrate",
-          tier: decision.tier,
           sourceHostId: req.sourceHostId,
+          sourceRepoPath: req.sourceRepoPath,
           targetHostId: req.targetHostId,
+          targetRepoPath: req.targetRepoPath,
+          strategy: req.strategy,
           destination: "isolated_worktree",
-          summary: `Migrate (${req.strategy}) from ${req.sourceHostId} to ${req.targetHostId}:${req.targetRepoPath}`,
-          estimatedWireBytes: decision.estimatedWireBytes,
-          fileCount: estFileCount,
-          commitCount: estCommitCount,
-          samplePaths: estSamplePaths,
-          reasons: decision.reasons,
-          threadId: req.threadId,
-          signal: req.signal,
-        });
-        if (approval.status !== "approved") {
-          return {
-            status: approval.status,
-            job: null,
-            estimate: null,
-            decision,
-            approval,
-            error: decision.classifiedError,
-            sourceRegistered: false,
-            message: approval.decision.reason ?? `Migration ${approval.status}.`,
-          };
+          sourceBranch: req.sourceBranch ?? null,
+        };
+        if (req.approvalRequestId) {
+          const consumed = this.approvalBridge.consumeApprovedRequest({
+            requestId: req.approvalRequestId,
+            binding: approvalBinding,
+          });
+          if (!consumed.ok) {
+            const err = buildClassifiedError("policy_denied", consumed.message);
+            return {
+              status: "denied",
+              job: null,
+              estimate: migrateEstimate,
+              decision,
+              approval: null,
+              error: err,
+              sourceRegistered: false,
+              message: consumed.message,
+            };
+          }
+        } else {
+          const approval = await this.approvalBridge.requestApproval({
+            action: "migrate",
+            tier: decision.tier,
+            sourceHostId: req.sourceHostId,
+            targetHostId: req.targetHostId,
+            destination: "isolated_worktree",
+            summary: `Migrate (${req.strategy}) from ${req.sourceHostId} to ${req.targetHostId}:${req.targetRepoPath}`,
+            estimatedWireBytes: decision.estimatedWireBytes,
+            fileCount: estFileCount,
+            commitCount: estCommitCount,
+            samplePaths: estSamplePaths,
+            reasons: decision.reasons,
+            threadId: req.threadId,
+            binding: approvalBinding,
+            signal: req.signal,
+          });
+          if (approval.status !== "approved") {
+            return {
+              status: approval.status,
+              job: null,
+              estimate: migrateEstimate,
+              decision,
+              approval,
+              error: decision.classifiedError,
+              sourceRegistered: false,
+              message: approval.decision.reason ?? `Migration ${approval.status}.`,
+            };
+          }
         }
       } else {
         return {
           status: "denied",
           job: null,
-          estimate: null,
+          estimate: migrateEstimate,
           decision,
           approval: null,
           error: decision.classifiedError,
@@ -1592,9 +1758,10 @@ export class TransferCoordinator {
     } catch (err) {
       const classified = classifyError(err);
       const isCancelled = isAbortError(err) || classified.category === "cancelled";
+      const hasResumeArtifact = Boolean(state.bundleSha256 || state.deltaSha256);
       const nextPhase = isCancelled
         ? "cancelled"
-        : isResumableCategory(classified.category)
+        : isResumableCategory(classified.category) && hasResumeArtifact
           ? "paused"
           : "failed";
       const currentJob = this.store.getSyncJob(jobId);
@@ -1623,7 +1790,7 @@ export class TransferCoordinator {
       return {
         status: nextPhase,
         job: updatedJob,
-        estimate: null,
+        estimate: migrateEstimate,
         decision,
         approval: null,
         error: classified,
@@ -1641,6 +1808,20 @@ export class TransferCoordinator {
     jobId: string,
     options: { readonly signal?: AbortSignal; readonly profile?: ThrottleProfile } = {},
   ): Promise<TransferExecutionResult> {
+    if (this.activeControllers.has(jobId)) {
+      const current = this.store.getSyncJob(jobId);
+      return {
+        status: "paused",
+        job: current,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: null,
+        sourceRegistered: false,
+        message: `Job "${jobId}" is already actively running.`,
+      };
+    }
+
     const job = this.store.getSyncJob(jobId);
     if (!job) {
       const err = classifyError(new Error(`Transfer job "${jobId}" was not found.`));
@@ -1671,9 +1852,14 @@ export class TransferCoordinator {
     const resumeState = this.store.getJobResumeState(jobId);
     if (!resumeState) {
       const err = classifyError(new Error(`Job "${jobId}" has no persisted resume checkpoint.`));
+      const failedJob = this.store.updateSyncJob(jobId, {
+        phase: "failed",
+        errorCategory: err.category,
+        errorMessage: err.plainCause,
+      }) ?? job;
       return {
         status: "failed",
-        job,
+        job: failedJob,
         estimate: null,
         decision: null,
         approval: null,
@@ -1695,9 +1881,14 @@ export class TransferCoordinator {
       const err = classifyError(
         new Error(`Job "${jobId}" failed before artifacts were prepared; start a new job.`),
       );
+      const failedJob = this.store.updateSyncJob(jobId, {
+        phase: "failed",
+        errorCategory: err.category,
+        errorMessage: err.plainCause,
+      }) ?? job;
       return {
         status: "failed",
-        job,
+        job: failedJob,
         estimate: null,
         decision: null,
         approval: null,
@@ -1707,13 +1898,49 @@ export class TransferCoordinator {
       };
     }
 
-    const settings = await this.settingsProvider();
+    // Reserve synchronously before any await so concurrent resumeJob calls cannot double-enter.
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(options.signal?.reason);
+    if (options.signal?.aborted) controller.abort(options.signal.reason);
+    options.signal?.addEventListener("abort", onParentAbort, { once: true });
+    this.activeControllers.set(jobId, controller);
+
     const startedAtMs = this.now();
-    const probe = await this.transport.probe({
-      sourceHostId: job.sourceHostId,
-      targetHostId: job.targetHostId,
-      signal: options.signal,
-    });
+    let settings: GangwaySettingsSnapshot;
+    let probe;
+    try {
+      settings = await this.settingsProvider();
+      probe = await this.transport.probe({
+        sourceHostId: job.sourceHostId,
+        targetHostId: job.targetHostId,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      options.signal?.removeEventListener("abort", onParentAbort);
+      this.activeControllers.delete(jobId);
+      const classified = classifyError(err);
+      const isCancelled = isAbortError(err) || classified.category === "cancelled";
+      const nextPhase = isCancelled
+        ? "cancelled"
+        : isResumableCategory(classified.category)
+          ? "paused"
+          : "failed";
+      const updated = this.store.updateSyncJob(jobId, {
+        phase: nextPhase,
+        errorCategory: isCancelled ? "cancelled" : classified.category,
+        errorMessage: formatErrorMessage(classified),
+      });
+      return {
+        status: nextPhase,
+        job: updated,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: classified,
+        sourceRegistered: false,
+        message: formatErrorMessage(classified),
+      };
+    }
     const congestion = new AdaptiveCongestionController({
       profile: options.profile ?? settings.throttleProfile,
       doubleHop: resumeState.doubleHop,
@@ -1722,12 +1949,6 @@ export class TransferCoordinator {
       meteredSoftConfirmMb: settings.meteredWireGuardMb,
     });
     congestion.recordProbe({ rttMs: probe.rttMs, throughputBps: probe.throughputBps });
-
-    const controller = new AbortController();
-    const onParentAbort = () => controller.abort(options.signal?.reason);
-    if (options.signal?.aborted) controller.abort(options.signal.reason);
-    options.signal?.addEventListener("abort", onParentAbort, { once: true });
-    this.activeControllers.set(jobId, controller);
 
     let committedDeltaRaw = 0;
     let committedDeltaWire = 0;
@@ -1899,7 +2120,7 @@ export class TransferCoordinator {
               expectedArtifactSha256: deltaSha256,
               encoding: state.deltaEncoding ?? job.encoding,
               destination:
-                state.kind === "migrate"
+                state.kind === "migrate" || job.destination === "direct_worktree"
                   ? "direct_worktree"
                   : toFileDeltaDestination(job.destination),
               ...(state.expectedTargetHashes
@@ -1973,9 +2194,10 @@ export class TransferCoordinator {
     } catch (err) {
       const classified = classifyError(err);
       const isCancelled = isAbortError(err) || classified.category === "cancelled";
+      const hasResumeArtifact = Boolean(state.bundleSha256 || state.deltaSha256);
       const nextPhase = isCancelled
         ? "cancelled"
-        : isResumableCategory(classified.category)
+        : isResumableCategory(classified.category) && hasResumeArtifact
           ? "paused"
           : "failed";
       const runRaw = committedDeltaRaw + inflightDeltaRaw;

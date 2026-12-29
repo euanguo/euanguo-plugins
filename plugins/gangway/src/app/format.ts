@@ -380,6 +380,7 @@ export function inferErrorCategory(
   if (raw.includes("size_guard") || raw.includes("exceeds wire guard")) {
     return "size_guard";
   }
+  if (raw.includes("target_not_empty")) return "policy_denied";
   if (raw.includes("policy_denied")) return "policy_denied";
   if (
     raw.includes("conflict") ||
@@ -589,6 +590,7 @@ export interface ParsedCommitEntry {
   readonly sha: string;
   readonly shortSha: string;
   readonly subject: string;
+  readonly date: string | null;
   readonly files: readonly SingleFilePatch[];
 }
 
@@ -617,6 +619,7 @@ export function parseCommitSummariesFromPatch(
           sha,
           shortSha: sha.slice(0, 7),
           subject: m[2]!.trim(),
+          date: null,
           files: [],
         });
       }
@@ -637,21 +640,20 @@ export function parseCommitSummariesFromPatch(
     const diffIdx = block.indexOf("\ndiff --git ");
     const headerPart = diffIdx >= 0 ? block.slice(0, diffIdx) : block;
     const patchPart = diffIdx >= 0 ? block.slice(diffIdx + 1) : "";
-    const subjectLine = headerPart
-      .split("\n")
-      .slice(1)
-      .map((l) => l.trim())
-      .find(
-        (l) =>
-          l.length > 0 &&
-          !l.startsWith("Author:") &&
-          !l.startsWith("Date:") &&
-          !l.startsWith("Merge:"),
-      );
+    const headerLines = headerPart.split("\n").slice(1).map((l) => l.trim());
+    const dateLine = headerLines.find((l) => l.startsWith("Date:"));
+    const subjectLine = headerLines.find(
+      (l) =>
+        l.length > 0 &&
+        !l.startsWith("Author:") &&
+        !l.startsWith("Date:") &&
+        !l.startsWith("Merge:"),
+    );
     entries.push({
       sha,
       shortSha: sha.slice(0, 7),
       subject: subjectLine ?? "提交变更",
+      date: dateLine ? dateLine.slice("Date:".length).trim() : null,
       files: splitUnifiedDiffByFile(patchPart),
     });
   }
@@ -693,7 +695,24 @@ export function isActiveJobPhase(phase: TransferJobPhase): boolean {
 }
 
 export function isResumableJobPhase(phase: TransferJobPhase): boolean {
-  return phase === "paused" || phase === "failed" || phase === "cancelled";
+  return phase === "paused";
+}
+
+export function isResumableErrorCategory(
+  category: ErrorCategory | null | undefined,
+): boolean {
+  return category === "offline" || category === "timeout" || category === "disk_full";
+}
+
+export function formatJobModeLabel(mode: "commits" | "files" | "both"): string {
+  switch (mode) {
+    case "commits":
+      return "提交";
+    case "files":
+      return "文件";
+    case "both":
+      return "提交与文件";
+  }
 }
 
 export function formatJobPhaseLabel(phase: TransferJobPhase): string {
@@ -750,11 +769,11 @@ export function formatMigrationStrategyLabel(
 ): string {
   switch (strategy) {
     case "full":
-      return "完整历史 (full)";
+      return "完整历史";
     case "shallow":
-      return "浅克隆 (shallow · 推荐)";
+      return "浅克隆（推荐）";
     case "code_only":
-      return "仅代码快照 (code_only)";
+      return "仅代码快照";
   }
 }
 
@@ -778,7 +797,7 @@ export function formatDestinationLabel(
 ): string {
   switch (destination) {
     case "isolated_ref":
-      return "安全隔离引用 (refs/gangway/*)";
+      return "安全隔离引用";
     case "isolated_worktree":
       return "隔离工作树";
     case "staging_patch":
@@ -786,6 +805,10 @@ export function formatDestinationLabel(
     case "direct_worktree":
       return "直接覆盖当前工作区";
   }
+}
+
+export function normalizeComparePath(raw: string): string {
+  return raw.normalize("NFC").replace(/\\/g, "/").replace(/\/+$/, "") || "/";
 }
 
 export function getDefaultWireGuardSummary(metered: boolean): string {

@@ -6,20 +6,16 @@ import {
   useState,
 } from "react";
 import {
+  experimental_useRpcQuery,
   useRealtimeConnectionState,
   useRpc,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
-import type { GangwayUiContract } from "../../shared/rpc-contract.ts";
-import type {
-  MachineInfo,
-  PeerRepoMatch,
-  RepoInstance,
-  ThreadPeerBinding,
-  TrafficLedgerSummary,
-  TransferJobRecord,
-  WorktreeInfo,
-} from "../../shared/types.ts";
+import {
+  gangwayUiContract,
+  type GangwayUiContract,
+} from "../../shared/rpc-contract.ts";
+import type { ThreadPeerBinding } from "../../shared/types.ts";
 import { GANGWAY_ACTIVE_JOB_POLL_MS } from "../constants.ts";
 import {
   isActiveJobPhase,
@@ -32,164 +28,38 @@ export function useGangwayRpc() {
   return useRpc<GangwayUiContract>();
 }
 
-interface TopologySnapshot {
-  readonly machines: readonly MachineInfo[];
-  readonly repos: readonly PeerRepoMatch[];
-  readonly scannedAtMs: number | null;
-  readonly stale: boolean;
-}
-
-interface ThreadSummarySnapshot {
-  readonly repoKey: string | null;
-  readonly localInstance: RepoInstance | null;
-  readonly peers: readonly RepoInstance[];
-  readonly binding: ThreadPeerBinding | null;
-  readonly stale: boolean;
-}
-
-interface SwrEntry<T> {
-  data: T | null;
-  error: unknown;
-  loading: boolean;
-  refreshing: boolean;
-  updatedAtMs: number;
-  inFlight: Promise<T> | null;
-  listeners: Set<() => void>;
-}
-
-const topologyEntry: SwrEntry<TopologySnapshot> = {
-  data: null,
-  error: null,
-  loading: false,
-  refreshing: false,
-  updatedAtMs: 0,
-  inFlight: null,
-  listeners: new Set(),
-};
-
-const jobsEntry: SwrEntry<readonly TransferJobRecord[]> = {
-  data: null,
-  error: null,
-  loading: false,
-  refreshing: false,
-  updatedAtMs: 0,
-  inFlight: null,
-  listeners: new Set(),
-};
-
-const worktreesEntry: SwrEntry<readonly WorktreeInfo[]> = {
-  data: null,
-  error: null,
-  loading: false,
-  refreshing: false,
-  updatedAtMs: 0,
-  inFlight: null,
-  listeners: new Set(),
-};
-
-const threadEntries = new Map<string, SwrEntry<ThreadSummarySnapshot>>();
-
-function getOrCreateThreadEntry(
-  threadId: string,
-): SwrEntry<ThreadSummarySnapshot> {
-  let entry = threadEntries.get(threadId);
-  if (!entry) {
-    entry = {
-      data: null,
-      error: null,
-      loading: false,
-      refreshing: false,
-      updatedAtMs: 0,
-      inFlight: null,
-      listeners: new Set(),
-    };
-    threadEntries.set(threadId, entry);
-  }
-  return entry;
-}
-
-function notifyEntry<T>(entry: SwrEntry<T>) {
-  for (const listener of entry.listeners) {
-    listener();
-  }
-}
-
-function useEntrySnapshot<T>(entry: SwrEntry<T> | null) {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    if (!entry) return;
-    const listener = () => setTick((t) => t + 1);
-    entry.listeners.add(listener);
-    return () => {
-      entry.listeners.delete(listener);
-    };
-  }, [entry]);
-}
-
-async function runSwrFetch<T>(
-  entry: SwrEntry<T>,
-  fetcher: () => Promise<T>,
-  force: boolean,
-  ttlMs: number,
-): Promise<T | null> {
-  const now = Date.now();
-  if (!force && entry.data !== null && now - entry.updatedAtMs < ttlMs) {
-    return entry.data;
-  }
-  if (entry.inFlight && !force) {
-    return entry.inFlight;
-  }
-
-  entry.loading = entry.data === null;
-  entry.refreshing = entry.data !== null;
-  entry.error = null;
-  notifyEntry(entry);
-
-  const task = fetcher()
-    .then((result) => {
-      entry.data = result;
-      entry.error = null;
-      entry.updatedAtMs = Date.now();
-      return result;
-    })
-    .catch((err: unknown) => {
-      entry.error = err;
-      throw err;
-    })
-    .finally(() => {
-      entry.loading = false;
-      entry.refreshing = false;
-      if (entry.inFlight === task) {
-        entry.inFlight = null;
-      }
-      notifyEntry(entry);
-    });
-
-  entry.inFlight = task;
-  try {
-    return await task;
-  } catch {
-    return entry.data;
-  }
-}
+const optimisticBindings = new Map<string, ThreadPeerBinding | null>();
+const optimisticListeners = new Set<() => void>();
 
 export function setOptimisticThreadBinding(
   threadId: string,
   binding: ThreadPeerBinding | null,
 ) {
-  const entry = getOrCreateThreadEntry(threadId);
-  const current = entry.data;
-  entry.data = current
-    ? { ...current, binding }
-    : {
-        repoKey: binding?.repoKey ?? null,
-        localInstance: null,
-        peers: [],
-        binding,
-        stale: true,
-      };
-  entry.updatedAtMs = Date.now();
-  notifyEntry(entry);
+  optimisticBindings.set(threadId, binding);
+  for (const listener of optimisticListeners) {
+    listener();
+  }
+}
+
+function useOptimisticBinding(threadId: string | null): {
+  readonly hasOverride: boolean;
+  readonly value: ThreadPeerBinding | null;
+} {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const listener = () => setTick((t) => t + 1);
+    optimisticListeners.add(listener);
+    return () => {
+      optimisticListeners.delete(listener);
+    };
+  }, []);
+  if (!threadId || !optimisticBindings.has(threadId)) {
+    return { hasOverride: false, value: null };
+  }
+  return {
+    hasOverride: true,
+    value: optimisticBindings.get(threadId) ?? null,
+  };
 }
 
 function useReconnectTrigger(onReconnect: () => void, enabled: boolean) {
@@ -201,121 +71,139 @@ function useReconnectTrigger(onReconnect: () => void, enabled: boolean) {
   useEffect(() => {
     const prev = prevRef.current;
     prevRef.current = connState;
-    if (enabled && prev !== "connected" && connState === "connected" && prev === "reconnecting") {
+    if (
+      enabled &&
+      prev === "reconnecting" &&
+      connState === "connected"
+    ) {
       cbRef.current();
     }
   }, [connState, enabled]);
 }
 
+const EMPTY_INPUT = {} as const;
+
+/**
+ * Live topology query backed by `experimental_useRpcQuery` so server-side
+ * `bb.rpc.experimental_invalidateAll()` updates mounted views automatically.
+ */
 export function useGangwayTopology(options?: {
   readonly enabled?: boolean;
   readonly ttlMs?: number;
 }) {
   const enabled = options?.enabled ?? true;
-  const ttlMs = options?.ttlMs ?? 10_000;
   const rpc = useGangwayRpc();
-  useEntrySnapshot(topologyEntry);
+  const query = experimental_useRpcQuery({
+    contract: gangwayUiContract,
+    method: "topologyGet",
+    input: EMPTY_INPUT,
+    enabled,
+  });
 
   const refresh = useCallback(
     async (forceRefresh = true) => {
-      await runSwrFetch(
-        topologyEntry,
-        async () => {
-          const res = await rpc.call("topologyGet", {
-            ...(forceRefresh ? { forceRefresh: true } : {}),
-          });
-          return {
-            machines: res.machines,
-            repos: res.repos,
-            scannedAtMs: res.scannedAtMs,
-            stale: res.stale,
-          };
-        },
-        forceRefresh,
-        ttlMs,
-      );
+      if (forceRefresh) {
+        try {
+          await rpc.call("topologyGet", { forceRefresh: true });
+        } catch {
+          // Proceed to refetch so error state updates cleanly via query host.
+        }
+      }
+      await query.refetch();
     },
-    [rpc, ttlMs],
+    [query, rpc],
   );
-
-  useEffect(() => {
-    if (!enabled) return;
-    void refresh(false);
-  }, [enabled, refresh]);
 
   useReconnectTrigger(() => {
     void refresh(true);
   }, enabled);
 
   return {
-    machines: topologyEntry.data?.machines ?? [],
-    repos: topologyEntry.data?.repos ?? [],
-    scannedAtMs: topologyEntry.data?.scannedAtMs ?? null,
-    stale: topologyEntry.data?.stale ?? false,
-    isLoading: topologyEntry.loading,
-    isRefreshing: topologyEntry.refreshing,
-    error: topologyEntry.error,
+    machines: query.data?.machines ?? [],
+    repos: query.data?.repos ?? [],
+    defaultAllowedCloneRoots: query.data?.defaultAllowedCloneRoots ?? [],
+    scannedAtMs: query.data?.scannedAtMs ?? null,
+    stale: query.data?.stale ?? false,
+    isLoading: query.isLoading,
+    isRefreshing: query.isFetching && query.data !== undefined,
+    error: query.error,
     refresh,
   };
 }
 
+/**
+ * Thread repository summary backed by `experimental_useRpcQuery`.
+ * Subscribing with `{ threadId }` activates the server's
+ * `bb.rpc.experimental_whileWatched("threadRepoSummary", ...)` watcher lease.
+ */
 export function useGangwayThreadSummary(
   threadId: string | null,
   options?: { readonly enabled?: boolean; readonly ttlMs?: number },
 ) {
   const enabled = (options?.enabled ?? true) && Boolean(threadId);
-  const ttlMs = options?.ttlMs ?? 10_000;
   const rpc = useGangwayRpc();
-  const entry = useMemo(
-    () => (threadId ? getOrCreateThreadEntry(threadId) : null),
+  const input = useMemo(
+    () => ({ threadId: threadId ?? "" }),
     [threadId],
   );
-  useEntrySnapshot(entry);
+  const query = experimental_useRpcQuery({
+    contract: gangwayUiContract,
+    method: "threadRepoSummary",
+    input,
+    enabled,
+  });
+  const optimistic = useOptimisticBinding(threadId);
+
+  // Clear local optimistic override once the server query delivers a matching or refreshed value.
+  useEffect(() => {
+    if (!threadId || !optimistic.hasOverride || query.data === undefined) return;
+    if (query.isFetching) return;
+    const serverBinding = query.data.binding;
+    const matches =
+      (serverBinding === null && optimistic.value === null) ||
+      (serverBinding !== null &&
+        optimistic.value !== null &&
+        serverBinding.peerHostId === optimistic.value.peerHostId &&
+        serverBinding.peerRepoPath === optimistic.value.peerRepoPath &&
+        serverBinding.peerBranch === optimistic.value.peerBranch &&
+        serverBinding.sticky === optimistic.value.sticky);
+    if (matches) {
+      optimisticBindings.delete(threadId);
+    }
+  }, [optimistic.hasOverride, optimistic.value, query.data, query.isFetching, threadId]);
 
   const refresh = useCallback(
     async (forceRefresh = true) => {
-      if (!threadId || !entry) return;
-      await runSwrFetch(
-        entry,
-        async () => {
-          const res = await rpc.call("threadRepoSummary", {
-            threadId,
-            ...(forceRefresh ? { forceRefresh: true } : {}),
-          });
-          return {
-            repoKey: res.repoKey,
-            localInstance: res.localInstance,
-            peers: res.peers,
-            binding: res.binding,
-            stale: res.stale,
-          };
-        },
-        forceRefresh,
-        ttlMs,
-      );
+      if (!threadId) return;
+      if (forceRefresh) {
+        try {
+          await rpc.call("threadRepoSummary", { threadId, forceRefresh: true });
+        } catch {
+          // Allow query.refetch() to report error cleanly.
+        }
+      }
+      await query.refetch();
+      optimisticBindings.delete(threadId);
     },
-    [entry, rpc, threadId, ttlMs],
+    [query, rpc, threadId],
   );
-
-  useEffect(() => {
-    if (!enabled) return;
-    void refresh(false);
-  }, [enabled, refresh]);
 
   useReconnectTrigger(() => {
     void refresh(true);
   }, enabled);
 
   return {
-    repoKey: entry?.data?.repoKey ?? null,
-    localInstance: entry?.data?.localInstance ?? null,
-    peers: entry?.data?.peers ?? [],
-    binding: entry?.data?.binding ?? null,
-    stale: entry?.data?.stale ?? false,
-    hasLoaded: entry?.data !== null,
-    isLoading: entry?.loading ?? false,
-    isRefreshing: entry?.refreshing ?? false,
-    error: entry?.error ?? null,
+    repoKey: query.data?.repoKey ?? optimistic.value?.repoKey ?? null,
+    localInstance: query.data?.localInstance ?? null,
+    peers: query.data?.peers ?? [],
+    binding: optimistic.hasOverride
+      ? optimistic.value
+      : (query.data?.binding ?? null),
+    stale: query.data?.stale ?? false,
+    hasLoaded: query.data !== undefined,
+    isLoading: query.isLoading,
+    isRefreshing: query.isFetching && query.data !== undefined,
+    error: query.error,
     refresh,
   };
 }
@@ -326,39 +214,28 @@ export function useGangwayJobs(options?: {
 }) {
   const enabled = options?.enabled ?? true;
   const limit = options?.limit ?? 100;
-  const rpc = useGangwayRpc();
-  useEntrySnapshot(jobsEntry);
+  const input = useMemo(() => ({ limit }), [limit]);
+  const query = experimental_useRpcQuery({
+    contract: gangwayUiContract,
+    method: "jobsList",
+    input,
+    enabled,
+  });
 
-  const refresh = useCallback(
-    async (force = true) => {
-      await runSwrFetch(
-        jobsEntry,
-        async () => {
-          const res = await rpc.call("jobsList", { limit });
-          return res.jobs;
-        },
-        force,
-        5_000,
-      );
-    },
-    [limit, rpc],
-  );
-
-  useEffect(() => {
-    if (!enabled) return;
-    void refresh(false);
-  }, [enabled, refresh]);
-
-  const jobs = jobsEntry.data ?? [];
+  const jobs = query.data?.jobs ?? [];
   const hasActiveJobs = jobs.some((job) => isActiveJobPhase(job.phase));
+
+  const refresh = useCallback(async (_force = true) => {
+    await query.refetch();
+  }, [query]);
 
   useEffect(() => {
     if (!enabled || !hasActiveJobs) return;
     const timer = window.setInterval(() => {
-      void refresh(true);
+      void query.refetch();
     }, GANGWAY_ACTIVE_JOB_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [enabled, hasActiveJobs, refresh]);
+  }, [enabled, hasActiveJobs, query]);
 
   useReconnectTrigger(() => {
     void refresh(true);
@@ -367,77 +244,82 @@ export function useGangwayJobs(options?: {
   return {
     jobs,
     hasActiveJobs,
-    isLoading: jobsEntry.loading,
-    isRefreshing: jobsEntry.refreshing,
-    error: jobsEntry.error,
+    isLoading: query.isLoading,
+    isRefreshing: query.isFetching && query.data !== undefined,
+    error: query.error,
     refresh,
   };
 }
 
 export function useGangwayWorktrees(options?: { readonly enabled?: boolean }) {
   const enabled = options?.enabled ?? true;
-  const rpc = useGangwayRpc();
-  useEntrySnapshot(worktreesEntry);
+  const query = experimental_useRpcQuery({
+    contract: gangwayUiContract,
+    method: "worktreesList",
+    input: EMPTY_INPUT,
+    enabled,
+  });
 
-  const refresh = useCallback(
-    async (force = true) => {
-      await runSwrFetch(
-        worktreesEntry,
-        async () => {
-          const res = await rpc.call("worktreesList", {});
-          return res.worktrees;
-        },
-        force,
-        8_000,
-      );
-    },
-    [rpc],
-  );
-
-  useEffect(() => {
-    if (!enabled) return;
-    void refresh(false);
-  }, [enabled, refresh]);
+  const refresh = useCallback(async (_force = true) => {
+    await query.refetch();
+  }, [query]);
 
   useReconnectTrigger(() => {
     void refresh(true);
   }, enabled);
 
   return {
-    worktrees: worktreesEntry.data ?? [],
-    isLoading: worktreesEntry.loading,
-    isRefreshing: worktreesEntry.refreshing,
-    error: worktreesEntry.error,
+    worktrees: query.data?.worktrees ?? [],
+    isLoading: query.isLoading,
+    isRefreshing: query.isFetching && query.data !== undefined,
+    error: query.error,
     refresh,
   };
 }
 
 export function useGangwayTrafficLedger(windowDays = 30) {
-  const rpc = useGangwayRpc();
-  const [data, setData] = useState<TrafficLedgerSummary | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<unknown>(null);
-  const hasDataRef = useRef(false);
+  const input = useMemo(() => ({ windowDays, limit: 100 }), [windowDays]);
+  const query = experimental_useRpcQuery({
+    contract: gangwayUiContract,
+    method: "trafficLedgerGet",
+    input,
+    enabled: true,
+  });
 
   const refresh = useCallback(async () => {
-    setIsLoading(!hasDataRef.current);
-    setError(null);
-    try {
-      const res = await rpc.call("trafficLedgerGet", { windowDays, limit: 100 });
-      hasDataRef.current = true;
-      setData(res);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [rpc, windowDays]);
+    await query.refetch();
+  }, [query]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  return {
+    data: query.data ?? null,
+    isLoading: query.isLoading,
+    error: query.error,
+    refresh,
+  };
+}
 
-  return { data, isLoading, error, refresh };
+export function useGangwayMachineConfig(options?: {
+  readonly enabled?: boolean;
+}) {
+  const enabled = options?.enabled ?? true;
+  const query = experimental_useRpcQuery({
+    contract: gangwayUiContract,
+    method: "machineConfigGet",
+    input: EMPTY_INPUT,
+    enabled,
+  });
+
+  const refresh = useCallback(async () => {
+    await query.refetch();
+  }, [query]);
+
+  return {
+    machines: query.data?.machines ?? [],
+    defaultAllowedCloneRoots: query.data?.defaultAllowedCloneRoots ?? [],
+    isLoading: query.isLoading,
+    error: query.error,
+    refresh,
+  };
 }
 
 export interface DraftPeerMention {

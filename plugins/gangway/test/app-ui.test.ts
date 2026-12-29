@@ -21,6 +21,7 @@ import {
   formatRelativeOrLocalTime,
   formatRttMs,
   inferErrorCategory,
+  isResumableJobPhase,
   parseApprovalPayload,
   parseCommitSummariesFromPatch,
   parsePeerMentionItemId,
@@ -487,5 +488,38 @@ describe("Wave 4 cross-seam parity regressions", () => {
     const parsedCapped = parseCommitSummariesFromPatch(capped.patch);
     assert.equal(parsedCapped.length, 1);
     assert.equal(parsedCapped[0]?.shortSha, "aaaaaaa");
+  });
+
+  it("Final Seal UI invariants: live rpc query hook, strict resumable phase, clean Chinese copy & zero size overrides", () => {
+    assert.equal(isResumableJobPhase("paused"), true);
+    assert.equal(isResumableJobPhase("failed"), false);
+    assert.equal(isResumableJobPhase("cancelled"), false);
+
+    const hooksSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/hooks/use-gangway-rpc.ts"),
+      "utf8",
+    );
+    assert.ok(hooksSrc.includes("experimental_useRpcQuery"));
+
+    const tabSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/thread-tab/PeerSyncTab.tsx"),
+      "utf8",
+    );
+    assert.ok(tabSrc.includes("useBbContext"));
+    assert.ok(tabSrc.includes("verifyPrompt"));
+    assert.ok(tabSrc.includes("ApprovalConfirmDialog"));
+
+    const actionSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/composer/PeerContextAction.tsx"),
+      "utf8",
+    );
+    assert.equal(actionSrc.includes("text-[10px]"), false);
+
+    const approvalSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/interaction/ApprovalCard.tsx"),
+      "utf8",
+    );
+    assert.ok(approvalSrc.includes("ErrorRecoveryCard"));
+    assert.equal(approvalSrc.includes("moreCount} more"), false);
   });
 });

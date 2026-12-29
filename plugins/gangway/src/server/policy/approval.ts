@@ -1,7 +1,75 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { APPROVAL_SUMMARY_MAX_BYTES } from "../../shared/policy-rules.ts";
+import { normalizeComparePath } from "../../shared/runtime-utils.ts";
 import type { ApprovalSummary, PolicyTier, TransferDestination } from "../../shared/types.ts";
 import type { ApprovalDecisionRecord, GangwayStore } from "../storage.ts";
+
+export const APPROVAL_TTL_MS = 10 * 60 * 1000;
+
+export interface ApprovalOperationBinding {
+  readonly action: "pull" | "push" | "migrate" | "offload_verify" | "direct_apply";
+  readonly sourceHostId: string;
+  readonly sourceRepoPath: string;
+  readonly targetHostId: string;
+  readonly targetRepoPath: string;
+  readonly mode?: string | null;
+  readonly strategy?: string | null;
+  readonly destination: string;
+  readonly sourceBranch?: string | null;
+  readonly targetBranch?: string | null;
+  readonly paths?: readonly string[] | null;
+  readonly directOverwrite?: boolean;
+  readonly includeSecrets?: boolean;
+}
+
+/**
+ * Deterministic canonical digest binding a server-issued approval requestId
+ * to the exact operation parameters so tokens cannot be tampered or reused.
+ */
+export function computeApprovalDigest(binding: ApprovalOperationBinding): string {
+  const canonical = {
+    action: binding.action,
+    sourceHostId: binding.sourceHostId.trim(),
+    sourceRepoPath: normalizeComparePath(binding.sourceRepoPath),
+    targetHostId: binding.targetHostId.trim(),
+    targetRepoPath: normalizeComparePath(binding.targetRepoPath),
+    mode: binding.mode ?? null,
+    strategy: binding.strategy ?? null,
+    destination: binding.destination,
+    sourceBranch: binding.sourceBranch?.trim() || null,
+    targetBranch: binding.targetBranch?.trim() || null,
+    paths: binding.paths
+      ? [...new Set(binding.paths.map((p) => p.normalize("NFC").replace(/\\/g, "/")))].sort()
+      : null,
+    directOverwrite: Boolean(binding.directOverwrite),
+    includeSecrets: Boolean(binding.includeSecrets),
+  };
+  return createHash("sha256").update(JSON.stringify(canonical), "utf8").digest("hex");
+}
+
+function parseDecisionMeta(raw: string | null): {
+  bindingDigest?: string;
+  decision?: string;
+  fallbackIsolated?: boolean;
+} {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const obj = parsed as Record<string, unknown>;
+      return {
+        ...(typeof obj.bindingDigest === "string" ? { bindingDigest: obj.bindingDigest } : {}),
+        ...(typeof obj.decision === "string" ? { decision: obj.decision } : {}),
+        ...(typeof obj.fallbackIsolated === "boolean"
+          ? { fallbackIsolated: obj.fallbackIsolated }
+          : {}),
+      };
+    }
+  } catch {
+    // Non-JSON legacy decision payload.
+  }
+  return {};
+}
 
 export interface ApprovalPayload extends ApprovalSummary {
   readonly moreCount: number;
@@ -171,19 +239,23 @@ function isFallbackIsolatedValue(value: unknown): boolean {
 export class ApprovalBridge {
   private readonly store: GangwayStore;
   private readonly ui: ApprovalUiAdapter | null;
+  private readonly now: () => number;
 
   constructor(deps: {
     readonly store: GangwayStore;
     readonly ui?: ApprovalUiAdapter | null;
+    readonly now?: () => number;
   }) {
     this.store = deps.store;
     this.ui = deps.ui ?? null;
+    this.now = deps.now ?? (() => Date.now());
   }
 
   async requestApproval(
     input: BuildApprovalSummaryInput & {
       readonly threadId?: string | null;
       readonly jobId?: string | null;
+      readonly binding?: ApprovalOperationBinding;
       readonly title?: string;
       readonly timeoutMs?: number;
       readonly signal?: AbortSignal;
@@ -191,6 +263,8 @@ export class ApprovalBridge {
   ): Promise<ApprovalRequestResult> {
     const { payload, byteLength } = buildApprovalSummary(input);
     const summaryJson = JSON.stringify(payload);
+    const bindingDigest = input.binding ? computeApprovalDigest(input.binding) : null;
+    const pendingMetaJson = bindingDigest ? JSON.stringify({ bindingDigest }) : null;
     const threadId = input.threadId?.trim() || null;
 
     if (!threadId || !this.ui) {
@@ -200,10 +274,11 @@ export class ApprovalBridge {
         jobId: input.jobId ?? null,
         action: input.action,
         summaryJson,
-        outcome: "requires_ui_dialog",
+        decidedValueJson: pendingMetaJson,
+        outcome: "pending",
         reason: threadId
-          ? "Approval UI bridge is unavailable in this context."
-          : "No thread context attached; confirm in the Gangway UI dialog.",
+          ? "Approval UI bridge is unavailable in this context; confirm in the dialog."
+          : "No thread context attached; please review and confirm in the dialog.",
       });
       return {
         status: "requires_ui_dialog",
@@ -220,6 +295,7 @@ export class ApprovalBridge {
       jobId: input.jobId ?? null,
       action: input.action,
       summaryJson,
+      decidedValueJson: pendingMetaJson,
       outcome: "pending",
     });
 
@@ -285,5 +361,112 @@ export class ApprovalBridge {
       decision,
       ...(fallbackIsolated ? { fallbackIsolated: true } : {}),
     };
+  }
+
+  /**
+   * Resolve a server-issued non-thread pending approval record (with 10-minute
+   * TTL and single-resolution enforcement).
+   */
+  resolvePendingApproval(input: {
+    readonly requestId: string;
+    readonly decision: "approved" | "rejected" | "fallback_isolated";
+    readonly nowMs?: number;
+  }):
+    | {
+        readonly ok: true;
+        readonly requestId: string;
+        readonly outcome: "approved" | "rejected";
+        readonly fallbackIsolated: boolean;
+        readonly message: string;
+      }
+    | { readonly ok: false; readonly message: string } {
+    const nowMs = input.nowMs ?? this.now();
+    const record = this.store.getApprovalDecision(input.requestId);
+    if (!record) {
+      return { ok: false, message: `Approval request "${input.requestId}" was not found.` };
+    }
+    if (nowMs - record.createdAtMs > APPROVAL_TTL_MS) {
+      return { ok: false, message: `Approval request "${input.requestId}" has expired; retry the action.` };
+    }
+    if (record.outcome !== "pending" && record.outcome !== "requires_ui_dialog") {
+      return {
+        ok: false,
+        message: `Approval request "${input.requestId}" is already ${record.outcome}.`,
+      };
+    }
+    const existingMeta = parseDecisionMeta(record.decidedValueJson);
+    const fallbackIsolated = input.decision === "fallback_isolated";
+    const outcome = input.decision === "rejected" ? "rejected" : "approved";
+    const reason =
+      input.decision === "approved"
+        ? "Approved by user."
+        : fallbackIsolated
+          ? "User selected isolated worktree fallback."
+          : "Rejected by user.";
+    const decidedValueJson = JSON.stringify({
+      ...(existingMeta.bindingDigest ? { bindingDigest: existingMeta.bindingDigest } : {}),
+      decision: input.decision,
+      fallbackIsolated,
+    });
+    this.store.recordApprovalDecision({
+      requestId: record.requestId,
+      threadId: record.threadId,
+      jobId: record.jobId,
+      action: record.action,
+      outcome,
+      reason,
+      summaryJson: record.summaryJson,
+      decidedValueJson,
+    });
+    return {
+      ok: true,
+      requestId: record.requestId,
+      outcome,
+      fallbackIsolated,
+      message: reason,
+    };
+  }
+
+  /**
+   * Verify TTL, approved status, and exact canonical operation digest before
+   * atomically consuming the token once in SQLite.
+   */
+  consumeApprovedRequest(input: {
+    readonly requestId: string;
+    readonly binding: ApprovalOperationBinding;
+    readonly nowMs?: number;
+  }):
+    | { readonly ok: true; readonly fallbackIsolated: boolean }
+    | { readonly ok: false; readonly message: string } {
+    const nowMs = input.nowMs ?? this.now();
+    const record = this.store.getApprovalDecision(input.requestId);
+    if (!record) {
+      return { ok: false, message: `Approval request "${input.requestId}" was not found.` };
+    }
+    if (nowMs - record.createdAtMs > APPROVAL_TTL_MS) {
+      return { ok: false, message: `Approval request "${input.requestId}" has expired; please confirm again.` };
+    }
+    if (record.outcome !== "approved") {
+      return {
+        ok: false,
+        message: `Approval request "${input.requestId}" is not approved (current status: ${record.outcome}).`,
+      };
+    }
+    const meta = parseDecisionMeta(record.decidedValueJson);
+    const expectedDigest = computeApprovalDigest(input.binding);
+    if (!meta.bindingDigest || meta.bindingDigest !== expectedDigest) {
+      return {
+        ok: false,
+        message: `Approval request "${input.requestId}" does not match the submitted operation parameters.`,
+      };
+    }
+    const consumed = this.store.consumeApprovalDecision(input.requestId, nowMs);
+    if (!consumed) {
+      return {
+        ok: false,
+        message: `Approval request "${input.requestId}" has already been used.`,
+      };
+    }
+    return { ok: true, fallbackIsolated: Boolean(meta.fallbackIsolated) };
   }
 }

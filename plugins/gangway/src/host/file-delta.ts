@@ -879,6 +879,221 @@ function assertNoCaseCollision(entries: readonly DeltaFrameEntryHeader[]): void 
   }
 }
 
+const ALLOWED_PATCH_MODES = new Set(["100644", "100755"]);
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/**
+ * Strictly validate that a `kind: "patch"` payload targets ONLY `expectedPath`,
+ * contains exactly one `diff --git` section, and never introduces symlinks
+ * (`120000`), submodules (`160000`), renames/copies, or binary patches before
+ * `git apply` ever touches the working tree.
+ */
+function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): void {
+  if (payload.includes(0)) {
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `INVALID_PATCH: binary/NUL content rejected for patch entry ${expectedPath}.`,
+    );
+  }
+  const normalized = payload.toString("utf8").replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  // Drop a single trailing empty element produced by final newline.
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  if (lines.length === 0) {
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `INVALID_PATCH: empty patch payload for ${expectedPath}.`,
+    );
+  }
+
+  const expectedDiffHeader = `diff --git a/${expectedPath} b/${expectedPath}`;
+  if (lines[0] !== expectedDiffHeader) {
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `INVALID_PATCH: patch header mismatch for ${expectedPath} (got "${lines[0]}").`,
+    );
+  }
+
+  let idx = 1;
+  // Parse strictly single-file headers until the first hunk or EOF.
+  while (idx < lines.length) {
+    const line = lines[idx]!;
+    if (line.startsWith("@@ ")) break;
+    if (line.startsWith("diff --git ")) {
+      throw new GitExecError(
+        "GIT_INVALID_ARG",
+        `INVALID_PATCH: multi-file patch rejected for ${expectedPath}.`,
+      );
+    }
+    if (
+      line.startsWith("rename from ") ||
+      line.startsWith("rename to ") ||
+      line.startsWith("copy from ") ||
+      line.startsWith("copy to ") ||
+      line.startsWith("similarity index ") ||
+      line.startsWith("dissimilarity index ") ||
+      line === "GIT binary patch" ||
+      line.startsWith("Binary files ")
+    ) {
+      throw new GitExecError(
+        "GIT_INVALID_ARG",
+        `INVALID_PATCH: disallowed patch directive "${line.slice(0, 64)}" for ${expectedPath}.`,
+      );
+    }
+    if (line.startsWith("new file mode ")) {
+      const mode = line.slice("new file mode ".length).trim();
+      if (!ALLOWED_PATCH_MODES.has(mode)) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: disallowed file mode "${mode}" for ${expectedPath}.`,
+        );
+      }
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith("deleted file mode ")) {
+      const mode = line.slice("deleted file mode ".length).trim();
+      if (!ALLOWED_PATCH_MODES.has(mode)) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: disallowed file mode "${mode}" for ${expectedPath}.`,
+        );
+      }
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith("old mode ")) {
+      const mode = line.slice("old mode ".length).trim();
+      if (!ALLOWED_PATCH_MODES.has(mode)) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: disallowed old mode "${mode}" for ${expectedPath}.`,
+        );
+      }
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith("new mode ")) {
+      const mode = line.slice("new mode ".length).trim();
+      if (!ALLOWED_PATCH_MODES.has(mode)) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: disallowed new mode "${mode}" for ${expectedPath}.`,
+        );
+      }
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith("index ")) {
+      const parts = line.slice("index ".length).trim().split(/\s+/);
+      if (parts.length > 2 || !/^[0-9a-f]+\.\.[0-9a-f]+$/i.test(parts[0] ?? "")) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: malformed index header for ${expectedPath}.`,
+        );
+      }
+      if (parts.length === 2 && !ALLOWED_PATCH_MODES.has(parts[1]!)) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: disallowed index mode "${parts[1]}" for ${expectedPath}.`,
+        );
+      }
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith("--- ")) {
+      if (line !== "--- /dev/null" && line !== `--- a/${expectedPath}`) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: source path header mismatch for ${expectedPath} (got "${line}").`,
+        );
+      }
+      idx += 1;
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      if (line !== "+++ /dev/null" && line !== `+++ b/${expectedPath}`) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: target path header mismatch for ${expectedPath} (got "${line}").`,
+        );
+      }
+      idx += 1;
+      continue;
+    }
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `INVALID_PATCH: unexpected patch header line "${line.slice(0, 64)}" for ${expectedPath}.`,
+    );
+  }
+
+  // Validate hunk structure strictly so a trailing `diff --git` cannot be smuggled in.
+  while (idx < lines.length) {
+    const line = lines[idx]!;
+    const match = HUNK_HEADER_RE.exec(line);
+    if (!match) {
+      throw new GitExecError(
+        "GIT_INVALID_ARG",
+        `INVALID_PATCH: expected hunk header for ${expectedPath}, got "${line.slice(0, 64)}".`,
+      );
+    }
+    let oldRemaining = match[2] === undefined ? 1 : Number.parseInt(match[2], 10);
+    let newRemaining = match[4] === undefined ? 1 : Number.parseInt(match[4], 10);
+    idx += 1;
+    while (oldRemaining > 0 || newRemaining > 0) {
+      if (idx >= lines.length) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: truncated hunk for ${expectedPath}.`,
+        );
+      }
+      const hLine = lines[idx]!;
+      if (hLine.startsWith("\\ No newline at end of file")) {
+        idx += 1;
+        continue;
+      }
+      if (hLine.startsWith("+")) {
+        if (newRemaining <= 0) {
+          throw new GitExecError(
+            "GIT_INVALID_ARG",
+            `INVALID_PATCH: extra added line outside hunk range for ${expectedPath}.`,
+          );
+        }
+        newRemaining -= 1;
+      } else if (hLine.startsWith("-")) {
+        if (oldRemaining <= 0) {
+          throw new GitExecError(
+            "GIT_INVALID_ARG",
+            `INVALID_PATCH: extra removed line outside hunk range for ${expectedPath}.`,
+          );
+        }
+        oldRemaining -= 1;
+      } else if (hLine.startsWith(" ") || hLine === "") {
+        if (oldRemaining <= 0 || newRemaining <= 0) {
+          throw new GitExecError(
+            "GIT_INVALID_ARG",
+            `INVALID_PATCH: extra context line outside hunk range for ${expectedPath}.`,
+          );
+        }
+        oldRemaining -= 1;
+        newRemaining -= 1;
+      } else {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: malformed hunk line for ${expectedPath}.`,
+        );
+      }
+      idx += 1;
+    }
+    // Optional trailing "\ No newline at end of file" right after hunk end.
+    while (idx < lines.length && lines[idx]!.startsWith("\\ No newline at end of file")) {
+      idx += 1;
+    }
+  }
+}
+
 async function currentFileShaOrNull(absPath: string): Promise<string | null> {
   try {
     const stat = lstatSync(absPath);
@@ -944,6 +1159,7 @@ export async function applyFileDelta(
       const entry = header.entries[i]!;
       const payload = payloads[i]!;
       if (entry.kind === "patch") {
+        assertSingleFilePatchPayload(payload, entry.path);
         patchSections.push(payload.toString("utf8"));
         appliedCount += 1;
       } else if (entry.kind === "full") {
@@ -993,6 +1209,26 @@ export async function applyFileDelta(
           "GIT_INVALID_ARG",
           `PATH_OUTSIDE_ROOT: ${targetRootRaw} is outside allowedCloneRoots (or escapes via symlink).`,
         );
+      }
+    }
+    // Guard migration targets (`createTargetDir` / `initGitRepo`) with the exact
+    // same TARGET_NOT_EMPTY invariant enforced by `cloneFromBundle`.
+    if (input.createTargetDir || input.initGitRepo) {
+      if (existsSync(targetRootRaw)) {
+        const stat = lstatSync(targetRootRaw);
+        if (!stat.isDirectory()) {
+          throw new GitExecError(
+            "GIT_FAILED",
+            `TARGET_NOT_EMPTY: migration destination ${targetRootRaw} already exists and is not an empty directory.`,
+          );
+        }
+        const existing = await fs.readdir(targetRootRaw);
+        if (existing.length > 0) {
+          throw new GitExecError(
+            "GIT_FAILED",
+            `TARGET_NOT_EMPTY: migration destination ${targetRootRaw} already exists and is non-empty.`,
+          );
+        }
       }
       if (input.createTargetDir && !existsSync(targetRootRaw)) {
         await fs.mkdir(targetRootRaw, { recursive: true });
@@ -1047,6 +1283,7 @@ export async function applyFileDelta(
         }
 
         if (entry.kind === "patch") {
+          assertSingleFilePatchPayload(payload, entry.path);
           await fs.mkdir(tempPatchDir, { recursive: true, mode: 0o700 });
           const patchFile = path.join(tempPatchDir, `item-${i}.patch`);
           await atomicWriteFile(patchFile, payload);

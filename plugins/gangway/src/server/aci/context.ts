@@ -603,12 +603,13 @@ export async function readDiffSummary(deps: {
     peerManifest.truncated || offset + slicedFiles.length < changedFiles.length;
   let isBinary = false;
 
-  if (!deps.statOnly && changedFiles.length > 0) {
+  if (!deps.statOnly && slicedFiles.length > 0) {
     const patchRes = await deps.hostClient.call(
       "readDiff",
       {
         repoPath: deps.peerRepoPath,
         target: "working_tree",
+        paths: slicedFiles.map((f) => f.relativePathNfc),
         statOnly: false,
         maxBytes: maxPatchBytes,
       },

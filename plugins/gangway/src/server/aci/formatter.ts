@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type {
   TrafficLedgerSummary,
   TransferJobRecord,
@@ -16,7 +15,17 @@ export const CONCISE_BUDGET_BYTES = 1500;
 export const SPILL_THRESHOLD_BYTES = 4096;
 /** Maximum retained spill files in server-local storage directory. */
 export const SPILL_MAX_FILES = 40;
+/** Fixed bounded ring-buffer slot count for remote spills under `/tmp/gangway-spills/`. */
+export const REMOTE_SPILL_MAX_SLOTS = 20;
 export const REMOTE_SPILL_DIR = "/tmp/gangway-spills";
+
+let remoteSpillCursor = 0;
+
+function nextRemoteSpillSlotName(): string {
+  const slot = remoteSpillCursor % REMOTE_SPILL_MAX_SLOTS;
+  remoteSpillCursor = (remoteSpillCursor + 1) % REMOTE_SPILL_MAX_SLOTS;
+  return `slot-${String(slot).padStart(2, "0")}.txt`;
+}
 
 export interface FormatOptions {
   readonly detailed?: boolean;
@@ -80,18 +89,6 @@ function truncateLine(raw: string, maxChars = 120): string {
   const clean = raw.replace(/\r?\n/g, " ").trim();
   if (clean.length <= maxChars) return clean;
   return `${clean.slice(0, maxChars - 3)}...`;
-}
-
-function safeSpillName(prefix: string, ext: string, nowMs: number): string {
-  const cleanPrefix = prefix
-    .normalize("NFC")
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48) || "output";
-  const cleanExt = ext.replace(/^\.+/, "").toLowerCase().replace(/[^a-z0-9]+/g, "") || "txt";
-  const suffix = randomUUID().slice(0, 8);
-  return `${String(nowMs).padStart(15, "0")}-${cleanPrefix}-${suffix}.${cleanExt}`;
 }
 
 /**
@@ -500,7 +497,8 @@ export async function spillOversizedOutput(options: SpillOptions): Promise<Spill
   );
 
   if (isRemoteThread) {
-    const fileName = safeSpillName(options.prefix, ext, nowMs);
+    // Use bounded rolling slots so remote `/tmp/gangway-spills/` never grows unboundedly.
+    const fileName = nextRemoteSpillSlotName();
     const remotePath = `${REMOTE_SPILL_DIR}/${fileName}`;
     try {
       await options.filesApi!.write({

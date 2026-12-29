@@ -2,7 +2,7 @@
 
 > Status: **v3.0 Implemented & Active (`plugins/gangway/`)**  
 > Package path: `plugins/gangway/` (graduated from `labs/gangway/`, indexed in `.bb/plugins.json`).  
-> Implemented surfaces: **13 UI RPC**, **20 Host RPC**, **5 ACI tools**, **10 CLI subcommands** (`status`, `topology`, `diff`, `pull`, `push`, `migrate`, `offload`, `jobs`, `cleanup`, `traffic`), Mention Provider (`gangway-peer`), `ApprovalCard` (`gangway-approval`), and `OffloadManager` (`experimental_thread.settled` auto-cleanup).  
+> Implemented surfaces: **15 UI RPC**, **20 Host RPC**, **5 ACI tools**, **10 CLI subcommands** (`status`, `topology`, `diff`, `pull`, `push`, `migrate`, `offload`, `jobs`, `cleanup`, `traffic`), Mention Provider (`gangway-peer`), `ApprovalCard` (`gangway-approval`), non-thread `ApprovalConfirmDialog` (`approvalResolve`), and `OffloadManager` (`experimental_thread.settled` auto-cleanup).  
 > Note: `HttpBinaryRelayTransport` remains an optional future transport behind `TransferTransport` and automatically falls back to `BbHostRpcTransport` until enabled.
 
 ---
@@ -96,7 +96,8 @@ flowchart TB
   - **Tier 2 (Human-gated)**: Direct working-tree overwrite (UI/CLI only, mandatory `expectedSha256` CAS), migrations/transfers exceeding wire threshold, or secret-file transfer (UI/CLI only; **never exposed in agent tool schemas**).
 - **Hard exclusions**: `.git/`, cross-OS dependency/build dirs (`node_modules`, `.pnpm-store`, `.venv`, `target`, `.next`, `DerivedData`), escaping symlinks, and secret patterns (`.env*` except `.env.example`/`.sample`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `.npmrc`, `.pypirc`, `credentials*.json`, `.aws/**`).
 - **Path confinement**: Migration/clone target paths must resolve strictly beneath user-configured `allowedCloneRoots` per machine.
-- **Approval surface constraints**: Thread-context approvals use `bb.ui.requestInput` with strict `<= 16 KiB` summary payloads (well under BB's `64 KiB` cap; full file lists paginate via RPC), persisting verdicts in SQLite so idle agents can read outcomes even if disconnected. Non-thread surfaces (`navPanel`) use `@bb-ui/dialog` / `@bb-ui/alert-dialog`.
+- **Approval surface constraints**: Thread-context approvals use `bb.ui.requestInput` with strict `<= 16 KiB` summary payloads (well under BB's `64 KiB` cap; full file lists paginate via RPC), persisting verdicts in SQLite so idle agents can read outcomes even if disconnected. Non-thread surfaces (`navPanel` / `MigrateDialog`) issue a `pending` record bound to a canonical SHA-256 operation digest (`10 min` TTL, one-time atomic `consumed` transition) via `transferStart` -> `approvalResolve` (`ApprovalConfirmDialog`) -> resubmit with `approvalRequestId`. CLI non-thread overrides require explicit `--yes`.
+- **UI RPC contract (15 methods)**: `topologyGet` (includes `defaultAllowedCloneRoots`), `threadRepoSummary`, `threadPeerBindingGet`, `threadPeerBindingSet`, `diffGet`, `transferStart` (accepts `dryRun`, `threadId`, `projectId`, `verifyPrompt`, `approvalRequestId`), `approvalResolve`, `manualRepoLinkSet` (`link`/`unlink`), `jobsList`, `jobControl`, `worktreesList`, `worktreeCleanup`, `trafficLedgerGet`, `machineConfigGet` (includes `defaultAllowedCloneRoots`), `machineConfigSet`. Frontend hooks use `experimental_useRpcQuery` so `experimental_whileWatched` and `experimental_invalidateAll()` stay live.
 
 #### Layer 5 · Thread Context, Mention Provider & ACI (`src/server/aci/`)
 - **Mention Provider (`bb.ui.registerMentionProvider`, id: `"gangway-peer"`)**:
@@ -135,7 +136,7 @@ plugins/gangway/
 ├── bb-ui.json                        # Synced via: npm run sync:bb-ui
 ├── tsconfig.json                     # Maps "@bb-ui/*" -> "./bb-ui/components/ui/*"
 ├── styles.d.ts                       # CSS import typing
-├── server.ts                         # Server entry: 13 UI RPC, mention provider, 5 ACI tools, 10 CLI commands, signals
+├── server.ts                         # Server entry: 15 UI RPC, mention provider, 5 ACI tools, 10 CLI commands, signals
 ├── host.ts                           # Host entry: 20 Host RPC handlers + watcher/bundle lifecycle disposal
 ├── app.tsx                           # App entry (experimental_lazy): composer, thread tab, mesh panel, approval card, settings
 ├── assets/icon.svg                   # Plugin branding glyph
@@ -145,7 +146,7 @@ plugins/gangway/
 │   └── SKILL.md                      # <= 60 lines operator routing + safety boundaries
 ├── bb-ui/                            # Generated mirror (never hand-edited)
 ├── src/
-│   ├── shared/                       # contract.ts (20 Host RPC), rpc-contract.ts (13 UI RPC), policy-rules.ts, runtime-utils.ts, types.ts
+│   ├── shared/                       # contract.ts (20 Host RPC), rpc-contract.ts (15 UI RPC), policy-rules.ts, runtime-utils.ts, types.ts
 │   ├── host/                         # git-exec.ts, git-probe.ts, bundle-ops.ts, file-delta.ts, transfer-store.ts, worktree-ops.ts, watcher.ts
 │   ├── server/
 │   │   ├── storage.ts                # SQLite schema, append-only migrations, traffic ledger, LRU GC

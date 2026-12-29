@@ -529,6 +529,7 @@ export async function readDiff(
     readonly sourceRef?: string;
     readonly baseShas?: readonly string[];
     readonly filePath?: string;
+    readonly paths?: readonly string[];
     readonly statOnly?: boolean;
     readonly maxBytes?: number;
   },
@@ -643,9 +644,40 @@ export async function readDiff(
   const baseRef = headRes.exitCode === 0 ? headRes.stdout.trim() : EMPTY_TREE_SHA;
 
   if (input.target === "working_tree") {
+    let filterPaths: string[] | null = null;
+    let filterSet: Set<string> | null = null;
+    if (input.paths !== undefined) {
+      filterPaths = [];
+      filterSet = new Set<string>();
+      for (const rawFilter of input.paths) {
+        const norm = normalizeRelativePosixPath(rawFilter);
+        if (!norm.ok) continue;
+        if (isSecretPath(norm.path) || isIgnoredPath(norm.path)) continue;
+        if (!filterSet.has(norm.path)) {
+          filterSet.add(norm.path);
+          filterPaths.push(norm.path);
+        }
+      }
+      if (filterPaths.length === 0) {
+        return {
+          target: "working_tree",
+          aheadCount: 0,
+          behindCount: 0,
+          commits: [],
+          patch: "",
+          isBinary: false,
+          truncated: false,
+        };
+      }
+    }
+
+    const namesArgs =
+      filterPaths !== null
+        ? ["diff", "--name-only", "-z", baseRef, "--", ...filterPaths.slice(0, 500)]
+        : ["diff", "--name-only", "-z", baseRef, "--"];
     const namesRes = await runGit({
       cwd: repoPath,
-      args: ["diff", "--name-only", "-z", baseRef, "--"],
+      args: namesArgs,
       allowNonZeroExit: true,
       ...(signal ? { signal } : {}),
     });
@@ -655,6 +687,7 @@ export async function readDiff(
       const norm = normalizeRelativePosixPath(rawPath);
       if (!norm.ok) continue;
       if (isSecretPath(norm.path) || isIgnoredPath(norm.path)) continue;
+      if (filterSet !== null && !filterSet.has(norm.path)) continue;
       safePaths.push(rawPath);
     }
     if (safePaths.length === 0) {

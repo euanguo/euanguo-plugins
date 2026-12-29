@@ -3,6 +3,7 @@ import {
   experimental_Diff as BbDiff,
   experimental_showErrorToast,
   experimental_useTabVisible,
+  useBbContext,
   useBbNavigate,
   type ExperimentalThreadTabProps,
   type JsonValue,
@@ -34,6 +35,8 @@ import type {
   TransferJobRecord,
   WorkingFileEntry,
 } from "../../shared/types.ts";
+import type { ApprovalPayloadDto } from "../../shared/rpc-contract.ts";
+import { ApprovalConfirmDialog } from "../components/ApprovalConfirmDialog.tsx";
 import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
 import { GANGWAY_MESH_PANEL_PATH } from "../constants.ts";
 import {
@@ -42,6 +45,7 @@ import {
   formatJobPhaseLabel,
   formatRelativeOrLocalTime,
   isActiveJobPhase,
+  normalizeComparePath,
   parseCommitSummariesFromPatch,
   splitUnifiedDiffByFile,
   type SingleFilePatch,
@@ -79,6 +83,7 @@ export function PeerSyncTab({
   params,
 }: ExperimentalThreadTabProps & { readonly params: JsonValue | null }) {
   const rpc = useGangwayRpc();
+  const bbContext = useBbContext();
   const navigate = useBbNavigate();
   const tabVisible = experimental_useTabVisible();
 
@@ -97,7 +102,15 @@ export function PeerSyncTab({
   const [behindCount, setBehindCount] = useState(0);
   const [commitPatch, setCommitPatch] = useState<string | null>(null);
   const [commitTruncated, setCommitTruncated] = useState(false);
+  const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
   const [activeCommitFile, setActiveCommitFile] = useState<SingleFilePatch | null>(null);
+
+  const [pendingApproval, setPendingApproval] = useState<{
+    readonly payload: ApprovalPayloadDto;
+    readonly retry: (approvalRequestId: string) => Promise<void>;
+  } | null>(null);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState<unknown>(null);
 
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState<unknown>(null);
@@ -160,6 +173,7 @@ export function PeerSyncTab({
     setBehindCount(0);
     setCommitPatch(null);
     setCommitTruncated(false);
+    setSelectedCommitSha(null);
     setActiveCommitFile(null);
     setCommitDiffError(null);
     setWorkingFiles([]);
@@ -201,6 +215,7 @@ export function PeerSyncTab({
       setCommitPatch(res.patch);
       setCommitTruncated(res.truncated);
       const parsedCommits = parseCommitSummariesFromPatch(res.patch);
+      setSelectedCommitSha(parsedCommits[0]?.sha ?? null);
       const firstFile =
         parsedCommits.find((c) => c.files.length > 0)?.files[0] ??
         splitUnifiedDiffByFile(res.patch)[0] ??
@@ -317,6 +332,13 @@ export function PeerSyncTab({
     () => parseCommitSummariesFromPatch(commitPatch),
     [commitPatch],
   );
+  const selectedCommit = useMemo(
+    () =>
+      commitEntries.find((c) => c.sha === selectedCommitSha) ??
+      commitEntries[0] ??
+      null,
+    [commitEntries, selectedCommitSha],
+  );
   const standaloneCommitFiles = useMemo(
     () => (commitEntries.length === 0 ? splitUnifiedDiffByFile(commitPatch) : []),
     [commitEntries.length, commitPatch],
@@ -329,17 +351,81 @@ export function PeerSyncTab({
 
   const relatedActiveJob: TransferJobRecord | null = useMemo(() => {
     if (!localInstance || !selectedPeer) return null;
+    const localRepoNorm = normalizeComparePath(localInstance.repoPath);
+    const peerRepoNorm = normalizeComparePath(selectedPeer.repoPath);
     return (
-      jobsState.jobs.find(
-        (job) =>
-          isActiveJobPhase(job.phase) &&
-          ((job.sourceHostId === selectedPeer.hostId &&
-            job.targetHostId === localInstance.hostId) ||
-            (job.sourceHostId === localInstance.hostId &&
-              job.targetHostId === selectedPeer.hostId)),
-      ) ?? null
+      jobsState.jobs.find((job) => {
+        if (!isActiveJobPhase(job.phase)) return false;
+        const srcRepoNorm = normalizeComparePath(job.sourceRepoPath);
+        const dstRepoNorm = normalizeComparePath(job.targetRepoPath);
+        const peerToLocal =
+          job.sourceHostId === selectedPeer.hostId &&
+          srcRepoNorm === peerRepoNorm &&
+          job.targetHostId === localInstance.hostId &&
+          dstRepoNorm === localRepoNorm;
+        const localToPeer =
+          job.sourceHostId === localInstance.hostId &&
+          srcRepoNorm === localRepoNorm &&
+          job.targetHostId === selectedPeer.hostId &&
+          dstRepoNorm === peerRepoNorm;
+        return peerToLocal || localToPeer;
+      }) ?? null
     );
   }, [jobsState.jobs, localInstance, selectedPeer]);
+
+  async function executeTransfer(
+    options: {
+      readonly key: string;
+      readonly action: "pull" | "push" | "offload";
+      readonly direction: TransferDirection;
+      readonly mode: "commits" | "files" | "both";
+      readonly destination: "isolated_ref" | "isolated_worktree";
+      readonly paths?: readonly string[];
+      readonly verifyPrompt?: string;
+    },
+    approvalRequestId?: string,
+  ) {
+    if (!localInstance || !selectedPeer) return;
+    const source = options.direction === "pull" ? selectedPeer : localInstance;
+    const target = options.direction === "pull" ? localInstance : selectedPeer;
+    const res = await rpc.call("transferStart", {
+      action: options.action,
+      sourceHostId: source.hostId,
+      sourceRepoPath: source.repoPath,
+      targetHostId: target.hostId,
+      targetRepoPath: target.repoPath,
+      mode: options.mode,
+      destination: options.destination,
+      threadId,
+      ...(bbContext.projectId ? { projectId: bbContext.projectId } : {}),
+      ...(options.verifyPrompt ? { verifyPrompt: options.verifyPrompt } : {}),
+      ...(approvalRequestId ? { approvalRequestId } : {}),
+      ...(source.fingerprint.currentBranch
+        ? { sourceBranch: source.fingerprint.currentBranch }
+        : {}),
+      ...(target.fingerprint.currentBranch
+        ? { targetBranch: target.fingerprint.currentBranch }
+        : {}),
+      ...(options.paths && options.paths.length > 0
+        ? { paths: [...options.paths] }
+        : {}),
+    });
+    if (res.requiresApproval && res.approval) {
+      setApprovalError(null);
+      setPendingApproval({
+        payload: res.approval.summary,
+        retry: (reqId) => executeTransfer(options, reqId),
+      });
+      return;
+    }
+    setPendingApproval(null);
+    setActionNotice(
+      res.requiresApproval
+        ? `${res.message}（预估 ${formatBytes(res.estimatedWireBytes)}，请在线程审批卡中确认）`
+        : res.message,
+    );
+    void jobsState.refresh(true);
+  }
 
   async function runTransfer(options: {
     readonly key: string;
@@ -348,38 +434,14 @@ export function PeerSyncTab({
     readonly mode: "commits" | "files" | "both";
     readonly destination: "isolated_ref" | "isolated_worktree";
     readonly paths?: readonly string[];
+    readonly verifyPrompt?: string;
   }) {
     if (!localInstance || !selectedPeer) return;
     setActionPending(options.key);
     setActionNotice(null);
     setActionError(null);
-    const source = options.direction === "pull" ? selectedPeer : localInstance;
-    const target = options.direction === "pull" ? localInstance : selectedPeer;
     try {
-      const res = await rpc.call("transferStart", {
-        action: options.action,
-        sourceHostId: source.hostId,
-        sourceRepoPath: source.repoPath,
-        targetHostId: target.hostId,
-        targetRepoPath: target.repoPath,
-        mode: options.mode,
-        destination: options.destination,
-        ...(source.fingerprint.currentBranch
-          ? { sourceBranch: source.fingerprint.currentBranch }
-          : {}),
-        ...(target.fingerprint.currentBranch
-          ? { targetBranch: target.fingerprint.currentBranch }
-          : {}),
-        ...(options.paths && options.paths.length > 0
-          ? { paths: [...options.paths] }
-          : {}),
-      });
-      setActionNotice(
-        res.requiresApproval
-          ? `${res.message}（预估 ${formatBytes(res.estimatedWireBytes)}，请在线程审批卡中确认）`
-          : res.message,
-      );
-      void jobsState.refresh(true);
+      await executeTransfer(options);
     } catch (err) {
       setActionError(err);
       experimental_showErrorToast({
@@ -388,6 +450,29 @@ export function PeerSyncTab({
       });
     } finally {
       setActionPending(null);
+    }
+  }
+
+  async function handleApprovalDecision(
+    decision: "approved" | "rejected" | "fallback_isolated",
+  ) {
+    if (!pendingApproval) return;
+    setApprovalBusy(true);
+    setApprovalError(null);
+    try {
+      const resolved = await rpc.call("approvalResolve", {
+        requestId: pendingApproval.payload.requestId,
+        decision,
+      });
+      if (decision === "rejected" || resolved.outcome !== "approved") {
+        setPendingApproval(null);
+        return;
+      }
+      await pendingApproval.retry(resolved.requestId);
+    } catch (err) {
+      setApprovalError(err);
+    } finally {
+      setApprovalBusy(false);
     }
   }
 
@@ -502,10 +587,10 @@ export function PeerSyncTab({
           )}
 
           <Pill variant="outline" size="sm">
-            +{aheadCount} ahead
+            领先 {aheadCount}
           </Pill>
           <Pill variant="outline" size="sm">
-            -{behindCount} behind
+            落后 {behindCount}
           </Pill>
           {selectedPeer.dirtyCount > 0 ? (
             <Pill variant="secondary" size="sm">
@@ -634,6 +719,7 @@ export function PeerSyncTab({
                 type="button"
                 variant="outline"
                 size="sm"
+                aria-label="拉取提交到安全隔离引用"
                 disabled={actionPending !== null}
                 onClick={() =>
                   void runTransfer({
@@ -645,12 +731,13 @@ export function PeerSyncTab({
                   })
                 }
               >
-                Pull commits (refs/gangway/*)
+                拉取提交
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
+                aria-label="推送提交到对端安全隔离引用"
                 disabled={actionPending !== null}
                 onClick={() =>
                   void runTransfer({
@@ -662,7 +749,7 @@ export function PeerSyncTab({
                   })
                 }
               >
-                Push commits (安全隔离 ref)
+                推送提交
               </Button>
             </div>
           ) : null}
@@ -696,44 +783,62 @@ export function PeerSyncTab({
             <div className="mt-2 grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,260px)_minmax(0,1fr)]">
               <ScrollArea className="min-h-[160px] rounded-md border border-border">
                 <div className="divide-y divide-border p-1">
-                  {commitEntries.map((commit) => (
-                    <div key={commit.sha} className="space-y-1 p-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {commit.shortSha}
-                        </span>
+                  {commitEntries.map((commit) => {
+                    const isSelectedCommit =
+                      selectedCommit?.sha === commit.sha && !activeCommitFile;
+                    return (
+                      <div key={commit.sha} className="space-y-1 p-1.5">
+                        <Button
+                          type="button"
+                          variant={isSelectedCommit ? "secondary" : "ghost"}
+                          size="sm"
+                          className="h-auto w-full flex-col items-start gap-1 px-2 py-1.5 text-left font-normal"
+                          onClick={() => {
+                            setSelectedCommitSha(commit.sha);
+                            setActiveCommitFile(commit.files[0] ?? null);
+                          }}
+                        >
+                          <div className="flex w-full items-center justify-between gap-2">
+                            <span className="font-mono text-xs text-muted-foreground">
+                              {commit.shortSha}
+                            </span>
+                            {commit.files.length > 0 ? (
+                              <Badge variant="outline">
+                                {commit.files.length} 文件
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <span className="w-full truncate text-xs font-medium text-foreground">
+                            {commit.subject}
+                          </span>
+                        </Button>
                         {commit.files.length > 0 ? (
-                          <Badge variant="outline">
-                            {commit.files.length} 文件
-                          </Badge>
+                          <div className="flex flex-col gap-0.5 pl-2">
+                            {commit.files.map((fileSlice) => (
+                              <Button
+                                key={`${commit.sha}:${fileSlice.path}`}
+                                type="button"
+                                variant={
+                                  activeCommitFile?.path === fileSlice.path &&
+                                  activeCommitFile.patch === fileSlice.patch
+                                    ? "secondary"
+                                    : "ghost"
+                                }
+                                size="sm"
+                                className="h-auto w-full justify-start px-2 py-1 font-mono text-xs font-normal"
+                                onClick={() => {
+                                  setSelectedCommitSha(commit.sha);
+                                  setActiveCommitFile(fileSlice);
+                                }}
+                              >
+                                <span className="truncate">{fileSlice.path}</span>
+                              </Button>
+                            ))}
+                          </div>
                         ) : null}
                       </div>
-                      <p className="text-xs font-medium text-foreground">
-                        {commit.subject}
-                      </p>
-                      {commit.files.length > 0 ? (
-                        <div className="flex flex-col gap-0.5 pt-1">
-                          {commit.files.map((fileSlice) => (
-                            <Button
-                              key={`${commit.sha}:${fileSlice.path}`}
-                              type="button"
-                              variant={
-                                activeCommitFile?.path === fileSlice.path &&
-                                activeCommitFile.patch === fileSlice.patch
-                                  ? "secondary"
-                                  : "ghost"
-                              }
-                              size="sm"
-                              className="h-auto w-full justify-start px-2 py-1 font-mono text-xs font-normal"
-                              onClick={() => setActiveCommitFile(fileSlice)}
-                            >
-                              <span className="truncate">{fileSlice.path}</span>
-                            </Button>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  ))}
+                    );
+                  })}
                   {standaloneCommitFiles.map((fileSlice) => (
                     <Button
                       key={fileSlice.path}
@@ -775,9 +880,71 @@ export function PeerSyncTab({
                       />
                     </div>
                   </>
+                ) : selectedCommit ? (
+                  <div className="flex flex-1 flex-col gap-3 p-4 text-xs">
+                    <div className="space-y-1.5 border-b border-border pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="outline" className="font-mono">
+                          {selectedCommit.sha.slice(0, 12)}
+                        </Badge>
+                        {selectedCommit.date ? (
+                          <span className="text-muted-foreground">
+                            {selectedCommit.date}
+                          </span>
+                        ) : null}
+                        {commitTruncated ? (
+                          <span className="text-muted-foreground">列表已截断</span>
+                        ) : null}
+                      </div>
+                      <p className="text-sm font-medium text-foreground">
+                        {selectedCommit.subject}
+                      </p>
+                    </div>
+                    <p className="text-muted-foreground">
+                      当前为提交摘要视图；你可以先将提交安全拉取到本地隔离引用或隔离工作树，再按需检视完整文件补丁。
+                    </p>
+                    {peerOnline ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          disabled={actionPending !== null}
+                          onClick={() =>
+                            void runTransfer({
+                              key: "pull-commits-detail",
+                              action: "pull",
+                              direction: "pull",
+                              mode: "commits",
+                              destination: "isolated_ref",
+                            })
+                          }
+                        >
+                          拉取到隔离引用
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={actionPending !== null}
+                          onClick={() =>
+                            void runTransfer({
+                              key: "pull-worktree-detail",
+                              action: "pull",
+                              direction: "pull",
+                              mode: "both",
+                              destination: "isolated_worktree",
+                            })
+                          }
+                        >
+                          拉取到隔离工作树
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
                 ) : (
                   <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-                    点击左侧提交下的单个文件查看差异预览。
+                    在左侧选择一条提交查看摘要。
                   </div>
                 )}
               </div>
@@ -993,7 +1160,7 @@ export function PeerSyncTab({
                       })
                     }
                   >
-                    Pull selected
+                    拉取所选文件
                   </Button>
                   <Button
                     type="button"
@@ -1015,7 +1182,7 @@ export function PeerSyncTab({
                       })
                     }
                   >
-                    Push selected
+                    推送所选文件
                   </Button>
                   <Button
                     type="button"
@@ -1034,10 +1201,12 @@ export function PeerSyncTab({
                         mode: "both",
                         destination: "isolated_worktree",
                         paths: [...selectedPaths],
+                        verifyPrompt:
+                          "请在此隔离工作树中检查本次同步的改动并运行相关测试，完成后简要汇报验证结果。",
                       })
                     }
                   >
-                    Offload verify
+                    委派远端验证
                   </Button>
                 </div>
               </div>
@@ -1045,6 +1214,19 @@ export function PeerSyncTab({
           )}
         </TabsContent>
       </Tabs>
+
+      <ApprovalConfirmDialog
+        open={Boolean(pendingApproval)}
+        payload={pendingApproval?.payload ?? null}
+        busy={approvalBusy}
+        error={approvalError}
+        onDecision={(decision) => void handleApprovalDecision(decision)}
+        onClose={() => {
+          if (pendingApproval) {
+            void handleApprovalDecision("rejected");
+          }
+        }}
+      />
     </div>
   );
 }

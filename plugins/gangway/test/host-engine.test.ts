@@ -23,7 +23,7 @@ import type {
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "../host.ts";
 import { normalizeRemoteUrl } from "../src/shared/policy-rules.ts";
-import { runGit, withRepoMutex } from "../src/host/git-exec.ts";
+import { isRealPathWithinAllowedRoots, runGit, withRepoMutex } from "../src/host/git-exec.ts";
 
 const tempDirs: string[] = [];
 
@@ -864,5 +864,185 @@ describe("host-engine: file manifest, delta patch/full, worktrees & mutex/retry"
       clearTimeout(timer);
       rmSync(lockPath, { force: true });
     }
+  });
+
+  it("Final Seal: rejects non-empty code_only migration target, malicious patch headers, filters readDiff paths, and canonicalizes macOS /var <-> /private/var roots", async () => {
+    const tmp = makeTempDir("gw-seal-host-");
+    const dataDir = path.join(tmp, "data");
+    const srcRepo = path.join(tmp, "src");
+    const existingTarget = path.join(tmp, "existing-target");
+    mkdirSync(dataDir, { recursive: true });
+    initRepo(srcRepo);
+    commitFile(srcRepo, "readme.md", "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n", "init");
+
+    // Seed existing non-empty directory that code_only migration MUST NOT overwrite.
+    mkdirSync(existingTarget, { recursive: true });
+    writeFileSync(path.join(existingTarget, "app.ts"), "export const keepMe = true;\n");
+
+    const harness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir, tempDir: path.join(tmp, "tmp") },
+    });
+
+    const packed = await harness.experimental_call("packFileDelta", {
+      jobId: "mig_code_only_guard",
+      repoPath: srcRepo,
+      paths: ["readme.md"],
+      preferredEncoding: "identity",
+    });
+
+    await assert.rejects(
+      () =>
+        harness.experimental_call("applyFileDelta", {
+          jobId: "mig_code_only_guard",
+          repoPath: existingTarget,
+          expectedArtifactSha256: packed.artifactSha256,
+          encoding: packed.encoding,
+          destination: "direct_worktree",
+          createTargetDir: true,
+          allowedCloneRoots: [tmp],
+          initGitRepo: true,
+          dietMode: true,
+        }),
+      /TARGET_NOT_EMPTY/,
+    );
+    assert.equal(
+      readFileSync(path.join(existingTarget, "app.ts"), "utf8"),
+      "export const keepMe = true;\n",
+    );
+
+    const wt = await harness.experimental_call("createIsolatedWorktree", {
+      worktreeId: "wt_patch_guard",
+      jobId: null,
+      repoPath: srcRepo,
+      baseRef: "HEAD",
+    });
+    const makeFrame = (entryPath: string, patchText: string) => {
+      const payload = Buffer.from(patchText, "utf8");
+      const headerJson = Buffer.from(
+        JSON.stringify({
+          version: 1,
+          entries: [
+            {
+              path: entryPath,
+              status: "M",
+              mode: "100644",
+              kind: "patch",
+              byteLength: payload.length,
+              sha256: createHash("sha256").update("x").digest("hex"),
+              baseBlobOid: null,
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const lenBuf = Buffer.alloc(4);
+      lenBuf.writeUInt32BE(headerJson.length, 0);
+      return Buffer.concat([Buffer.from("GWD1", "ascii"), lenBuf, headerJson, payload]);
+    };
+    const maliciousCases = [
+      {
+        name: "wrong target .env",
+        patch: [
+          "diff --git a/.env b/.env",
+          "new file mode 100644",
+          "--- /dev/null",
+          "+++ b/.env",
+          "@@ -0,0 +1 @@",
+          "+SECRET=leaked",
+          "",
+        ].join("\n"),
+      },
+      {
+        name: "symlink mode 120000",
+        patch: [
+          "diff --git a/readme.md b/readme.md",
+          "new file mode 120000",
+          "--- /dev/null",
+          "+++ b/readme.md",
+          "@@ -0,0 +1 @@",
+          "+/etc/passwd",
+          "",
+        ].join("\n"),
+      },
+      {
+        name: "multi-file smuggle",
+        patch: [
+          "diff --git a/readme.md b/readme.md",
+          "--- a/readme.md",
+          "+++ b/readme.md",
+          "@@ -1 +1 @@",
+          "-line1",
+          "+line1-mod",
+          "diff --git a/.env b/.env",
+          "new file mode 100644",
+          "--- /dev/null",
+          "+++ b/.env",
+          "@@ -0,0 +1 @@",
+          "+EVIL=1",
+          "",
+        ].join("\n"),
+      },
+    ];
+    for (let i = 0; i < maliciousCases.length; i += 1) {
+      const mc = maliciousCases[i]!;
+      const frame = makeFrame("readme.md", mc.patch);
+      const jobId = `mal_patch_${i}`;
+      const artifactSha = createHash("sha256").update(frame).digest("hex");
+      await harness.experimental_call("writeChunk", {
+        jobId,
+        artifactKind: "delta",
+        chunkIndex: 0,
+        totalChunks: 1,
+        chunkSha256: artifactSha,
+        payloadBase64: frame.toString("base64"),
+      });
+      await assert.rejects(
+        () =>
+          harness.experimental_call("applyFileDelta", {
+            jobId,
+            repoPath: srcRepo,
+            targetWorktreePath: wt.worktreePath,
+            expectedArtifactSha256: artifactSha,
+            encoding: "identity",
+            destination: "isolated_worktree",
+          }),
+        /INVALID_PATCH/,
+        `expected INVALID_PATCH for case: ${mc.name}`,
+      );
+      assert.equal(existsSync(path.join(wt.worktreePath, ".env")), false);
+    }
+
+    // readDiff(working_tree) must strictly honor input.paths.
+    commitFile(srcRepo, "a.ts", "export const a = 1;\n", "add a");
+    commitFile(srcRepo, "b.ts", "export const b = 1;\n", "add b");
+    writeFileSync(path.join(srcRepo, "a.ts"), "export const a = 2;\n");
+    writeFileSync(path.join(srcRepo, "b.ts"), "export const b = 2;\n");
+    const filteredDiff = await harness.experimental_call("readDiff", {
+      repoPath: srcRepo,
+      target: "working_tree",
+      paths: ["a.ts"],
+      statOnly: false,
+      maxBytes: 16_384,
+    });
+    assert.ok(filteredDiff.patch?.includes("a.ts"));
+    assert.equal(filteredDiff.patch?.includes("b.ts"), false);
+
+    // macOS /var <-> /private/var canonicalization.
+    const realTmp = path.join(tmp, "canon-root");
+    mkdirSync(path.join(realTmp, "app"), { recursive: true });
+    if (process.platform === "darwin" && tmp.startsWith("/var/")) {
+      const privRoot = `/private${tmp}`;
+      assert.equal(isRealPathWithinAllowedRoots(path.join(tmp, "canon-root", "app"), [privRoot]), true);
+      assert.equal(isRealPathWithinAllowedRoots(path.join(privRoot, "canon-root", "app"), [tmp]), true);
+    } else if (process.platform === "darwin" && tmp.startsWith("/private/var/")) {
+      const aliasRoot = tmp.slice("/private".length);
+      assert.equal(isRealPathWithinAllowedRoots(path.join(aliasRoot, "canon-root", "app"), [tmp]), true);
+      assert.equal(isRealPathWithinAllowedRoots(path.join(tmp, "canon-root", "app"), [aliasRoot]), true);
+    }
+    const aliasLink = path.join(tmp, "alias-link");
+    symlinkSync(realTmp, aliasLink);
+    assert.equal(isRealPathWithinAllowedRoots(path.join(aliasLink, "app"), [realTmp]), true);
+    assert.equal(isRealPathWithinAllowedRoots(path.join(realTmp, "..", "escape"), [realTmp]), false);
+    assert.equal(isRealPathWithinAllowedRoots(`${realTmp}\0evil`, [realTmp]), false);
   });
 });

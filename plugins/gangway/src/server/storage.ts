@@ -243,7 +243,8 @@ export type ApprovalOutcome =
   | "approved"
   | "rejected"
   | "cancelled"
-  | "requires_ui_dialog";
+  | "requires_ui_dialog"
+  | "consumed";
 
 export interface ApprovalDecisionRecord {
   readonly requestId: string;
@@ -940,6 +941,29 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
     return Number(info.changes);
   }
 
+  /**
+   * Remove cached `repo_instances` rows for `hostId` that were absent from a
+   * completed, error-free full scan so deleted/non-Git directories never stick.
+   */
+  deleteMissingRepoInstances(
+    hostId: string,
+    keepInstanceIds: readonly string[],
+  ): number {
+    if (keepInstanceIds.length === 0) {
+      const info = this.db
+        .prepare(`DELETE FROM repo_instances WHERE host_id = ?`)
+        .run(hostId);
+      return Number(info.changes);
+    }
+    const placeholders = keepInstanceIds.map(() => "?").join(", ");
+    const info = this.db
+      .prepare(
+        `DELETE FROM repo_instances WHERE host_id = ? AND instance_id NOT IN (${placeholders})`,
+      )
+      .run(hostId, ...keepInstanceIds);
+    return Number(info.changes);
+  }
+
   // ---- Manual Repo Links ----
 
   addManualRepoLink(input: {
@@ -1528,6 +1552,7 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
     readonly jobId?: string | null;
     readonly action: ApprovalDecisionRecord["action"];
     readonly summaryJson: string;
+    readonly decidedValueJson?: string | null;
     readonly outcome?: ApprovalOutcome;
     readonly reason?: string | null;
   }): ApprovalDecisionRecord {
@@ -1538,11 +1563,12 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
         `INSERT INTO approval_decisions (
           request_id, thread_id, job_id, action, outcome, reason,
           summary_json, decided_value_json, created_at_ms, decided_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, NULL)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
         ON CONFLICT(request_id) DO UPDATE SET
           outcome = excluded.outcome,
           reason = excluded.reason,
-          summary_json = excluded.summary_json`,
+          summary_json = excluded.summary_json,
+          decided_value_json = COALESCE(excluded.decided_value_json, approval_decisions.decided_value_json)`,
       )
       .run(
         input.requestId,
@@ -1552,9 +1578,25 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
         outcome,
         input.reason ?? null,
         input.summaryJson,
+        input.decidedValueJson ?? null,
         createdAtMs,
       );
     return this.getApprovalDecision(input.requestId)!;
+  }
+
+  /**
+   * Atomically transition an approved request to `consumed` exactly once so
+   * replay or concurrent duplicate submissions are structurally impossible.
+   */
+  consumeApprovalDecision(requestId: string, nowMs = this.now()): boolean {
+    const info = this.db
+      .prepare(
+        `UPDATE approval_decisions
+         SET outcome = 'consumed', decided_at_ms = ?
+         WHERE request_id = ? AND outcome = 'approved'`,
+      )
+      .run(nowMs, requestId);
+    return Number(info.changes) === 1;
   }
 
   recordApprovalDecision(input: {

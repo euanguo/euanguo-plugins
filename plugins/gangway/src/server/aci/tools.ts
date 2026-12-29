@@ -217,7 +217,7 @@ async function maybeSpillDetailed(
     readonly extension?: string;
   },
 ): Promise<string> {
-  if (!input.detailed && input.prefix !== "diff") {
+  if (!input.detailed && !input.prefix.startsWith("diff")) {
     return input.text;
   }
   const primaryHostId = await resolvePrimaryHostId(deps.getSdk);
@@ -524,6 +524,7 @@ export function registerGangwayTools(bb: BbPluginApi, deps: GangwayToolsDeps): v
         });
 
         let effectiveMode = params.mode;
+        let globMatchedNoFiles = false;
         if (params.glob && filteredPaths && filteredPaths.length === 0) {
           if (params.mode === "files") {
             return okText(
@@ -533,6 +534,7 @@ export function registerGangwayTools(bb: BbPluginApi, deps: GangwayToolsDeps): v
           if (params.mode === "both") {
             effectiveMode = "commits";
             filteredPaths = undefined;
+            globMatchedNoFiles = true;
           }
         }
 
@@ -576,7 +578,12 @@ export function registerGangwayTools(bb: BbPluginApi, deps: GangwayToolsDeps): v
           );
         }
 
-        return okText(formatSyncResultToon(result, { detailed }));
+        const formattedSync = formatSyncResultToon(result, { detailed });
+        return okText(
+          globMatchedNoFiles
+            ? `${formattedSync}\nnote: glob matched 0 working-tree files; synced commits only.`
+            : formattedSync,
+        );
       } catch (err) {
         return errText(
           "SYNC_FAILED",

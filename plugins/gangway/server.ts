@@ -95,6 +95,16 @@ function toPeerGroupDto(group: PeerRepoMatch) {
   };
 }
 
+function toApprovalSummaryDto(
+  summary: import("./src/server/policy/approval.ts").ApprovalPayload,
+) {
+  return {
+    ...summary,
+    samplePaths: [...summary.samplePaths],
+    reasons: [...summary.reasons],
+  };
+}
+
 function toTrafficDto(summary: TrafficLedgerSummary) {
   return {
     ...summary,
@@ -348,10 +358,11 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     await getPrimaryHostId();
   };
 
-  // Register all 13 UI RPC handlers (zero NOT_IMPLEMENTED_YET placeholders).
+  // Register all 15 UI RPC handlers (zero NOT_IMPLEMENTED_YET placeholders).
   bb.rpc.register(gangwayUiContract, {
     async topologyGet(input, ctx) {
       await ensurePrimaryHostWarm();
+      const latest = await getSettings();
       const snapshot = await topology.getTopology({
         forceRefresh: input.forceRefresh,
         hostId: input.hostId,
@@ -360,6 +371,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       return {
         machines: snapshot.machines.map(toMachineDto),
         repos: snapshot.repos.map(toPeerGroupDto),
+        defaultAllowedCloneRoots: [...latest.allowedCloneRoots],
         scannedAtMs: snapshot.scannedAtMs,
         stale: snapshot.stale,
       };
@@ -463,14 +475,31 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           targetHostId: input.targetHostId,
           targetRepoPath: input.targetRepoPath,
           sourceBranch: input.sourceBranch,
+          projectId: input.projectId,
+          dryRun: input.dryRun,
+          threadId: input.threadId,
+          approvalRequestId: input.approvalRequestId,
           caller: "ui",
           signal: ctx.experimental_signal,
         });
-        invalidateAll();
+        if (!input.dryRun) invalidateAll();
         return {
           job: res.job,
-          estimatedWireBytes: res.decision?.estimatedWireBytes ?? res.job?.wireBytesTransferred ?? 0,
-          requiresApproval: res.status === "requires_ui_dialog" || Boolean(res.decision?.requiresApproval && !res.job),
+          estimatedWireBytes:
+            res.estimate?.estimatedWireBytes ??
+            res.decision?.estimatedWireBytes ??
+            res.job?.wireBytesTransferred ??
+            0,
+          requiresApproval:
+            res.status === "requires_ui_dialog" ||
+            Boolean(res.decision?.requiresApproval && !res.job && res.status !== "dry_run"),
+          approval:
+            res.status === "requires_ui_dialog" && res.approval
+              ? {
+                  requestId: res.approval.requestId,
+                  summary: toApprovalSummaryDto(res.approval.payload),
+                }
+              : null,
           message: res.message.slice(0, 512),
         };
       }
@@ -486,19 +515,35 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           targetBranch: input.targetBranch,
           paths: input.paths,
           dryRun: input.dryRun,
+          parentThreadId: input.threadId,
+          projectId: input.projectId,
+          verifyPrompt: input.verifyPrompt,
+          approvalRequestId: input.approvalRequestId,
           caller: "ui",
           signal: ctx.experimental_signal,
         });
-        invalidateAll();
+        if (!input.dryRun) invalidateAll();
         return {
           job: offload.syncResult.job,
           estimatedWireBytes:
             offload.syncResult.estimate?.estimatedWireBytes ??
+            offload.syncResult.decision?.estimatedWireBytes ??
             offload.syncResult.job?.wireBytesTransferred ??
             0,
           requiresApproval:
             offload.status === "requires_ui_dialog" ||
-            Boolean(offload.syncResult.decision?.requiresApproval && !offload.syncResult.job),
+            Boolean(
+              offload.syncResult.decision?.requiresApproval &&
+                !offload.syncResult.job &&
+                offload.status !== "dry_run",
+            ),
+          approval:
+            offload.status === "requires_ui_dialog" && offload.syncResult.approval
+              ? {
+                  requestId: offload.syncResult.approval.requestId,
+                  summary: toApprovalSummaryDto(offload.syncResult.approval.payload),
+                }
+              : null,
           message: offload.message.slice(0, 512),
         };
       }
@@ -515,15 +560,83 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         targetBranch: input.targetBranch,
         paths: input.paths,
         dryRun: input.dryRun,
+        threadId: input.threadId,
+        approvalRequestId: input.approvalRequestId,
         caller: "ui",
         signal: ctx.experimental_signal,
       });
-      invalidateAll();
+      if (!input.dryRun) invalidateAll();
       return {
         job: res.job,
-        estimatedWireBytes: res.estimate?.estimatedWireBytes ?? res.job?.wireBytesTransferred ?? 0,
-        requiresApproval: res.status === "requires_ui_dialog" || Boolean(res.decision?.requiresApproval && !res.job),
+        estimatedWireBytes:
+          res.estimate?.estimatedWireBytes ??
+          res.decision?.estimatedWireBytes ??
+          res.job?.wireBytesTransferred ??
+          0,
+        requiresApproval:
+          res.status === "requires_ui_dialog" ||
+          Boolean(res.decision?.requiresApproval && !res.job && res.status !== "dry_run"),
+        approval:
+          res.status === "requires_ui_dialog" && res.approval
+            ? {
+                requestId: res.approval.requestId,
+                summary: toApprovalSummaryDto(res.approval.payload),
+              }
+            : null,
         message: res.message.slice(0, 512),
+      };
+    },
+
+    approvalResolve(input) {
+      const resolved = approvalBridge.resolvePendingApproval({
+        requestId: input.requestId,
+        decision: input.decision,
+      });
+      if (!resolved.ok) {
+        return {
+          requestId: input.requestId,
+          outcome: "cancelled" as const,
+          fallbackIsolated: false,
+          message: resolved.message.slice(0, 512),
+        };
+      }
+      invalidateAll();
+      return {
+        requestId: resolved.requestId,
+        outcome: resolved.outcome,
+        fallbackIsolated: resolved.fallbackIsolated,
+        message: resolved.message.slice(0, 512),
+      };
+    },
+
+    manualRepoLinkSet(input) {
+      if (input.action === "unlink") {
+        const removed = store.removeManualRepoLink(input.linkId);
+        topology.clearCache();
+        invalidateAll();
+        return {
+          linked: false,
+          linkId: input.linkId,
+          repoKey: null,
+          message: removed
+            ? `Removed manual link ${input.linkId}.`
+            : `Manual link ${input.linkId} was not found.`,
+        };
+      }
+      const pairKey = [input.instanceAId, input.instanceBId].sort().join("|");
+      const defaultKey = `repo:manual-${pairKey.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 48)}`;
+      const saved = store.addManualRepoLink({
+        instanceAId: input.instanceAId,
+        instanceBId: input.instanceBId,
+        repoKey: input.repoKey ?? defaultKey,
+      });
+      topology.clearCache();
+      invalidateAll();
+      return {
+        linked: true,
+        linkId: saved.linkId,
+        repoKey: saved.repoKey,
+        message: `Linked ${saved.instanceAId} with ${saved.instanceBId}.`,
       };
     },
 
@@ -583,8 +696,12 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       );
     },
 
-    machineConfigGet(input) {
-      return { machines: store.listMachines(input.hostId).map(toMachineDto) };
+    async machineConfigGet(input) {
+      const latest = await getSettings();
+      return {
+        machines: store.listMachines(input.hostId).map(toMachineDto),
+        defaultAllowedCloneRoots: [...latest.allowedCloneRoots],
+      };
     },
 
     machineConfigSet(input) {

@@ -99,6 +99,8 @@ export type TransferDestination =
   | "isolated_worktree"
   | "staging_patch";
 
+export type JobDestination = TransferDestination | "direct_worktree";
+
 export type MigrationStrategy = "full" | "shallow" | "code_only";
 
 export type ThrottleProfile =
@@ -151,7 +153,7 @@ export interface TransferJobRecord {
   readonly jobId: string;
   readonly direction: TransferDirection;
   readonly mode: TransferMode;
-  readonly destination: TransferDestination;
+  readonly destination: JobDestination;
   readonly sourceHostId: string;
   readonly sourceRepoPath: string;
   readonly targetHostId: string;

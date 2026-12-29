@@ -600,7 +600,7 @@ export class BbHostRpcTransport implements TransferTransport {
 }
 
 /**
- * M4 placeholder skeleton for direct binary relay transport over
+ * Optional future direct binary relay transport over
  * `bb.http.route("GET", "/transfers/chunk", ..., { auth: "token" })` or
  * `bb.http.experimental_websocket` (`Uint8Array`) when `experimental_appUrl` is
  * peer-reachable. Eliminates Base64 +33% framing overhead with zero extra ports.
@@ -615,25 +615,25 @@ export class HttpBinaryRelayTransport implements TransferTransport {
 
   probe(): Promise<TransportProbeResult> {
     return Promise.reject(
-      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is scheduled for M4 (bb.http.route)."),
+      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is an optional future transport (bb.http.route) and is not enabled yet."),
     );
   }
 
   readChunk(): Promise<HostRpcOutput<"readChunk">> {
     return Promise.reject(
-      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is scheduled for M4 (bb.http.route)."),
+      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is an optional future transport (bb.http.route) and is not enabled yet."),
     );
   }
 
   writeChunk(): Promise<HostRpcOutput<"writeChunk">> {
     return Promise.reject(
-      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is scheduled for M4 (bb.http.route)."),
+      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is an optional future transport (bb.http.route) and is not enabled yet."),
     );
   }
 
   transferArtifact(): Promise<TransferArtifactResult> {
     return Promise.reject(
-      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is scheduled for M4 (bb.http.route)."),
+      new Error("NOT_IMPLEMENTED_YET: HttpBinaryRelayTransport is an optional future transport (bb.http.route) and is not enabled yet."),
     );
   }
 }
@@ -644,8 +644,8 @@ export interface TransportSelectionResult {
 }
 
 /**
- * Select the best available transport. Until M4 wires `bb.http.route`, binary
- * relay requests automatically fall back to `BbHostRpcTransport`.
+ * Select the best available transport. Until the optional binary HTTP relay
+ * transport is enabled, requests automatically fall back to `BbHostRpcTransport`.
  */
 export function selectTransport(options: {
   readonly rpcClient: HostRpcClient;
@@ -667,7 +667,7 @@ export function selectTransport(options: {
   }
   const fallbackReason =
     options.preferBinaryRelay && !options.binaryRelayReady
-      ? "Binary HTTP relay is not enabled yet (scheduled for M4); falling back to BbHostRpcTransport."
+      ? "Binary HTTP relay is not enabled yet; falling back to BbHostRpcTransport."
       : null;
   return {
     transport: new BbHostRpcTransport({

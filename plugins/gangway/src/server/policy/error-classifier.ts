@@ -169,6 +169,15 @@ export function classifyError(
   if (lower.includes("size_guard") || lower.includes("exceeds wire guard")) {
     return buildClassifiedError("size_guard", message);
   }
+  if (lower.includes("target_not_empty")) {
+    return {
+      category: "policy_denied",
+      dataReassurance: "No files or existing repository data were overwritten.",
+      plainCause: "The migration target directory already exists and is non-empty.",
+      primaryActionLabel: "Choose an empty target folder",
+      technicalDetail: truncateDetail(message),
+    };
+  }
   if (lower.includes("policy_denied")) {
     return buildClassifiedError("policy_denied", message);
   }
