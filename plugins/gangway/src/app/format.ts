@@ -28,33 +28,49 @@ export interface PeerMentionItem {
   readonly branch: string;
 }
 
+const MENTION_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
 export function encodePeerMentionItemId(input: {
   readonly peerHostId: string;
   readonly repoKey: string;
   readonly branch?: string | null;
 }): string {
   const hostId = input.peerHostId.trim();
-  if (!hostId || hostId.includes(":")) {
+  if (!hostId || hostId.includes(":") || MENTION_CONTROL_CHAR_RE.test(hostId)) {
     throw new Error("Invalid peerHostId for Gangway mention itemId.");
   }
   const repoKey = input.repoKey.trim();
-  if (!repoKey) {
+  if (!repoKey || MENTION_CONTROL_CHAR_RE.test(repoKey)) {
     throw new Error("Invalid repoKey for Gangway mention itemId.");
   }
   const branchRaw = (input.branch ?? "").trim() || "HEAD";
-  return `v1:${hostId}:${encodeURIComponent(repoKey)}:${encodeURIComponent(branchRaw)}`;
+  if (MENTION_CONTROL_CHAR_RE.test(branchRaw)) {
+    throw new Error("Invalid branch for Gangway mention itemId.");
+  }
+  return `v1:${encodeURIComponent(hostId)}:${encodeURIComponent(repoKey)}:${encodeURIComponent(branchRaw)}`;
 }
 
 export function parsePeerMentionItemId(itemId: string): PeerMentionItem | null {
-  if (typeof itemId !== "string" || !itemId.startsWith("v1:")) return null;
+  if (typeof itemId !== "string" || itemId.length === 0 || itemId.length > 1024) {
+    return null;
+  }
+  if (!itemId.startsWith("v1:")) return null;
   const parts = itemId.split(":");
   if (parts.length !== 4) return null;
-  const [, peerHostId, encodedRepoKey, encodedBranch] = parts;
-  if (!peerHostId || !encodedRepoKey || !encodedBranch) return null;
+  const [, encodedHostId, encodedRepoKey, encodedBranch] = parts;
+  if (!encodedHostId || !encodedRepoKey || !encodedBranch) return null;
   try {
+    const peerHostId = decodeURIComponent(encodedHostId);
     const repoKey = decodeURIComponent(encodedRepoKey);
     const branch = decodeURIComponent(encodedBranch);
-    if (!repoKey || !branch) return null;
+    if (!peerHostId || peerHostId.includes(":") || !repoKey || !branch) return null;
+    if (
+      MENTION_CONTROL_CHAR_RE.test(peerHostId) ||
+      MENTION_CONTROL_CHAR_RE.test(repoKey) ||
+      MENTION_CONTROL_CHAR_RE.test(branch)
+    ) {
+      return null;
+    }
     return {
       version: 1,
       peerHostId,

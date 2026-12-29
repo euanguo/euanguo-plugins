@@ -36,15 +36,21 @@ export function encodePeerMentionItemId(
   const cleanHost = peerHostId.trim();
   const cleanRepo = repoKey.trim();
   const cleanBranch = branch?.trim() || "HEAD";
-  if (!cleanHost || !cleanRepo) {
-    throw new Error("peerHostId and repoKey must be non-empty.");
+  if (!cleanHost || cleanHost.includes(":") || CONTROL_CHAR_RE.test(cleanHost)) {
+    throw new Error("Invalid peerHostId for Gangway mention itemId.");
+  }
+  if (!cleanRepo || CONTROL_CHAR_RE.test(cleanRepo)) {
+    throw new Error("Invalid repoKey for Gangway mention itemId.");
+  }
+  if (CONTROL_CHAR_RE.test(cleanBranch)) {
+    throw new Error("Invalid branch for Gangway mention itemId.");
   }
   return `v1:${encodeURIComponent(cleanHost)}:${encodeURIComponent(cleanRepo)}:${encodeURIComponent(cleanBranch)}`;
 }
 
 /**
  * Strictly parse a `v1:<peerHostId>:<encodedRepoKey>:<encodedBranch>` mention id.
- * Rejects malformed encoding, wrong segment count, or control characters.
+ * Rejects malformed encoding, wrong segment count, colons in hostId, or control characters.
  */
 export function parsePeerMentionItemId(
   itemId: string,
@@ -60,7 +66,7 @@ export function parsePeerMentionItemId(
     const peerHostId = decodeURIComponent(parts[1]!);
     const repoKey = decodeURIComponent(parts[2]!);
     const branch = decodeURIComponent(parts[3]!);
-    if (!peerHostId || !repoKey || !branch) return null;
+    if (!peerHostId || peerHostId.includes(":") || !repoKey || !branch) return null;
     if (
       CONTROL_CHAR_RE.test(peerHostId) ||
       CONTROL_CHAR_RE.test(repoKey) ||

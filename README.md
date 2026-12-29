@@ -24,6 +24,7 @@ Personal multi-harness collection of plugins, themes, guards, and shared UI prim
 | --- | --- | --- |
 | Belay | [`plugins/belay`](plugins/belay) | Deterministic verification & anti-drift harness for BB: flat `PASS`/`FAIL`/`BLOCKED` acceptance scenarios, host-verified detached gates, isolated snapshot blind review, guarded local commits, cross-session branch debt, CircuitBreaker, `agentskills.io` L1–L3 security audit, Composer `@belay` picker (`⌘⇧B`), Thread Cockpit, and 3-space Workbench. |
 | Evolve | [`plugins/evolve`](plugins/evolve) | Zero-intrusion BB plugin edition of `catlog22/self-evolving-workflow`: shared external Memory, Wiki, Rule Overlays, Topic Sessions, Closeout, and sandboxed CodeGraph across Git worktrees without touching repo files. |
+| Gangway | [`plugins/gangway`](plugins/gangway) | Multi-machine repo topology, adaptive incremental sync, and zero-GitHub migration for BB: composite repo fingerprinting, adaptive `128 KiB–1 MiB` chunked `git bundle` and `zstd`/`gzip` delta transfers, Composer `@` mention chips (`gangway-peer`), Thread Peer Sync tab, `Mesh` matrix & migration wizard, offload verification, 5 ACI tools, and `bb gangway` CLI. |
 | Harbor | [`plugins/harbor`](plugins/harbor) | Multi-repo Feature Hub & Parallel Workbench for BB: active/parked features, 3-tab Feature Hub (`Threads` / `Delivery` / `Brief`), decoupled projects/workspaces, and agent access control. |
 | Spec Harness | [`plugins/spec-harness`](plugins/spec-harness) | Deterministic OpenSpec delivery gate for BB: adaptive `lite`/`standard`/`strict` tracks, ordered per-stage model cascades with same-provider thread reuse and cross-provider handoff, host-run Fast/Milestone/Holdout gates, Anti-Goodhart diff guards, and Fail-Closed heterogeneous review. |
 | Steward | [`plugins/steward`](plugins/steward) | Autonomous file-backed stewards for BB with persistent `hold: "user"` Steward Home folders, three-tier markdown memory with CAS writes, six-state work items, hidden Home/Topic sessions, git worktree workers, PR watch loops, and a native 3-pane chat-first workspace. |
@@ -66,7 +67,6 @@ Work-in-progress experiments and shelved addons live under `labs/`. They are exc
 | --- | --- | --- | --- |
 | Atmosphere | Archived | [`labs/atmosphere`](labs/atmosphere) | Theme Hub, T3/GitHub/BB theme browser, and opt-in visual FX compositor prototype (`bb-fx-pack-v1`, 3-dialect GLSL sandbox, composer particles). Preserved for reference. |
 | Concierge | Shelved | [`labs/concierge`](labs/concierge) | Personal Agent command desk (`Chats` / `Inbox` / `Routines` / `Console`, L0–L3 autonomy, machine pinning, `#Channels`). Historical releases tagged through `concierge/v0.1.4`. |
-| Gangway | WIP (M0) | [`labs/gangway`](labs/gangway) | Multi-machine repo topology, adaptive incremental sync, and zero-GitHub migration prototype for BB (`docs/ARCHITECTURE.md` v3.0). |
 
 ---
 
@@ -84,6 +84,7 @@ bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin ch
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin css-snippets
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin default-full-access
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin evolve
+bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin gangway
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin harbor
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin image-markup
 bb plugin install git:https://github.com/euanguo/euanguo-plugins.git --plugin inline-mentions

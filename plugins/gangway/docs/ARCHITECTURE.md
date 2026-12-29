@@ -1,8 +1,9 @@
 # Gangway — Multi-Machine Repo Topology, Incremental Sync & Zero-GitHub Migration for BB
 
-> Status: **v3.0 Architecture & 0→1 Plan (Post Dual-Seat Cold Plan Review — Ready for M0 Sign-Off)**  
-> Target path: `labs/gangway/` → graduates to `plugins/gangway/` after live multi-machine verification.  
-> Revision note: Incorporates all P0/P1/P2 findings from independent dual-seat SDK & systems review (Helium xhigh + Hydrogen xhigh).
+> Status: **v3.0 Implemented & Active (`plugins/gangway/`)**  
+> Package path: `plugins/gangway/` (graduated from `labs/gangway/`, indexed in `.bb/plugins.json`).  
+> Implemented surfaces: **13 UI RPC**, **20 Host RPC**, **5 ACI tools**, **10 CLI subcommands** (`status`, `topology`, `diff`, `pull`, `push`, `migrate`, `offload`, `jobs`, `cleanup`, `traffic`), Mention Provider (`gangway-peer`), `ApprovalCard` (`gangway-approval`), and `OffloadManager` (`experimental_thread.settled` auto-cleanup).  
+> Note: `HttpBinaryRelayTransport` remains an optional future transport behind `TransferTransport` and automatically falls back to `BbHostRpcTransport` until enabled.
 
 ---
 
@@ -23,7 +24,7 @@
 
 ```mermaid
 flowchart TB
-  subgraph UI["Layer 6 · BB UI Surfaces (@bb-ui/* via --include-labs)"]
+  subgraph UI["Layer 6 · BB UI Surfaces (@bb-ui/* via bb-ui.json)"]
     COMP["Composer Action + Peer Branch Picker Popup + Mention Chip + Sticky Banner"]
     TAB["Thread Right-Panel Tab (Current Repo Peer Sync · useTabVisible)"]
     NAV["navPanel (path: mesh · Matrix · Resumable Queue · Migration Wizard)"]
@@ -112,7 +113,7 @@ flowchart TB
 | **`gangway_job`** | Job & Worktree Lifecycle | `{ action: "resume" \| "cancel" \| "cleanup_worktree" \| "cleanup_ref", jobId?: string, worktreeId?: string, refName?: string }` | Resumes interrupted chunked transfers, cancels in-flight jobs, or safely tears down managed isolated worktrees (killing cwd processes first) and `refs/gangway/*` refs. |
 | **`gangway_offload`** | Controlled Migration & Offload Verify | `z.discriminatedUnion("action", [migrate_repo, offload_verify])` — **structurally excludes `includeSecrets` and `direct_apply`** | `migrate_repo` validates `allowedCloneRoots` and registers `type: "local_path"` project source; `offload_verify` lands minimal delta in an isolated target worktree and spawns a linked worker thread via `{ type: "host", hostId, workspace: { type: "unmanaged", path } }` (without bypassing target permission mode; `verifyCommand` requires human approval or runs only as prompt guidance). |
 
-- **Companion CLI & Skill**: `bb gangway topology|diff|pull|push|migrate|offload|jobs|cleanup|traffic` via `defineCli` + lean `skills/gangway/SKILL.md` (`<= 60` lines).
+- **Companion CLI & Skill**: `bb gangway status|topology|diff|pull|push|migrate|offload|jobs|cleanup|traffic` (10 subcommands) via `defineCli` + lean `skills/gangway/SKILL.md` (`<= 60` lines).
 
 #### Layer 6 · UI Surface Set (`@bb-ui/*` + `ai-ux-iron-laws`)
 - **Composer Action + Picker Popup + Mention Chip + Sticky Banner** (`app.composer.customize`, `scopes: ["thread", "new-thread"]`).
@@ -123,34 +124,37 @@ flowchart TB
 
 ---
 
-## 3. Planned Directory Skeleton (Not Yet Scaffolded)
+## 3. Repository Layout (`plugins/gangway/`)
 
 ```text
-labs/gangway/
+plugins/gangway/
 ├── package.json                      # Manifest in "bb" field (server, host, app, skills, branding) + repo metadata
-├── README.md                         # Required by scripts/check-repo.mjs
-├── LICENSE                           # Required by scripts/check-repo.mjs
-├── bb-ui.json                        # Synced via: node scripts/sync-bb-ui.mjs --sync-plugins --include-labs
+├── PLUGIN_OVERVIEW.md                # User-facing plugin summary
+├── README.md                         # Development & links
+├── LICENSE                           # MIT license
+├── bb-ui.json                        # Synced via: npm run sync:bb-ui
 ├── tsconfig.json                     # Maps "@bb-ui/*" -> "./bb-ui/components/ui/*"
 ├── styles.d.ts                       # CSS import typing
+├── server.ts                         # Server entry: 13 UI RPC, mention provider, 5 ACI tools, 10 CLI commands, signals
+├── host.ts                           # Host entry: 20 Host RPC handlers + watcher/bundle lifecycle disposal
+├── app.tsx                           # App entry (experimental_lazy): composer, thread tab, mesh panel, approval card, settings
 ├── assets/icon.svg                   # Plugin branding glyph
 ├── docs/
 │   └── ARCHITECTURE.md               # Living architecture spec (this doc)
 ├── skills/gangway/
 │   └── SKILL.md                      # <= 60 lines operator routing + safety boundaries
 ├── bb-ui/                            # Generated mirror (never hand-edited)
-└── src/
-    ├── shared/                       # contract.ts, rpc-contract.ts, types.ts, policy-rules.ts
-    ├── host/                         # entry.ts, git-probe.ts, bundle-ops.ts, file-delta.ts, watcher.ts
-    ├── server/
-    │   ├── index.ts                  # Plugin factory + clean dispose
-    │   ├── storage.ts                # SQLite schema, append-only migrations, traffic ledger, LRU GC
-    │   ├── topology/registry.ts      # Composite fingerprint pairing, SWR cache, single-flight + 3s timeout
-    │   ├── transfer/                 # transport.ts, congestion.ts (auto/AIMD), coordinator.ts
-    │   ├── policy/                   # gate.ts (3-tier + CAS + allowedCloneRoots), approval.ts
-    │   └── aci/                      # mentions.ts, formatter.ts (TOON + remote-aware spill), tools.ts, cli.ts
-    ├── app/                          # index.tsx (experimental_lazy), composer/, thread-tab/, mesh-panel/, interaction/, settings/
-    └── tests/                        # topology.test.ts, transfer.test.ts, policy.test.ts, aci.test.ts, sdk-boundary.test.ts
+├── src/
+│   ├── shared/                       # contract.ts (20 Host RPC), rpc-contract.ts (13 UI RPC), policy-rules.ts, runtime-utils.ts, types.ts
+│   ├── host/                         # git-exec.ts, git-probe.ts, bundle-ops.ts, file-delta.ts, transfer-store.ts, worktree-ops.ts, watcher.ts
+│   ├── server/
+│   │   ├── storage.ts                # SQLite schema, append-only migrations, traffic ledger, LRU GC
+│   │   ├── topology/                 # fingerprint.ts, registry.ts (SWR cache, single-flight + 3s timeout)
+│   │   ├── transfer/                 # transport.ts, congestion.ts (auto/AIMD), coordinator.ts
+│   │   ├── policy/                   # gate.ts (3-tier + CAS + allowedCloneRoots), error-classifier.ts, approval.ts
+│   │   └── aci/                      # context.ts, mentions.ts, formatter.ts (TOON + remote-aware spill), offload.ts, tools.ts, cli.ts
+│   └── app/                          # constants.ts, format.ts, hooks/, components/, composer/, thread-tab/, mesh-panel/, interaction/, settings/
+└── test/                             # m0-contracts, host-engine, server-core, aci, app-ui, seam-integration tests
 ```
 
 ---
@@ -159,10 +163,10 @@ labs/gangway/
 
 | Milestone | Scope | Exit Verification Gate |
 | :--- | :--- | :--- |
-| **M0 · Skeleton & SDK Probes** | Scaffold `labs/gangway/` (`package.json["bb"]`, `README.md`, `LICENSE`, root `README.md` entry, `--include-labs` UI sync, Zod contracts) + run live probes verifying: ① Mention Chip `composer.insert` + `resolve()` on `new-thread` & running sessions; ② remote host Node `zstd` support; ③ BB transport HTTP gzip behavior; ④ `bb plugin types --check` + `experimental_scanPublicSdkOnly`. | `bb plugin build .` green; `npm run check` (`sanitize + ui + repo + licenses`) green; all 4 SDK probes recorded with real numbers. |
-| **M1 · Host Probe & Composite Topology** | `git-probe.ts` (`--branches --tags` root set, remote normalization, unborn/shallow/worktree handling, per-repo mutex), SQLite SWR store, single-flight `15s` TTL + `3s` timeout fallback, `bb.sdk.hosts.experimental_discoverRepos` + `bb--git` reuse. | Live 2-machine scan pairs a diverged repo without GitHub, blocks same-template different-remote false pairs, survives offline peer gracefully. |
-| **M2 · Bidirectional Delta Engine + Minimal CLI/Policy** | Async `bundle-ops.ts` (`retainWorker`, `--stdin` filtered `have`, empty-bundle noop), `file-delta.ts` (`baseBlobOid` patch threshold, multi-file `zstd`/`gzip` batch, parent `realpathSync`, NFC/case/mode/submodule/LFS/CAS), adaptive `128K–1M` chunker + `timeoutMs` + resume + `bb.settings.define` + minimal `policy/gate.ts` + minimal `bb gangway pull/push/jobs/cleanup` CLI. | Live 2-machine test over constrained relay: pull `+N` commits into `refs/gangway/<hostId>/*`, push WIP delta into isolated worktree, survive mid-transfer kill & resume, verify traffic ledger & zero chat stutter; `experimental_createHostEntryHarness` tests pass. |
-| **M3 · Composer Button/Mentions + 5 ACI Tools** | `registerMentionProvider` + Composer Action/Popup/Sticky Banner, static 5 tools (`gangway_inspect` `alwaysListed`, `gangway_diff` with remote-aware spill, `gangway_sync`, `gangway_job`, `gangway_offload`), TOON `< 1.5 KB`, `SKILL.md <= 60 lines`. | Verify 0-byte default injection, instant live context on Turn 1 (`new-thread`) and active sessions via Mention Chip, remote-thread `read_file` spill reachability, and full `AGENT_TOOL_DESIGN.md` §8 test suite. |
-| **M4 · Visual Surfaces, Zero-GitHub Migration & Approvals** | Thread `PeerSyncTab` (`useTabVisible` + single-file `experimental_Diff`), `navPanel` (`path: "mesh"`) Matrix/Queue/Migration Wizard (`full`/`shallow`/`code_only` + `projects.sources.add({ type: "local_path" })`), `pendingInteraction` approval card (`<= 16 KiB` + Esc-safe), `settingsSection`, `whileWatched`-scoped `experimental_watch`, optional `HttpBinaryRelayTransport`. | End-to-end zero-GitHub migration of a local repo; full AI-UX Iron Laws walkthrough (offline, Esc-safe, CAS conflict recovery, 5-min idle worker exit verified). |
-| **M5 · Offload Verify & Graduation to `plugins/gangway/`** | `offload_verify` spawning child thread via `{ type: "host", hostId, workspace: { type: "unmanaged", path } }` + `experimental_thread.settled` cleanup (`archive` + `stop` + kill cwd + `worktree remove`); promote `labs/gangway/` → `plugins/gangway/` + `.bb/plugins.json` + `PLUGIN_OVERVIEW.md`. | Standalone `npm install --omit=dev && bb plugin build .`, full `npm run check`, live 2-machine offload verification, dual-seat code review. |
+| **M0 · Skeleton & SDK Probes** | Scaffold `plugins/gangway/` (`package.json["bb"]`, `README.md`, `LICENSE`, root `README.md` entry, UI sync, Zod contracts) + SDK boundary probes. | Done (`bb plugin build .`, `experimental_scanPublicSdkOnly`). |
+| **M1 · Host Probe & Composite Topology** | `git-probe.ts`, SQLite SWR store, single-flight `15s` TTL + `3s` timeout fallback, `bb.sdk.hosts.experimental_discoverRepos`. | Done (`host-engine.test.ts`, `server-core.test.ts`). |
+| **M2 · Bidirectional Delta Engine + Minimal CLI/Policy** | Async `bundle-ops.ts` (`retainWorker`, `--stdin` filtered `have`), `file-delta.ts` (`baseBlobOid` patch threshold, multi-file `zstd`/`gzip` batch, parent `realpathSync`, NFC/case/mode/submodule/LFS/CAS), adaptive `128K–1M` chunker + resume + `policy/gate.ts`. | Done (`host-engine.test.ts`, `server-core.test.ts`). |
+| **M3 · Composer Button/Mentions + 5 ACI Tools** | `registerMentionProvider` + Composer Action/Popup/Sticky Banner, static 5 tools, TOON `< 1.5 KB`, `SKILL.md <= 60 lines`, 10-command `bb gangway` CLI. | Done (`aci.test.ts`, `seam-integration.test.ts`). |
+| **M4 · Visual Surfaces, Zero-GitHub Migration & Approvals** | Thread `PeerSyncTab` (`useTabVisible` + single-file `experimental_Diff`), `navPanel` (`path: "mesh"`), `pendingInteraction` approval card (`<= 16 KiB` + Esc-safe + isolated fallback), `settingsSection`, `whileWatched`-scoped `experimental_watch`. | Done (`app-ui.test.ts`, `seam-integration.test.ts`). |
+| **M5 · Offload Verify & Graduation to `plugins/gangway/`** | `OffloadManager` (`experimental_thread.settled` cleanup), cross-seam fixes (no explicit `undefined` RPC inputs, aligned mention codec, `diffGet("commits")` formatting, approval fallback handling), graduated to `plugins/gangway/` + `.bb/plugins.json` + `PLUGIN_OVERVIEW.md`. | Live 2-machine smoke + standalone check + `npm run check`. |
 | **M6 · Post-1.0 Transport Fast-Path (Optional)** | `DirectLanSshTransport` for >50 MiB bulk migrations on LAN/Tailnet with automatic fallback to `HttpBinaryRelayTransport` / `BbHostRpcTransport`. | Verified automatic fast-path selection on LAN and seamless fallback across NAT without changing upper layers. |

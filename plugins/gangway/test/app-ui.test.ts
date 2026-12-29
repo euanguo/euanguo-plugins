@@ -28,6 +28,11 @@ import {
   stripPeerMentionsFromDraft,
 } from "../src/app/format.ts";
 import { buildApprovalSummary } from "../src/server/policy/approval.ts";
+import {
+  encodePeerMentionItemId as serverEncodePeerMentionItemId,
+  parsePeerMentionItemId as serverParsePeerMentionItemId,
+} from "../src/server/aci/mentions.ts";
+import { formatCommitsAsPatch } from "../src/shared/runtime-utils.ts";
 import type { ErrorCategory, WorkingFileEntry } from "../src/shared/types.ts";
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -425,5 +430,62 @@ describe("Wave 3B static UI & AI-UX invariants", () => {
       disclosureIdx > 0 && submitIdx > disclosureIdx,
       "Scope/wire disclosure must appear directly above the MigrateDialog submit footer",
     );
+  });
+});
+
+describe("Wave 4 cross-seam parity regressions", () => {
+  it("keeps app/format.ts and server/aci/mentions.ts itemId codecs strictly identical", () => {
+    const appEncoded = encodePeerMentionItemId({
+      peerHostId: "host_beta",
+      repoKey: "repo:root-1234",
+      branch: "feat/订单通知改造",
+    });
+    const serverEncoded = serverEncodePeerMentionItemId(
+      "host_beta",
+      "repo:root-1234",
+      "feat/订单通知改造",
+    );
+    assert.equal(appEncoded, serverEncoded);
+
+    const parsedByServer = serverParsePeerMentionItemId(appEncoded);
+    const parsedByApp = parsePeerMentionItemId(serverEncoded);
+    assert.ok(parsedByServer && parsedByApp);
+    assert.equal(parsedByServer.peerHostId, parsedByApp.peerHostId);
+    assert.equal(parsedByServer.repoKey, parsedByApp.repoKey);
+    assert.equal(parsedByServer.branch, parsedByApp.branch);
+
+    assert.throws(() => serverEncodePeerMentionItemId("bad:id", "acme-app", "main"));
+    assert.equal(serverParsePeerMentionItemId("v1:bad%3Aid:acme-app:main"), null);
+    assert.equal(parsePeerMentionItemId("v1:bad%3Aid:acme-app:main"), null);
+    assert.equal(parsePeerMentionItemId("v1:host_beta:acme%0Aevil:main"), null);
+  });
+
+  it("formats diffGet('commits') summaries compatibly with parseCommitSummariesFromPatch and caps cleanly", () => {
+    const sample = [
+      {
+        sha: "aaaaaaa111111111111111111111111111111111",
+        subject: "feat: first change",
+        authorDateIso: "2026-12-29T10:00:00Z",
+      },
+      {
+        sha: "bbbbbbb222222222222222222222222222222222",
+        subject: "fix: second change",
+        authorDateIso: "2026-12-29T11:00:00Z",
+      },
+    ];
+    const formatted = formatCommitsAsPatch(sample);
+    assert.equal(formatted.truncated, false);
+    const parsed = parseCommitSummariesFromPatch(formatted.patch);
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0]?.shortSha, "aaaaaaa");
+    assert.equal(parsed[0]?.subject, "feat: first change");
+    assert.equal(parsed[1]?.shortSha, "bbbbbbb");
+    assert.equal(parsed[1]?.subject, "fix: second change");
+
+    const capped = formatCommitsAsPatch(sample, 120);
+    assert.equal(capped.truncated, true);
+    const parsedCapped = parseCommitSummariesFromPatch(capped.patch);
+    assert.equal(parsedCapped.length, 1);
+    assert.equal(parsedCapped[0]?.shortSha, "aaaaaaa");
   });
 });

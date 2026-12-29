@@ -480,10 +480,13 @@ describe("TopologyRegistry SWR single-flight & 3s timeout", () => {
     const registry = new TopologyRegistry({
       store,
       hostClient: {
-        async call<M extends "scanRepos" | "inspectRepo">(
+        async call<M extends "probeCapabilities" | "scanRepos" | "inspectRepo">(
           method: M,
           input: HostRpcInput<M>,
         ): Promise<HostRpcOutput<M>> {
+          if (method === "probeCapabilities") {
+            return makeCaps() as HostRpcOutput<M>;
+          }
           if (method === "inspectRepo") {
             inspectCalls += 1;
             await new Promise((r) => setTimeout(r, 25));
@@ -570,6 +573,88 @@ describe("TopologyRegistry SWR single-flight & 3s timeout", () => {
     assert.equal(result.instance?.dirtyCount, 3);
     assert.equal(result.instance?.stale, true);
     assert.equal(store.getMachine("host_beta")?.online, false);
+
+    db.close();
+  });
+
+  it("probes capabilities, caps inspectRepo concurrency at 4, and keeps host online on single repo failure", async () => {
+    const { db, store } = createMemoryStore();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let probeCapsCalls = 0;
+
+    const repoPaths = Array.from({ length: 8 }, (_, i) => `/repos/app-${i}`);
+    const registry = new TopologyRegistry({
+      store,
+      sdk: {
+        async listHosts() {
+          return [{ id: "host_alpha", name: "Alpha", connected: true }];
+        },
+        async discoverRepos() {
+          return {
+            repos: repoPaths.map((p, i) => ({
+              path: p,
+              name: `app-${i}`,
+              originUrl: null,
+              projectId: null,
+            })),
+          };
+        },
+      },
+      hostClient: {
+        async call<M extends "probeCapabilities" | "scanRepos" | "inspectRepo">(
+          method: M,
+          input: HostRpcInput<M>,
+        ): Promise<HostRpcOutput<M>> {
+          if (method === "probeCapabilities") {
+            probeCapsCalls += 1;
+            return makeCaps({ supportedEncodings: ["zstd", "gzip", "identity"] }) as HostRpcOutput<M>;
+          }
+          if (method === "inspectRepo") {
+            const repoPath = (input as { repoPath: string }).repoPath;
+            inFlight += 1;
+            maxInFlight = Math.max(maxInFlight, inFlight);
+            await new Promise((r) => setTimeout(r, 10));
+            inFlight -= 1;
+            if (repoPath === "/repos/app-3") {
+              throw new Error("simulated unreadable repo");
+            }
+            return {
+              repo: {
+                repoPath,
+                displayName: path.basename(repoPath),
+                fingerprint: {
+                  rootCommitShas: [`aaaaaaa${repoPath.slice(-1)}111111`],
+                  normalizedRemoteUrl: null,
+                  isShallow: false,
+                  dietMode: false,
+                  headSha: "bbbbbbb2222222",
+                  currentBranch: "main",
+                  defaultBranch: "main",
+                },
+                dirtyCount: 0,
+                untrackedCount: 0,
+                scannedAtMs: 1_700_000_000_000,
+              },
+              refs: [],
+              haveShas: [],
+            } as HostRpcOutput<M>;
+          }
+          return { repos: [], truncated: false } as HostRpcOutput<M>;
+        },
+      },
+      options: { ttlMs: 15_000, remoteTimeoutMs: 3_000 },
+    });
+
+    const snapshot = await registry.getTopology({ forceRefresh: true });
+    assert.equal(probeCapsCalls, 1);
+    assert.ok(maxInFlight <= 4, `Expected inspectRepo concurrency <= 4, got ${maxInFlight}`);
+    const alpha = snapshot.machines.find((m) => m.hostId === "host_alpha");
+    assert.ok(alpha);
+    assert.equal(alpha.online, true);
+    assert.deepEqual(alpha.capabilities?.supportedEncodings, ["zstd", "gzip", "identity"]);
+    assert.equal(snapshot.stale, true);
+    assert.equal(snapshot.repos.length, 7);
 
     db.close();
   });
@@ -1383,5 +1468,54 @@ describe("PolicyGate, ApprovalBridge (<=16 KiB), ErrorClassifier & BudgetLimiter
     assert.equal(bAcquired, true);
     releaseB();
     assert.equal(limiter.getInUseBytes(), 0);
+  });
+
+  it("handles ApprovalBridge fallbackIsolated and omits alternativeIsolatedOption when already isolated", async () => {
+    const { db, store } = createMemoryStore();
+    const isolatedSummary = buildApprovalSummary({
+      action: "migrate",
+      tier: "tier2_approval",
+      sourceHostId: "host_alpha",
+      targetHostId: "host_beta",
+      destination: "isolated_worktree",
+      summary: "Migrate repo",
+      estimatedWireBytes: 25 * MIB,
+      fileCount: 10,
+      commitCount: 2,
+      samplePaths: ["src/index.ts"],
+      reasons: ["Exceeds wire guard."],
+    });
+    assert.equal(isolatedSummary.payload.alternativeIsolatedOption, null);
+
+    const bridge = new ApprovalBridge({
+      store,
+      ui: {
+        async requestInput() {
+          return {
+            outcome: "submitted",
+            value: { approved: false, fallbackIsolated: true },
+          };
+        },
+      },
+    });
+    const res = await bridge.requestApproval({
+      action: "direct_apply",
+      tier: "tier2_approval",
+      sourceHostId: "host_alpha",
+      targetHostId: "host_beta",
+      destination: "direct_worktree",
+      summary: "Overwrite active checkout",
+      estimatedWireBytes: 1024,
+      fileCount: 1,
+      commitCount: 0,
+      samplePaths: ["src/a.ts"],
+      reasons: ["Direct overwrite requested."],
+      threadId: "thr_sample0001",
+    });
+    assert.equal(res.status, "rejected");
+    assert.equal(res.fallbackIsolated, true);
+    assert.ok(res.payload.alternativeIsolatedOption);
+
+    db.close();
   });
 });

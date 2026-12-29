@@ -377,6 +377,9 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
             input.options["source-host"],
             input.options["source-repo"],
           );
+          const explicitSourceOverride = Boolean(
+            input.options["source-repo"] || input.options["source-host"],
+          );
           const result = await deps.coordinator.executeMigration({
             strategy: input.options.strategy,
             sourceHostId: local.hostId,
@@ -385,7 +388,8 @@ export function createGangwayCli(deps: GangwayCliDeps): PluginCliRegistration {
             targetRepoPath: input.options["target-repo"],
             sourceBranch: input.options.branch,
             shallowDepth: input.options.depth,
-            projectId: input.options.project ?? local.projectId,
+            projectId:
+              input.options.project ?? (explicitSourceOverride ? null : local.projectId),
             caller: "cli",
             threadId: local.threadId,
             signal: ctx.signal,

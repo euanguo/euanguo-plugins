@@ -7,7 +7,7 @@ import {
   isValidGangwayRef,
   MIB,
 } from "../../shared/policy-rules.ts";
-import { delayWithAbort } from "../../shared/runtime-utils.ts";
+import { delayWithAbort, normalizeComparePath } from "../../shared/runtime-utils.ts";
 import type {
   GangwaySettingsSnapshot,
   MigrationStrategy,
@@ -185,10 +185,6 @@ function formatErrorMessage(classified: ClassifiedError): string {
     return `${classified.plainCause} (${classified.technicalDetail})`;
   }
   return classified.plainCause;
-}
-
-function normalizeComparePath(p: string): string {
-  return p.normalize("NFC").replace(/\\/g, "/").replace(/\/+$/, "") || "/";
 }
 
 function splitIgnoreGlobs(settings: GangwaySettingsSnapshot): string[] {
@@ -439,7 +435,7 @@ export class TransferCoordinator {
         "collectFileManifest",
         {
           repoPath: req.sourceRepoPath,
-          paths: req.paths ? [...req.paths] : undefined,
+          ...(req.paths ? { paths: [...req.paths] } : {}),
           extraIgnoreGlobs,
           includeUntracked: true,
         },
@@ -608,6 +604,13 @@ export class TransferCoordinator {
           signal: req.signal,
         });
         if (approval.status !== "approved") {
+          if (approval.fallbackIsolated && req.directOverwrite) {
+            return this.executeSync({
+              ...req,
+              destination: "isolated_worktree",
+              directOverwrite: false,
+            });
+          }
           return {
             status: approval.status,
             job: null,
@@ -876,7 +879,7 @@ export class TransferCoordinator {
           "collectFileManifest",
           {
             repoPath: req.sourceRepoPath,
-            paths: req.paths ? [...req.paths] : undefined,
+            ...(req.paths ? { paths: [...req.paths] } : {}),
             extraIgnoreGlobs,
             includeUntracked: true,
           },
@@ -1029,7 +1032,7 @@ export class TransferCoordinator {
             {
               jobId,
               repoPath: req.targetRepoPath,
-              targetWorktreePath: worktreePathFinal ?? undefined,
+              ...(worktreePathFinal ? { targetWorktreePath: worktreePathFinal } : {}),
               expectedArtifactSha256: packed.artifactSha256,
               encoding: packed.encoding,
               destination: toFileDeltaDestination(req.destination),
@@ -1241,7 +1244,7 @@ export class TransferCoordinator {
             maxRefs: MAX_INSPECT_REFS,
             estimateWantRef: prefetchedWantRef,
             estimateHaveShas: [],
-            estimateShallowDepth: req.strategy === "shallow" ? (req.shallowDepth ?? 1) : undefined,
+            ...(req.strategy === "shallow" ? { estimateShallowDepth: req.shallowDepth ?? 1 } : {}),
           },
           { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeoutEst },
         );
@@ -1469,7 +1472,7 @@ export class TransferCoordinator {
               repoPath: req.sourceRepoPath,
               wantRefs: [prefetchedWantRef],
               haveShas: [],
-              shallowDepth: req.strategy === "shallow" ? (req.shallowDepth ?? 1) : undefined,
+              ...(req.strategy === "shallow" ? { shallowDepth: req.shallowDepth ?? 1 } : {}),
             },
             { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
           );
@@ -1532,7 +1535,7 @@ export class TransferCoordinator {
                 targetRepoPath: req.targetRepoPath,
                 allowedCloneRoots: [...effectiveRoots],
                 expectedBundleSha256: status.bundleSha256,
-                initialBranch: initialBranchForClone,
+                ...(initialBranchForClone ? { initialBranch: initialBranchForClone } : {}),
                 dietMode: req.strategy === "shallow",
               },
               { hostId: req.targetHostId, signal: controller.signal, timeoutMs: cloneTimeout },
@@ -1796,8 +1799,8 @@ export class TransferCoordinator {
                 targetRepoPath: job.targetRepoPath,
                 allowedCloneRoots: [...(state.allowedCloneRoots ?? [])],
                 expectedBundleSha256: bundleSha256,
-                initialBranch: state.initialBranch,
-                dietMode: state.dietMode,
+                ...(state.initialBranch ? { initialBranch: state.initialBranch } : {}),
+                ...(state.dietMode !== undefined ? { dietMode: state.dietMode } : {}),
               },
               { hostId: job.targetHostId, signal: controller.signal, timeoutMs: applyTimeout },
             );
@@ -1892,17 +1895,16 @@ export class TransferCoordinator {
             {
               jobId,
               repoPath: job.targetRepoPath,
-              targetWorktreePath:
-                state.kind === "migrate" ? undefined : (worktreePath ?? undefined),
+              ...(state.kind !== "migrate" && worktreePath ? { targetWorktreePath: worktreePath } : {}),
               expectedArtifactSha256: deltaSha256,
               encoding: state.deltaEncoding ?? job.encoding,
               destination:
                 state.kind === "migrate"
                   ? "direct_worktree"
                   : toFileDeltaDestination(job.destination),
-              expectedTargetHashes: state.expectedTargetHashes
-                ? { ...state.expectedTargetHashes }
-                : undefined,
+              ...(state.expectedTargetHashes
+                ? { expectedTargetHashes: { ...state.expectedTargetHashes } }
+                : {}),
               ...(state.kind === "migrate" && state.migrateStrategy === "code_only"
                 ? {
                     createTargetDir: true,

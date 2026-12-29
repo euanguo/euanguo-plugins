@@ -38,7 +38,7 @@ describe("M0 package & manifest invariants", () => {
     assert.equal(pkg.bb?.host, "./host.ts");
     assert.deepEqual(pkg.bb?.skills, ["skills"]);
     assert.equal(pkg.bb?.branding?.icon, "./assets/icon.svg");
-    assert.equal(pkg.repository?.directory, "labs/gangway");
+    assert.equal(pkg.repository?.directory, "plugins/gangway");
   });
 
   it("keeps skills/gangway/SKILL.md within <= 60 lines and <= 3 KB", () => {

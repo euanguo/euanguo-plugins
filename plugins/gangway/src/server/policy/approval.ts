@@ -50,6 +50,7 @@ export interface ApprovalRequestResult {
   readonly payload: ApprovalPayload;
   readonly byteLength: number;
   readonly decision: ApprovalDecisionRecord;
+  readonly fallbackIsolated?: boolean;
 }
 
 const APPROVAL_RENDERER_ID = "gangway-approval";
@@ -91,7 +92,9 @@ export function buildApprovalSummary(
       ? input.alternativeIsolatedOption
         ? truncateUtf8(input.alternativeIsolatedOption, 256)
         : null
-      : "Apply into an isolated worktree instead of touching your active branch.";
+      : input.destination === "direct_worktree"
+        ? "Apply into an isolated worktree instead of touching your active branch."
+        : null;
 
   const candidatePaths = input.samplePaths
     .slice(0, 200)
@@ -149,6 +152,13 @@ function isApprovedValue(value: unknown): boolean {
   if (value && typeof value === "object") {
     const record = value as Record<string, unknown>;
     return record.approved === true || record.decision === "approve";
+  }
+  return false;
+}
+
+function isFallbackIsolatedValue(value: unknown): boolean {
+  if (value && typeof value === "object") {
+    return (value as Record<string, unknown>).fallbackIsolated === true;
   }
   return false;
 }
@@ -245,6 +255,7 @@ export class ApprovalBridge {
     }
 
     const approved = isApprovedValue(result.value);
+    const fallbackIsolated = !approved && isFallbackIsolatedValue(result.value);
     const decidedValueJson = (() => {
       try {
         return truncateUtf8(JSON.stringify(result.value), 4096);
@@ -258,7 +269,11 @@ export class ApprovalBridge {
       jobId: input.jobId ?? null,
       action: input.action,
       outcome: approved ? "approved" : "rejected",
-      reason: approved ? "Approved by user." : "Rejected by user.",
+      reason: approved
+        ? "Approved by user."
+        : fallbackIsolated
+          ? "User selected isolated worktree fallback."
+          : "Rejected by user.",
       summaryJson,
       decidedValueJson,
     });
@@ -268,6 +283,7 @@ export class ApprovalBridge {
       payload,
       byteLength,
       decision,
+      ...(fallbackIsolated ? { fallbackIsolated: true } : {}),
     };
   }
 }

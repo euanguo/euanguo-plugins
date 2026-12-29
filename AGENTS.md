@@ -84,6 +84,7 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/ADDING_PACKAGES.md
    - `plugins/belay/`: [`plugins/belay/docs/ARCHITECTURE.md`](plugins/belay/docs/ARCHITECTURE.md) & [`plugins/belay/PLUGIN_OVERVIEW.md`](plugins/belay/PLUGIN_OVERVIEW.md)
    - `plugins/css-snippets/`: [`plugins/css-snippets/docs/ARCHITECTURE.md`](plugins/css-snippets/docs/ARCHITECTURE.md) & [`plugins/css-snippets/PLUGIN_OVERVIEW.md`](plugins/css-snippets/PLUGIN_OVERVIEW.md)
    - `plugins/evolve/`: [`plugins/evolve/docs/ARCHITECTURE.md`](plugins/evolve/docs/ARCHITECTURE.md) & [`plugins/evolve/AGENTS.md`](plugins/evolve/AGENTS.md)
+   - `plugins/gangway/`: [`plugins/gangway/docs/ARCHITECTURE.md`](plugins/gangway/docs/ARCHITECTURE.md) & [`plugins/gangway/PLUGIN_OVERVIEW.md`](plugins/gangway/PLUGIN_OVERVIEW.md)
    - `plugins/harbor/`: [`plugins/harbor/docs/DESIGN.md`](plugins/harbor/docs/DESIGN.md) & [`plugins/harbor/PLUGIN_OVERVIEW.md`](plugins/harbor/PLUGIN_OVERVIEW.md)
    - `plugins/inline-mentions/`: [`plugins/inline-mentions/docs/ARCHITECTURE.md`](plugins/inline-mentions/docs/ARCHITECTURE.md) & [`plugins/inline-mentions/PLUGIN_OVERVIEW.md`](plugins/inline-mentions/PLUGIN_OVERVIEW.md)
    - `plugins/model-picker-pro/`: [`plugins/model-picker-pro/docs/ARCHITECTURE.md`](plugins/model-picker-pro/docs/ARCHITECTURE.md) & [`plugins/model-picker-pro/PLUGIN_OVERVIEW.md`](plugins/model-picker-pro/PLUGIN_OVERVIEW.md)

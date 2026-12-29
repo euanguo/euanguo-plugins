@@ -114,7 +114,7 @@ export const gangwayHostSignals = {
 export type GangwayHostSignals = typeof gangwayHostSignals;
 
 /**
- * Frozen Host Entry RPC contract (17 methods).
+ * Frozen Host Entry RPC contract (20 methods).
  * Read-only methods mark `experimental_retryable: true`.
  * All write, stateful, and chunk methods strictly set `experimental_retryable: false`.
  */

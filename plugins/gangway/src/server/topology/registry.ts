@@ -15,7 +15,7 @@ export type ScanReposOutput = z.infer<typeof gangwayHostContract.scanRepos.outpu
 export type InspectRepoOutput = z.infer<typeof gangwayHostContract.inspectRepo.output>;
 
 export interface TopologyHostClient {
-  call<M extends "scanRepos" | "inspectRepo">(
+  call<M extends "probeCapabilities" | "scanRepos" | "inspectRepo">(
     method: M,
     input: z.input<(typeof gangwayHostContract)[M]["input"]>,
     options: { readonly hostId: string; readonly signal?: AbortSignal; readonly timeoutMs?: number },
@@ -451,6 +451,30 @@ export class TopologyRegistry {
 
     const collected = new Map<string, RepoInstance>();
     const startMs = this.now();
+    let probedCaps = false;
+
+    // Source 0: best-effort host capabilities probe (Node version, encodings/zstd, git version).
+    try {
+      const caps = await withBoundedTimeout(this.remoteTimeoutMs, input.signal, (sig) =>
+        this.hostClient.call(
+          "probeCapabilities",
+          {},
+          { hostId: input.hostId, signal: sig, timeoutMs: this.remoteTimeoutMs },
+        ),
+      );
+      if (caps && typeof caps === "object" && Array.isArray(caps.supportedEncodings)) {
+        probedCaps = true;
+        this.store.updateMachineRuntime({
+          hostId: input.hostId,
+          online: true,
+          lastSeenAtMs: this.now(),
+          rttMs: Math.max(0, this.now() - startMs),
+          capabilities: caps,
+        });
+      }
+    } catch {
+      // Fault-tolerant: continue scanning repos even if probeCapabilities is unsupported or times out.
+    }
 
     if (searchRoots.length > 0) {
       try {
@@ -498,29 +522,36 @@ export class TopologyRegistry {
     }
 
     // Source 3b: inspectRepo for project/discovered targets not yet returned by scanRepos.
+    // Cap concurrency to avoid git subprocess stampedes tripping the bounded timeout on hosts with many repos.
     const missingTargets = [...targetMap.entries()].filter(([id]) => !collected.has(id));
-    await Promise.all(
-      missingTargets.map(async ([id, target]) => {
-        const res = await this.inspectRepo({
+    const maxConcurrency = Math.min(4, missingTargets.length);
+    let nextIdx = 0;
+    const worker = async () => {
+      while (nextIdx < missingTargets.length) {
+        const idx = nextIdx;
+        nextIdx += 1;
+        const [id, target] = missingTargets[idx]!;
+        const res = await this.probeSingleRepo({
           hostId: input.hostId,
           repoPath: target.repoPath,
           projectId: target.projectId,
           displayName: target.displayName,
           fallbackRemoteUrl: target.remoteUrl,
-          forceRefresh: true,
           signal: input.signal,
+          markOfflineOnError: false,
         });
-        if (res.instance) {
-          collected.set(id, res.instance);
+        if (res) {
+          collected.set(id, res);
           if (res.stale) hadHostError = true;
         } else {
           hadHostError = true;
         }
-      }),
-    );
+      }
+    };
+    await Promise.all(Array.from({ length: maxConcurrency }, () => worker()));
 
-    // If host scan failed and we got no fresh repos, fall back to SQLite marked stale.
-    if (collected.size === 0 && hadHostError) {
+    // If host scan failed and we got no fresh repos (nor capabilities), fall back to SQLite marked stale.
+    if (collected.size === 0 && hadHostError && !probedCaps) {
       this.store.updateMachineRuntime({ hostId: input.hostId, online: false });
       this.store.markHostReposStale(input.hostId);
       const staleCached = this.store.listRepoInstances({ hostId: input.hostId });
@@ -564,6 +595,7 @@ export class TopologyRegistry {
     readonly displayName?: string | null;
     readonly fallbackRemoteUrl?: string | null;
     readonly signal?: AbortSignal;
+    readonly markOfflineOnError?: boolean;
   }): Promise<RepoInstance | null> {
     const key = repoCacheKey(input.hostId, input.repoPath);
     const startMs = this.now();
@@ -639,7 +671,9 @@ export class TopologyRegistry {
       return instance;
     } catch {
       this.store.markRepoInstanceStale(input.hostId, input.repoPath);
-      this.store.updateMachineRuntime({ hostId: input.hostId, online: false });
+      if (input.markOfflineOnError !== false) {
+        this.store.updateMachineRuntime({ hostId: input.hostId, online: false });
+      }
       const cached = this.store.getRepoInstance(input.hostId, input.repoPath);
       if (cached) {
         const staleInstance: RepoInstance = { ...cached, stale: true };

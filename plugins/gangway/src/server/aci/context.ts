@@ -1,6 +1,8 @@
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { isSecretPath } from "../../shared/policy-rules.ts";
+import { normalizeComparePath } from "../../shared/runtime-utils.ts";
+export { normalizeComparePath };
 import type {
   DiffTarget,
   PeerRepoMatch,
@@ -165,10 +167,6 @@ export async function resolvePrimaryHostId(
   } catch {
     return null;
   }
-}
-
-export function normalizeComparePath(raw: string): string {
-  return raw.normalize("NFC").replace(/\\/g, "/").replace(/\/+$/, "") || "/";
 }
 
 function findMatchingPeerGroup(

@@ -8,6 +8,7 @@ import {
   METERED_WIRE_GUARD_MB,
 } from "./src/shared/policy-rules.ts";
 import { gangwayUiContract } from "./src/shared/rpc-contract.ts";
+import { formatCommitsAsPatch } from "./src/shared/runtime-utils.ts";
 import type {
   GangwaySettingsSnapshot,
   MachineInfo,
@@ -212,15 +213,8 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
   });
 
   const rpcClient: HostRpcClient = {
-    call: (method, input, options) => {
-      const cleanInput =
-        input && typeof input === "object" && !Array.isArray(input)
-          ? Object.fromEntries(
-              Object.entries(input as Record<string, unknown>).filter(([, v]) => v !== undefined),
-            )
-          : input;
-      return hostClient.call(method as never, cleanInput as never, options as never) as Promise<never>;
-    },
+    call: (method, input, options) =>
+      hostClient.call(method as never, input as never, options as never) as Promise<never>,
   };
 
   const { transport } = selectTransport({ rpcClient });
@@ -444,14 +438,18 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         maxPatchBytes: 200_000,
         signal: ctx.experimental_signal,
       });
+      const formattedCommits =
+        diff.target === "commits" && !diff.patch && !input.statOnly
+          ? formatCommitsAsPatch(diff.commits)
+          : null;
       return {
         target: diff.target,
         aheadCount: diff.aheadCount,
         behindCount: diff.behindCount,
         files: [...diff.files],
-        patch: diff.patch,
+        patch: formattedCommits ? formattedCommits.patch : diff.patch,
         isBinary: diff.isBinary,
-        truncated: diff.truncated,
+        truncated: diff.truncated || Boolean(formattedCommits?.truncated),
       };
     },
 
@@ -787,5 +785,5 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     activeWatches.clear();
   });
 
-  bb.log.info("Gangway server loaded (M3+M4+M5 ACI, mentions, offload, and CLI active)");
+  bb.log.info("Gangway server loaded");
 }

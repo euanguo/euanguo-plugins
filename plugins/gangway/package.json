@@ -52,6 +52,7 @@
     "server.ts",
     "styles.d.ts",
     "tsconfig.json",
+    "PLUGIN_OVERVIEW.md",
     "README.md",
     "LICENSE"
   ],
@@ -98,9 +99,9 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/euanguo/euanguo-plugins.git",
-    "directory": "labs/gangway"
+    "directory": "plugins/gangway"
   },
-  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/labs/gangway#readme",
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/gangway#readme",
   "bugs": {
     "url": "https://github.com/euanguo/euanguo-plugins/issues"
   }
