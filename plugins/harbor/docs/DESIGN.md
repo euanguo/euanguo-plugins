@@ -95,6 +95,32 @@ visible and truncating `subjects` past 25 items.
 owners. The mode changes only where conversations are drawn: Threads expands a
 workspace into thread families and keeps Pinned above the tree; Workspaces stops
 at the workspace and draws its conversations as tabs under the thread header.
+In Workspaces mode, `variant="card"` uses an independent 1-line or auto-collapsing
+2-line layout (`workspaceRowLayout`, shared via `hasWorkspaceCardSecondLine`
+between live rows and Harbor Studio's `WorkspaceRowsPreview`): line 1 shows the
+fixed-width leading glyph, workspace title, and quick actions; line 2 carries
+enabled metadata badges (`workspaceShowBranch`, `workspaceShowConflict`, host
+badge, `workspaceShowThreadCount`, non-interactive `workspaceShowPullRequest`,
+`workspaceShowDiff`, and trailing `workspaceShowLastActive`), automatically
+collapsing back to a 1-line card whenever zero line-2 items apply (for example,
+clean idle worktrees with `threadCount <= 1`). `workspaceGlyphMode` defaults to
+`"separate"`, overlaying a corner status dot onto the fixed `size-4`
+directory/branch icon so active and idle sibling rows keep `0px` horizontal label
+shift (`"merged"` preserves the legacy single-slot `status -> pull-request ->
+type` fallback, and respects `statusDisplay === "off"`).
+`workspaceActionsVisibility` (`"always" | "hover" | "off"`) gates only inline
+`+` / `⋯` row actions — never `RollupJump` or `RowDisclosure` — and stays inline
+on `pointer: coarse` touch devices where hover does not exist.
+Both modes share a two-axis machine badge model (`scope: "remote-only" | "always"
+| "off"` × `style: "icon" | "label"`), defaulting to `remote-icon` (remote
+machines, `size-3` icon only) on both Thread rows (`sidebarRowLayout` tokens
+`remote-icon` / `remote` / `icon` / `always`, edited via `hostAxesFromLayout` /
+`applyHostAxesToLayout`) and Workspace rows (`workspaceHostScope` /
+`workspaceHostStyle`). `diffDisplayMode` (`"full" | "compact" | "major-only" |
+"dot"`) formats uncommitted diff badges uniformly across `WorkspaceRow`,
+`ThreadCard`, and Studio previews via `describeDiffDisplay` (hiding changes
+below `50` total lines in `"major-only"`), while main-pane header tabs and
+Feature Hub inspector cards retain exact `+ins -del` counts.
 Both modes resolve a workspace row's `+` through one launch contract: a
 canonical environment opens the workspace's new-chat page, an unseen worktree
 activates first, and a known host path without a bb environment opens the
@@ -297,11 +323,23 @@ semantic colour.
 
 Settings live in a single-layer 3-section workbench (**Sidebar & Layout**,
 **Agent & Features**, and **Diagnostics**) rather than a host `Configuration`
-wall. `appearance:v2` stores the 18 curated display, workspace, and feature
-defaults (including opt-in `showTitleAttention: false`) instead of dozens of
-per-field toggles, and the palette offers three curated presets — **Default**,
-**High contrast**, and **Colorblind-friendly** — instead of eighteen individual
-hex inputs.
+wall. `appearance:v2` stores `46` curated display, workspace-card, diff, host,
+and feature defaults (including opt-in `showTitleAttention: false`,
+`workspaceRowLayout: "two-line"`, `workspaceGlyphMode: "separate"`,
+`workspaceActionsVisibility: "always"`, `workspaceHostScope: "remote-only"`,
+`workspaceHostStyle: "icon"`, 6 independent Workspace badge flags, and
+`diffDisplayMode: "full"`), and `sidebarPresets:v1` captures `37` block keys
+plus optional view-order snapshots. Workspace row layout, badges, and machine
+badge scope/style are surfaced consistently in three places: the mode-aware
+Quick View Popover (`ViewMenuWorkspaceBlocks` in Workspaces mode; 2-axis host +
+diff controls in Threads/Focus mode), Harbor Studio (`SidebarBlockSections`
+with dynamic rule counts, preset wireframes reflecting 2-line vs 1-line cards,
+`SidebarRowLayoutEditor` disambiguating `"Icon"`, `"All · Icon"`, and `"All"`
+host chip badges, and live auto-collapsing `WorkspaceRowsPreview`), and the
+workspace row right-click menu (`Row layout & badges` multi-select submenu and
+`Machine badge` single-select submenu). The palette offers three curated presets
+— **Default**, **High contrast**, and **Colorblind-friendly** — instead of
+eighteen individual hex inputs.
 
 ## Native BB UI and overlay governance
 

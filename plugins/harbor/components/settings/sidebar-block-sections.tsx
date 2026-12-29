@@ -37,9 +37,15 @@ import type { UserSidebarPreset } from "@/lib/schemas/sidebar-preset";
 import {
   CHILD_EXPANSION_SEGMENT_OPTIONS,
   type ControlOption,
+  DIFF_DISPLAY_SEGMENT_OPTIONS,
   HEADER_TABS_SEGMENT_OPTIONS,
+  HOST_SCOPE_SEGMENT_OPTIONS,
+  HOST_STYLE_SEGMENT_OPTIONS,
   PROJECT_BADGE_SEGMENT_OPTIONS,
   STUDIO_BOOL_SPECS,
+  WORKSPACE_ACTIONS_SEGMENT_OPTIONS,
+  WORKSPACE_GLYPH_SEGMENT_OPTIONS,
+  WORKSPACE_ROW_LAYOUT_SEGMENT_OPTIONS,
   WORKTREE_GROUPING_SEGMENT_OPTIONS,
   WORKTREE_LABEL_SEGMENT_OPTIONS,
 } from "@/lib/ui/appearance-controls";
@@ -94,6 +100,65 @@ const SEGMENTED_SPECS: readonly SegmentedSpec[] = [
     hint: "How worktree aliases and branches appear in worktree headers and Workspace cards.",
     options: WORKTREE_LABEL_SEGMENT_OPTIONS,
     read: (_v, p) => p.worktreeLabel,
+  },
+  {
+    key: "workspaceRowLayout",
+    group: "containers",
+    terms: "Workspace card layout single two line compact density",
+    label: "Workspace card layout",
+    hint: "1-line cards stay compact; 2-line cards add metadata below and auto-collapse when empty.",
+    options: WORKSPACE_ROW_LAYOUT_SEGMENT_OPTIONS,
+    read: (_v, p) => p.workspaceRowLayout,
+  },
+  {
+    key: "workspaceGlyphMode",
+    group: "containers",
+    terms: "Workspace status type icon glyph separate merged corner dot",
+    label: "Workspace status & type icon",
+    hint: "Overlay a corner status dot on the directory/branch glyph, or merge them into one slot.",
+    options: WORKSPACE_GLYPH_SEGMENT_OPTIONS,
+    read: (_v, p) => p.workspaceGlyphMode,
+  },
+  {
+    key: "workspaceActionsVisibility",
+    group: "containers",
+    terms: "Workspace quick actions always hover off plus menu",
+    label: "Workspace quick actions",
+    hint: "Show inline + actions always, on pointer hover (always inline on touch), or hide them.",
+    options: WORKSPACE_ACTIONS_SEGMENT_OPTIONS,
+    read: (_v, p) => p.workspaceActionsVisibility,
+  },
+  {
+    key: "workspaceHostScope",
+    group: "containers",
+    terms: "Workspace machine host scope remote all off",
+    label: "Workspace machine scope",
+    hint: "Show the machine badge on remote machines only, on every workspace, or hide it.",
+    options: HOST_SCOPE_SEGMENT_OPTIONS,
+    read: (_v, p) => p.workspaceHostScope,
+    resolveHint: (c) => c.remoteHostNote,
+  },
+  {
+    key: "workspaceHostStyle",
+    group: "containers",
+    terms: "Workspace machine host style icon label name compact",
+    label: "Workspace machine style",
+    hint: "Display the workspace machine badge as icon only or icon with short hostname.",
+    options: HOST_STYLE_SEGMENT_OPTIONS,
+    read: (_v, p) => p.workspaceHostStyle,
+    disabled: (c) => !c.workspaceHostStyleApplicable,
+    resolveHint: (c) => c.workspaceHostStyleNote,
+    quickFixLabel: "Enable machine badge",
+    onQuickFix: ({ setAppearance }) => setAppearance({ workspaceHostScope: "remote-only" }),
+  },
+  {
+    key: "diffDisplayMode",
+    group: "containers",
+    terms: "Diff display format full compact total major 50 dot changes uncommitted",
+    label: "Diff display format",
+    hint: "Full (+N -M), Compact (±Total), Major (≥50 lines), or dirty dot across sidebar rows and previews.",
+    options: DIFF_DISPLAY_SEGMENT_OPTIONS,
+    read: (_v, p) => p.diffDisplayMode,
   },
   {
     key: "headerWorkspaceTabs",
@@ -240,6 +305,12 @@ export function SidebarBlockSections({
             if (preferences.worktreeGrouping === "flat")
               setAppearance({ worktreeGrouping: "always" });
           };
+        } else if (
+          spec.id === "workspaceShowBranch" &&
+          !capabilities.workspaceBranchSubtitleApplicable
+        ) {
+          quickFixLabel = "Use Alias + Branch";
+          onQuickFix = () => setAppearance({ worktreeLabel: "alias-over-branch" });
         }
         return {
           id: spec.id,
@@ -256,6 +327,9 @@ export function SidebarBlockSections({
       .filter((item) => matchesFilter(item.id, item.label, item.hint));
 
   const featureDisabled = !capabilities.featuresModuleActive;
+  const containerRuleCount =
+    SEGMENTED_SPECS.filter((s) => s.group === "containers").length +
+    STUDIO_BOOL_SPECS.filter((s) => s.group === "containers").length;
 
   const renderSegments = (group: "containers" | "defaults") =>
     SEGMENTED_SPECS.filter((s) => s.group === group && matchesFilter(s.key, s.terms, s.label)).map(
@@ -347,7 +421,7 @@ export function SidebarBlockSections({
       {showGroup("containers") ? (
         <CollapsibleBlockGroup
           title="Trees, Projects & Worktrees"
-          countLabel="13 rules"
+          countLabel={`${containerRuleCount} rules`}
           expanded={expandedGroups.containers}
           forcedOpen={activeCategory === "containers" || filteringAll}
           onToggle={() => toggleGroup("containers")}

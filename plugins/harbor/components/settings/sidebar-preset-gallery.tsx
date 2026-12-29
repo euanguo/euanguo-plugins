@@ -89,6 +89,75 @@ function WireframeRow({
   );
 }
 
+function WorkspaceWireframeGlyph({
+  separate,
+  showDot,
+  dotClass,
+}: {
+  readonly separate: boolean;
+  readonly showDot: boolean;
+  readonly dotClass: string;
+}) {
+  if (separate) {
+    return (
+      <span className="relative flex size-2 shrink-0 items-center justify-center rounded-[2px] bg-muted-foreground/30">
+        {showDot ? (
+          <span
+            className={cn(
+              "absolute -bottom-0.5 -right-0.5 size-1 rounded-full ring-1 ring-background",
+              dotClass,
+            )}
+          />
+        ) : null}
+      </span>
+    );
+  }
+  if (showDot) {
+    return <span className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />;
+  }
+  return <span className="size-2 shrink-0 rounded-[2px] bg-muted-foreground/30" />;
+}
+
+function WorkspaceWireframeRows({
+  showDot,
+  blocks,
+}: {
+  readonly showDot: boolean;
+  readonly blocks: SidebarPresetAppearance;
+}) {
+  const twoLine = blocks.workspaceRowLayout === "two-line";
+  const separate = blocks.workspaceGlyphMode === "separate";
+  const showDiff = blocks.workspaceShowDiff;
+  return (
+    <div className="space-y-1 pt-0.5">
+      <div className="space-y-0.5 rounded bg-muted/40 px-1 py-0.5">
+        <div className="flex items-center gap-1">
+          <WorkspaceWireframeGlyph
+            separate={separate}
+            showDot={showDot}
+            dotClass="bg-emerald-500"
+          />
+          <span className="h-1.5 flex-1 rounded bg-foreground/30" />
+          {!twoLine && showDiff ? (
+            <span className="h-1 w-3 rounded bg-emerald-500/50" />
+          ) : null}
+        </div>
+        {twoLine ? (
+          <div className="flex items-center gap-1 pl-3">
+            <span className="h-1 w-5 rounded bg-muted-foreground/30" />
+            {showDiff ? <span className="h-1 w-3 rounded bg-emerald-500/50" /> : null}
+            <span className="ml-auto h-1 w-2.5 rounded bg-muted-foreground/25" />
+          </div>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
+        <WorkspaceWireframeGlyph separate={separate} showDot={showDot} dotClass="bg-primary" />
+        <span className="h-1.5 w-2/3 rounded bg-foreground/25" />
+      </div>
+    </div>
+  );
+}
+
 function PresetWireframe({
   sidebarMode,
   blocks,
@@ -163,17 +232,7 @@ function PresetWireframe({
             <WireframeRow showDot={showDot} dotClass="bg-emerald-500" detailed={false} chips={1} />
           </div>
         ) : sidebarMode === "workspaces" ? (
-          <div className="space-y-1 pt-0.5">
-            <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
-              {showDot ? <span className="size-1.5 rounded-full bg-emerald-500" /> : null}
-              <span className="h-1.5 flex-1 rounded bg-foreground/30" />
-              {diffShown ? <span className="h-1 w-3 rounded bg-emerald-500/50" /> : null}
-            </div>
-            <div className="flex items-center gap-1 rounded bg-muted/40 px-1 py-0.5">
-              {showDot ? <span className="size-1.5 rounded-full bg-primary" /> : null}
-              <span className="h-1.5 w-2/3 rounded bg-foreground/25" />
-            </div>
-          </div>
+          <WorkspaceWireframeRows showDot={showDot} blocks={blocks} />
         ) : (
           <div className="space-y-1 pt-0.5">
             <div className="flex items-center gap-1">
@@ -529,12 +588,19 @@ export function SidebarPresetGallery({
             {userPresets.map((preset) => {
               const selected = activeMatch.kind === "user" && activeMatch.preset.id === preset.id;
               const confirmingDelete = confirmDeleteId === preset.id;
-              const compact = isSidebarRowCompact(
-                resolveSidebarRowLayout(preset.snapshot.blocks.sidebarRowLayout),
-              );
+              const densityChip =
+                preset.snapshot.sidebarMode === "workspaces"
+                  ? preset.snapshot.blocks.workspaceRowLayout === "two-line"
+                    ? "2-line cards"
+                    : "1-line cards"
+                  : isSidebarRowCompact(
+                        resolveSidebarRowLayout(preset.snapshot.blocks.sidebarRowLayout),
+                      )
+                    ? "1-line rows"
+                    : "Multi-line rows";
               const chips = [
                 SIDEBAR_MODE_SHORT_LABELS[preset.snapshot.sidebarMode],
-                compact ? "1-line rows" : "Multi-line rows",
+                densityChip,
                 ...(preset.snapshot.blocks.sidebarTextSize !== "default"
                   ? [`${preset.snapshot.blocks.sidebarTextSize} text`]
                   : []),

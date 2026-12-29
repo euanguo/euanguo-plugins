@@ -20,6 +20,7 @@ import {
   type PreviewGroupTabId,
   SidebarPreviewShell,
 } from "@/components/settings/sidebar-preview-shell";
+import { WorkspaceRowsPreview } from "@/components/settings/workspace-row-preview";
 import { layoutHostVisibility } from "@/lib/domain/host-identity";
 import type { SidebarMode } from "@/lib/domain/organization";
 import { type HarborPreferences, harborPreferenceStyle } from "@/lib/domain/preferences";
@@ -34,6 +35,7 @@ import {
   type StatusDisplay,
 } from "@/lib/domain/status-slot";
 import { findSidebarRowItemPlacement, isSidebarRowCompact } from "@/lib/domain/thread-row-layout";
+import { describeDiffDisplay } from "@/lib/domain/workspace";
 import { cn } from "@/lib/ui/utils";
 
 const STATUS_VARS: Readonly<Record<SampleThreadSpec["statusKind"], string>> = {
@@ -225,7 +227,10 @@ function PreviewSampleCard({
         compact={hostVis.compact}
       />
     ) : null,
-    diff: vis("diff") ? <ChangeCounts changes={sample.diff} /> : null,
+    diff:
+      vis("diff") && describeDiffDisplay(sample.diff, preferences.diffDisplayMode) !== null ? (
+        <ChangeCounts changes={sample.diff} mode={preferences.diffDisplayMode} />
+      ) : null,
     pullRequest:
       vis("pullRequest") && sample.pr !== null ? (
         <span
@@ -415,53 +420,7 @@ export function RowLayoutPreview({
           {samples.slice(1, 3).map(renderCard)}
         </>
       ) : sidebarMode === "workspaces" ? (
-        <div className="space-y-1 pt-0.5">
-          {[
-            {
-              key: "ws-1",
-              name: "acme-app",
-              branch: "feat/ui-refresh",
-              diff: "+240 -31",
-              count: 3,
-              status: "var(--harbor-status-working)",
-            },
-            {
-              key: "ws-2",
-              name: "sample-portal",
-              branch: "main",
-              diff: null,
-              count: 1,
-              status: "var(--harbor-status-unread)",
-            },
-          ].map((ws) => (
-            <div
-              key={ws.key}
-              className="flex items-center justify-between gap-2 rounded-md border border-border/50 bg-muted/25 px-2 py-1.5 text-xs"
-            >
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span
-                  className="size-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: ws.status }}
-                />
-                <span className="truncate font-medium text-foreground">{ws.name}</span>
-                <span className="truncate font-mono text-2xs text-muted-foreground">
-                  {ws.branch}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5 text-2xs">
-                {ws.diff ? <span className="font-mono text-emerald-500">{ws.diff}</span> : null}
-                {preferences.workspaceShowThreadCount ? (
-                  <span className="rounded bg-muted px-1 tabular-nums text-muted-foreground">
-                    {ws.count}
-                  </span>
-                ) : null}
-                {preferences.workspaceActionsVisibility !== "off" ? (
-                  <Icon name="Plus" className="size-3 text-muted-foreground" aria-hidden />
-                ) : null}
-              </div>
-            </div>
-          ))}
-        </div>
+        <WorkspaceRowsPreview preferences={preferences} multipleMachines={multipleMachines} />
       ) : (
         <div className="space-y-1">
           {preferences.showGroupHeaders ? (
@@ -602,6 +561,8 @@ export function RowLayoutPreview({
             >
               {mainBody}
             </SidebarPreviewShell>
+          ) : sidebarMode === "workspaces" ? (
+            <WorkspaceRowsPreview preferences={preferences} multipleMachines={multipleMachines} />
           ) : (
             <div className="space-y-0.5">{samples.map(renderCard)}</div>
           )}
