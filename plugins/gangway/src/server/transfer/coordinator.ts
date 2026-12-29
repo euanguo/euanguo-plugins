@@ -970,7 +970,7 @@ export class TransferCoordinator {
         );
         const probePaths = collectProbePathsFromManifest(srcManifest.entries);
         const targetBaseRef =
-          req.destination === "isolated_worktree" ? (targetRefFinal ?? "HEAD") : undefined;
+          effectiveDestination === "isolated_worktree" ? (targetRefFinal ?? "HEAD") : undefined;
         const dstManifest =
           probePaths.length > 0
             ? await this.hostClient.call(

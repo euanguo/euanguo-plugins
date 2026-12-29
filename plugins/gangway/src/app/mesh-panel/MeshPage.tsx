@@ -148,19 +148,21 @@ export function MeshPage(_props: PluginNavPanelProps) {
         if (defaults.length === 2) break;
       }
     }
-    if (defaults.length < 2) {
-      for (const inst of repo.instances) {
-        if (!defaults.includes(inst.instanceId)) {
-          defaults.push(inst.instanceId);
-          if (defaults.length === 2) break;
-        }
-      }
-    }
     setLinkSelectedIds(defaults);
   }
 
+  const linkSelectedDistinctHosts = useMemo(() => {
+    if (!linkRepo || linkSelectedIds.length !== 2) return false;
+    const hostIds = new Set(
+      linkSelectedIds
+        .map((id) => linkRepo.instances.find((item) => item.instanceId === id)?.hostId)
+        .filter((hostId): hostId is string => Boolean(hostId)),
+    );
+    return hostIds.size === 2;
+  }, [linkRepo, linkSelectedIds]);
+
   async function handleConfirmManualLink() {
-    if (!linkRepo || linkSelectedIds.length !== 2) return;
+    if (!linkRepo || !linkSelectedDistinctHosts) return;
     setLinkBusy(true);
     setLinkError(null);
     try {
@@ -176,6 +178,27 @@ export function MeshPage(_props: PluginNavPanelProps) {
       setLinkError(err);
     } finally {
       setLinkBusy(false);
+    }
+  }
+
+  async function handleUnlinkManualRepo(repo: PeerRepoMatch) {
+    if (!repo.manualLinkId) return;
+    setBusyKey(`unlink:${repo.manualLinkId}`);
+    setNotice(null);
+    try {
+      const res = await rpc.call("manualRepoLinkSet", {
+        action: "unlink",
+        linkId: repo.manualLinkId,
+      });
+      setNotice(res.message);
+      await topology.refresh(true);
+    } catch (err) {
+      experimental_showErrorToast({
+        error: err,
+        fallbackMessage: "解除手动配对失败",
+      });
+    } finally {
+      setBusyKey(null);
     }
   }
 
@@ -244,8 +267,18 @@ export function MeshPage(_props: PluginNavPanelProps) {
         requestId: pendingApproval.payload.requestId,
         decision,
       });
-      if (decision === "rejected" || resolved.outcome !== "approved") {
+      if (decision === "rejected") {
         setPendingApproval(null);
+        return;
+      }
+      if (resolved.outcome !== "approved") {
+        const msg = resolved.message || "确认记录已失效，请重新发起操作。";
+        setPendingApproval(null);
+        setNotice(msg);
+        experimental_showErrorToast({
+          error: new Error(msg),
+          fallbackMessage: msg,
+        });
         return;
       }
       await pendingApproval.retry(resolved.requestId);
@@ -399,13 +432,15 @@ export function MeshPage(_props: PluginNavPanelProps) {
                 <CardContent className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>
                     {machine.online
-                      ? `RTT ${formatRttMs(machine.rttMs)}`
+                      ? `延迟 ${formatRttMs(machine.rttMs)}`
                       : `上次在线 ${formatRelativeOrLocalTime(machine.lastSeenAtMs)}`}
                   </span>
                   <span>
                     {machine.allowedCloneRoots.length > 0
                       ? `${machine.allowedCloneRoots.length} 个允许目录`
-                      : "未配置克隆目录"}
+                      : topology.defaultAllowedCloneRoots.length > 0
+                        ? `沿用全局目录（${topology.defaultAllowedCloneRoots.length} 个）`
+                        : "未配置克隆目录"}
                   </span>
                 </CardContent>
               </Card>
@@ -526,45 +561,58 @@ export function MeshPage(_props: PluginNavPanelProps) {
                           );
                         })}
                         <TableCell className="text-right">
-                          {primaryAction === "sync" ? (
-                            <Button
-                              type="button"
-                              variant="default"
-                              size="sm"
-                              disabled={busyKey === `sync:${repo.repoKey}`}
-                              onClick={() => void handleQuickSync(repo)}
-                            >
-                              同步
-                            </Button>
-                          ) : primaryAction === "migrate" ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              disabled={topology.machines.length < 2}
-                              onClick={() => openMigrateFor(repo.repoKey)}
-                            >
-                              迁移到此机
-                            </Button>
-                          ) : primaryAction === "link" ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() => openLinkDialog(repo)}
-                            >
-                              确认配对
-                            </Button>
-                          ) : (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => openMigrateFor(repo.repoKey)}
-                            >
-                              查看
-                            </Button>
-                          )}
+                          <div className="flex items-center justify-end gap-1.5">
+                            {repo.manualLinkId ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={busyKey === `unlink:${repo.manualLinkId}`}
+                                onClick={() => void handleUnlinkManualRepo(repo)}
+                              >
+                                解除配对
+                              </Button>
+                            ) : null}
+                            {primaryAction === "sync" ? (
+                              <Button
+                                type="button"
+                                variant="default"
+                                size="sm"
+                                disabled={busyKey === `sync:${repo.repoKey}`}
+                                onClick={() => void handleQuickSync(repo)}
+                              >
+                                同步
+                              </Button>
+                            ) : primaryAction === "migrate" ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={topology.machines.length < 2}
+                                onClick={() => openMigrateFor(repo.repoKey)}
+                              >
+                                迁移到此机
+                              </Button>
+                            ) : primaryAction === "link" ? (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => openLinkDialog(repo)}
+                              >
+                                确认配对
+                              </Button>
+                            ) : (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => openMigrateFor(repo.repoKey)}
+                              >
+                                查看
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     );
@@ -809,9 +857,14 @@ export function MeshPage(_props: PluginNavPanelProps) {
                         setLinkSelectedIds((prev) => {
                           if (val === true) {
                             if (prev.includes(inst.instanceId)) return prev;
-                            return prev.length >= 2
-                              ? [prev[1]!, inst.instanceId]
-                              : [...prev, inst.instanceId];
+                            // Enforce distinct hosts: selecting an instance replaces any existing selection from the same host.
+                            const filtered = prev.filter((id) => {
+                              const existing = linkRepo.instances.find((item) => item.instanceId === id);
+                              return existing ? existing.hostId !== inst.hostId : false;
+                            });
+                            return filtered.length >= 2
+                              ? [filtered[1]!, inst.instanceId]
+                              : [...filtered, inst.instanceId];
                           }
                           return prev.filter((id) => id !== inst.instanceId);
                         });
@@ -840,6 +893,11 @@ export function MeshPage(_props: PluginNavPanelProps) {
                   </div>
                 );
               })}
+              {!linkSelectedDistinctHosts ? (
+                <p className="text-xs text-muted-foreground">
+                  请分别勾选不同设备上的各一份仓库副本。
+                </p>
+              ) : null}
               {linkError ? <ErrorRecoveryCard error={linkError} compact /> : null}
             </div>
           ) : null}
@@ -855,7 +913,7 @@ export function MeshPage(_props: PluginNavPanelProps) {
             <Button
               type="button"
               variant="default"
-              disabled={linkBusy || linkSelectedIds.length !== 2}
+              disabled={linkBusy || !linkSelectedDistinctHosts}
               onClick={() => void handleConfirmManualLink()}
             >
               {linkBusy ? "正在配对…" : "确认配对"}

@@ -752,4 +752,53 @@ describe("seam-integration: real HostEntry + GangwayStore + TopologyRegistry + T
       close();
     }
   });
+
+  it("R2 P1-3: executeSync with default isolated_worktree + directOverwrite applies directly over dirty target without CONFLICT_CAS", async () => {
+    const srcRepo = makeTempDir("gw-r2-dir-src-");
+    const dstRepo = makeTempDir("gw-r2-dir-dst-");
+    initRepo(srcRepo);
+    commitFile(srcRepo, "app.ts", "export const v = 1;\n", "initial");
+
+    rmSync(dstRepo, { recursive: true, force: true });
+    git(path.dirname(dstRepo), ["clone", srcRepo, dstRepo]);
+
+    // Dirty BOTH source (v = 2) and target (v = 0). If executeSync wrongly passed
+    // baseRef: "HEAD" to collectFileManifest, target hash would mismatch disk (v = 0)
+    // and applyFileDelta would fail with CONFLICT_CAS.
+    writeFileSync(path.join(srcRepo, "app.ts"), "export const v = 2;\n");
+    writeFileSync(path.join(dstRepo, "app.ts"), "export const v = 0;\n");
+
+    const pair = createHarnessPair();
+    const { store, close } = createStoreWithDriver("better-sqlite3");
+    try {
+      const coordinator = new TransferCoordinator({
+        store,
+        transport: new BbHostRpcTransport({ rpcClient: pair.hostClient, sleep: async () => {} }),
+        hostClient: pair.hostClient,
+        policyGate: new PolicyGate(),
+        settingsProvider: () => makeSettings(),
+        pollIntervalMs: 10,
+      });
+
+      const res = await coordinator.executeSync({
+        direction: "pull",
+        mode: "files",
+        destination: "isolated_worktree",
+        directOverwrite: true,
+        approvalAlreadyGranted: true,
+        sourceHostId: "host_alpha",
+        sourceRepoPath: srcRepo,
+        targetHostId: "host_beta",
+        targetRepoPath: dstRepo,
+        caller: "cli",
+      });
+
+      assert.equal(res.status, "completed", res.message);
+      assert.equal(res.job?.destination, "direct_worktree");
+      assert.equal(readFileSync(path.join(dstRepo, "app.ts"), "utf8"), "export const v = 2;\n");
+    } finally {
+      await pair.dispose();
+      close();
+    }
+  });
 });

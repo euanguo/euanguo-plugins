@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Button } from "@bb-ui/button";
@@ -94,21 +94,23 @@ export function MigrateDialog({
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [approvalError, setApprovalError] = useState<unknown>(null);
 
+  const wasOpenRef = useRef(false);
+  const targetPathTouchedRef = useRef(false);
+
   const effectiveRootsFor = (machine: MachineInfo | null | undefined): readonly string[] =>
     machine && machine.allowedCloneRoots.length > 0
       ? machine.allowedCloneRoots
       : defaultAllowedCloneRoots;
 
   useEffect(() => {
-    if (!open) return;
-    setError(null);
-    setPendingApproval(null);
-    setApprovalError(null);
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
     const defaultSource =
       (initialRepoKey
         ? sourceOptions.find((opt) => opt.repoKey === initialRepoKey)
         : undefined) ?? sourceOptions[0];
-    setSelectedSourceKey(defaultSource?.key ?? "");
 
     const candidateTarget =
       (initialTargetHostId
@@ -119,14 +121,40 @@ export function MigrateDialog({
       ) ??
       machines.find((m) => m.hostId !== defaultSource?.instance.hostId) ??
       machines[0];
-    setTargetHostId(candidateTarget?.hostId ?? "");
 
-    if (candidateTarget && defaultSource) {
-      const root = effectiveRootsFor(candidateTarget)[0] ?? "";
-      const repoLeaf = defaultSource.instance.displayName.replace(/[^\w.-]+/g, "-");
-      setTargetPath(root ? `${root.replace(/\/+$/, "")}/${repoLeaf}` : "");
+    const root =
+      candidateTarget && candidateTarget.allowedCloneRoots.length > 0
+        ? candidateTarget.allowedCloneRoots[0] ?? ""
+        : defaultAllowedCloneRoots[0] ?? "";
+    const suggestedPath =
+      candidateTarget && defaultSource && root
+        ? `${root.replace(/\/+$/, "")}/${defaultSource.instance.displayName.replace(/[^\w.-]+/g, "-")}`
+        : "";
+
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      targetPathTouchedRef.current = false;
+      setError(null);
+      setPendingApproval(null);
+      setApprovalError(null);
+      setSelectedSourceKey(defaultSource?.key ?? "");
+      setTargetHostId(candidateTarget?.hostId ?? "");
+      setTargetPath(suggestedPath);
+      setStrategy("shallow");
+      return;
     }
-    setStrategy("shallow");
+
+    // Dialog already open: backfill only empty fields on background topology refreshes;
+    // never overwrite edited state, strategy, or an open approval prompt.
+    if (defaultSource) {
+      setSelectedSourceKey((prev) => prev || defaultSource.key);
+    }
+    if (candidateTarget) {
+      setTargetHostId((prev) => prev || candidateTarget.hostId);
+    }
+    if (suggestedPath && !targetPathTouchedRef.current) {
+      setTargetPath((prev) => prev || suggestedPath);
+    }
   }, [defaultAllowedCloneRoots, initialRepoKey, initialTargetHostId, machines, open, sourceOptions]);
 
   const selectedSource = useMemo(
@@ -257,8 +285,13 @@ export function MigrateDialog({
         requestId: pendingApproval.requestId,
         decision,
       });
-      if (decision === "rejected" || resolved.outcome !== "approved") {
+      if (decision === "rejected") {
         setPendingApproval(null);
+        return;
+      }
+      if (resolved.outcome !== "approved") {
+        setPendingApproval(null);
+        setError(resolved.message || "确认记录已失效，请重新发起迁移。");
         return;
       }
       await submitMigration(resolved.requestId);
@@ -302,6 +335,7 @@ export function MigrateDialog({
                     setTargetHostId(other.hostId);
                     const leaf = next.instance.displayName.replace(/[^\w.-]+/g, "-");
                     const root = effectiveRootsFor(other)[0] ?? "";
+                    targetPathTouchedRef.current = false;
                     setTargetPath(root ? `${root.replace(/\/+$/, "")}/${leaf}` : "");
                   }
                 }
@@ -333,6 +367,7 @@ export function MigrateDialog({
                     /[^\w.-]+/g,
                     "-",
                   );
+                  targetPathTouchedRef.current = false;
                   setTargetPath(`${root.replace(/\/+$/, "")}/${leaf}`);
                 }
               }}
@@ -361,7 +396,10 @@ export function MigrateDialog({
             <Input
               id="gangway-migrate-path"
               value={targetPath}
-              onChange={(event) => setTargetPath(event.target.value)}
+              onChange={(event) => {
+                targetPathTouchedRef.current = true;
+                setTargetPath(event.target.value);
+              }}
               placeholder="/repos/acme-app"
               className="font-mono"
             />
@@ -467,7 +505,7 @@ export function MigrateDialog({
                 {targetMachine?.metered ? " · 目标设备为计量网络" : ""}
               </p>
               <p className="text-muted-foreground">
-                默认排除项：不传仓库历史目录（仅代码快照模式）、依赖目录、构建缓存及环境变量或私钥等凭据文件。
+                默认排除项：仅代码快照模式不迁历史提交与 .git 目录；所有模式均默认排除依赖目录、构建缓存及环境变量或私钥等凭据文件。
               </p>
             </AlertDescription>
           </Alert>

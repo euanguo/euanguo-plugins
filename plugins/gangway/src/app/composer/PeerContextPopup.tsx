@@ -387,7 +387,7 @@ export function PeerContextPopup() {
               size="sm"
               onClick={handleOpenMesh}
             >
-              前往 Mesh 页面迁移或配对
+              前往仓库拓扑页迁移或配对
             </Button>
           </div>
         ) : (

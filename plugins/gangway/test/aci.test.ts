@@ -1459,4 +1459,176 @@ describe("Full server.ts integration via createFakePluginHost", () => {
 
     await harness.lifecycle.dispose();
   });
+
+  it("R2 P2-A/P2-7: gangway_sync(mode=both, glob=nomatch/**) emits fallback note and transferStart sets requiresApproval only for requires_ui_dialog", async () => {
+    const rpcCalls: Array<{ method: string; hostId: string; input: unknown }> = [];
+    const mockHost = createMockHostRpc(rpcCalls);
+    const fakeDataDir = makeTempDir("gw-r2-aci-");
+    let invalidations = 0;
+    let approvalPromptCalls = 0;
+
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "gangway",
+      dataDir: fakeDataDir,
+      agentSkillIds: ["gangway"],
+      settings: {
+        throttleProfile: "auto",
+        wireGuardMb: 20,
+        meteredWireGuardMb: 5,
+        maxFileMb: 10,
+        defaultIgnoreGlobs: "",
+        allowedCloneRoots: "/repos",
+      },
+      sdk: {
+        system: { config: async () => ({ primaryHostId: "host_alpha" }) },
+        hosts: {
+          list: async () => [
+            { id: "host_alpha", name: "Laptop", status: "connected" },
+            { id: "host_beta", name: "Desktop", status: "connected" },
+          ],
+          experimental_discoverRepos: async () => ({
+            repos: [],
+            truncated: false,
+            unreadableCount: 0,
+          }),
+        },
+        projects: {
+          list: async () => [
+            {
+              id: "proj_sample0001",
+              name: "acme-app",
+              gitRemoteUrl: "https://github.com/example-org/acme-app.git",
+              sources: [
+                { id: "src_1", hostId: "host_alpha", path: "/repos/acme-app", type: "local_path" },
+                { id: "src_2", hostId: "host_beta", path: "/repos/acme-app", type: "local_path" },
+              ],
+            },
+          ],
+        },
+        threads: {
+          get: async () => ({
+            id: "thr_sample0001",
+            projectId: "proj_sample0001",
+            environmentId: "env_primary",
+          }),
+        },
+        environments: {
+          get: async () => ({
+            id: "env_primary",
+            hostId: "host_alpha",
+            path: "/repos/acme-app",
+          }),
+        },
+      },
+      experimental_callHostRpc: async (call) => {
+        if (call.method === "inspectRepo" && (call.input as { estimateWantRef?: string }).estimateWantRef) {
+          const base = (await mockHost.call(call.method as never, call.input as never, {
+            hostId: call.hostId,
+          })) as Record<string, unknown>;
+          return {
+            ...base,
+            estimatedCommitCount: 12,
+            estimatedCommitBytes: 40 * 1024 * 1024,
+          };
+        }
+        return mockHost.call(call.method as never, call.input as never, { hostId: call.hostId });
+      },
+    });
+    const spiedRpc = new Proxy(bb.rpc, {
+      get(target, prop) {
+        if (prop === "experimental_invalidateAll") {
+          return () => {
+            invalidations += 1;
+            return target.experimental_invalidateAll();
+          };
+        }
+        return Reflect.get(target, prop, target);
+      },
+    });
+    const spiedUi = new Proxy(bb.ui, {
+      get(target, prop) {
+        if (prop === "requestInput") {
+          return async () => {
+            approvalPromptCalls += 1;
+            return { outcome: "cancelled" as const };
+          };
+        }
+        return Reflect.get(target, prop, target);
+      },
+    });
+    const spiedBb = new Proxy(bb, {
+      get(target, prop) {
+        if (prop === "rpc") return spiedRpc;
+        if (prop === "ui") return spiedUi;
+        return Reflect.get(target, prop, target);
+      },
+    });
+    await plugin(spiedBb);
+
+    const topo = (await harness.callRpc("topologyGet", { forceRefresh: true })) as {
+      repos: Array<{ repoKey: string }>;
+    };
+    await harness.callRpc("threadPeerBindingSet", {
+      threadId: "thr_sample0001",
+      binding: {
+        repoKey: topo.repos[0]!.repoKey,
+        peerHostId: "host_beta",
+        peerRepoPath: "/repos/acme-app",
+        peerBranch: "dev",
+        sticky: true,
+      },
+    });
+
+    // R2 P2-7: gangway_sync(mode="both", glob="nomatch/**") appends explicit note.
+    const syncRes = await harness.callAgentTool(
+      "gangway_sync",
+      {
+        direction: "pull",
+        mode: "both",
+        destination: "isolated_ref",
+        glob: "nomatch/**",
+        dryRun: true,
+      },
+      { threadId: "thr_sample0001", projectId: "proj_sample0001" },
+    );
+    assert.ok(typeof syncRes !== "string");
+    const syncText = syncRes.content[0]!.type === "text" ? syncRes.content[0]!.text : "";
+    assert.ok(
+      syncText.includes("note: glob matched 0 working-tree files; synced commits only."),
+      `expected glob fallback note, got: ${syncText}`,
+    );
+
+    // R2 P1-1 & P2-A: 15 MiB double-hop exceeds 20 MiB guard outside a thread -> requires_ui_dialog, skips invalidateAll().
+    const beforeInv = invalidations;
+    const dialogRes = (await harness.callRpc("transferStart", {
+      action: "migrate",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/acme-app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/acme-app-copy",
+      mode: "commits",
+      destination: "isolated_ref",
+      migrationStrategy: "shallow",
+    })) as { requiresApproval: boolean; approval?: { requestId: string } | null };
+    assert.equal(dialogRes.requiresApproval, true);
+    assert.ok(dialogRes.approval?.requestId);
+    assert.equal(invalidations, beforeInv);
+
+    // R2 P2-A: cancelling in-thread approval card returns requiresApproval: false.
+    const cancelledRes = (await harness.callRpc("transferStart", {
+      action: "pull",
+      sourceHostId: "host_beta",
+      sourceRepoPath: "/repos/acme-app",
+      targetHostId: "host_alpha",
+      targetRepoPath: "/repos/acme-app",
+      mode: "commits",
+      destination: "isolated_ref",
+      threadId: "thr_sample0001",
+    })) as { requiresApproval: boolean; message: string };
+    assert.equal(approvalPromptCalls, 1);
+    assert.equal(cancelledRes.requiresApproval, false);
+    assert.ok(cancelledRes.message.toLowerCase().includes("cancel"));
+
+    await harness.lifecycle.dispose();
+  });
 });

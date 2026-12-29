@@ -1044,5 +1044,192 @@ describe("host-engine: file manifest, delta patch/full, worktrees & mutex/retry"
     assert.equal(isRealPathWithinAllowedRoots(path.join(aliasLink, "app"), [realTmp]), true);
     assert.equal(isRealPathWithinAllowedRoots(path.join(realTmp, "..", "escape"), [realTmp]), false);
     assert.equal(isRealPathWithinAllowedRoots(`${realTmp}\0evil`, [realTmp]), false);
+    await harness.experimental_dispose();
+  });
+
+  it("R2 P1-4/P2-B/P2-C: applies patch for spaced paths, falls back to full for quoted paths, blocks .git/ paths, and rejects bare CR / dual dev-null / empty patch headers", async () => {
+    const tmp = makeTempDir("gw-r2-delta-");
+    const dataDir = path.join(tmp, "data");
+    const srcRepo = path.join(tmp, "src");
+    mkdirSync(dataDir, { recursive: true });
+    initRepo(srcRepo);
+
+    const spacedRel = "dir with spaces/my file.txt";
+    const baseLines = Array.from({ length: 40 }, (_, i) => `line-${i + 1}: stable content value`).join("\n") + "\n";
+    commitFile(srcRepo, spacedRel, baseLines, "add spaced file");
+    const spacedBlobOid = execFileSync("git", ["rev-parse", `HEAD:${spacedRel}`], {
+      cwd: srcRepo,
+      encoding: "utf8",
+    }).trim();
+    const modifiedSpaced = baseLines.replace("line-20: stable content value", "line-20: UPDATED CONTENT VALUE");
+    writeFileSync(path.join(srcRepo, spacedRel), modifiedSpaced);
+
+    const quotedRel = 'dir/weird"file.txt';
+    commitFile(srcRepo, quotedRel, baseLines, "add quoted file");
+    const quotedBlobOid = execFileSync("git", ["rev-parse", `HEAD:${quotedRel}`], {
+      cwd: srcRepo,
+      encoding: "utf8",
+    }).trim();
+    const modifiedQuoted = baseLines.replace("line-10: stable content value", "line-10: QUOTED UPDATED");
+    writeFileSync(path.join(srcRepo, quotedRel), modifiedQuoted);
+
+    const harness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir, tempDir: path.join(tmp, "tmp") },
+    });
+    try {
+      const wt = await harness.experimental_call("createIsolatedWorktree", {
+        worktreeId: "wt_r2_spaced",
+        jobId: null,
+        repoPath: srcRepo,
+        baseRef: "HEAD",
+      });
+
+      // 1. Spaced path selects kind: "patch" (trailing `\t` on ---/+++ headers) and applies cleanly.
+      const packedSpaced = await harness.experimental_call("packFileDelta", {
+        jobId: "r2_spaced_patch",
+        repoPath: srcRepo,
+        paths: [spacedRel],
+        knownTargetBaseOids: { [spacedRel]: spacedBlobOid },
+        preferredEncoding: "identity",
+      });
+      assert.equal(packedSpaced.patchCount, 1);
+      await harness.experimental_call("applyFileDelta", {
+        jobId: "r2_spaced_patch",
+        repoPath: srcRepo,
+        targetWorktreePath: wt.worktreePath,
+        expectedArtifactSha256: packedSpaced.artifactSha256,
+        encoding: packedSpaced.encoding,
+        destination: "isolated_worktree",
+      });
+      assert.equal(readFileSync(path.join(wt.worktreePath, spacedRel), "utf8"), modifiedSpaced);
+
+      // 2. Quoted path (`"`) falls back to kind: "full" (patchCount === 0) and applies cleanly.
+      const packedQuoted = await harness.experimental_call("packFileDelta", {
+        jobId: "r2_quoted_full",
+        repoPath: srcRepo,
+        paths: [quotedRel],
+        knownTargetBaseOids: { [quotedRel]: quotedBlobOid },
+        preferredEncoding: "identity",
+      });
+      assert.equal(packedQuoted.patchCount, 0);
+      await harness.experimental_call("applyFileDelta", {
+        jobId: "r2_quoted_full",
+        repoPath: srcRepo,
+        targetWorktreePath: wt.worktreePath,
+        expectedArtifactSha256: packedQuoted.artifactSha256,
+        encoding: packedQuoted.encoding,
+        destination: "isolated_worktree",
+      });
+      assert.equal(readFileSync(path.join(wt.worktreePath, quotedRel), "utf8"), modifiedQuoted);
+
+      // 3. `.git/` paths (case-insensitive, nested) blocked in packFileDelta AND applyFileDelta.
+      await assert.rejects(
+        () =>
+          harness.experimental_call("packFileDelta", {
+            jobId: "r2_pack_git_block",
+            repoPath: srcRepo,
+            paths: [".git/hooks/post-checkout"],
+            preferredEncoding: "identity",
+          }),
+        /GIT_DIR_BLOCKED/,
+      );
+
+      const makeFrame = (entryPath: string, kind: "full" | "patch", payloadText: string) => {
+        const payload = Buffer.from(payloadText, "utf8");
+        const headerJson = Buffer.from(
+          JSON.stringify({
+            version: 1,
+            entries: [
+              {
+                path: entryPath,
+                status: "A",
+                mode: "100755",
+                kind,
+                byteLength: payload.length,
+                sha256: createHash("sha256").update(payload).digest("hex"),
+                baseBlobOid: null,
+              },
+            ],
+          }),
+          "utf8",
+        );
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(headerJson.length, 0);
+        return Buffer.concat([Buffer.from("GWD1", "ascii"), lenBuf, headerJson, payload]);
+      };
+
+      const targetDirect = path.join(tmp, "direct-dst");
+      initRepo(targetDirect);
+      for (const [idx, badPath] of [".git/hooks/post-checkout", "sub/.git/HEAD", ".GIT/config"].entries()) {
+        const frame = makeFrame(badPath, "full", "#!/bin/sh\necho pwned\n");
+        const jobId = `r2_git_dir_${idx}`;
+        const sha = createHash("sha256").update(frame).digest("hex");
+        await harness.experimental_call("writeChunk", {
+          jobId,
+          artifactKind: "delta",
+          chunkIndex: 0,
+          totalChunks: 1,
+          chunkSha256: sha,
+          payloadBase64: frame.toString("base64"),
+        });
+        await assert.rejects(
+          () =>
+            harness.experimental_call("applyFileDelta", {
+              jobId,
+              repoPath: targetDirect,
+              expectedArtifactSha256: sha,
+              encoding: "identity",
+              destination: "direct_worktree",
+            }),
+          /GIT_DIR_BLOCKED/,
+        );
+      }
+      assert.equal(existsSync(path.join(targetDirect, ".git", "hooks", "post-checkout")), false);
+      assert.equal(existsSync(path.join(targetDirect, "sub", ".git", "HEAD")), false);
+
+      // 4. Bare `\r`, dual `/dev/null`, and header-only empty patch are rejected with INVALID_PATCH.
+      const invalidPatches = [
+        {
+          name: "bare CR",
+          patch: `diff --git a/${spacedRel} b/${spacedRel}\n--- a/${spacedRel}\t\n+++ b/${spacedRel}\t\n@@ -1 +1 @@\n-old\rline\n+newline\n`,
+        },
+        {
+          name: "dual /dev/null",
+          patch: `diff --git a/${spacedRel} b/${spacedRel}\n--- /dev/null\n+++ /dev/null\n@@ -0,0 +1 @@\n+x\n`,
+        },
+        {
+          name: "empty header-only patch",
+          patch: `diff --git a/${spacedRel} b/${spacedRel}\nindex 1111111..2222222 100644\n--- a/${spacedRel}\t\n+++ b/${spacedRel}\t\n`,
+        },
+      ];
+      for (let i = 0; i < invalidPatches.length; i += 1) {
+        const frame = makeFrame(spacedRel, "patch", invalidPatches[i]!.patch);
+        const jobId = `r2_inv_patch_${i}`;
+        const sha = createHash("sha256").update(frame).digest("hex");
+        await harness.experimental_call("writeChunk", {
+          jobId,
+          artifactKind: "delta",
+          chunkIndex: 0,
+          totalChunks: 1,
+          chunkSha256: sha,
+          payloadBase64: frame.toString("base64"),
+        });
+        await assert.rejects(
+          () =>
+            harness.experimental_call("applyFileDelta", {
+              jobId,
+              repoPath: srcRepo,
+              targetWorktreePath: wt.worktreePath,
+              expectedArtifactSha256: sha,
+              encoding: "identity",
+              destination: "isolated_worktree",
+            }),
+          /INVALID_PATCH/,
+          `expected INVALID_PATCH for ${invalidPatches[i]!.name}`,
+        );
+      }
+    } finally {
+      await harness.experimental_dispose();
+    }
   });
 });

@@ -522,4 +522,55 @@ describe("Wave 4 cross-seam parity regressions", () => {
     assert.ok(approvalSrc.includes("ErrorRecoveryCard"));
     assert.equal(approvalSrc.includes("moreCount} more"), false);
   });
+
+  it("Final Seal R2 UI invariants: MigrateDialog transition guard, ApprovalConfirmDialog safety, stable hook refs, and clean Chinese copy", () => {
+    const migrateSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/mesh-panel/MigrateDialog.tsx"),
+      "utf8",
+    );
+    assert.ok(migrateSrc.includes("wasOpenRef"));
+    assert.ok(migrateSrc.includes("targetPathTouchedRef"));
+    assert.ok(migrateSrc.includes('resolved.outcome !== "approved"'));
+
+    const confirmSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/components/ApprovalConfirmDialog.tsx"),
+      "utf8",
+    );
+    assert.ok(confirmSrc.includes("hideCloseButton"));
+    assert.ok(confirmSrc.includes("onInteractOutside"));
+
+    const hooksSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/hooks/use-gangway-rpc.ts"),
+      "utf8",
+    );
+    assert.ok(hooksSrc.includes("EMPTY_ARRAY"));
+    assert.ok(hooksSrc.includes("refetchRef"));
+    assert.equal(hooksSrc.includes("useReconnectTrigger"), false);
+
+    const meshSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/mesh-panel/MeshPage.tsx"),
+      "utf8",
+    );
+    assert.ok(meshSrc.includes("topology.defaultAllowedCloneRoots"));
+    assert.ok(meshSrc.includes("解除配对"));
+    assert.ok(meshSrc.includes("linkSelectedDistinctHosts"));
+    assert.equal(meshSrc.includes("RTT ${"), false);
+
+    const popupSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/composer/PeerContextPopup.tsx"),
+      "utf8",
+    );
+    const tabSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/thread-tab/PeerSyncTab.tsx"),
+      "utf8",
+    );
+    const settingsSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/settings/SettingsSection.tsx"),
+      "utf8",
+    );
+    assert.equal(popupSrc.includes("Mesh 页面"), false);
+    assert.equal(tabSrc.includes("Mesh 页面"), false);
+    assert.equal(tabSrc.includes("Mesh 矩阵"), false);
+    assert.equal(settingsSrc.includes("Mesh 扫描"), false);
+  });
 });

@@ -482,7 +482,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           caller: "ui",
           signal: ctx.experimental_signal,
         });
-        if (!input.dryRun) invalidateAll();
+        if (!input.dryRun && res.status !== "requires_ui_dialog") invalidateAll();
         return {
           job: res.job,
           estimatedWireBytes:
@@ -490,9 +490,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             res.decision?.estimatedWireBytes ??
             res.job?.wireBytesTransferred ??
             0,
-          requiresApproval:
-            res.status === "requires_ui_dialog" ||
-            Boolean(res.decision?.requiresApproval && !res.job && res.status !== "dry_run"),
+          requiresApproval: res.status === "requires_ui_dialog",
           approval:
             res.status === "requires_ui_dialog" && res.approval
               ? {
@@ -522,7 +520,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           caller: "ui",
           signal: ctx.experimental_signal,
         });
-        if (!input.dryRun) invalidateAll();
+        if (!input.dryRun && offload.status !== "requires_ui_dialog") invalidateAll();
         return {
           job: offload.syncResult.job,
           estimatedWireBytes:
@@ -530,13 +528,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
             offload.syncResult.decision?.estimatedWireBytes ??
             offload.syncResult.job?.wireBytesTransferred ??
             0,
-          requiresApproval:
-            offload.status === "requires_ui_dialog" ||
-            Boolean(
-              offload.syncResult.decision?.requiresApproval &&
-                !offload.syncResult.job &&
-                offload.status !== "dry_run",
-            ),
+          requiresApproval: offload.status === "requires_ui_dialog",
           approval:
             offload.status === "requires_ui_dialog" && offload.syncResult.approval
               ? {
@@ -565,7 +557,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
         caller: "ui",
         signal: ctx.experimental_signal,
       });
-      if (!input.dryRun) invalidateAll();
+      if (!input.dryRun && res.status !== "requires_ui_dialog") invalidateAll();
       return {
         job: res.job,
         estimatedWireBytes:
@@ -573,9 +565,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
           res.decision?.estimatedWireBytes ??
           res.job?.wireBytesTransferred ??
           0,
-        requiresApproval:
-          res.status === "requires_ui_dialog" ||
-          Boolean(res.decision?.requiresApproval && !res.job && res.status !== "dry_run"),
+        requiresApproval: res.status === "requires_ui_dialog",
         approval:
           res.status === "requires_ui_dialog" && res.approval
             ? {

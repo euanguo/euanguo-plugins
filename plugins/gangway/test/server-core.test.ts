@@ -2090,4 +2090,54 @@ describe("Final Seal regressions (P0-1, P0-3, P1-1, P1-4, P1-5)", () => {
     assert.deepEqual(capturedApplies[0]?.expectedTargetHashes, { "a.ts": "2".repeat(64) });
     db.close();
   });
+
+  it("R2 P1-2: offline remote host with empty allowedCloneRoots preserves SQLite cache and reports stale: true", async () => {
+    const { db, store } = createMemoryStore();
+    store.updateMachineRuntime({
+      hostId: "host_beta",
+      label: "Beta",
+      online: false,
+      lastSeenAtMs: Date.now() - 60_000,
+    });
+    store.upsertRepoInstance(
+      makeRepoInstance("host_beta", "/repos/acme-app", { displayName: "acme-app" }),
+    );
+    const hostClient: HostRpcClient = {
+      async call(method) {
+        if (method === "probeCapabilities") {
+          throw new Error("ECONNREFUSED: host_beta is offline");
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+    const registry = new TopologyRegistry({
+      store,
+      hostClient: hostClient as never,
+      sdk: {
+        async listHosts() {
+          return [{ id: "host_beta", name: "Beta", connected: false }];
+        },
+        async listProjects() {
+          return [];
+        },
+        async discoverRepos() {
+          throw new Error("ECONNREFUSED: host_beta is offline");
+        },
+      },
+      options: {
+        defaultSearchRoots: () => [],
+      },
+    });
+    const topo = await registry.getTopology({ forceRefresh: true });
+    assert.equal(topo.stale, true);
+    const betaInstances = topo.repos.flatMap((g) =>
+      g.instances.filter((i) => i.hostId === "host_beta"),
+    );
+    assert.equal(betaInstances.length, 1);
+    assert.equal(betaInstances[0]?.repoPath, "/repos/acme-app");
+    assert.equal(betaInstances[0]?.stale, true);
+    assert.ok(store.getRepoInstance("host_beta", "/repos/acme-app"));
+    assert.equal(store.getRepoInstance("host_beta", "/repos/acme-app")?.stale, true);
+    db.close();
+  });
 });

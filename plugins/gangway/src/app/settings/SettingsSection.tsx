@@ -139,7 +139,7 @@ export function SettingsSection() {
           </div>
         ) : machines.length === 0 ? (
           <SettingsListMessage>
-            暂未检测到已注册设备。接入设备并打开 Mesh 扫描后将自动出现在此处。
+            暂未检测到已注册设备。接入设备并打开仓库拓扑页扫描后将自动出现在此处。
           </SettingsListMessage>
         ) : (
           machines.map((machine) => {

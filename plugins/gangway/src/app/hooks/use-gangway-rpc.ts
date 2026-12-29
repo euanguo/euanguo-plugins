@@ -7,7 +7,6 @@ import {
 } from "react";
 import {
   experimental_useRpcQuery,
-  useRealtimeConnectionState,
   useRpc,
   type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
@@ -62,30 +61,13 @@ function useOptimisticBinding(threadId: string | null): {
   };
 }
 
-function useReconnectTrigger(onReconnect: () => void, enabled: boolean) {
-  const connState = useRealtimeConnectionState();
-  const prevRef = useRef(connState);
-  const cbRef = useRef(onReconnect);
-  cbRef.current = onReconnect;
-
-  useEffect(() => {
-    const prev = prevRef.current;
-    prevRef.current = connState;
-    if (
-      enabled &&
-      prev === "reconnecting" &&
-      connState === "connected"
-    ) {
-      cbRef.current();
-    }
-  }, [connState, enabled]);
-}
-
 const EMPTY_INPUT = {} as const;
+const EMPTY_ARRAY: readonly never[] = [];
 
 /**
  * Live topology query backed by `experimental_useRpcQuery` so server-side
  * `bb.rpc.experimental_invalidateAll()` updates mounted views automatically.
+ * BB SDK reconnect automatically invalidates all active plugin queries.
  */
 export function useGangwayTopology(options?: {
   readonly enabled?: boolean;
@@ -99,6 +81,8 @@ export function useGangwayTopology(options?: {
     input: EMPTY_INPUT,
     enabled,
   });
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
 
   const refresh = useCallback(
     async (forceRefresh = true) => {
@@ -109,19 +93,15 @@ export function useGangwayTopology(options?: {
           // Proceed to refetch so error state updates cleanly via query host.
         }
       }
-      await query.refetch();
+      await refetchRef.current();
     },
-    [query, rpc],
+    [rpc],
   );
 
-  useReconnectTrigger(() => {
-    void refresh(true);
-  }, enabled);
-
   return {
-    machines: query.data?.machines ?? [],
-    repos: query.data?.repos ?? [],
-    defaultAllowedCloneRoots: query.data?.defaultAllowedCloneRoots ?? [],
+    machines: query.data?.machines ?? EMPTY_ARRAY,
+    repos: query.data?.repos ?? EMPTY_ARRAY,
+    defaultAllowedCloneRoots: query.data?.defaultAllowedCloneRoots ?? EMPTY_ARRAY,
     scannedAtMs: query.data?.scannedAtMs ?? null,
     stale: query.data?.stale ?? false,
     isLoading: query.isLoading,
@@ -152,6 +132,8 @@ export function useGangwayThreadSummary(
     input,
     enabled,
   });
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
   const optimistic = useOptimisticBinding(threadId);
 
   // Clear local optimistic override once the server query delivers a matching or refreshed value.
@@ -182,20 +164,16 @@ export function useGangwayThreadSummary(
           // Allow query.refetch() to report error cleanly.
         }
       }
-      await query.refetch();
+      await refetchRef.current();
       optimisticBindings.delete(threadId);
     },
-    [query, rpc, threadId],
+    [rpc, threadId],
   );
-
-  useReconnectTrigger(() => {
-    void refresh(true);
-  }, enabled);
 
   return {
     repoKey: query.data?.repoKey ?? optimistic.value?.repoKey ?? null,
     localInstance: query.data?.localInstance ?? null,
-    peers: query.data?.peers ?? [],
+    peers: query.data?.peers ?? EMPTY_ARRAY,
     binding: optimistic.hasOverride
       ? optimistic.value
       : (query.data?.binding ?? null),
@@ -221,25 +199,23 @@ export function useGangwayJobs(options?: {
     input,
     enabled,
   });
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
 
-  const jobs = query.data?.jobs ?? [];
+  const jobs = query.data?.jobs ?? EMPTY_ARRAY;
   const hasActiveJobs = jobs.some((job) => isActiveJobPhase(job.phase));
 
   const refresh = useCallback(async (_force = true) => {
-    await query.refetch();
-  }, [query]);
+    await refetchRef.current();
+  }, []);
 
   useEffect(() => {
     if (!enabled || !hasActiveJobs) return;
     const timer = window.setInterval(() => {
-      void query.refetch();
+      void refetchRef.current();
     }, GANGWAY_ACTIVE_JOB_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [enabled, hasActiveJobs, query]);
-
-  useReconnectTrigger(() => {
-    void refresh(true);
-  }, enabled);
+  }, [enabled, hasActiveJobs]);
 
   return {
     jobs,
@@ -259,17 +235,15 @@ export function useGangwayWorktrees(options?: { readonly enabled?: boolean }) {
     input: EMPTY_INPUT,
     enabled,
   });
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
 
   const refresh = useCallback(async (_force = true) => {
-    await query.refetch();
-  }, [query]);
-
-  useReconnectTrigger(() => {
-    void refresh(true);
-  }, enabled);
+    await refetchRef.current();
+  }, []);
 
   return {
-    worktrees: query.data?.worktrees ?? [],
+    worktrees: query.data?.worktrees ?? EMPTY_ARRAY,
     isLoading: query.isLoading,
     isRefreshing: query.isFetching && query.data !== undefined,
     error: query.error,
@@ -285,10 +259,12 @@ export function useGangwayTrafficLedger(windowDays = 30) {
     input,
     enabled: true,
   });
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
 
   const refresh = useCallback(async () => {
-    await query.refetch();
-  }, [query]);
+    await refetchRef.current();
+  }, []);
 
   return {
     data: query.data ?? null,
@@ -308,14 +284,16 @@ export function useGangwayMachineConfig(options?: {
     input: EMPTY_INPUT,
     enabled,
   });
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
 
   const refresh = useCallback(async () => {
-    await query.refetch();
-  }, [query]);
+    await refetchRef.current();
+  }, []);
 
   return {
-    machines: query.data?.machines ?? [],
-    defaultAllowedCloneRoots: query.data?.defaultAllowedCloneRoots ?? [],
+    machines: query.data?.machines ?? EMPTY_ARRAY,
+    defaultAllowedCloneRoots: query.data?.defaultAllowedCloneRoots ?? EMPTY_ARRAY,
     isLoading: query.isLoading,
     error: query.error,
     refresh,

@@ -62,8 +62,12 @@ export function ApprovalConfirmDialog({
     >
       <DialogContent
         className="max-w-lg"
+        hideCloseButton
         onKeyDown={handleKeyDown}
         onEscapeKeyDown={(event) => {
+          event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
           event.preventDefault();
         }}
       >

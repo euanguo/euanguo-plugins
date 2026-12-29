@@ -695,6 +695,10 @@ export async function collectFileManifest(
   };
 }
 
+function isGitDirPath(relPath: string): boolean {
+  return relPath.split("/").some((seg) => seg.toLowerCase() === ".git");
+}
+
 export async function packFileDelta(
   dataDir: string,
   input: {
@@ -721,6 +725,12 @@ export async function packFileDelta(
     const norm = normalizeRelativePosixPath(raw);
     if (!norm.ok) {
       throw new GitExecError("GIT_INVALID_ARG", `Invalid delta path "${raw}": ${norm.reason}`);
+    }
+    if (isGitDirPath(norm.path)) {
+      throw new GitExecError(
+        "GIT_INVALID_ARG",
+        `GIT_DIR_BLOCKED: refusing to pack .git path ${norm.path}.`,
+      );
     }
     if (seen.has(norm.path)) continue;
     seen.add(norm.path);
@@ -789,8 +799,11 @@ export async function packFileDelta(
     totalRawBytes += fullBuf.length;
 
     const knownBaseOid = input.knownTargetBaseOids?.[relPath]?.toLowerCase();
+    // Paths containing `"` or `\` are C-quoted by `git diff`; fall back to full content cleanly.
+    const requiresGitQuote = /["\\]/.test(relPath);
     const canTryPatch =
       !isBinary &&
+      !requiresGitQuote &&
       indexInfo !== undefined &&
       knownBaseOid !== undefined &&
       knownBaseOid === indexInfo.blobOid.toLowerCase();
@@ -896,6 +909,12 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
     );
   }
   const normalized = payload.toString("utf8").replace(/\r\n/g, "\n");
+  if (normalized.includes("\r")) {
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `INVALID_PATCH: bare CR (\\r) rejected for patch entry ${expectedPath}.`,
+    );
+  }
   const lines = normalized.split("\n");
   // Drop a single trailing empty element produced by final newline.
   if (lines.length > 0 && lines[lines.length - 1] === "") {
@@ -917,6 +936,11 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
   }
 
   let idx = 1;
+  let sawFromHeader = false;
+  let sawToHeader = false;
+  let fromIsDevNull = false;
+  let toIsDevNull = false;
+  let sawModeChange = false;
   // Parse strictly single-file headers until the first hunk or EOF.
   while (idx < lines.length) {
     const line = lines[idx]!;
@@ -950,6 +974,7 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
           `INVALID_PATCH: disallowed file mode "${mode}" for ${expectedPath}.`,
         );
       }
+      sawModeChange = true;
       idx += 1;
       continue;
     }
@@ -961,6 +986,7 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
           `INVALID_PATCH: disallowed file mode "${mode}" for ${expectedPath}.`,
         );
       }
+      sawModeChange = true;
       idx += 1;
       continue;
     }
@@ -972,6 +998,7 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
           `INVALID_PATCH: disallowed old mode "${mode}" for ${expectedPath}.`,
         );
       }
+      sawModeChange = true;
       idx += 1;
       continue;
     }
@@ -983,6 +1010,7 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
           `INVALID_PATCH: disallowed new mode "${mode}" for ${expectedPath}.`,
         );
       }
+      sawModeChange = true;
       idx += 1;
       continue;
     }
@@ -1004,22 +1032,44 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
       continue;
     }
     if (line.startsWith("--- ")) {
-      if (line !== "--- /dev/null" && line !== `--- a/${expectedPath}`) {
+      if (sawFromHeader) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: duplicate source path header for ${expectedPath}.`,
+        );
+      }
+      const isDevNull = line === "--- /dev/null";
+      const isExactOrTab =
+        line === `--- a/${expectedPath}` || line === `--- a/${expectedPath}\t`;
+      if (!isDevNull && !isExactOrTab) {
         throw new GitExecError(
           "GIT_INVALID_ARG",
           `INVALID_PATCH: source path header mismatch for ${expectedPath} (got "${line}").`,
         );
       }
+      sawFromHeader = true;
+      fromIsDevNull = isDevNull;
       idx += 1;
       continue;
     }
     if (line.startsWith("+++ ")) {
-      if (line !== "+++ /dev/null" && line !== `+++ b/${expectedPath}`) {
+      if (sawToHeader) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `INVALID_PATCH: duplicate target path header for ${expectedPath}.`,
+        );
+      }
+      const isDevNull = line === "+++ /dev/null";
+      const isExactOrTab =
+        line === `+++ b/${expectedPath}` || line === `+++ b/${expectedPath}\t`;
+      if (!isDevNull && !isExactOrTab) {
         throw new GitExecError(
           "GIT_INVALID_ARG",
           `INVALID_PATCH: target path header mismatch for ${expectedPath} (got "${line}").`,
         );
       }
+      sawToHeader = true;
+      toIsDevNull = isDevNull;
       idx += 1;
       continue;
     }
@@ -1029,7 +1079,15 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
     );
   }
 
+  if (fromIsDevNull && toIsDevNull) {
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `INVALID_PATCH: both --- /dev/null and +++ /dev/null rejected for ${expectedPath}.`,
+    );
+  }
+
   // Validate hunk structure strictly so a trailing `diff --git` cannot be smuggled in.
+  let hunkCount = 0;
   while (idx < lines.length) {
     const line = lines[idx]!;
     const match = HUNK_HEADER_RE.exec(line);
@@ -1039,6 +1097,7 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
         `INVALID_PATCH: expected hunk header for ${expectedPath}, got "${line.slice(0, 64)}".`,
       );
     }
+    hunkCount += 1;
     let oldRemaining = match[2] === undefined ? 1 : Number.parseInt(match[2], 10);
     let newRemaining = match[4] === undefined ? 1 : Number.parseInt(match[4], 10);
     idx += 1;
@@ -1092,6 +1151,13 @@ function assertSingleFilePatchPayload(payload: Buffer, expectedPath: string): vo
       idx += 1;
     }
   }
+
+  if (!sawModeChange && hunkCount === 0) {
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `INVALID_PATCH: empty patch header without mode change or hunk for ${expectedPath}.`,
+    );
+  }
 }
 
 async function currentFileShaOrNull(absPath: string): Promise<string | null> {
@@ -1142,6 +1208,12 @@ export async function applyFileDelta(
       throw new GitExecError("GIT_INVALID_ARG", `Invalid entry path "${entry.path}": ${norm.reason}`);
     }
     entry.path = norm.path;
+    if (isGitDirPath(entry.path)) {
+      throw new GitExecError(
+        "GIT_INVALID_ARG",
+        `GIT_DIR_BLOCKED: refusing to apply .git path ${entry.path}.`,
+      );
+    }
     if (isSecretPath(entry.path)) {
       throw new GitExecError("GIT_INVALID_ARG", `SECRET_BLOCKED: refusing to apply secret path ${entry.path}.`);
     }

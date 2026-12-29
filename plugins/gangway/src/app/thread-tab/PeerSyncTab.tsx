@@ -464,8 +464,18 @@ export function PeerSyncTab({
         requestId: pendingApproval.payload.requestId,
         decision,
       });
-      if (decision === "rejected" || resolved.outcome !== "approved") {
+      if (decision === "rejected") {
         setPendingApproval(null);
+        return;
+      }
+      if (resolved.outcome !== "approved") {
+        const msg = resolved.message || "确认记录已失效，请重新发起操作。";
+        setPendingApproval(null);
+        setActionError(msg);
+        experimental_showErrorToast({
+          error: new Error(msg),
+          fallbackMessage: msg,
+        });
         return;
       }
       await pendingApproval.retry(resolved.requestId);
@@ -522,7 +532,7 @@ export function PeerSyncTab({
       <div className="flex flex-col items-start gap-3 p-4">
         <EmptyState
           icon="FolderGit2"
-          message="当前线程仓库暂无已配对的其他设备。你可以在 Mesh 页面将它迁移到另一台设备或手动确认配对。"
+          message="当前线程仓库暂无已配对的其他设备。你可以在仓库拓扑页将它迁移到另一台设备或手动确认配对。"
         />
         <Button
           type="button"
@@ -530,7 +540,7 @@ export function PeerSyncTab({
           size="sm"
           onClick={() => navigate.toPluginPanel(GANGWAY_MESH_PANEL_PATH)}
         >
-          打开 Mesh 矩阵
+          打开仓库拓扑页
         </Button>
       </div>
     );

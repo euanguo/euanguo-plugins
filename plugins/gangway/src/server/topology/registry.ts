@@ -487,6 +487,8 @@ export class TopologyRegistry {
     const collected = new Map<string, RepoInstance>();
     const startMs = this.now();
     let probedCaps = false;
+    let probeFailed = false;
+    let hostResponded = false;
 
     // Source 0: best-effort host capabilities probe (Node version, encodings/zstd, git version).
     try {
@@ -499,6 +501,7 @@ export class TopologyRegistry {
       );
       if (caps && typeof caps === "object" && Array.isArray(caps.supportedEncodings)) {
         probedCaps = true;
+        hostResponded = true;
         this.store.updateMachineRuntime({
           hostId: input.hostId,
           online: true,
@@ -508,6 +511,7 @@ export class TopologyRegistry {
         });
       }
     } catch {
+      probeFailed = true;
       // Fault-tolerant: continue scanning repos even if probeCapabilities is unsupported or times out.
     }
 
@@ -520,6 +524,7 @@ export class TopologyRegistry {
             { hostId: input.hostId, signal: sig, timeoutMs: this.remoteTimeoutMs },
           ),
         );
+        hostResponded = true;
         const rttMs = Math.max(0, this.now() - startMs);
         this.store.updateMachineRuntime({
           hostId: input.hostId,
@@ -578,6 +583,7 @@ export class TopologyRegistry {
         if (outcome.instance) {
           collected.set(id, outcome.instance);
           if (outcome.instance.stale) hadHostError = true;
+          else hostResponded = true;
         } else if (!outcome.pathMissingOrNotGit) {
           hadHostError = true;
         }
@@ -585,8 +591,13 @@ export class TopologyRegistry {
     };
     await Promise.all(Array.from({ length: maxConcurrency }, () => worker()));
 
-    // If host scan failed and we got no fresh repos (nor capabilities), fall back to SQLite marked stale.
-    if (collected.size === 0 && hadHostError && !probedCaps) {
+    // Never treat an unprobed / offline remote host with empty searchRoots as a healthy empty scan.
+    if (!hostResponded && collected.size === 0 && (probeFailed || machine?.online === false)) {
+      hadHostError = true;
+    }
+
+    // If host scan failed and we got no fresh repos (nor any healthy response), fall back to SQLite marked stale.
+    if (collected.size === 0 && hadHostError && !hostResponded) {
       this.store.updateMachineRuntime({ hostId: input.hostId, online: false });
       this.store.markHostReposStale(input.hostId);
       const staleCached = this.store.listRepoInstances({ hostId: input.hostId });
@@ -614,9 +625,9 @@ export class TopologyRegistry {
       }
     }
 
-    // When the host scan completed without host/transport errors, prune stale
-    // DB rows for repositories that no longer exist on disk or in projects.
-    if (!hadHostError && (probedCaps || collected.size > 0 || searchRoots.length === 0)) {
+    // When the host scan completed without host/transport errors AND we received
+    // an explicit healthy host response, prune DB rows for repositories that no longer exist.
+    if (!hadHostError && (probedCaps || hostResponded || collected.size > 0)) {
       const keepIds = [...collected.keys()];
       this.store.deleteMissingRepoInstances(input.hostId, keepIds);
       const prefix = `${input.hostId}:`;
