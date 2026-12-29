@@ -21,6 +21,7 @@ import {
   findSidebarRowItemPlacement,
   isSidebarRowCompact,
 } from "@/lib/domain/thread-row-layout";
+import { describeDiffDisplay } from "@/lib/domain/workspace";
 import type { WorkspaceChangeCount } from "@/lib/ui/workspace-change-counts";
 
 export function useThreadCardModel(input: {
@@ -115,6 +116,8 @@ export function useThreadCardModel(input: {
 
   const suppressRedundantWorktreeMeta =
     Boolean(input.inWorktreeGroup) && preferences.dedupeWorktreeRows;
+  const suppressRedundantWorktreeDiff =
+    suppressRedundantWorktreeMeta && preferences.workspaceShowDiff;
 
   const branchPlacement = findSidebarRowItemPlacement(rowLayout, "branch");
   const showBranchElement =
@@ -124,10 +127,9 @@ export function useThreadCardModel(input: {
   const branchCompact = branchPlacement.form === "compact";
 
   const showDiffElement =
-    !suppressRedundantWorktreeMeta &&
+    !suppressRedundantWorktreeDiff &&
     findSidebarRowItemPlacement(rowLayout, "diff").visible &&
-    input.changes !== null &&
-    (input.changes.insertions > 0 || input.changes.deletions > 0);
+    describeDiffDisplay(input.changes, preferences.diffDisplayMode) !== null;
   const showPrElement =
     findSidebarRowItemPlacement(rowLayout, "pullRequest").visible &&
     input.hasPullRequest;

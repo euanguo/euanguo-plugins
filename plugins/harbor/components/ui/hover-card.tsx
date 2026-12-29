@@ -10,7 +10,7 @@ import {
 import { cn } from "@/lib/ui/utils";
 
 const INTERACTIVE_ROW_CONTROL_SELECTOR =
-  "[data-bb-icon-button], [data-harbor-row-menu-trigger], [data-harbor-tooltip-trigger]";
+  "[data-bb-icon-button], [data-harbor-row-menu-trigger], [data-harbor-tooltip-trigger], [data-harbor-rollup-jump]";
 
 /**
  * Lightweight preview row for a sidebar HoverCard.

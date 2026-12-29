@@ -111,6 +111,7 @@ export function useInboxTreeContexts({
       onRenameWorktree: inboxActions.renameWorktree,
       onSetFeatureRowIcon: inboxActions.setFeatureRowIcon,
       onResetFeatureRowIcons: inboxActions.resetFeatureRowIcons,
+      onPatchAppearance: inboxActions.patchAppearance,
       ...featureSurface.workspaceHandlers,
     }),
     [
@@ -145,6 +146,7 @@ export function useInboxTreeContexts({
       inboxActions.renameWorktree,
       inboxActions.setFeatureRowIcon,
       inboxActions.resetFeatureRowIcons,
+      inboxActions.patchAppearance,
       featureSurface.workspaceHandlers,
     ],
   );

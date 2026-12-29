@@ -6,6 +6,11 @@ import {
 import { RowMenu, type RowMenuChoice, type RowMenuItem } from "@/components/inbox/row-context-menu";
 import { useTreeActions, useTreeLiveState } from "@/components/inbox/tree-row-handlers-context";
 import { copyWithAnnouncement } from "@/lib/ui/clipboard";
+import {
+  WORKSPACE_ROW_BADGE_ITEMS,
+  visibleWorkspaceRowBadgeCount,
+  workspaceRowBadgePatch,
+} from "@/lib/domain/preferences";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import type { WorkspaceNode } from "@/lib/domain/tree";
 import type { Workspace } from "@/lib/domain/workspace-index";
@@ -213,6 +218,125 @@ export function useWorkspaceRowMenuModel({
     });
   }
 
+  const patchAppearance = treeActions.onPatchAppearance;
+  const prefs = treeActions.preferences;
+  const customizationItems: RowMenuItem[] = patchAppearance
+    ? [
+        {
+          key: "row-badges",
+          icon: "SlidersHorizontal",
+          label: "Row layout & badges",
+          hint: `${prefs.workspaceRowLayout === "two-line" ? "2-line" : "1-line"} · ${visibleWorkspaceRowBadgeCount(prefs)}/${WORKSPACE_ROW_BADGE_ITEMS.length}`,
+          separatorBefore: true,
+          selectionMode: "multiple",
+          choices: [
+            {
+              key: "two-line",
+              label: "Two-line layout",
+              checked: prefs.workspaceRowLayout === "two-line",
+              keepOpen: true,
+              onSelect: () =>
+                patchAppearance({
+                  workspaceRowLayout:
+                    prefs.workspaceRowLayout === "two-line" ? "single-line" : "two-line",
+                }),
+            },
+            {
+              key: "separate-glyph",
+              label: "Separate status & folder icon",
+              checked: prefs.workspaceGlyphMode === "separate",
+              keepOpen: true,
+              onSelect: () =>
+                patchAppearance({
+                  workspaceGlyphMode:
+                    prefs.workspaceGlyphMode === "separate" ? "merged" : "separate",
+                }),
+            },
+            ...WORKSPACE_ROW_BADGE_ITEMS.map((item) => ({
+              key: item.id,
+              label: item.label,
+              checked: prefs[item.appearanceKey],
+              keepOpen: true,
+              onSelect: () =>
+                patchAppearance(
+                  workspaceRowBadgePatch(item.id, !prefs[item.appearanceKey]),
+                ),
+            })),
+          ],
+        },
+        {
+          key: "machine-badge",
+          icon: "Laptop",
+          label: "Machine badge",
+          hint:
+            prefs.workspaceHostScope === "off"
+              ? "Hidden"
+              : `${prefs.workspaceHostScope === "remote-only" ? "Remote" : "All"} · ${prefs.workspaceHostStyle === "icon" ? "Icon" : "Name"}`,
+          choices: [
+            {
+              key: "remote-icon",
+              label: "Remote · Icon only",
+              checked:
+                prefs.workspaceHostScope === "remote-only" &&
+                prefs.workspaceHostStyle === "icon",
+              keepOpen: true,
+              onSelect: () =>
+                patchAppearance({
+                  workspaceHostScope: "remote-only",
+                  workspaceHostStyle: "icon",
+                }),
+            },
+            {
+              key: "remote-label",
+              label: "Remote · Icon & name",
+              checked:
+                prefs.workspaceHostScope === "remote-only" &&
+                prefs.workspaceHostStyle === "label",
+              keepOpen: true,
+              onSelect: () =>
+                patchAppearance({
+                  workspaceHostScope: "remote-only",
+                  workspaceHostStyle: "label",
+                }),
+            },
+            {
+              key: "always-icon",
+              label: "All machines · Icon only",
+              checked:
+                prefs.workspaceHostScope === "always" &&
+                prefs.workspaceHostStyle === "icon",
+              keepOpen: true,
+              onSelect: () =>
+                patchAppearance({
+                  workspaceHostScope: "always",
+                  workspaceHostStyle: "icon",
+                }),
+            },
+            {
+              key: "always-label",
+              label: "All machines · Icon & name",
+              checked:
+                prefs.workspaceHostScope === "always" &&
+                prefs.workspaceHostStyle === "label",
+              keepOpen: true,
+              onSelect: () =>
+                patchAppearance({
+                  workspaceHostScope: "always",
+                  workspaceHostStyle: "label",
+                }),
+            },
+            {
+              key: "off",
+              label: "Hidden",
+              checked: prefs.workspaceHostScope === "off",
+              keepOpen: true,
+              onSelect: () => patchAppearance({ workspaceHostScope: "off" }),
+            },
+          ],
+        },
+      ]
+    : [];
+
   items.push(
     { key: "copy", icon: "Copy", label: "Copy", separatorBefore: true, choices: copyChoices },
     {
@@ -221,6 +345,7 @@ export function useWorkspaceRowMenuModel({
       label: "Inspect details…",
       onSelect: () => (onInspectDetails ? onInspectDetails() : setInspectOpen(true)),
     },
+    ...customizationItems,
     ...(threadCount > 0
       ? [
           {

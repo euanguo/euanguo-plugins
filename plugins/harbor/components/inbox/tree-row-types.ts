@@ -3,6 +3,7 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import type { FeatureHubSection } from "@/components/feature-hub/hub-tab-ref";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import type { LifecycleApi } from "@/hooks/use-harbor-state";
+import type { AppearanceKey } from "@/lib/domain/appearance";
 import type { HostSummary } from "@/lib/domain/host-identity";
 import type { SidebarMode } from "@/lib/domain/organization";
 import type { ProjectIcon } from "@/lib/domain/project-icons";
@@ -136,6 +137,9 @@ export interface TreeActions {
     visible: boolean,
   ) => void;
   readonly onResetFeatureRowIcons?: () => void;
+  readonly onPatchAppearance?: (
+    patch: Partial<Record<AppearanceKey, unknown>>,
+  ) => void;
 }
 
 /** Frequently-changing live state read by rows across the inbox tree. */

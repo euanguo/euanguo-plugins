@@ -424,7 +424,9 @@ export const ThreadCard = memo(function ThreadCard({
           compact={compactHostBadge}
         />
       ) : null,
-    diff: showDiffElement ? <ChangeCounts changes={changes} /> : null,
+    diff: showDiffElement ? (
+      <ChangeCounts changes={changes} mode={preferences.diffDisplayMode} />
+    ) : null,
     pullRequest:
       showPrElement && pullRequest !== null ? (
         <span className={interactiveTokenClass}>

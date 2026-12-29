@@ -186,10 +186,13 @@ export function useInboxTreeModel(input: {
   );
   const workspaceChanges = useWorkspaceChangeCounts(
     effectiveSurface === "features"
-      ? showRowDiffCounts
+      ? showRowDiffCounts || preferences.workspaceShowDiff
         ? environmentIds
         : featureEnvironmentIds
-      : viewPreferences.sidebarMode === "workspaces" || showRowDiffCounts
+      : viewPreferences.sidebarMode === "workspaces" ||
+          showRowDiffCounts ||
+          (preferences.worktreeGrouping !== "flat" &&
+            (preferences.workspaceShowDiff || preferences.enableHoverPreview))
         ? environmentIds
         : [],
   );

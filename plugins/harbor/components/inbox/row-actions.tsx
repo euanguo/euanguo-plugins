@@ -137,6 +137,7 @@ export function RowActionButton({
   onClick,
   disabled = false,
   badge = false,
+  tabIndex,
   className,
 }: {
   label: string;
@@ -146,6 +147,7 @@ export function RowActionButton({
   disabled?: boolean;
   /** Optional subtle attention dot at top-right of the icon button. */
   badge?: boolean;
+  tabIndex?: number;
   className?: string;
 }) {
   return (
@@ -154,6 +156,7 @@ export function RowActionButton({
       aria-label={label}
       title={label}
       disabled={disabled}
+      tabIndex={tabIndex}
       data-bb-icon-button=""
       onClick={(event) => {
         event.stopPropagation();

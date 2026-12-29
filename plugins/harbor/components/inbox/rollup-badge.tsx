@@ -126,6 +126,7 @@ export function RollupJump({
   return (
     <button
       type="button"
+      data-harbor-rollup-jump=""
       onClick={(event) => {
         event.stopPropagation();
         if (target !== null) onJump(target);
@@ -141,7 +142,7 @@ export function RollupJump({
           : "Nothing to jump to"
       }
       className={cn(
-        "flex shrink-0 items-center rounded-full",
+        "pointer-events-auto relative z-10 flex shrink-0 items-center rounded-full",
         "outline-none transition-[filter] duration-150 ease-out hover:brightness-110 motion-reduce:transition-none",
         "focus-visible:ring-1 focus-visible:ring-ring",
       )}

@@ -14,14 +14,18 @@ import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { useWorkspaceRowMenuModel } from "@/components/inbox/workspace-row-menu";
 import { usePointerCoarse } from "@bb-ui/hooks/use-pointer-coarse";
 import { useThreadActions } from "@/hooks/use-thread-actions";
-import { layoutHostVisibility, shouldShowHostBadge } from "@/lib/domain/host-identity";
+import { shouldShowHostBadge } from "@/lib/domain/host-identity";
+import { relativeTimeLabel } from "@/lib/domain/relative-time";
 import { layoutStatusDisplay } from "@/lib/domain/status-slot";
-import { isSidebarRowItemVisible } from "@/lib/domain/thread-row-layout";
 import { lastActiveFor } from "@/lib/ui/last-active";
 import { workspaceExpansionKeys } from "@/lib/ui/view-state";
 import { changeCountFor } from "@/lib/ui/workspace-change-counts";
 import type { WorkspaceNode } from "@/lib/domain/tree";
-import { workspaceRowLabel } from "@/lib/domain/workspace";
+import {
+  describeDiffDisplay,
+  workspaceLastActiveAt,
+  workspaceRowLabel,
+} from "@/lib/domain/workspace";
 import type { Workspace } from "@/lib/domain/workspace-index";
 import {
   workspaceGlyphKind,
@@ -88,17 +92,26 @@ export function useWorkspaceRow({
     ref.environmentIds
       .map((id) => live.pullRequests.get(id))
       .find((entry) => entry !== undefined) ?? null;
-  const rowLayout = treeActions.preferences.sidebarRowLayout;
+  const prefs = treeActions.preferences;
+  const rowLayout = prefs.sidebarRowLayout;
+  const workspaceRowLayout = prefs.workspaceRowLayout;
+  const workspaceGlyphMode = prefs.workspaceGlyphMode;
+  const actionsVisibility = prefs.workspaceActionsVisibility;
+  const diffDisplayMode = prefs.diffDisplayMode;
   const changes = changeCountFor(live.workspaceChanges, ref.environmentIds);
-  const showDiffCounts = isSidebarRowItemVisible(rowLayout, "diff");
-  const showPullRequest = isSidebarRowItemVisible(rowLayout, "pullRequest") && pullRequest !== null;
-  const showThreadCount = treeActions.preferences.workspaceShowThreadCount;
-  const showQuickActions = treeActions.preferences.workspaceActionsVisibility !== "off";
-  const enableHoverPreview = treeActions.preferences.enableHoverPreview;
+  const showDiffCounts =
+    prefs.workspaceShowDiff &&
+    describeDiffDisplay(changes, diffDisplayMode) !== null;
+  const showPullRequest =
+    prefs.workspaceShowPullRequest && pullRequest !== null;
+  const showThreadCount = prefs.workspaceShowThreadCount;
+  const showBranchDetail = prefs.workspaceShowBranch && rowLabel.detail !== null;
+  const enableHoverPreview = prefs.enableHoverPreview;
   const statusDisplay = layoutStatusDisplay(rowLayout);
   const glyphKind = workspaceGlyphKind({
     rollupKind: node.rollup.kind,
     hasPullRequest: showPullRequest,
+    showStatus: statusDisplay !== "off",
   });
 
   const latestThreadUpdatedAt = node.families.reduce<number | null>((latest, family) => {
@@ -108,6 +121,14 @@ export function useWorkspaceRow({
     }
     return next;
   }, null);
+  const lastActiveAt = workspaceLastActiveAt(
+    latestThreadUpdatedAt,
+    ref.lastActiveAt ?? null,
+  );
+  const lastActiveLabel =
+    prefs.workspaceShowLastActive && lastActiveAt !== null
+      ? relativeTimeLabel(lastActiveAt, live.now)
+      : null;
 
   const repoInfo = treeActions.repoByProject?.get(projectId);
   const hostMeta = ref.hostId === null ? null : (treeActions.hostsById?.[ref.hostId] ?? null);
@@ -115,27 +136,31 @@ export function useWorkspaceRow({
     ref.hostId === null
       ? null
       : (treeActions.hostNameById?.get(ref.hostId) ?? hostMeta?.name ?? null);
-  const hostVisibility = layoutHostVisibility(rowLayout);
+  const hostIcon =
+    hostMeta?.icon ?? node.families[0]?.root.host?.experimental_icon ?? null;
   const showHostBadge =
     hostName !== null &&
     shouldShowHostBadge({
-      mode: hostVisibility.mode,
+      mode: prefs.workspaceHostScope,
       hostId: ref.hostId,
       primaryHostId: treeActions.primaryHostId ?? null,
       distinctHostCount: treeActions.distinctHostCount ?? 0,
     });
+  const hostCompact = prefs.workspaceHostStyle === "icon";
   const isRemoteHost =
     ref.hostId !== null &&
     (treeActions.primaryHostId ?? null) !== null &&
     ref.hostId !== treeActions.primaryHostId;
   const showConflictBadge =
-    isSidebarRowItemVisible(rowLayout, "conflict") &&
+    prefs.workspaceShowConflict &&
     ref.environmentIds.some((id) => live.activeConflictEnvIds.has(id));
   const preview = buildWorkspaceHoverPreview({
     title: rowLabel.label,
     ref,
     projectName,
     path,
+    hostName,
+    isRemoteHost,
     changes,
     pullRequest,
     threadCount,
@@ -265,19 +290,25 @@ export function useWorkspaceRow({
 
   return {
     actions,
+    actionsVisibility,
     active,
     archiving,
     canOpenNewThread,
     canReorder,
     changes,
+    coarse,
+    diffDisplayMode,
     dragStarted,
     enableHoverPreview,
     expanded,
     glyphKind,
     showConflictBadge,
+    hostCompact,
+    hostIcon,
     hostMeta,
     hostName,
     isRemoteHost,
+    lastActiveLabel,
     live,
     newThreadLabel:
       newThreadAction.kind === "activate-orphan"
@@ -303,15 +334,17 @@ export function useWorkspaceRow({
     setExpanded,
     setRemoving,
     setRenaming,
+    showBranchDetail,
     showDiffCounts,
     showHostBadge,
     showPullRequest,
-    showQuickActions,
     showThreadCount,
     stacked: variant === "group" && rowLabel.detail !== null && rowLabel.stacked,
     statusDisplay,
     threadCount,
     treeActions,
+    workspaceGlyphMode,
     workspaceMenu,
+    workspaceRowLayout,
   };
 }

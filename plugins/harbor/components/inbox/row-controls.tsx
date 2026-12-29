@@ -52,6 +52,7 @@ export function ThreadLocation({
   showHost = false,
   hostMeta = null,
   remoteHost = false,
+  compactHost = false,
   conflict = false,
 }: {
   readonly thread: PluginSidebarThread;
@@ -59,6 +60,7 @@ export function ThreadLocation({
   readonly showHost?: boolean;
   readonly hostMeta?: HostSummary | null;
   readonly remoteHost?: boolean;
+  readonly compactHost?: boolean;
   readonly conflict?: boolean;
 }) {
   const branch = showBranch ? (thread.environment?.branchName ?? null) : null;
@@ -94,6 +96,7 @@ export function ThreadLocation({
           hostMeta={hostMeta}
           hostIcon={thread.host?.experimental_icon}
           remote={remoteHost}
+          compact={compactHost}
         />
       ) : null}
     </span>

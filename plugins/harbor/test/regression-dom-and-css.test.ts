@@ -26,7 +26,9 @@ const STUB_PREFIX = "harbor-test-stub:";
 
 const STUBBED_PACKAGES = new Set([
   "@get-bb/plugin-sdk/app",
+  "@bb-ui/alert",
   "@bb-ui/button",
+  "@bb-ui/checkbox",
   "@bb-ui/tabs",
   "@bb-ui/pill",
   "@bb-ui/icon",
@@ -39,6 +41,8 @@ const STUBBED_PACKAGES = new Set([
   "@bb-ui/input",
   "@bb-ui/label",
   "@bb-ui/hooks/use-compact-viewport",
+  "@bb-ui/hooks/use-pointer-coarse",
+  "@formkit/auto-animate",
   "sonner",
 ]);
 
@@ -75,6 +79,14 @@ function compileHarnessModules(): void {
         path.join(pluginRoot, "components/inbox/thread-row-link.tsx"),
         path.join(pluginRoot, "components/inbox/thread-menu-items.tsx"),
         path.join(pluginRoot, "components/inbox/row-metadata.tsx"),
+        path.join(pluginRoot, "components/inbox/row-controls.tsx"),
+        path.join(pluginRoot, "components/inbox/rollup-badge.tsx"),
+        path.join(pluginRoot, "components/inbox/hover-preview-builders.ts"),
+        path.join(pluginRoot, "components/inbox/workspace-row.tsx"),
+        path.join(pluginRoot, "components/inbox/tree-row-handlers-context.tsx"),
+        path.join(pluginRoot, "components/inbox/view-state-context.tsx"),
+        path.join(pluginRoot, "lib/domain/preferences.ts"),
+        path.join(pluginRoot, "lib/domain/rollup.ts"),
         path.join(pluginRoot, "components/header/workspace-tab-item.tsx"),
         path.join(pluginRoot, "components/header/workspace-family-menu.tsx"),
         path.join(pluginRoot, "components/header/workspace-family-subbar.tsx"),
@@ -198,6 +210,9 @@ export function experimental_ProviderIcon({ provider, providerKind: _pk, classNa
 export function experimental_Icon({ name, fallback: _fallback, className, ...rest }) {
   return createElement("svg", { "data-bb-icon": name, className, ...rest });
 }
+export function experimental_ThreadStatusGlyph({ indicator, size, className }) {
+  return createElement("span", { "data-thread-status-glyph": indicator, "data-size": size, className });
+}
 export const experimental_THREAD_ACTION_GROUPS = {
   open: "1_open",
   state: "1_state",
@@ -221,6 +236,9 @@ export function experimental_ThreadActionsMenu({ thread, trigger }) {
 }
 export function useRpc() {
   return { call: async () => ({}) };
+}
+export function experimental_useRpcKeyedQuery() {
+  return { data: undefined, error: null, isLoading: false, refetch: async () => {} };
 }
 export async function experimental_copyToClipboard() {
   return true;
@@ -290,8 +308,29 @@ export function Icon({ name, className, ...rest }) {
 }
 `;
   }
+  if (id === "@bb-ui/alert") {
+    return `
+import { createElement } from "react";
+export function Alert({ children, ...rest }) { return createElement("div", { role: "alert", ...rest }, children); }
+export function AlertDescription({ children, ...rest }) { return createElement("p", rest, children); }
+`;
+  }
+  if (id === "@bb-ui/checkbox") {
+    return `
+import { createElement } from "react";
+export function Checkbox({ checked, onCheckedChange: _onChange, ...rest }) {
+  return createElement("input", { type: "checkbox", checked: Boolean(checked), readOnly: true, ...rest });
+}
+`;
+  }
   if (id === "@bb-ui/hooks/use-compact-viewport") {
     return `export function useIsCompactViewport() { return false; }`;
+  }
+  if (id === "@bb-ui/hooks/use-pointer-coarse") {
+    return `export function usePointerCoarse() { return false; }`;
+  }
+  if (id === "@formkit/auto-animate") {
+    return `export function autoAnimate() { return { destroy() {} }; }`;
   }
   if (id === "sonner") {
     return `export const toast = { success() {}, error() {}, info() {} };`;
@@ -338,7 +377,13 @@ export function DropdownMenu({ children }) { return createElement(Fragment, null
 export function DropdownMenuTrigger({ asChild, children }) { return asChild ? children : createElement("span", null, children); }
 export function DropdownMenuPortal({ children }) { return createElement(Fragment, null, children); }
 export const DropdownMenuContent = box("content");
-export const DropdownMenuItem = box("item");
+export const DropdownMenuItem = ({ children, onSelect, mobileTitle, collisionPadding, sideOffset, variant, ...rest }) => {
+  const label = children?.props?.label;
+  if (typeof label === "string" && typeof onSelect === "function" && globalThis.__harborStubMenuHandlers) {
+    globalThis.__harborStubMenuHandlers.set(label, onSelect);
+  }
+  return createElement("div", { "data-stub-dropdown": "item", ...rest }, children);
+};
 export const DropdownMenuCheckboxItem = box("checkbox");
 export const DropdownMenuLabel = box("label");
 export const DropdownMenuRadioGroup = box("radiogroup");
@@ -392,7 +437,7 @@ export function DialogClose({ children, ...rest }) { return createElement("butto
 import { createElement, Fragment } from "react";
 export function HoverCard({ children }) { return createElement(Fragment, null, children); }
 export function HoverCardTrigger({ asChild, children }) { return asChild ? children : createElement("span", null, children); }
-export function HoverCardContent({ children, ...rest }) {
+export function HoverCardContent({ children, side: _s, align: _a, sideOffset: _so, collisionPadding: _cp, ...rest }) {
   return createElement("div", { "data-stub-portal": "hover-card", ...rest }, children);
 }
 `;
@@ -410,6 +455,14 @@ const [
   { buildHarborInlineThreadActions, ThreadRowMenu },
   { SettingsTabs },
   { ChangeCounts, HostDeviceBadge, WorkspaceConflictBadge },
+  { ThreadLocation },
+  { RollupJump },
+  { buildWorkspaceHoverPreview },
+  { WorkspaceRow },
+  { TreeActionsProvider, TreeLiveStateProvider },
+  { HarborViewStateProvider },
+  { resolveHarborPreferences },
+  { rollupThreads },
   {
     WorkspaceTabItem,
     TAB_FLOOR_SIZER_CLASS,
@@ -435,6 +488,14 @@ const [
   compiledImport("components/inbox/thread-menu-items.js"),
   compiledImport("components/settings/settings-tabs.js"),
   compiledImport("components/inbox/row-metadata.js"),
+  compiledImport("components/inbox/row-controls.js"),
+  compiledImport("components/inbox/rollup-badge.js"),
+  compiledImport("components/inbox/hover-preview-builders.js"),
+  compiledImport("components/inbox/workspace-row.js"),
+  compiledImport("components/inbox/tree-row-handlers-context.js"),
+  compiledImport("components/inbox/view-state-context.js"),
+  compiledImport("lib/domain/preferences.js"),
+  compiledImport("lib/domain/rollup.js"),
   compiledImport("components/header/workspace-tab-item.js"),
   compiledImport("components/header/workspace-family-subbar.js"),
   compiledImport("components/header/workspace-family-menu.js"),
@@ -535,6 +596,8 @@ function createMiniDocument() {
       },
       addEventListener() {},
       removeEventListener() {},
+      focus() {},
+      blur() {},
       contains(target: MiniNode) {
         if (target === node) return true;
         return children.some((c) => c === target);
@@ -1785,5 +1848,411 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(menuHtml, /data-host-thread-context-menu="thr_example_1"/);
     assert.match(menuHtml, /data-bulk-count="2"/);
     assert.match(menuHtml, /data-inline-keys=""/);
+  });
+
+  it("renders compact host badges, all four diff modes, RollupJump layering, hover preview host rows, and WorkspaceRow card layouts", async () => {
+    const compactHostSvg = renderToStaticMarkup(
+      createElement(HostDeviceBadge, {
+        hostName: "Mac mini",
+        remote: true,
+        compact: true,
+      }),
+    );
+    assert.match(compactHostSvg, /data-harbor-host-badge="remote"/);
+    assert.match(compactHostSvg, /class="[^"]*\bsize-3\b[^"]*opacity-85"/);
+    assert.match(compactHostSvg, /<span class="sr-only">Remote host: Mac mini<\/span>/);
+    assert.doesNotMatch(compactHostSvg, /font-medium">Mac mini</);
+
+    const compactHostIcon = renderToStaticMarkup(
+      createElement(HostDeviceBadge, {
+        hostName: "studio",
+        hostIcon: "MonitorApple",
+        remote: false,
+        compact: true,
+      }),
+    );
+    assert.match(compactHostIcon, /data-bb-icon="MonitorApple"/);
+    assert.match(compactHostIcon, /class="[^"]*\bsize-3\b[^"]*opacity-85"/);
+    assert.match(compactHostIcon, /<span class="sr-only">Host: studio<\/span>/);
+
+    const fullDiff = renderToStaticMarkup(
+      createElement(ChangeCounts, { changes: { insertions: 42, deletions: 7 }, mode: "full" }),
+    );
+    assert.match(fullDiff, /\+42/);
+    assert.match(fullDiff, /-7/);
+
+    const compactMixed = renderToStaticMarkup(
+      createElement(ChangeCounts, { changes: { insertions: 42, deletions: 7 }, mode: "compact" }),
+    );
+    assert.match(compactMixed, /data-harbor-diff-mode="compact"/);
+    assert.match(compactMixed, /±49/);
+
+    const compactAdd = renderToStaticMarkup(
+      createElement(ChangeCounts, { changes: { insertions: 12, deletions: 0 }, mode: "compact" }),
+    );
+    assert.match(compactAdd, /\+12/);
+
+    const compactDel = renderToStaticMarkup(
+      createElement(ChangeCounts, { changes: { insertions: 0, deletions: 8 }, mode: "compact" }),
+    );
+    assert.match(compactDel, /-8/);
+
+    assert.equal(
+      renderToStaticMarkup(
+        createElement(ChangeCounts, { changes: { insertions: 30, deletions: 19 }, mode: "major-only" }),
+      ),
+      "",
+    );
+    const majorVisible = renderToStaticMarkup(
+      createElement(ChangeCounts, { changes: { insertions: 30, deletions: 20 }, mode: "major-only" }),
+    );
+    assert.match(majorVisible, /data-harbor-diff-mode="major-only"/);
+    assert.match(majorVisible, /±50/);
+
+    const dotDiff = renderToStaticMarkup(
+      createElement(ChangeCounts, { changes: { insertions: 12, deletions: 3 }, mode: "dot" }),
+    );
+    assert.match(dotDiff, /data-harbor-diff-mode="dot"/);
+    assert.match(dotDiff, /rounded-full bg-amber-500\/85/);
+    assert.match(dotDiff, /<span class="sr-only">Uncommitted changes: \+12 -3<\/span>/);
+
+    const locationHtml = renderToStaticMarkup(
+      createElement(ThreadLocation, {
+        thread: makeThread({
+          host: { id: "host_mini", name: "Mac mini" },
+        }),
+        showBranch: true,
+        showHost: true,
+        remoteHost: true,
+        compactHost: true,
+      }),
+    );
+    assert.match(locationHtml, /class="[^"]*\bsize-3\b[^"]*opacity-85"/);
+    assert.match(locationHtml, /<span class="sr-only">Remote host: Mac mini<\/span>/);
+    assert.doesNotMatch(locationHtml, /font-medium">Mac mini</);
+
+    const now = 1_700_000_600_000;
+    const activeThread = makeThread({
+      id: "thr_sample0001",
+      indicator: "runtime",
+    });
+    const rollup = rollupThreads([activeThread], now);
+    const rollupJumpHtml = renderToStaticMarkup(
+      createElement(RollupJump, {
+        rollup,
+        onJump: () => {},
+        onFallback: () => {},
+      }),
+    );
+    assert.match(rollupJumpHtml, /data-harbor-rollup-jump=""/);
+    assert.match(rollupJumpHtml, /pointer-events-auto relative z-10/);
+
+    const hoverCardSource = readFileSync(
+      path.join(pluginRoot, "components/ui/hover-card.tsx"),
+      "utf8",
+    );
+    assert.match(hoverCardSource, /\[data-harbor-rollup-jump\]/);
+
+    const baseWorkspace = {
+      kind: "git-worktree" as const,
+      key: "ws_sample0001",
+      label: "UI Refresh",
+      alias: "UI Refresh" as string | null,
+      branch: "feat/ui-refresh" as string | null,
+      environmentId: "env_checkout",
+      environmentIds: ["env_checkout"],
+      path: "/repos/acme-app/ui-refresh",
+      hostId: "host_mini",
+      diagnostic: null,
+      managed: true,
+      createdAt: now - 3_600_000,
+      dangling: false,
+      lastActiveAt: (now - 5 * 60_000) as number | null,
+      featureId: null,
+      parentKey: null,
+      canonicalEnvironmentId: "env_checkout",
+      unseen: false,
+    };
+
+    const previewWithBranch = buildWorkspaceHoverPreview({
+      title: "UI Refresh",
+      ref: baseWorkspace,
+      projectName: "acme-app",
+      path: baseWorkspace.path,
+      hostName: "Mac mini",
+      isRemoteHost: true,
+      changes: { insertions: 42, deletions: 7 },
+      pullRequest: null,
+      threadCount: 2,
+      latestThreadUpdatedAt: null,
+      now,
+    });
+    assert.deepEqual(
+      previewWithBranch.rows.slice(0, 2).map((row: { label: string; value: string }) => [row.label, row.value]),
+      [
+        ["Branch", "feat/ui-refresh"],
+        ["Remote host", "Mac mini"],
+      ],
+    );
+    assert.ok(
+      previewWithBranch.rows.some(
+        (row: { label: string; value: string }) => row.label === "Active" && row.value === "5m ago",
+      ),
+    );
+
+    const previewWithoutBranch = buildWorkspaceHoverPreview({
+      title: "main",
+      ref: { ...baseWorkspace, alias: null, branch: "main", label: "main" },
+      projectName: "sample-portal",
+      path: baseWorkspace.path,
+      hostName: "studio",
+      isRemoteHost: false,
+      changes: null,
+      pullRequest: null,
+      threadCount: 1,
+      latestThreadUpdatedAt: null,
+      now,
+    });
+    assert.deepEqual(
+      previewWithoutBranch.rows[0] && [previewWithoutBranch.rows[0].label, previewWithoutBranch.rows[0].value],
+      ["Host", "studio"],
+    );
+
+    const viewState = {
+      isGroupCollapsed: () => false,
+      setGroupCollapsed: () => {},
+      isProjectCollapsed: () => false,
+      setProjectCollapsed: () => {},
+      isArchivedShelfOn: () => false,
+      setArchivedShelf: () => {},
+      isFeatureExpanded: () => false,
+      setFeatureExpanded: () => {},
+      featureFilter: "all" as const,
+      setFeatureFilter: () => {},
+      featureSort: "manual" as const,
+      setFeatureSort: () => {},
+      isFeaturePinned: () => false,
+      setFeaturePinned: () => {},
+      toggleFeaturePinned: () => {},
+      parkedFeaturesOpen: false,
+      setParkedFeaturesOpen: () => {},
+      isInactiveProjectExpanded: () => false,
+      setInactiveProjectExpanded: () => {},
+      toggleInactiveProject: () => {},
+      isWorkspaceExpanded: () => false,
+      setWorkspaceExpanded: () => {},
+      setWorkspaceFolded: () => {},
+      familyOverride: () => null,
+      setFamilyOverride: () => {},
+    };
+    const noop = () => {};
+    const makeWorkspaceNode = (ref: typeof baseWorkspace, families: readonly unknown[]) => ({
+      ref,
+      families,
+      rollup: rollupThreads(
+        (families as Array<{ root: Record<string, unknown>; children: Record<string, unknown>[] }>).flatMap(
+          (f) => [f.root, ...f.children],
+        ) as never,
+        now,
+      ),
+    });
+    const renderWorkspaceCard = (
+      node: ReturnType<typeof makeWorkspaceNode>,
+      prefOverrides: Record<string, unknown> = {},
+      liveOverrides: Record<string, unknown> = {},
+    ) => {
+      const preferences = resolveHarborPreferences(prefOverrides);
+      const treeActions = {
+        firstLevel: "workspaces" as const,
+        providerInfoById: new Map(),
+        hostNameById: new Map([["host_mini", "Mac mini"], ["host_studio", "studio"]]),
+        hostsById: {
+          host_mini: { id: "host_mini", name: "Mac mini", icon: "MonitorApple" },
+          host_studio: { id: "host_studio", name: "studio" },
+        },
+        primaryHostId: "host_studio",
+        distinctHostCount: 2,
+        preferences,
+        onNavigate: noop,
+        selectionHintId: "hint",
+        onToggleRoot: noop,
+        onNewThreadInWorkspace: noop,
+        reorderEnabled: false,
+        reorderDisabledReason: null,
+        workspaceReorderEnabled: false,
+        workspaceReorderDisabledReason: null,
+        onWorkspaceReorder: noop,
+        onWorkspaceKeyboardMove: noop,
+        onReorder: noop,
+        onKeyboardMove: noop,
+        pinnedReorderEnabled: false,
+        pinnedReorderDisabledReason: null,
+        onPinnedKeyboardMove: noop,
+        onUnarchiveArchived: noop,
+        onRenameGroup: noop,
+        onRemoveGroup: noop,
+        onRenameWorktree: noop,
+      };
+      const treeLive = {
+        activeThreadId: null,
+        activeWorkspaceKey: null,
+        activeFeatureId: null,
+        searching: false,
+        forceExpanded: false,
+        now,
+        lifecycle: { canPark: () => false, settle: noop, snooze: noop },
+        paths: { projects: {}, environments: {}, hosts: {} },
+        pullRequests: new Map(),
+        workspaceChanges: new Map(),
+        activeConflictEnvIds: new Set<string>(),
+        selectionMode: false,
+        selectedRootIds: new Set<string>(),
+        archivedByProject: new Map(),
+        ...liveOverrides,
+      };
+      return createElement(
+        HarborViewStateProvider,
+        { value: viewState },
+        createElement(
+          TreeActionsProvider,
+          { value: treeActions as never },
+          createElement(
+            TreeLiveStateProvider,
+            { value: treeLive as never },
+            createElement(WorkspaceRow, {
+              node: node as never,
+              projectId: "proj_sample0001",
+              projectName: "acme-app",
+              variant: "card",
+            }),
+          ),
+        ),
+      );
+    };
+
+    const twoLineNode = makeWorkspaceNode(baseWorkspace, [
+      { root: makeThread({ id: "thr_sample0001", indicator: "runtime", updatedAt: now - 2 * 60_000 }), children: [] },
+      { root: makeThread({ id: "thr_sample0002", indicator: "idle", updatedAt: now - 4 * 60_000 }), children: [] },
+    ]);
+    const twoLineHtml = renderToStaticMarkup(
+      renderWorkspaceCard(
+        twoLineNode,
+        {
+          workspaceRowLayout: "two-line",
+          workspaceGlyphMode: "separate",
+          workspaceHostScope: "remote-only",
+          workspaceHostStyle: "icon",
+          diffDisplayMode: "compact",
+        },
+        {
+          pullRequests: new Map([
+            [
+              "env_checkout",
+              {
+                number: 128,
+                title: "Refresh UI layout",
+                url: "https://github.com/example/acme-app/pull/128",
+                state: "open",
+              },
+            ],
+          ]),
+          workspaceChanges: new Map([["env_checkout", { insertions: 42, deletions: 7 }]]),
+        },
+      ),
+    );
+    assert.match(twoLineHtml, /data-harbor-workspace-card="ws_sample0001"/);
+    assert.match(twoLineHtml, /min-h-11 py-1\.5 pl-2/);
+    assert.match(twoLineHtml, /data-harbor-workspace-line="2"/);
+    assert.match(twoLineHtml, /data-bb-icon="GitBranch"/);
+    assert.match(twoLineHtml, /data-harbor-status-dot="working"/);
+    assert.match(twoLineHtml, /feat\/ui-refresh/);
+    assert.match(twoLineHtml, /#128/);
+    assert.match(twoLineHtml, /±49/);
+    assert.match(twoLineHtml, /data-bb-icon="MonitorApple"/);
+    assert.match(twoLineHtml, /<span class="sr-only">Remote host: Mac mini<\/span>/);
+    assert.match(twoLineHtml, /title="Last active">2m</);
+
+    // Auto-collapse: when all metadata items are disabled/empty, two-line card collapses to single line.
+    const collapsedNode = makeWorkspaceNode(
+      { ...baseWorkspace, hostId: "host_studio", lastActiveAt: null, branch: null, alias: "docs-cleanup", label: "docs-cleanup" },
+      [],
+    );
+    const collapsedHtml = renderToStaticMarkup(
+      renderWorkspaceCard(collapsedNode, {
+        workspaceRowLayout: "two-line",
+        workspaceShowBranch: false,
+        workspaceShowThreadCount: false,
+        workspaceShowPullRequest: false,
+        workspaceShowDiff: false,
+        workspaceShowLastActive: false,
+        workspaceShowConflict: false,
+        workspaceHostScope: "off",
+      }),
+    );
+    assert.match(collapsedHtml, /min-h-7 pl-2/);
+    assert.doesNotMatch(collapsedHtml, /min-h-11/);
+    assert.doesNotMatch(collapsedHtml, /data-harbor-workspace-line="2"/);
+
+    // Rename mode renders WorkspaceNameField exclusively without background label/badges/button.
+    const globals = globalThis as {
+      IS_REACT_ACT_ENVIRONMENT?: boolean;
+      document?: Document;
+      window?: unknown;
+      __harborStubMenuHandlers?: Map<string, () => void>;
+    };
+    const prevAct = globals.IS_REACT_ACT_ENVIRONMENT;
+    const prevDoc = globals.document;
+    const prevWindow = globals.window;
+    const prevHandlers = globals.__harborStubMenuHandlers;
+    const menuHandlers = new Map<string, () => void>();
+    const doc = createMiniDocument();
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+    globals.IS_REACT_ACT_ENVIRONMENT = true;
+    globals.document = doc;
+    globals.window = { HTMLIFrameElement: class {} };
+    globals.__harborStubMenuHandlers = menuHandlers;
+    const clientRoot = createRoot(container);
+    try {
+      await act(async () => {
+        clientRoot.render(
+          renderWorkspaceCard(twoLineNode, {
+            workspaceRowLayout: "two-line",
+            workspaceGlyphMode: "separate",
+          }),
+        );
+      });
+      const triggerRename = menuHandlers.get("Rename worktree…");
+      assert.ok(triggerRename, "Rename worktree… menu handler must be registered");
+      await act(async () => {
+        triggerRename();
+      });
+      const rootNode = container as unknown as MiniNode;
+      const renameInputs = collectElements(
+        rootNode,
+        (el) => el.tagName === "INPUT" && el.attributes["aria-label"] === "Rename worktree UI Refresh",
+      );
+      assert.equal(renameInputs.length, 1);
+      assert.equal(
+        collectElements(rootNode, (el) => "data-harbor-workspace-line" in el.attributes).length,
+        0,
+      );
+      assert.equal(
+        collectElements(rootNode, (el) => "data-harbor-status-dot" in el.attributes).length,
+        0,
+      );
+      assert.equal(
+        collectElements(rootNode, (el) => el.tagName === "BUTTON" && el.attributes["aria-label"] === "UI Refresh").length,
+        0,
+      );
+    } finally {
+      act(() => {
+        clientRoot.unmount();
+      });
+      globals.IS_REACT_ACT_ENVIRONMENT = prevAct;
+      globals.document = prevDoc;
+      globals.window = prevWindow;
+      globals.__harborStubMenuHandlers = prevHandlers;
+    }
   });
 });

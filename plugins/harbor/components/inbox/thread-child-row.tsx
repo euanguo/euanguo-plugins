@@ -193,6 +193,7 @@ export const ChildThreadRow = memo(function ChildThreadRow({
                   showHost={showChildHost}
                   hostMeta={childHostMeta}
                   remoteHost={childIsRemote}
+                  compactHost={hostVis.compact}
                 />
               </div>
             ) : null}

@@ -3,7 +3,11 @@ import type { FeatureMember } from "@/lib/domain/features";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import type { PullRequestState, WorkspacePullRequest } from "@/lib/domain/pull-request";
 import { relativeTimeLabel } from "@/lib/domain/relative-time";
-import { formatLineCount, workspaceKindLabel } from "@/lib/domain/workspace";
+import {
+  formatLineCount,
+  workspaceKindLabel,
+  workspaceLastActiveAt,
+} from "@/lib/domain/workspace";
 import type { Workspace } from "@/lib/domain/workspace-index";
 import { formatHomePathForDisplay } from "@/lib/ui/utils";
 import {
@@ -30,6 +34,8 @@ export function buildWorkspaceHoverPreview({
   ref,
   projectName,
   path,
+  hostName = null,
+  isRemoteHost = false,
   changes,
   pullRequest,
   threadCount,
@@ -40,6 +46,8 @@ export function buildWorkspaceHoverPreview({
   ref: Workspace;
   projectName: string;
   path: string | null;
+  hostName?: string | null;
+  isRemoteHost?: boolean;
   changes: WorkspaceChangeCount | null;
   pullRequest: WorkspacePullRequest | null;
   threadCount: number;
@@ -49,6 +57,13 @@ export function buildWorkspaceHoverPreview({
   const rows: InfoCardRow[] = [];
   if (ref.branch !== null && ref.branch !== title) {
     rows.push({ label: "Branch", value: ref.branch, mono: true });
+  }
+  const trimmedHost = typeof hostName === "string" ? hostName.trim() : "";
+  if (trimmedHost.length > 0) {
+    rows.push({
+      label: isRemoteHost ? "Remote host" : "Host",
+      value: trimmedHost,
+    });
   }
   if (changes !== null && (changes.insertions > 0 || changes.deletions > 0)) {
     const parts: string[] = [];
@@ -63,7 +78,7 @@ export function buildWorkspaceHoverPreview({
       value: `#${pullRequest.number} · ${pr.label}`,
     });
   }
-  const latestAt = maxTimestamp(latestThreadUpdatedAt, ref.lastActiveAt ?? null);
+  const latestAt = workspaceLastActiveAt(latestThreadUpdatedAt, ref.lastActiveAt ?? null);
   if (latestAt !== null) {
     rows.push({
       label: "Active",
@@ -220,10 +235,4 @@ export function buildFeatureHoverPreview({
 
 export function isOpenPullRequest(state: PullRequestState): boolean {
   return state === "open" || state === "draft";
-}
-
-function maxTimestamp(a: number | null, b: number | null): number | null {
-  if (a === null) return b;
-  if (b === null) return a;
-  return Math.max(a, b);
 }

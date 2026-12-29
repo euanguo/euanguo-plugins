@@ -1,14 +1,20 @@
-import { memo, useId } from "react";
+import { memo, useCallback, useId } from "react";
 
 import { FamilyRow } from "@/components/inbox/family-row";
-import { FamilyStatusIcon } from "@/components/inbox/family-status";
+import { FamilyStatusIcon, familyStatusColor } from "@/components/inbox/family-status";
 import { PageControls } from "@/components/inbox/page-controls";
 import { RemoveWorktreeDialog } from "@/components/inbox/remove-worktree-dialog";
-import { RowActionButton, RowActions, RowDisclosure } from "@/components/inbox/row-actions";
+import {
+  RowActionButton,
+  RowActions,
+  RowDisclosure,
+  useRowReveal,
+} from "@/components/inbox/row-actions";
 import { RowMenu, RowMenuButton } from "@/components/inbox/row-context-menu";
 import {
   ChangeCounts,
   HostDeviceBadge,
+  PullRequestMetadata,
   WorkspaceConflictBadge,
 } from "@/components/inbox/row-metadata";
 import { RollupJump } from "@/components/inbox/rollup-badge";
@@ -28,7 +34,11 @@ import type { WorkspacePullRequest } from "@/lib/domain/pull-request";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import type { WorkspaceNode } from "@/lib/domain/tree";
 import type { Workspace } from "@/lib/domain/workspace-index";
-import { type workspaceGlyphKind, workspaceTypeIcon } from "@/lib/domain/workspace-view";
+import {
+  hasWorkspaceCardSecondLine,
+  type workspaceGlyphKind,
+  workspaceTypeIcon,
+} from "@/lib/domain/workspace-view";
 import { cn } from "@/lib/ui/utils";
 
 const EMPTY_WORKSPACE_CLASS = "ml-2.5 py-1 pl-2 text-2xs text-muted-foreground sm:ml-3.5 sm:pl-2.5";
@@ -54,6 +64,14 @@ export const WorkspaceRow = memo(function WorkspaceRow({
   displayLabelOverride?: string;
 }) {
   const row = useWorkspaceRow({ node, projectId, projectName, variant });
+  const reveal = useRowReveal<HTMLDivElement>();
+  const mergedRowRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      reveal.ref.current = el;
+      row.rowRef.current = el;
+    },
+    [reveal.ref, row.rowRef],
+  );
   const listId = useId();
   const attachListAutoAnimateRef = useListAutoAnimate<HTMLUListElement>();
   const isCard = variant === "card";
@@ -73,6 +91,74 @@ export const WorkspaceRow = memo(function WorkspaceRow({
 
   const label = isCard ? row.rowLabel.label : row.ref.label;
   const showRollup = !isCard && (!row.expanded || paged.hasMore);
+  const branchDetailVisible = row.showBranchDetail && !displayLabelOverride;
+  const hasSecondLine = hasWorkspaceCardSecondLine({
+    showBranchDetail: branchDetailVisible,
+    showConflict: row.showConflictBadge,
+    showHost: row.showHostBadge,
+    showThreadCount: row.showThreadCount && row.threadCount > 1,
+    showPullRequest: row.showPullRequest,
+    showDiff: row.showDiffCounts,
+    showLastActive: row.lastActiveLabel !== null,
+  });
+  const isTwoLineCard =
+    isCard && row.workspaceRowLayout === "two-line" && hasSecondLine;
+  const effectiveActionsMode =
+    row.actionsVisibility === "hover" && row.coarse
+      ? "always"
+      : row.actionsVisibility;
+  const quickActionsShown =
+    effectiveActionsMode === "always" ||
+    (effectiveActionsMode === "hover" && (reveal.revealed || row.active));
+  const actionButtonClass =
+    effectiveActionsMode === "hover" && !quickActionsShown
+      ? "pointer-events-none w-0 overflow-hidden opacity-0"
+      : undefined;
+  const actionButtonTabIndex =
+    effectiveActionsMode === "hover" && !quickActionsShown ? -1 : 0;
+
+  const statusActive =
+    node.rollup.kind === "failed" ||
+    node.rollup.kind === "needs-you" ||
+    node.rollup.kind === "working" ||
+    node.rollup.kind === "unread";
+  const statusPres = familyStatusPresentation(node.rollup.kind);
+  const leadingGlyph = (
+    <span
+      className={cn(
+        "pointer-events-none relative flex size-4 shrink-0 items-center justify-center",
+        isTwoLineCard && "mt-0.5",
+      )}
+    >
+      {row.workspaceGlyphMode === "separate" ? (
+        <>
+          <Icon
+            name={workspaceTypeIcon(row.ref)}
+            aria-hidden
+            className="size-3.5 text-muted-foreground/65"
+          />
+          {row.statusDisplay !== "off" && statusActive ? (
+            <span
+              role="img"
+              data-harbor-status-dot={node.rollup.kind}
+              aria-label={statusPres.label}
+              title={`${statusPres.label}: ${statusPres.description}`}
+              className="absolute -bottom-0.5 -right-0.5 size-2 rounded-full ring-[1.5px] ring-sidebar"
+              style={{ backgroundColor: familyStatusColor(statusPres) }}
+            />
+          ) : null}
+        </>
+      ) : (
+        <WorkspaceGlyph
+          kind={row.glyphKind}
+          statusDisplay={row.statusDisplay}
+          node={node}
+          pullRequest={row.pullRequest}
+          workspace={row.ref}
+        />
+      )}
+    </span>
+  );
 
   const badges = (
     <WorkspaceBadges
@@ -80,24 +166,33 @@ export const WorkspaceRow = memo(function WorkspaceRow({
       showHost={row.showHostBadge}
       hostName={row.hostName}
       hostMeta={row.hostMeta}
+      hostIcon={row.hostIcon}
+      hostCompact={row.hostCompact}
       remote={row.isRemoteHost}
       showThreadCount={isCard && row.showThreadCount}
       threadCount={row.threadCount}
+      showPullRequest={row.showPullRequest}
+      pullRequest={row.pullRequest}
       showDiffCounts={row.showDiffCounts}
+      diffDisplayMode={row.diffDisplayMode}
       changes={row.changes}
     />
   );
 
-  const rowActions = !row.showQuickActions ? null : isCard ? (
-    <RowActions className="relative">
-      <RowActionButton
-        label={row.newThreadLabel}
-        icon="Plus"
-        disabled={!row.canOpenNewThread}
-        onClick={row.openNewThread}
-      />
-      <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
-    </RowActions>
+  const rowActions = isCard ? (
+    effectiveActionsMode === "off" ? null : (
+      <RowActions className="pointer-events-auto relative">
+        <RowActionButton
+          label={row.newThreadLabel}
+          icon="Plus"
+          disabled={!row.canOpenNewThread}
+          tabIndex={actionButtonTabIndex}
+          className={actionButtonClass}
+          onClick={row.openNewThread}
+        />
+        <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
+      </RowActions>
+    )
   ) : (
     <RowActions className="pointer-events-auto">
       {showRollup ? (
@@ -110,13 +205,19 @@ export const WorkspaceRow = memo(function WorkspaceRow({
           onFallback={() => row.setExpanded(!row.expanded)}
         />
       ) : null}
-      <RowActionButton
-        label={row.newThreadLabel}
-        icon="Plus"
-        disabled={!row.canOpenNewThread}
-        onClick={row.openNewThread}
-      />
-      <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
+      {effectiveActionsMode === "off" ? null : (
+        <>
+          <RowActionButton
+            label={row.newThreadLabel}
+            icon="Plus"
+            disabled={!row.canOpenNewThread}
+            tabIndex={actionButtonTabIndex}
+            className={actionButtonClass}
+            onClick={row.openNewThread}
+          />
+          <RowMenuButton label={`Actions for ${label}`} items={row.workspaceMenu.items} />
+        </>
+      )}
       <RowDisclosure
         label={`${row.expanded ? "Collapse" : "Expand"} ${label}`}
         expanded={row.expanded}
@@ -141,11 +242,17 @@ export const WorkspaceRow = memo(function WorkspaceRow({
             dialog={row.workspaceMenu.dialog}
           >
             <div
-              ref={row.rowRef}
+              ref={mergedRowRef}
+              {...reveal.handlers}
               data-active={row.active ? "true" : undefined}
               className={cn(
-                "group/ws relative flex w-full items-center gap-1.5 rounded-md pr-1.5",
-                isCard ? "min-h-7 pl-2" : "pl-2.5 sm:pl-3.5",
+                "group/ws relative flex w-full gap-1.5 rounded-md pr-1.5",
+                isCard
+                  ? isTwoLineCard
+                    ? "min-h-11 py-1.5 pl-2"
+                    : "min-h-7 pl-2"
+                  : "pl-2.5 sm:pl-3.5",
+                row.renaming || !isTwoLineCard ? "items-center" : "items-start",
                 !isCard && (row.stacked ? "min-h-11 py-1" : "h-7"),
                 row.active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/50",
               )}
@@ -166,136 +273,197 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                   onCancel={() => row.setRenaming(false)}
                 />
               ) : (
-                <button
-                  type="button"
-                  draggable={row.canReorder}
-                  aria-expanded={isCard ? undefined : row.expanded}
-                  aria-controls={isCard ? undefined : listId}
-                  aria-current={row.active ? "page" : undefined}
-                  aria-keyshortcuts={
-                    !isCard && row.canReorder ? "Alt+ArrowUp Alt+ArrowDown" : undefined
-                  }
-                  aria-label={
-                    isCard
-                      ? row.rowLabel.label
-                      : `${row.expanded ? "Collapse" : "Expand"} ${label}. ${row.canReorder ? "Drag this row to reorder worktrees, or press Alt+Up or Alt+Down." : "Worktree reordering is unavailable."}`
-                  }
-                  onPointerDown={() => {
-                    row.dragStarted.current = false;
-                  }}
-                  onClick={(event) => {
-                    if (row.dragStarted.current) {
-                      event.preventDefault();
-                      return;
-                    }
-                    if (isCard) row.openCard();
-                    else row.setExpanded(!row.expanded);
-                  }}
-                  onDragStart={row.onButtonDragStart}
-                  onKeyDown={row.onButtonKeyDown}
-                  className={cn(
-                    "absolute inset-0 z-[1] rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                    row.canReorder && "cursor-grab active:cursor-grabbing",
-                  )}
-                />
-              )}
-              {isCard ? (
                 <>
-                  <span className="pointer-events-none relative flex size-4 shrink-0 items-center justify-center">
-                    <WorkspaceGlyph
-                      kind={row.glyphKind}
-                      statusDisplay={row.statusDisplay}
-                      node={node}
-                      pullRequest={row.pullRequest}
-                      workspace={row.ref}
-                    />
-                  </span>
-                  {displayPrefix && !displayLabelOverride ? (
-                    <span className="pointer-events-none relative shrink-0 truncate text-xs font-medium text-foreground/90">
-                      {displayPrefix}
-                      <span className="mx-1 text-muted-foreground/60">·</span>
-                    </span>
-                  ) : null}
-                  <span
+                  <button
+                    type="button"
+                    draggable={row.canReorder}
+                    aria-expanded={isCard ? undefined : row.expanded}
+                    aria-controls={isCard ? undefined : listId}
+                    aria-current={row.active ? "page" : undefined}
+                    aria-keyshortcuts={
+                      !isCard && row.canReorder ? "Alt+ArrowUp Alt+ArrowDown" : undefined
+                    }
+                    aria-label={
+                      isCard
+                        ? row.rowLabel.label
+                        : `${row.expanded ? "Collapse" : "Expand"} ${label}. ${row.canReorder ? "Drag this row to reorder worktrees, or press Alt+Up or Alt+Down." : "Worktree reordering is unavailable."}`
+                    }
+                    onPointerDown={() => {
+                      row.dragStarted.current = false;
+                    }}
+                    onClick={(event) => {
+                      if (row.dragStarted.current) {
+                        event.preventDefault();
+                        return;
+                      }
+                      if (isCard) row.openCard();
+                      else row.setExpanded(!row.expanded);
+                    }}
+                    onDragStart={row.onButtonDragStart}
+                    onKeyDown={row.onButtonKeyDown}
                     className={cn(
-                      "pointer-events-none relative min-w-0 flex-1 truncate text-xs",
-                      row.rowLabel.labelIsBranch && !displayLabelOverride
-                        ? "font-mono text-2xs text-muted-foreground/80"
-                        : "text-foreground/85",
+                      "absolute inset-0 z-[1] rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                      row.canReorder && "cursor-grab active:cursor-grabbing",
                     )}
-                  >
-                    {displayLabelOverride ?? row.rowLabel.label}
-                  </span>
-                  <span className="pointer-events-none relative flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
-                    {badges}
-                  </span>
-                  {rowActions}
-                </>
-              ) : (
-                <div
-                  className={cn(
-                    "pointer-events-none relative flex min-w-0 flex-1",
-                    row.stacked ? "flex-col gap-0.5" : "items-center gap-1.5",
-                  )}
-                >
-                  {row.stacked ? (
-                    <>
-                      <span className="flex min-w-0 max-w-full items-center gap-1.5">
-                        <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
-                          {displayLabelOverride ??
-                            (displayPrefix
-                              ? `${displayPrefix} · ${row.rowLabel.label}`
-                              : row.rowLabel.label)}
+                  />
+                  {isCard ? (
+                    isTwoLineCard ? (
+                      <>
+                        {leadingGlyph}
+                        <div className="pointer-events-none relative flex min-w-0 flex-1 flex-col gap-0.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {displayPrefix && !displayLabelOverride ? (
+                              <span className="shrink-0 truncate text-xs font-medium text-foreground/90">
+                                {displayPrefix}
+                                <span className="mx-1 text-muted-foreground/60">·</span>
+                              </span>
+                            ) : null}
+                            <span
+                              className={cn(
+                                "min-w-0 flex-1 truncate text-xs",
+                                row.rowLabel.labelIsBranch && !displayLabelOverride
+                                  ? "font-mono text-2xs text-muted-foreground/80"
+                                  : "text-foreground/85",
+                              )}
+                            >
+                              {displayLabelOverride ?? row.rowLabel.label}
+                            </span>
+                            {rowActions}
+                          </div>
+                          <div
+                            data-harbor-workspace-line="2"
+                            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs tabular-nums text-muted-foreground"
+                          >
+                            {branchDetailVisible && row.rowLabel.detail !== null ? (
+                              <span
+                                title={`Branch: ${row.rowLabel.detail}`}
+                                className="max-w-[9.5rem] truncate rounded bg-muted/60 px-1 font-mono text-muted-foreground/85"
+                              >
+                                {row.rowLabel.detail}
+                              </span>
+                            ) : null}
+                            {badges}
+                            {row.lastActiveLabel !== null ? (
+                              <span
+                                className="ml-auto shrink-0 text-muted-foreground/70"
+                                title="Last active"
+                              >
+                                {row.lastActiveLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        {leadingGlyph}
+                        {displayPrefix && !displayLabelOverride ? (
+                          <span className="pointer-events-none relative shrink-0 truncate text-xs font-medium text-foreground/90">
+                            {displayPrefix}
+                            <span className="mx-1 text-muted-foreground/60">·</span>
+                          </span>
+                        ) : null}
+                        <span
+                          className={cn(
+                            "pointer-events-none relative min-w-0 flex-1 truncate text-xs",
+                            row.rowLabel.labelIsBranch && !displayLabelOverride
+                              ? "font-mono text-2xs text-muted-foreground/80"
+                              : "text-foreground/85",
+                          )}
+                        >
+                          {displayLabelOverride ?? row.rowLabel.label}
                         </span>
-                        {badges}
-                      </span>
-                      <span className="flex min-w-0 max-w-full items-center gap-1.5">
-                        <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
-                          <Icon
-                            name={row.ref.kind === "git-worktree" ? "FolderGit" : "GitBranch"}
-                            aria-label="Branch"
-                            className="size-3 shrink-0 text-muted-foreground/60"
-                          />
-                          <span className="truncate font-mono text-2xs text-muted-foreground/80">
+                        {branchDetailVisible && row.rowLabel.detail !== null ? (
+                          <span
+                            title={`Branch: ${row.rowLabel.detail}`}
+                            className="pointer-events-none relative max-w-[6.5rem] shrink-0 truncate font-mono text-2xs text-muted-foreground/80"
+                          >
                             {row.rowLabel.detail}
                           </span>
-                        </span>
+                        ) : null}
+                        {hasSecondLine ? (
+                          <span className="pointer-events-none relative flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
+                            {badges}
+                            {row.lastActiveLabel !== null ? (
+                              <span
+                                className="shrink-0 text-muted-foreground/70"
+                                title="Last active"
+                              >
+                                {row.lastActiveLabel}
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : null}
                         {rowActions}
-                      </span>
-                    </>
+                      </>
+                    )
                   ) : (
-                    <>
-                      <Icon
-                        name={workspaceTypeIcon(row.ref)}
-                        className="size-3 shrink-0 text-muted-foreground/60"
-                        aria-hidden
-                      />
-                      {displayPrefix && !displayLabelOverride ? (
-                        <span className="shrink-0 truncate text-xs font-medium text-foreground/85">
-                          {displayPrefix}
-                          <span className="mx-1 text-muted-foreground/60">·</span>
-                        </span>
-                      ) : null}
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 truncate text-xs",
-                          row.rowLabel.labelIsBranch && !displayLabelOverride
-                            ? "font-mono text-2xs text-muted-foreground/80"
-                            : "text-foreground/80",
-                        )}
-                      >
-                        {displayLabelOverride ?? row.rowLabel.label}
-                      </span>
-                      {row.rowLabel.detail === null || displayLabelOverride ? null : (
-                        <span className="min-w-0 max-w-full truncate font-mono text-2xs text-muted-foreground/80">
-                          {row.rowLabel.detail}
-                        </span>
+                    <div
+                      className={cn(
+                        "pointer-events-none relative flex min-w-0 flex-1",
+                        row.stacked ? "flex-col gap-0.5" : "items-center gap-1.5",
                       )}
-                      {badges}
-                      {rowActions}
-                    </>
+                    >
+                      {row.stacked ? (
+                        <>
+                          <span className="flex min-w-0 max-w-full items-center gap-1.5">
+                            <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
+                              {displayLabelOverride ??
+                                (displayPrefix
+                                  ? `${displayPrefix} · ${row.rowLabel.label}`
+                                  : row.rowLabel.label)}
+                            </span>
+                            {badges}
+                          </span>
+                          <span className="flex min-w-0 max-w-full items-center gap-1.5">
+                            <span className="flex min-w-0 flex-1 items-center gap-1 truncate">
+                              <Icon
+                                name={row.ref.kind === "git-worktree" ? "FolderGit" : "GitBranch"}
+                                aria-label="Branch"
+                                className="size-3 shrink-0 text-muted-foreground/60"
+                              />
+                              <span className="truncate font-mono text-2xs text-muted-foreground/80">
+                                {row.rowLabel.detail}
+                              </span>
+                            </span>
+                            {rowActions}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Icon
+                            name={workspaceTypeIcon(row.ref)}
+                            className="size-3 shrink-0 text-muted-foreground/60"
+                            aria-hidden
+                          />
+                          {displayPrefix && !displayLabelOverride ? (
+                            <span className="shrink-0 truncate text-xs font-medium text-foreground/85">
+                              {displayPrefix}
+                              <span className="mx-1 text-muted-foreground/60">·</span>
+                            </span>
+                          ) : null}
+                          <span
+                            className={cn(
+                              "min-w-0 flex-1 truncate text-xs",
+                              row.rowLabel.labelIsBranch && !displayLabelOverride
+                                ? "font-mono text-2xs text-muted-foreground/80"
+                                : "text-foreground/80",
+                            )}
+                          >
+                            {displayLabelOverride ?? row.rowLabel.label}
+                          </span>
+                          {row.rowLabel.detail === null || displayLabelOverride ? null : (
+                            <span className="min-w-0 max-w-full truncate font-mono text-2xs text-muted-foreground/80">
+                              {row.rowLabel.detail}
+                            </span>
+                          )}
+                          {badges}
+                          {rowActions}
+                        </>
+                      )}
+                    </div>
                   )}
-                </div>
+                </>
               )}
             </div>
           </RowMenu>
@@ -450,27 +618,43 @@ function WorkspaceBadges({
   showHost,
   hostName,
   hostMeta,
+  hostIcon,
+  hostCompact,
   remote,
   showThreadCount,
   threadCount,
+  showPullRequest,
+  pullRequest,
   showDiffCounts,
+  diffDisplayMode,
   changes,
 }: {
   readonly showConflict: boolean;
   readonly showHost: boolean;
   readonly hostName: string | null;
   readonly hostMeta: ReturnType<typeof useWorkspaceRow>["hostMeta"];
+  readonly hostIcon: string | null;
+  readonly hostCompact: boolean;
   readonly remote: boolean;
   readonly showThreadCount: boolean;
   readonly threadCount: number;
+  readonly showPullRequest: boolean;
+  readonly pullRequest: WorkspacePullRequest | null;
   readonly showDiffCounts: boolean;
+  readonly diffDisplayMode: ReturnType<typeof useWorkspaceRow>["diffDisplayMode"];
   readonly changes: ReturnType<typeof useWorkspaceRow>["changes"];
 }) {
   return (
     <>
       {showConflict ? <WorkspaceConflictBadge /> : null}
       {showHost && hostName !== null ? (
-        <HostDeviceBadge hostName={hostName} hostMeta={hostMeta} remote={remote} />
+        <HostDeviceBadge
+          hostName={hostName}
+          hostMeta={hostMeta}
+          hostIcon={hostIcon}
+          remote={remote}
+          compact={hostCompact}
+        />
       ) : null}
       {showThreadCount && threadCount > 1 ? (
         <span
@@ -481,7 +665,10 @@ function WorkspaceBadges({
           {threadCount}
         </span>
       ) : null}
-      {showDiffCounts ? <ChangeCounts changes={changes} /> : null}
+      {showPullRequest && pullRequest !== null ? (
+        <PullRequestMetadata pullRequest={pullRequest} interactive={false} />
+      ) : null}
+      {showDiffCounts ? <ChangeCounts changes={changes} mode={diffDisplayMode} /> : null}
     </>
   );
 }
