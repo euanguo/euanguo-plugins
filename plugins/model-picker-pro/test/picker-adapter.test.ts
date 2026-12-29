@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { JSDOM } from "jsdom";
 import {
-  BADGE_ATTR,
   DEDICATED_ATTR,
   DRAWER_ATTR,
+  GUTTER_ATTR,
+  HAS_META_ATTR,
   HEADER_ROW_ATTR,
   KB_ACTIVE_ATTR,
   LIST_ATTR,
@@ -14,6 +15,7 @@ import {
   ORDER_ATTR,
   PickerProMenu,
   RECENT_END_ATTR,
+  RECENT_HEADER_ATTR,
   RECENT_RANK_ATTR,
   ROW_ATTR,
   STAR_ATTR,
@@ -306,16 +308,20 @@ describe("PickerProMenu", () => {
     assert.equal(alpha.style.order, "");
     assert.equal(beta.getAttribute(RECENT_END_ATTR), "true");
     assert.equal(gamma.hasAttribute(RECENT_END_ATTR), false);
-    assert.equal(listbox.firstElementChild?.hasAttribute(HEADER_ROW_ATTR), true);
+    assert.equal(listbox.firstElementChild?.getAttribute(HEADER_ROW_ATTR), "below-recent");
     assert.equal(more.hasAttribute(MORE_ROW_ATTR), true);
-    assert.ok(gamma.querySelector(`[${BADGE_ATTR}]`));
-    assert.equal(alpha.querySelector(`[${BADGE_ATTR}]`), null);
+    const recentHeader = listbox.querySelector<HTMLElement>(`[${RECENT_HEADER_ATTR}]`);
+    assert.equal(recentHeader?.textContent, "Recent");
+    assert.equal(recentHeader?.parentElement, listbox);
+    // Native gutters are marked for single-slot alignment without metadata on unrouted rows
+    assert.equal(gamma.querySelector(`[${GUTTER_ATTR}]`)?.hasAttribute(HAS_META_ATTR), false);
   });
 
   it("respects master, favorites, and recent-first toggles dynamically", () => {
     controller!.start();
     assert.equal(doc.querySelectorAll(`[${STAR_ATTR}]`).length, 3);
-    assert.equal(doc.querySelectorAll(`[${BADGE_ATTR}]`).length, 2);
+    assert.equal(doc.querySelectorAll(`[${GUTTER_ATTR}]`).length, 3);
+    assert.equal(doc.querySelectorAll(`[${RECENT_HEADER_ATTR}]`).length, 1);
 
     // Disable favorites only
     state = {
@@ -324,7 +330,8 @@ describe("PickerProMenu", () => {
     };
     controller!.refresh();
     assert.equal(doc.querySelectorAll(`[${STAR_ATTR}]`).length, 0);
-    assert.equal(doc.querySelectorAll(`[${BADGE_ATTR}]`).length, 2);
+    assert.equal(doc.querySelectorAll(`[${GUTTER_ATTR}]`).length, 0);
+    assert.equal(doc.querySelectorAll(`[${RECENT_HEADER_ATTR}]`).length, 1);
     assert.equal(doc.querySelector<HTMLButtonElement>(`[${TAB_ATTR}]`)?.title, "Recent");
 
     // Disable recent-first too -> dedicated tab disappears completely
@@ -334,7 +341,7 @@ describe("PickerProMenu", () => {
     };
     controller!.refresh();
     assert.equal(doc.querySelectorAll(`[${TAB_ATTR}]`).length, 0);
-    assert.equal(doc.querySelectorAll(`[${BADGE_ATTR}]`).length, 0);
+    assert.equal(doc.querySelectorAll(`[${RECENT_HEADER_ATTR}]`).length, 0);
 
     // Re-enable both, then flip master switch off -> full restore
     state = {
@@ -344,6 +351,7 @@ describe("PickerProMenu", () => {
     controller!.refresh();
     assert.equal(doc.querySelectorAll(`[${STAR_ATTR}]`).length, 3);
     assert.equal(doc.querySelectorAll(`[${TAB_ATTR}]`).length, 1);
+    assert.equal(doc.querySelectorAll(`[${RECENT_HEADER_ATTR}]`).length, 1);
 
     state = {
       ...state,
@@ -351,8 +359,43 @@ describe("PickerProMenu", () => {
     };
     controller!.refresh();
     assert.equal(doc.querySelectorAll(`[${STAR_ATTR}]`).length, 0);
+    assert.equal(doc.querySelectorAll(`[${GUTTER_ATTR}]`).length, 0);
     assert.equal(doc.querySelectorAll(`[${TAB_ATTR}]`).length, 0);
+    assert.equal(doc.querySelectorAll(`[${RECENT_HEADER_ATTR}]`).length, 0);
     assert.equal(doc.querySelector(`[${ORDER_ATTR}]`), null);
+  });
+
+  it("omits duplicate Recent header and divider when every row is already pinned recent, and marks legacy gutter qualifiers", () => {
+    state = {
+      ...state,
+      recentModels: [
+        { providerId: "provider-a", model: "gamma", reasoningLevel: "low", lastUsedAt: 500, useCount: 3 },
+        { providerId: "provider-a", model: "beta", reasoningLevel: "high", lastUsedAt: 400, useCount: 2 },
+        { providerId: "provider-a", model: "alpha", reasoningLevel: "high", lastUsedAt: 300, useCount: 1 },
+      ],
+    };
+    setupDom(
+      buildMenuHtml(
+        rowHtml(0, "alpha", "alpha", "via OpenRouter") +
+          rowHtml(1, "beta") +
+          rowHtml(2, "gamma"),
+      ),
+    );
+    controller = new PickerProMenu({
+      getState: () => state,
+      toggleFavorite: async () => state,
+      removeFavorite: async () => state,
+      win,
+      doc,
+    });
+    controller.start();
+
+    const listbox = doc.querySelector<HTMLElement>('[role="listbox"]')!;
+    assert.equal(listbox.querySelector(`[${RECENT_HEADER_ATTR}]`), null);
+    assert.equal(listbox.firstElementChild?.getAttribute(HEADER_ROW_ATTR), "top");
+    assert.equal(listbox.querySelector(`[${RECENT_END_ATTR}]`), null);
+    assert.equal(rowByText(doc, "alpha").querySelector(`[${GUTTER_ATTR}]`)?.getAttribute(HAS_META_ATTR), "true");
+    assert.equal(rowByText(doc, "beta").querySelector(`[${GUTTER_ATTR}]`)?.hasAttribute(HAS_META_ATTR), false);
   });
 
   it("follows visual MRU order on ArrowDown + Enter in the native provider list", () => {
@@ -768,6 +811,10 @@ describe("PickerProMenu", () => {
     assert.equal(
       rows[1]!.querySelector<HTMLElement>(".bb-mpp-check")?.dataset.mppChecked,
       "false",
+    );
+    assert.equal(
+      rows[0]!.querySelector<HTMLElement>(".bb-mpp-gutter")?.getAttribute(HAS_META_ATTR),
+      "true",
     );
   });
 

@@ -25,12 +25,14 @@ export const TAB_BAR_ATTR = "data-mpp-tabbar";
 export const LIST_ATTR = "data-mpp-list";
 export const ROW_ATTR = "data-mpp-row";
 export const STAR_ATTR = "data-mpp-star";
-export const BADGE_ATTR = "data-mpp-badge";
+export const GUTTER_ATTR = "data-mpp-gutter";
+export const HAS_META_ATTR = "data-mpp-has-meta";
 export const MORE_TRIGGER_ATTR = "data-mpp-more-trigger";
 export const MORE_ROW_ATTR = "data-mpp-more-row";
 export const ORDER_ATTR = "data-mpp-order";
 export const RECENT_RANK_ATTR = "data-mpp-recent-rank";
 export const RECENT_END_ATTR = "data-mpp-recent-end";
+export const RECENT_HEADER_ATTR = "data-mpp-recent-header";
 export const HEADER_ROW_ATTR = "data-mpp-header-row";
 export const KB_ACTIVE_ATTR = "data-mpp-kb-active";
 export const MODE_CLASS = "bb-mpp-dedicated-mode";
@@ -116,16 +118,14 @@ export function findOpenMenu(doc: Document = document): HTMLElement | null {
  * Read BB's model row label safely.
  * BB 0.52+ puts `title` directly on `<button>`; older builds placed it on the
  * first `<span class="truncate">`. We explicitly ignore plugin-injected nodes
- * (`[data-mpp-star]`, `[data-mpp-badge]`) so injected attributes can never
- * poison row matching and trigger a MutationObserver loop.
+ * (`[data-mpp-star]`) so injected attributes can never poison row matching and
+ * trigger a MutationObserver loop.
  */
 export function rowTitle(row: Element): string {
   const direct = row.getAttribute("title")?.trim();
   if (direct) return direct;
   const legacyChild = row
-    .querySelector<HTMLElement>(
-      `:scope > [title]:not([${STAR_ATTR}]):not([${BADGE_ATTR}])`,
-    )
+    .querySelector<HTMLElement>(`:scope > [title]:not([${STAR_ATTR}])`)
     ?.getAttribute("title")
     ?.trim();
   if (legacyChild) return legacyChild;
@@ -144,7 +144,7 @@ export function rowVisualLabel(row: Element): string {
   if (!base) return "";
   const qualifier = row
     .querySelector<HTMLElement>(
-      `:scope > span.shrink-0 > span.truncate:not([${STAR_ATTR}]):not([${BADGE_ATTR}])`,
+      `:scope > span.shrink-0 > span.truncate:not([${STAR_ATTR}])`,
     )
     ?.textContent?.trim();
   return qualifier ? `${base} · ${qualifier}` : base;
@@ -308,10 +308,11 @@ export class PickerProMenu {
   private provider: PickerProvider | null = null;
   private rows = new Map<HTMLButtonElement, PickerModel>();
   private stars = new Map<HTMLButtonElement, HTMLElement>();
-  private badges = new Map<HTMLButtonElement, HTMLElement>();
+  private decoratedGutters = new Set<HTMLElement>();
   private orderedContainer: HTMLElement | null = null;
   private orderedRows = new Set<HTMLButtonElement>();
   private headerRow: HTMLElement | null = null;
+  private recentHeader: HTMLElement | null = null;
   private recentEndRow: HTMLButtonElement | null = null;
   private moreRow: HTMLButtonElement | null = null;
   private nativeKbRow: HTMLButtonElement | null = null;
@@ -844,15 +845,32 @@ export class PickerProMenu {
     if (!provider) return;
     const favoriteKeys = new Set(state.favorites.map(modelComboKey));
     const seen = new Set<HTMLButtonElement>();
+    const seenGutters = new Set<HTMLElement>();
 
     for (const [row, model] of this.rows) {
       seen.add(row);
+      const gutter =
+        Array.from(row.querySelectorAll<HTMLElement>("span")).find(
+          (span) => span !== row && span.className.includes("shrink-0"),
+        ) ?? null;
+      if (gutter) {
+        seenGutters.add(gutter);
+        gutter.setAttribute(GUTTER_ATTR, "true");
+        const hasMeta = Array.from(gutter.children).some(
+          (child) =>
+            child instanceof HTMLElement &&
+            !child.hasAttribute(STAR_ATTR) &&
+            !child.matches("svg, [data-icon-root], [data-icon]") &&
+            (child.textContent?.trim().length ?? 0) > 0,
+        );
+        if (hasMeta) gutter.setAttribute(HAS_META_ATTR, "true");
+        else gutter.removeAttribute(HAS_META_ATTR);
+        this.decoratedGutters.add(gutter);
+      }
+
       let star = this.stars.get(row);
       if (!star || !star.isConnected) {
         star = this.createStar(provider, model);
-        const gutter = Array.from(row.querySelectorAll<HTMLElement>("span")).find(
-          (span) => span !== row && span.className.includes("shrink-0"),
-        );
         (gutter ?? row).append(star);
         this.stars.set(row, star);
       }
@@ -875,6 +893,14 @@ export class PickerProMenu {
       if (!seen.has(row) || !row.isConnected) {
         star.remove();
         this.stars.delete(row);
+      }
+    }
+
+    for (const gutter of this.decoratedGutters) {
+      if (!seenGutters.has(gutter) || !gutter.isConnected) {
+        gutter.removeAttribute(GUTTER_ATTR);
+        gutter.removeAttribute(HAS_META_ATTR);
+        this.decoratedGutters.delete(gutter);
       }
     }
   }
@@ -908,6 +934,11 @@ export class PickerProMenu {
   private clearStars(): void {
     for (const star of this.stars.values()) star.remove();
     this.stars.clear();
+    for (const gutter of this.decoratedGutters) {
+      gutter.removeAttribute(GUTTER_ATTR);
+      gutter.removeAttribute(HAS_META_ATTR);
+    }
+    this.decoratedGutters.clear();
   }
 
   /* --------------------------- recent ordering -------------------------- */
@@ -946,7 +977,6 @@ export class PickerProMenu {
     }
 
     const nextOrdered = new Set<HTMLButtonElement>();
-    const seenBadges = new Set<HTMLButtonElement>();
     let lastPinnedRow: HTMLButtonElement | null = null;
     let lastPinnedRank = -1;
     let hasUnpinnedRow = false;
@@ -955,10 +985,8 @@ export class PickerProMenu {
       const rank = rankMap.get(model.id);
       if (rank !== undefined && row.parentElement === listbox) {
         nextOrdered.add(row);
-        seenBadges.add(row);
         row.setAttribute(RECENT_RANK_ATTR, String(rank));
         row.style.order = String(-500 + rank);
-        this.ensureRecentBadge(row);
         if (rank > lastPinnedRank) {
           lastPinnedRank = rank;
           lastPinnedRow = row;
@@ -968,7 +996,6 @@ export class PickerProMenu {
         row.removeAttribute(RECENT_RANK_ATTR);
         row.removeAttribute(RECENT_END_ATTR);
         if (row.style.order) row.style.order = "";
-        this.removeRecentBadge(row);
       }
     }
 
@@ -985,14 +1012,21 @@ export class PickerProMenu {
 
     const firstHeader =
       listbox.firstElementChild instanceof HTMLElement &&
-      listbox.firstElementChild.tagName !== "BUTTON"
+      listbox.firstElementChild.tagName !== "BUTTON" &&
+      !listbox.firstElementChild.hasAttribute(RECENT_HEADER_ATTR)
         ? listbox.firstElementChild
         : null;
     if (this.headerRow && this.headerRow !== firstHeader) {
       this.headerRow.removeAttribute(HEADER_ROW_ATTR);
     }
     this.headerRow = firstHeader;
-    this.headerRow?.setAttribute(HEADER_ROW_ATTR, "");
+    if (hasUnpinnedRow) {
+      this.headerRow?.setAttribute(HEADER_ROW_ATTR, "below-recent");
+      this.ensureRecentHeader(listbox);
+    } else {
+      this.headerRow?.setAttribute(HEADER_ROW_ATTR, "top");
+      this.removeRecentHeader();
+    }
 
     const more = Array.from(
       listbox.querySelectorAll<HTMLButtonElement>(
@@ -1020,39 +1054,29 @@ export class PickerProMenu {
       }
     }
     this.orderedRows = nextOrdered;
-
-    for (const [row, badge] of this.badges) {
-      if (!seenBadges.has(row) || !row.isConnected) {
-        badge.remove();
-        this.badges.delete(row);
-      }
-    }
   }
 
-  private ensureRecentBadge(row: HTMLButtonElement): void {
-    const existing = this.badges.get(row);
-    if (existing?.isConnected) return;
-    const badge = this.doc.createElement("span");
-    badge.className = "bb-mpp-recent-badge";
-    badge.setAttribute(BADGE_ATTR, "");
-    badge.textContent = "Recent";
-    const gutter = Array.from(row.querySelectorAll<HTMLElement>("span")).find(
-      (span) => span !== row && span.className.includes("shrink-0"),
-    );
-    if (gutter) {
-      gutter.prepend(badge);
-    } else {
-      row.append(badge);
+  private ensureRecentHeader(listbox: HTMLElement): void {
+    if (
+      this.recentHeader?.isConnected &&
+      this.recentHeader.parentElement === listbox
+    ) {
+      return;
     }
-    this.badges.set(row, badge);
+    this.removeRecentHeader();
+    const header = this.doc.createElement("div");
+    header.className = "bb-mpp-recent-header";
+    header.setAttribute(RECENT_HEADER_ATTR, "true");
+    header.textContent = "Recent";
+    // Append at the end of listbox and position at the top via CSS `order: -600`
+    // so React-owned children keep their exact DOM order and firstElementChild.
+    listbox.append(header);
+    this.recentHeader = header;
   }
 
-  private removeRecentBadge(row: HTMLButtonElement): void {
-    const badge = this.badges.get(row);
-    if (badge) {
-      badge.remove();
-      this.badges.delete(row);
-    }
+  private removeRecentHeader(): void {
+    this.recentHeader?.remove();
+    this.recentHeader = null;
   }
 
   private clearRecentOrder(): void {
@@ -1060,6 +1084,7 @@ export class PickerProMenu {
     this.orderedContainer = null;
     this.headerRow?.removeAttribute(HEADER_ROW_ATTR);
     this.headerRow = null;
+    this.removeRecentHeader();
     this.recentEndRow?.removeAttribute(RECENT_END_ATTR);
     this.recentEndRow = null;
     this.moreRow?.removeAttribute(MORE_ROW_ATTR);
@@ -1070,8 +1095,6 @@ export class PickerProMenu {
       if (row.style.order) row.style.order = "";
     }
     this.orderedRows.clear();
-    for (const badge of this.badges.values()) badge.remove();
-    this.badges.clear();
     this.nativeKbRow?.removeAttribute(KB_ACTIVE_ATTR);
     this.nativeKbRow = null;
   }
@@ -1607,9 +1630,10 @@ export class PickerProMenu {
 
     const gutter = this.doc.createElement("span");
     gutter.className =
-      "bb-mpp-gutter flex max-w-[50%] shrink-0 items-center gap-1.5";
+      "bb-mpp-gutter flex max-w-[50%] shrink-0 items-center gap-1";
 
     if (reasoningText) {
+      gutter.setAttribute(HAS_META_ATTR, "true");
       const detail = this.doc.createElement("span");
       detail.className = "bb-mpp-meta";
       detail.textContent = reasoningText;

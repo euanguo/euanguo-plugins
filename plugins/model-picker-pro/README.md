@@ -15,7 +15,8 @@ Enhance BB's desktop and mobile model picker with **Favorites** starring, **most
   - Records model usage exclusively from `message.dispatched` (`entry.initiator === "user"`, excluding `hidden` helper threads) so browsing old threads or clicking rows without sending never pollutes Recent or inflates `useCount`.
   - Seeds initial recent history from recent visible threads on first load.
 - **BB 0.52+ Safe Adapter**:
-  - Reads `<button title>` directly without touching injected star/badge `[title]` attributes (eliminating 60Hz `MutationObserver` feedback loops).
+  - Reads `<button title>` directly without touching injected star `[title]` attributes (eliminating 60Hz `MutationObserver` feedback loops).
+  - Groups promoted native MRU models under a clean `Recent` section header above `Model` and aligns `✓` and `★` inside a single right-edge icon column across native and dedicated lists.
   - Keeps Favorites in stable `addedAt` order, toggles stars in place (`tabindex="-1"` to preserve clean Tab order), skips key hijacking during IME composition, and confirms destructive resets/clears in Settings.
 
 ## Development & Verification
