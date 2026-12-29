@@ -2168,12 +2168,23 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(twoLineHtml, /data-harbor-workspace-line="2"/);
     assert.match(twoLineHtml, /data-bb-icon="GitBranch"/);
     assert.match(twoLineHtml, /data-harbor-status-dot="working"/);
+    assert.doesNotMatch(twoLineHtml, /title="Branch: feat\/ui-refresh"/);
     assert.match(twoLineHtml, /feat\/ui-refresh/);
+    assert.doesNotMatch(twoLineHtml, /flex-wrap/);
     assert.match(twoLineHtml, /#128/);
     assert.match(twoLineHtml, /±49/);
     assert.match(twoLineHtml, /data-bb-icon="MonitorApple"/);
     assert.match(twoLineHtml, /<span class="sr-only">Remote host: Mac mini<\/span>/);
     assert.match(twoLineHtml, /title="Last active">2m</);
+
+    const twoLineWithBranchHtml = renderToStaticMarkup(
+      renderWorkspaceCard(twoLineNode, {
+        workspaceRowLayout: "two-line",
+        workspaceShowBranch: true,
+      }),
+    );
+    assert.match(twoLineWithBranchHtml, /title="Branch: feat\/ui-refresh"/);
+    assert.match(twoLineWithBranchHtml, /min-w-0 max-w-\[9\.5rem\] shrink truncate/);
 
     // Auto-collapse: when all metadata items are disabled/empty, two-line card collapses to single line.
     const collapsedNode = makeWorkspaceNode(
@@ -2292,7 +2303,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       }),
     );
     assert.match(spreadPreviewHtml, /data-harbor-preview-align="spread"/);
-    assert.match(spreadPreviewHtml, /ml-auto flex min-w-0 flex-wrap items-center justify-end/);
+    assert.match(spreadPreviewHtml, /ml-auto flex shrink-0 items-center justify-end/);
+    assert.doesNotMatch(spreadPreviewHtml, /flex-wrap/);
 
     const rightPreviewHtml = renderToStaticMarkup(
       createElement(WorkspaceRowsPreview, {
@@ -2318,7 +2330,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(leftPreviewHtml, /data-harbor-preview-align="left"/);
     assert.doesNotMatch(
       leftPreviewHtml,
-      /ml-auto flex min-w-0 flex-wrap items-center justify-end/,
+      /ml-auto flex shrink-0 items-center justify-end/,
     );
   });
 });

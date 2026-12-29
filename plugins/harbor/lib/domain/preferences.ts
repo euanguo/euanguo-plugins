@@ -619,7 +619,7 @@ export function resolveHarborPreferences(
       HOST_BADGE_STYLES,
       "icon",
     ),
-    workspaceShowBranch: readBoolean(values?.workspaceShowBranch, true),
+    workspaceShowBranch: readBoolean(values?.workspaceShowBranch, false),
     workspaceShowThreadCount: readBoolean(values?.workspaceShowThreadCount, true),
     workspaceShowPullRequest: readBoolean(values?.workspaceShowPullRequest, true),
     workspaceShowDiff: readBoolean(values?.workspaceShowDiff, true),

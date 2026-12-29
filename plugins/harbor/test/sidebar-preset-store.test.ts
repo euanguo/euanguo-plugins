@@ -172,7 +172,7 @@ describe("sidebar preset store & schemas", () => {
     assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceActionsVisibility, "always");
     assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceHostScope, "remote-only");
     assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceHostStyle, "icon");
-    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowBranch, true);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowBranch, false);
     assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowPullRequest, true);
     assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowDiff, true);
     assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowLastActive, true);

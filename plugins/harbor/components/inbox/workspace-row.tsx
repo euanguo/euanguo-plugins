@@ -334,14 +334,14 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                             data-harbor-workspace-line="2"
                             data-harbor-workspace-align={row.workspaceMetaAlign}
                             className={cn(
-                              "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs tabular-nums text-muted-foreground",
+                              "flex min-w-0 items-center gap-1.5 overflow-hidden text-2xs tabular-nums text-muted-foreground",
                               row.workspaceMetaAlign === "right" && "justify-end",
                             )}
                           >
                             {branchDetailVisible && row.rowLabel.detail !== null ? (
                               <span
                                 title={`Branch: ${row.rowLabel.detail}`}
-                                className="max-w-[9.5rem] truncate rounded bg-muted/60 px-1 font-mono text-muted-foreground/85"
+                                className="min-w-0 max-w-[9.5rem] shrink truncate rounded bg-muted/60 px-1 font-mono text-muted-foreground/85"
                               >
                                 {row.rowLabel.detail}
                               </span>
@@ -353,7 +353,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                               row.showPullRequest ||
                               row.showDiffCounts ||
                               row.lastActiveLabel !== null ? (
-                                <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5">
+                                <span className="ml-auto flex shrink-0 items-center justify-end gap-1.5">
                                   {badges}
                                   {row.lastActiveLabel !== null ? (
                                     <span
@@ -366,7 +366,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                                 </span>
                               ) : null
                             ) : (
-                              <>
+                              <span className="flex shrink-0 items-center gap-1.5">
                                 {badges}
                                 {row.lastActiveLabel !== null ? (
                                   <span
@@ -376,7 +376,7 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                                     {row.lastActiveLabel}
                                   </span>
                                 ) : null}
-                              </>
+                              </span>
                             )}
                           </div>
                         </div>

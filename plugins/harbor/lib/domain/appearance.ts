@@ -85,7 +85,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   workspaceActionsVisibility: "always",
   workspaceHostScope: "remote-only",
   workspaceHostStyle: "icon",
-  workspaceShowBranch: true,
+  workspaceShowBranch: false,
   workspaceShowThreadCount: true,
   workspaceShowPullRequest: true,
   workspaceShowDiff: true,

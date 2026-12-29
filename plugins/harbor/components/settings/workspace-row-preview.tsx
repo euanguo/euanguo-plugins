@@ -249,18 +249,18 @@ function WorkspaceSampleCard({
           <div
             data-harbor-preview-align={metaAlign}
             className={cn(
-              "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-muted-foreground",
+              "flex min-w-0 items-center gap-1.5 overflow-hidden text-2xs text-muted-foreground",
               metaAlign === "right" && "justify-end",
             )}
           >
             {showBranchDetail ? (
-              <span className="min-w-0 truncate font-mono text-muted-foreground/75">
+              <span className="min-w-0 max-w-[9.5rem] shrink truncate rounded bg-muted/60 px-1 font-mono text-muted-foreground/85">
                 {branchDetail}
               </span>
             ) : null}
             {metaAlign === "spread" ? (
               hasTrailingMeta ? (
-                <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5">
+                <span className="ml-auto flex shrink-0 items-center justify-end gap-1.5">
                   {metaItems}
                   {showLastActive ? (
                     <span className="shrink-0 tabular-nums text-muted-foreground/75">
@@ -270,14 +270,14 @@ function WorkspaceSampleCard({
                 </span>
               ) : null
             ) : (
-              <>
+              <span className="flex shrink-0 items-center gap-1.5">
                 {metaItems}
                 {showLastActive ? (
                   <span className="shrink-0 tabular-nums text-muted-foreground/75">
                     {sample.age}
                   </span>
                 ) : null}
-              </>
+              </span>
             )}
           </div>
         </div>

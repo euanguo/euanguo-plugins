@@ -68,7 +68,7 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   workspaceActionsVisibility: "always",
   workspaceHostScope: "remote-only",
   workspaceHostStyle: "icon",
-  workspaceShowBranch: true,
+  workspaceShowBranch: false,
   workspaceShowThreadCount: true,
   workspaceShowPullRequest: true,
   workspaceShowDiff: true,

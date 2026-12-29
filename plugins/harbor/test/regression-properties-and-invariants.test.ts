@@ -142,7 +142,7 @@ function alternateAppearanceRecord(rng: () => number): AppearanceValues {
     workspaceActionsVisibility: pick(rng, WORKSPACE_ACTIONS_VISIBILITIES.slice(1)),
     workspaceHostScope: pick(rng, HOST_BADGE_SCOPES.slice(1)),
     workspaceHostStyle: pick(rng, HOST_BADGE_STYLES.slice(1)),
-    workspaceShowBranch: false,
+    workspaceShowBranch: true,
     workspaceShowThreadCount: false,
     workspaceShowPullRequest: false,
     workspaceShowDiff: false,

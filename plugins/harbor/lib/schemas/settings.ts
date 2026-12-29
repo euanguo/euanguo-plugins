@@ -181,7 +181,7 @@ export const appearanceSchema = z.object({
     .default("always"),
   workspaceHostScope: z.enum(HOST_BADGE_SCOPES).default("remote-only"),
   workspaceHostStyle: z.enum(HOST_BADGE_STYLES).default("icon"),
-  workspaceShowBranch: z.boolean().default(true),
+  workspaceShowBranch: z.boolean().default(false),
   workspaceShowThreadCount: z.boolean().default(true),
   workspaceShowPullRequest: z.boolean().default(true),
   workspaceShowDiff: z.boolean().default(true),

@@ -86,7 +86,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.workspaceActionsVisibility, "always");
     assert.equal(prefs.workspaceHostScope, "remote-only");
     assert.equal(prefs.workspaceHostStyle, "icon");
-    assert.equal(prefs.workspaceShowBranch, true);
+    assert.equal(prefs.workspaceShowBranch, false);
     assert.equal(prefs.workspaceShowThreadCount, true);
     assert.equal(prefs.workspaceShowPullRequest, true);
     assert.equal(prefs.workspaceShowDiff, true);
@@ -143,7 +143,7 @@ describe("resolveHarborPreferences", () => {
       workspaceActionsVisibility: "hover",
       workspaceHostScope: "always",
       workspaceHostStyle: "label",
-      workspaceShowBranch: false,
+      workspaceShowBranch: true,
       workspaceShowThreadCount: false,
       workspaceShowPullRequest: false,
       workspaceShowDiff: false,
@@ -188,7 +188,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.workspaceActionsVisibility, "hover");
     assert.equal(prefs.workspaceHostScope, "always");
     assert.equal(prefs.workspaceHostStyle, "label");
-    assert.equal(prefs.workspaceShowBranch, false);
+    assert.equal(prefs.workspaceShowBranch, true);
     assert.equal(prefs.workspaceShowThreadCount, false);
     assert.equal(prefs.workspaceShowPullRequest, false);
     assert.equal(prefs.workspaceShowDiff, false);
@@ -226,7 +226,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.workspaceHostScope, "remote-only");
     assert.equal(prefs.workspaceHostStyle, "icon");
     assert.equal(prefs.diffDisplayMode, "full");
-    assert.equal(prefs.workspaceShowBranch, true);
+    assert.equal(prefs.workspaceShowBranch, false);
     assert.equal(prefs.dedupeWorktreeRows, true);
   });
 

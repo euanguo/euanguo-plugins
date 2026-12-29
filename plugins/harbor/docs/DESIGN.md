@@ -101,8 +101,9 @@ between live rows and Harbor Studio's `WorkspaceRowsPreview`): line 1 shows the
 fixed-width leading glyph, workspace title, and quick actions; line 2 aligns via
 `workspaceMetaAlign` (`"spread"` by default — branch subtitle on the left,
 badges and age grouped flush right; `"left"` or `"right"` pack the whole second
-line to one side) and carries
-enabled metadata badges (`workspaceShowBranch`, `workspaceShowConflict`, host
+line to one side without wrapping onto a third line: trailing badges stay
+`shrink-0` while optional branch pills shrink and truncate) and carries
+enabled metadata badges (opt-in `workspaceShowBranch: false`, `workspaceShowConflict`, host
 badge, `workspaceShowThreadCount`, non-interactive `workspaceShowPullRequest`,
 `workspaceShowDiff`, and trailing `workspaceShowLastActive`), automatically
 collapsing back to a 1-line card whenever zero line-2 items apply (for example,
