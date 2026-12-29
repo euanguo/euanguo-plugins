@@ -225,8 +225,21 @@ export default function plugin(bb: BbPluginApi) {
     batchSettle,
   } = lifecycleService;
 
+  const sidebarIndex = createSidebarIndexCache(db);
+  let refreshSidebarIndexRef: (options?: {
+    readonly afterWrite?: boolean;
+  }) => Promise<unknown> = async () => null;
+
   const { projectSource } = workspaceService;
-  const featureWiring = wireFeatures({ db, bb, worktreeHost, projectSource, lifecycle: lifecycleService });
+  const featureWiring = wireFeatures({
+    db,
+    bb,
+    worktreeHost,
+    projectSource,
+    lifecycle: lifecycleService,
+    getSidebarIndex: () => sidebarIndex.read(),
+    refreshSidebarIndex: (options) => refreshSidebarIndexRef(options),
+  });
 
   /**
    * The sidebar's own state, written down where a synchronous callback can read it.
@@ -237,7 +250,6 @@ export default function plugin(bb: BbPluginApi) {
    * server already performs, and by a prime at load so the first thread of a
    * session is not told nothing.
    */
-  const sidebarIndex = createSidebarIndexCache(db);
   const sidebarIndexService = createSidebarIndexService({
     bb,
     groups,
@@ -252,6 +264,7 @@ export default function plugin(bb: BbPluginApi) {
     refreshAndReadDescriptors,
     refresh: refreshSidebarIndex,
   } = sidebarIndexService;
+  refreshSidebarIndexRef = refreshSidebarIndex;
 
   const bulkDelete = createBulkDeleteService({
     bb,
@@ -275,6 +288,7 @@ export default function plugin(bb: BbPluginApi) {
     lifecycle: lifecycleService,
     bulkDelete,
     removal: worktreeRemoval,
+    getSidebarIndex: () => sidebarIndex.read(),
     refreshIndex: refreshSidebarIndex,
   });
 
@@ -359,6 +373,12 @@ export default function plugin(bb: BbPluginApi) {
       harborAgentActions,
       readWorkspaceDescriptors,
       refreshSidebarIndex,
+      getWorkspaceOwnershipMode: async () => (await appearance.get()).workspaceOwnership,
+      verifyPathExists: async (hostId, path) => {
+        const facts = await probeWorkspaceFacts(hostId, [path]).catch(() => []);
+        const match = facts.find((fact) => fact.path === path) ?? facts[0];
+        return match === undefined ? null : match.isDirectory;
+      },
       refreshAndReadDescriptors,
       removal: worktreeRemoval,
       signal: disposeController.signal,

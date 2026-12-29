@@ -16,6 +16,7 @@ import type { NewThreadSeed } from "@/components/inbox/new-thread-dialog";
 import type { WorkspaceLaunch } from "@/components/inbox/tree-row-types";
 import { errorMessage } from "../lib/domain/rpc-error.ts";
 import type { WorkspacePaths } from "../lib/domain/workspace.ts";
+import type { Workspace } from "../lib/domain/workspace-index.ts";
 import type { harborRpcContract } from "../server/contract.ts";
 
 export type WorkspaceSpawnEnvironment = NonNullable<
@@ -42,11 +43,95 @@ export interface WorkspaceSpawnController {
 }
 
 /**
+ * Pick the safest composer environment seed for a workspace under `projectId`.
+ *
+ * When a workspace row was virtually re-homed onto `projectId` by filesystem
+ * ownership and bb has not yet created an environment record filed under
+ * `projectId`, submitting `{ type: "reuse", environmentId }` for another
+ * project's record would fail with 409 unless rewritten. For non-managed
+ * checkouts/directories with a known `(hostId, path)`, seed `host/unmanaged`
+ * directly so bb registers the owning project's own environment on spawn.
+ */
+export function resolveWorkspaceSpawnSeed(input: {
+  readonly workspace: Pick<
+    Workspace,
+    | "kind"
+    | "hostId"
+    | "path"
+    | "managed"
+    | "canonicalEnvironmentId"
+    | "environmentId"
+    | "records"
+  > | null;
+  readonly projectId: string | null;
+  readonly fallbackEnvironmentId?: string | null;
+}): WorkspaceSpawnEnvironment | undefined {
+  const { workspace, projectId, fallbackEnvironmentId = null } = input;
+  if (workspace?.kind === "personal") {
+    return workspace.hostId === null
+      ? { type: "project-default" }
+      : {
+          type: "host",
+          hostId: workspace.hostId,
+          workspace: { type: "personal" },
+        };
+  }
+  if (workspace !== null) {
+    if (projectId !== null && workspace.records.length > 0) {
+      const canonical = workspace.canonicalEnvironmentId;
+      const canonicalMatches =
+        canonical !== null &&
+        workspace.records.some(
+          (record) =>
+            record.environmentId === canonical &&
+            record.claimedProjectId === projectId,
+        );
+      if (canonicalMatches) {
+        return { type: "reuse", environmentId: canonical };
+      }
+      const sameProjectRecord = workspace.records.find(
+        (record) => record.claimedProjectId === projectId,
+      );
+      if (sameProjectRecord !== undefined) {
+        return { type: "reuse", environmentId: sameProjectRecord.environmentId };
+      }
+      if (!workspace.managed && workspace.path !== null && workspace.hostId !== null) {
+        return {
+          type: "host",
+          hostId: workspace.hostId,
+          workspace: { type: "unmanaged", path: workspace.path },
+        };
+      }
+    }
+    const targetId =
+      workspace.canonicalEnvironmentId ??
+      workspace.environmentId ??
+      fallbackEnvironmentId;
+    if (targetId !== null) {
+      return { type: "reuse", environmentId: targetId };
+    }
+    if (workspace.path !== null && workspace.hostId !== null) {
+      return {
+        type: "host",
+        hostId: workspace.hostId,
+        workspace: { type: "unmanaged", path: workspace.path },
+      };
+    }
+    return undefined;
+  }
+  return fallbackEnvironmentId === null
+    ? undefined
+    : { type: "reuse", environmentId: fallbackEnvironmentId };
+}
+
+/**
  * Resolves the final spawn payload for `NewThreadComposer` submissions.
  *
- * A `reuse` seed is re-asserted on submit because `NewThreadComposer` builds its
- * reuse list by grouping threads; an empty or all-archived worktree is absent
- * from that list and would otherwise silently fall back to the project default.
+ * A `reuse` or `host/unmanaged` seed is re-asserted on submit only when the
+ * composer fell back to `{ type: "project-default" }` under the same project
+ * (for instance when an empty or all-archived worktree is absent from
+ * `NewThreadComposer`'s reuse picker). Explicit user switches to another
+ * project or another environment are always preserved.
  */
 export function buildSpawnRequestPayload(input: {
   readonly request: NewThreadRequest;
@@ -56,15 +141,25 @@ export function buildSpawnRequestPayload(input: {
   readonly fallbackProjectId?: string | null;
 }): Record<string, unknown> {
   const { request, projectId, environment, locked, fallbackProjectId } = input;
-  const reused = environment?.type === "reuse" ? environment : null;
   if (locked === true && projectId !== undefined && environment !== undefined) {
     return { ...request, projectId, environment };
   }
-  if (reused !== null) {
+  const pinnedSeed =
+    environment?.type === "reuse" ||
+    (environment?.type === "host" &&
+      environment.workspace.type === "unmanaged")
+      ? environment
+      : null;
+  const projectMatchesSeed =
+    projectId === undefined || request.projectId === projectId;
+  const fellBackToDefault = request.environment.type === "project-default";
+  if (pinnedSeed !== null && projectMatchesSeed && fellBackToDefault) {
     return {
       ...request,
-      environment: reused,
-      ...(fallbackProjectId !== undefined && fallbackProjectId !== null
+      environment: pinnedSeed,
+      ...(projectId === undefined &&
+      fallbackProjectId !== undefined &&
+      fallbackProjectId !== null
         ? { projectId: fallbackProjectId }
         : {}),
     };
@@ -222,6 +317,7 @@ export function useNewThread(input: {
 
   const seedFromWorkspace = useCallback((launch: WorkspaceLaunch) => {
     const { node, projectId, projectName } = launch;
+    const workspaceRef = node.ref as Partial<Workspace> & typeof node.ref;
     const environment: NewThreadSeed["environment"] =
       node.ref.kind === "personal"
         ? node.ref.hostId === null
@@ -246,7 +342,13 @@ export function useNewThread(input: {
                 },
               } satisfies NonNullable<NewThreadSeed["environment"]>)
             : undefined
-          : { type: "reuse", environmentId: node.ref.environmentId };
+          : Array.isArray(workspaceRef.records)
+            ? resolveWorkspaceSpawnSeed({
+                workspace: workspaceRef as Workspace,
+                projectId,
+                fallbackEnvironmentId: node.ref.environmentId,
+              })
+            : { type: "reuse", environmentId: node.ref.environmentId };
     setSeed({
       projectId,
       projectName,

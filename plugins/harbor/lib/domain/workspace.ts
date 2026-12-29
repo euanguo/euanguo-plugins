@@ -122,6 +122,55 @@ function labelFor(
  * `isWorktree` is the field that answers the worktree question, and it is the
  * only one consulted here.
  */
+/**
+ * Whether a BB environment record has been destroyed or cleanly torn down and
+ * must not be reused or surfaced as an active workspace.
+ */
+export function isDestroyedEnvironment(environment: {
+  readonly status?: string | null;
+  readonly lifecycle?: {
+    readonly phase?: string | null;
+    readonly teardown?: {
+      readonly needsRecovery?: boolean | null;
+      readonly status?: string | null;
+    } | null;
+  } | null;
+  readonly hostLifecycle?: string | null;
+}): boolean {
+  const isNormalTeardown =
+    environment.lifecycle?.phase === "teardown" &&
+    environment.lifecycle?.teardown?.needsRecovery !== true &&
+    environment.lifecycle?.teardown?.status !== "failed";
+  return (
+    environment.status === "destroyed" ||
+    environment.lifecycle?.phase === "destroyed" ||
+    isNormalTeardown ||
+    environment.hostLifecycle === "removed"
+  );
+}
+
+/**
+ * Whether a BB environment record is in a terminal or failed state that cannot
+ * be reused for spawning a new thread (including `error`, `removing`,
+ * `cleanup-failed`, and any `teardown` phase even when `needsRecovery` keeps
+ * the row visible in the sidebar).
+ */
+export function isEnvironmentUnusableForSpawn(environment: {
+  readonly status?: string | null;
+  readonly lifecycle?: { readonly phase?: string | null } | null;
+  readonly hostLifecycle?: string | null;
+}): boolean {
+  return (
+    environment.status === "destroyed" ||
+    environment.status === "error" ||
+    environment.lifecycle?.phase === "destroyed" ||
+    environment.lifecycle?.phase === "teardown" ||
+    environment.hostLifecycle === "removed" ||
+    environment.hostLifecycle === "removing" ||
+    environment.hostLifecycle === "cleanup-failed"
+  );
+}
+
 export function workspaceDisplayKindOf(environment: {
   readonly workspaceProvisionType: string | null;
   readonly isWorktree: boolean;

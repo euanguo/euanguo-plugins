@@ -102,6 +102,24 @@ seeded composer so the first spawn can register it. The action is disabled only
 when none of those launch paths exists. This keeps Feature member worktrees
 launchable immediately after Harbor creates them and prevents the same
 workspace from behaving differently between Threads and Workspaces.
+All thread-spawn paths (`spawnThread` RPC, `activateOrphan`, `harbor_thread_spawn`,
+and `harborAgentActions.spawnThread`) share one server-side resolver
+(`server/resolve-spawn-environment.ts`) paired with `resolveWorkspaceSpawnSeed`
+and `buildSpawnRequestPayload` on the client: cross-project re-homed workspaces
+automatically swap to an active environment filed under the target project (via
+index or live host lookup across symlink spellings) or fall back to
+`{ type: "host", hostId, workspace: { type: "unmanaged", path } }` so bb creates
+the owning project's environment instead of failing with 409; destroyed,
+errored, tearing-down, cleanup-failed, or truncated (>500) environment records
+fall back to live `environments.get` / `environments.list` recovery; foreign
+BB-managed worktrees and managed provider environments, personal-workspace
+cross-project reuses (by `providerId` or `workspaceProvisionType`), and
+live-verified dangling missing directories (bypassing the 30s `repoFacts` TTL)
+fail fast with actionable messages; multi-source projects match ownership and
+`project-checkout` classification across all configured host sources;
+`workspaceOwnership` (`"filesystem"` vs `"claimed"`) is honored on the server;
+and unlocked composer submits preserve explicit user project or environment
+switches.
 In the non-compact strip, the selected conversation renders as a 3-piece
 browser-tab cutout (`cap-start`, `body`, `cap-end`) over a recessed track so its
 `var(--background)` fill merges seamlessly into the conversation canvas below;

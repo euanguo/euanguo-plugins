@@ -327,4 +327,51 @@ describe("physical ownership of a project", () => {
       ),
     );
   });
+
+  it("matches exact-source and project-checkout across secondary host sources of a multi-host project", () => {
+    const HOST_REMOTE = "host_remote";
+    const portal = project("proj_portal", "/repos/portal-local");
+    const misfiledOnRemote = environment(
+      "env_remote_personal",
+      "proj_personal",
+      "/remote/portal",
+      { hostId: HOST_REMOTE },
+    );
+
+    const repos = inferRepos({
+      environments: [misfiledOnRemote],
+      projects: new Map([[portal.projectId, portal]]),
+      additionalProjectSources: [
+        {
+          projectId: "proj_portal",
+          hostId: HOST_REMOTE,
+          path: "/remote/portal",
+        },
+      ],
+      facts: [
+        {
+          ...facts({ path: "/remote/portal", main: true, root: "/remote/portal" }),
+          hostId: HOST_REMOTE,
+          commonDir: "/remote/portal/.git",
+        },
+      ],
+    });
+    const ownership = inferWorkspaceOwnership({
+      environments: [misfiledOnRemote],
+      repos: repos.repos,
+      sourceByProject: repos.sourceByProject,
+      allSources: repos.allSources,
+      sourceRepoKeyByProject: repos.sourceRepoKeyByProject,
+    });
+
+    const row = ownership.byEnvironmentId.env_remote_personal;
+    assert.equal(row?.ownerProjectId, "proj_portal");
+    assert.equal(row?.confidence, "exact-source");
+    assert.equal(row?.kind, "project-checkout");
+    assert.equal(row?.conflict, true);
+    assert.equal(
+      ownership.diagnostics.some((d) => d.code === "ambiguous-owner"),
+      false,
+    );
+  });
 });

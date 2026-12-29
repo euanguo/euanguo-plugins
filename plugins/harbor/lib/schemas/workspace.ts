@@ -38,7 +38,12 @@ export const workspaceEnvironmentDescriptorSchema = z.object({
   name: z.string().nullable(),
   providerId: z.string().nullable(),
   workspaceDisplayKind: workspaceDisplayKindSchema.nullable(),
+  workspaceProvisionType: z
+    .enum(["managed-worktree", "personal", "unmanaged"])
+    .nullable()
+    .optional(),
   managed: z.boolean().optional(),
+  unusableForSpawn: z.boolean().optional(),
   createdAt: z.number().nullable().optional(),
   updatedAt: z.number().nullable().optional(),
   providerInstanceKey: z.string().nullable().optional(),

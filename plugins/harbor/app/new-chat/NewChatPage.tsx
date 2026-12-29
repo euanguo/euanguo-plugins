@@ -24,6 +24,7 @@ import {
 } from "@/hooks/use-harbor-state";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
 import {
+  resolveWorkspaceSpawnSeed,
   useWorkspaceSpawn,
   type WorkspaceSpawnEnvironment,
 } from "@/hooks/use-new-thread";
@@ -218,10 +219,17 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
       ? (featuresApi.homeProjects[normalizePath(featureRootParent(feature.rootPath))] ??
           null)
       : null;
+  const fallbackOwnerProjectId =
+    environmentId === null
+      ? null
+      : (ownership?.[environmentId]?.ownerProjectId ?? null);
   const resolvedProjectId =
     targetFeatureId !== null
       ? (workspace?.projectId ?? featureHomeProjectId)
-      : (workspace?.projectId ?? fallbackEnv?.projectId ?? null);
+      : (workspace?.projectId ??
+        fallbackOwnerProjectId ??
+        fallbackEnv?.projectId ??
+        null);
 
   const familyOptions = useMemo(
     () => ({
@@ -240,8 +248,13 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
 
   const environmentSeed = useMemo<WorkspaceSpawnEnvironment | undefined>(() => {
     if (targetFeatureId !== null) {
-      if (workspace?.canonicalEnvironmentId != null) {
-        return { type: "reuse", environmentId: workspace.canonicalEnvironmentId };
+      if (workspace !== null && resolvedProjectId !== null) {
+        const matchingEnv = workspace.records.find(
+          (record) => record.claimedProjectId === resolvedProjectId,
+        )?.environmentId;
+        if (matchingEnv !== undefined) {
+          return { type: "reuse", environmentId: matchingEnv };
+        }
       }
       if (feature !== null && feature.rootPath !== null) {
         return {
@@ -249,6 +262,9 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
           ...(feature.hostId === null ? {} : { hostId: feature.hostId }),
           workspace: { type: "unmanaged", path: feature.rootPath },
         };
+      }
+      if (workspace?.canonicalEnvironmentId != null) {
+        return { type: "reuse", environmentId: workspace.canonicalEnvironmentId };
       }
       return undefined;
     }
@@ -262,14 +278,28 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
         : { type: "host", hostId, workspace: { type: "personal" } };
     }
     if (environmentId === null) return undefined;
-    return { type: "reuse", environmentId };
-  }, [environmentId, feature, targetFeatureId, workspace]);
+    return resolveWorkspaceSpawnSeed({
+      workspace,
+      projectId: resolvedProjectId,
+      fallbackEnvironmentId: environmentId,
+    });
+  }, [
+    environmentId,
+    fallbackEnv?.environmentProviderId,
+    fallbackEnv?.hostId,
+    feature,
+    resolvedProjectId,
+    targetFeatureId,
+    workspace,
+  ]);
 
   const resolveFallbackProjectId = useCallback(async () => {
     if (environmentId === null) return null;
+    const owner = ownership?.[environmentId]?.ownerProjectId ?? null;
+    if (owner !== null) return owner;
     const env = await sdk.environments.get({ environmentId }).catch(() => null);
     return env?.projectId ?? null;
-  }, [environmentId, sdk]);
+  }, [environmentId, ownership, sdk]);
 
   const handleCreated = useCallback(
     (threadId: string) => navigate.toThread(threadId),

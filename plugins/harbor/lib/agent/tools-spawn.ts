@@ -327,18 +327,23 @@ async function runSingleSpawn(
       ? `${dispatchCtx.briefPrelude}\n\n${req.prompt}`
       : req.prompt;
 
-  const threadId = await port.spawn({
-    projectId,
-    prompt: effectivePrompt,
-    ...(req.title === undefined ? {} : { title: req.title }),
-    ...(req.as_child ? { parentThreadId: callerThreadId } : {}),
-    environment: environment.environment,
-    ...(effectiveProvider === undefined ? {} : { providerId: effectiveProvider }),
-    ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
-    ...(effectiveReasoning === undefined
-      ? {}
-      : { reasoningLevel: effectiveReasoning }),
-  });
+  let threadId: string | null;
+  try {
+    threadId = await port.spawn({
+      projectId,
+      prompt: effectivePrompt,
+      ...(req.title === undefined ? {} : { title: req.title }),
+      ...(req.as_child ? { parentThreadId: callerThreadId } : {}),
+      environment: environment.environment,
+      ...(effectiveProvider === undefined ? {} : { providerId: effectiveProvider }),
+      ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+      ...(effectiveReasoning === undefined
+        ? {}
+        : { reasoningLevel: effectiveReasoning }),
+    });
+  } catch (error) {
+    return { ok: false, message: describeActionError(error) };
+  }
   if (threadId === null) {
     return { ok: false, message: "bb did not return a thread id; the thread was not started." };
   }

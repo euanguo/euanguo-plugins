@@ -20,7 +20,11 @@ import {
   type FeatureOwnedPathInput,
   type WorkspaceFacts,
 } from "../lib/domain/repo-identity.ts";
-import { workspaceDisplayKindOf } from "../lib/domain/workspace.ts";
+import {
+  isDestroyedEnvironment,
+  isEnvironmentUnusableForSpawn,
+  workspaceDisplayKindOf,
+} from "../lib/domain/workspace.ts";
 import { physicalWorkspaceKey } from "../lib/domain/workspace-key.ts";
 import { inferWorkspaceOwnership } from "../lib/domain/workspace-ownership.ts";
 import type {
@@ -67,29 +71,6 @@ function emptyWorkspaceDescriptors(): WorkspaceDescriptorsSnapshot {
     localHostId: null,
     truncated: false,
   };
-}
-
-function isDestroyedEnvironment(environment: {
-  readonly status?: string | null;
-  readonly lifecycle?: {
-    readonly phase?: string | null;
-    readonly teardown?: {
-      readonly needsRecovery?: boolean | null;
-      readonly status?: string | null;
-    } | null;
-  } | null;
-  readonly hostLifecycle?: string | null;
-}): boolean {
-  const isNormalTeardown =
-    environment.lifecycle?.phase === "teardown" &&
-    environment.lifecycle?.teardown?.needsRecovery !== true &&
-    environment.lifecycle?.teardown?.status !== "failed";
-  return (
-    environment.status === "destroyed" ||
-    environment.lifecycle?.phase === "destroyed" ||
-    isNormalTeardown ||
-    environment.hostLifecycle === "removed"
-  );
 }
 
 function deduplicateTargets(
@@ -200,7 +181,9 @@ export function createSidebarIndexService(input: {
           name: environment.name,
           providerId: environment.environmentProviderId,
           workspaceDisplayKind: workspaceDisplayKindOf(environment),
+          workspaceProvisionType: environment.workspaceProvisionType ?? null,
           managed: environment.managed ?? false,
+          unusableForSpawn: isEnvironmentUnusableForSpawn(environment),
           createdAt: environment.createdAt ?? null,
           updatedAt: environment.updatedAt ?? null,
           providerInstanceKey: environment.environmentProviderInstanceKey ?? null,
@@ -328,7 +311,7 @@ function detectLocalHostId(
       const additionalProjectSources = list.flatMap((project) =>
         project.sources.flatMap((source) =>
           source.path && source.hostId
-            ? [{ hostId: source.hostId, path: source.path }]
+            ? [{ projectId: project.id, hostId: source.hostId, path: source.path }]
             : [],
         ),
       );
@@ -477,6 +460,7 @@ function detectLocalHostId(
         environments: Object.values(enrichedEnvironments),
         repos: inferred.repos,
         sourceByProject: inferred.sourceByProject,
+        allSources: inferred.allSources,
         sourceRepoKeyByProject: inferred.sourceRepoKeyByProject,
       });
       const ownershipDiagnostics = ownership.diagnostics.map((diagnostic) => {

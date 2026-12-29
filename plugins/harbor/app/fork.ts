@@ -10,13 +10,13 @@ export async function forkToNewWorkspace(
   context: Pick<PluginMessageActionContext, "threadId" | "message">,
 ): Promise<void> {
   const { sdk, navigate } = getAppBridge();
-  const source = await sdk.threads.get({ threadId: context.threadId });
-  const environmentId = source.environmentId;
-  const environment =
-    environmentId === null
-      ? null
-      : await sdk.environments.get({ environmentId });
   try {
+    const source = await sdk.threads.get({ threadId: context.threadId });
+    const environmentId = source.environmentId;
+    const environment =
+      environmentId === null
+        ? null
+        : await sdk.environments.get({ environmentId }).catch(() => null);
     const fork = await sdk.threads.fork({
       sourceThreadId: source.id,
       sourceSeqEnd: context.message.sourceSeqEnd,

@@ -8,6 +8,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 
 import type { HarborAgentActions, SpawnThreadInput } from "../lib/agent/actions.ts";
+import type { SidebarIndex } from "../lib/agent/index-cache.ts";
 import { createPreviewTokenStore } from "../lib/agent/preview-tokens.ts";
 import type { BulkDeletePreview } from "../lib/domain/bulk-delete.ts";
 import { mapConcurrent } from "../lib/domain/concurrent.ts";
@@ -16,6 +17,10 @@ import { SIDEBAR_CHANNEL } from "../lib/realtime-channels.ts";
 import type { createBulkDeleteService } from "./bulk-delete-service.ts";
 import type { createLifecycleService } from "./lifecycle-service.ts";
 import type { ProjectService } from "./project-service.ts";
+import {
+  resolveSpawnEnvironment,
+  type SpawnEnvironmentArg,
+} from "./resolve-spawn-environment.ts";
 import type { createWorktreeRemovalService } from "./worktree-removal-service.ts";
 
 interface WorktreePreviewPayload {
@@ -30,10 +35,11 @@ export function createHarborAgentActions(input: {
   readonly lifecycle: ReturnType<typeof createLifecycleService>;
   readonly bulkDelete: ReturnType<typeof createBulkDeleteService>;
   readonly removal: ReturnType<typeof createWorktreeRemovalService>;
+  readonly getSidebarIndex?: () => SidebarIndex | null;
   /** Recompute the index after a write, so the next read is not stale. */
   readonly refreshIndex: (options?: { readonly afterWrite?: boolean }) => Promise<unknown>;
 }): HarborAgentActions {
-  const { bb, projects, lifecycle, bulkDelete, removal, refreshIndex } = input;
+  const { bb, projects, lifecycle, bulkDelete, removal, getSidebarIndex, refreshIndex } = input;
   const worktreePreviewTokens = createPreviewTokenStore<WorktreePreviewPayload>();
 
   return {
@@ -140,6 +146,13 @@ export function createHarborAgentActions(input: {
     },
 
     async spawnThread(spawnInput: SpawnThreadInput) {
+      const resolved = await resolveSpawnEnvironment({
+        bb,
+        projectId: spawnInput.projectId,
+        environment: spawnInput.environment as SpawnEnvironmentArg | undefined,
+        index: getSidebarIndex?.() ?? null,
+        ownershipMode: "claimed",
+      });
       const spawned = await bb.sdk.threads.spawn({
         projectId: spawnInput.projectId,
         prompt: spawnInput.prompt,
@@ -148,13 +161,18 @@ export function createHarborAgentActions(input: {
         ...(spawnInput.parentThreadId === undefined
           ? {}
           : { parentThreadId: spawnInput.parentThreadId }),
-        ...(spawnInput.environment === undefined ? {} : { environment: spawnInput.environment }),
+        ...(resolved.environment === undefined
+          ? {}
+          : { environment: resolved.environment }),
         ...(spawnInput.providerId === undefined ? {} : { providerId: spawnInput.providerId }),
         ...(spawnInput.model === undefined ? {} : { model: spawnInput.model }),
         ...(spawnInput.reasoningLevel === undefined
           ? {}
           : { reasoningLevel: spawnInput.reasoningLevel }),
       } as Parameters<typeof bb.sdk.threads.spawn>[0]);
+      if (resolved.mayCreateEnvironment) {
+        void refreshIndex({ afterWrite: true });
+      }
       return spawned.id ?? null;
     },
 

@@ -87,15 +87,17 @@ function candidateOwner(input: {
     sourceMatchesPath(source, input.workspace),
   );
   if (exact.length > 0) {
+    const distinctProjects = new Set(exact.map((source) => source.projectId));
     return {
       ownerProjectId: chooseProject(input.claimedProjectId, exact, input.workspace),
       confidence: "exact-source",
-      ambiguous: exact.length > 1,
+      ambiguous: distinctProjects.size > 1,
     };
   }
 
   const repository = input.sources.filter(
     (source) =>
+      source.repoKey === input.workspace.repoKey ||
       input.sourceRepoKeyByProject.get(source.projectId) === input.workspace.repoKey,
   );
   if (repository.length > 0) {
@@ -106,10 +108,11 @@ function candidateOwner(input: {
     const sharedRemote =
       sameHost.length === 0 &&
       input.workspace.repoKey.startsWith("repo:remote:");
+    const distinctProjects = new Set(candidates.map((source) => source.projectId));
     return {
       ownerProjectId: chooseProject(input.claimedProjectId, candidates, input.workspace),
       confidence: sharedRemote ? "shared-remote" : "local-repository",
-      ambiguous: candidates.length > 1,
+      ambiguous: distinctProjects.size > 1,
     };
   }
 
@@ -127,10 +130,11 @@ function candidateOwner(input: {
   if (contained.length > 0) {
     const longest = contained[0]?.path;
     const nearest = contained.filter((source) => source.path === longest);
+    const distinctProjects = new Set(nearest.map((source) => source.projectId));
     return {
       ownerProjectId: chooseProject(input.claimedProjectId, nearest, input.workspace),
       confidence: "contained",
-      ambiguous: nearest.length > 1,
+      ambiguous: distinctProjects.size > 1,
     };
   }
 
@@ -175,10 +179,21 @@ export function inferWorkspaceOwnership(input: {
   environments: Iterable<WorkspaceEnvironmentDescriptor>;
   repos: readonly RepoIdentity[];
   sourceByProject: ReadonlyMap<string, ProjectSourceFacts>;
+  /** All configured sources across every host (defaults to `sourceByProject.values()`). */
+  allSources?: readonly ProjectSourceFacts[];
   sourceRepoKeyByProject: ReadonlyMap<string, string>;
 }): WorkspaceOwnershipInference {
   const physical = physicalByEnvironment(input.repos);
-  const sources = [...input.sourceByProject.values()];
+  const sources =
+    input.allSources !== undefined && input.allSources.length > 0
+      ? [...input.allSources]
+      : [...input.sourceByProject.values()];
+  const sourcesByProject = new Map<string, ProjectSourceFacts[]>();
+  for (const source of sources) {
+    const list = sourcesByProject.get(source.projectId) ?? [];
+    list.push(source);
+    sourcesByProject.set(source.projectId, list);
+  }
   const byEnvironmentId: Record<string, WorkspaceOwnership> = {};
   const conflicts = new Map<string, {
     ownerProjectId: string;
@@ -208,10 +223,17 @@ export function inferWorkspaceOwnership(input: {
           sourceRepoKeyByProject: input.sourceRepoKeyByProject,
         });
     const ownerProjectId = result.ownerProjectId;
-    const ownerSource = ownerProjectId === null
-      ? undefined
-      : input.sourceByProject.get(ownerProjectId);
-    const kindSource = ownerSource ?? source;
+    const ownerSources =
+      ownerProjectId === null ? undefined : sourcesByProject.get(ownerProjectId);
+    const matchedOwnerSource =
+      ownerSources !== undefined && workspace !== undefined
+        ? (ownerSources.find((candidate) => sourceMatchesPath(candidate, workspace)) ??
+          ownerSources.find((candidate) => candidate.hostId === workspace.hostId) ??
+          ownerSources[0])
+        : ownerProjectId === null
+          ? undefined
+          : input.sourceByProject.get(ownerProjectId);
+    const kindSource = matchedOwnerSource ?? source;
     const kind = classifyWorkspace(
       environment,
       workspace === undefined || ownerProjectId === null || kindSource === undefined
@@ -254,15 +276,20 @@ export function inferWorkspaceOwnership(input: {
       conflicts.set(key, current);
     }
     if (result.ambiguous) {
-      const projectIds = [...sources]
-        .filter((candidate) =>
-          workspace === undefined
-            ? false
-            : candidate.projectId === ownerProjectId ||
-              input.sourceRepoKeyByProject.get(candidate.projectId) === workspace.repoKey,
-        )
-        .map((candidate) => candidate.projectId)
-        .sort();
+      const projectIds = [
+        ...new Set(
+          sources
+            .filter((candidate) =>
+              workspace === undefined
+                ? false
+                : candidate.projectId === ownerProjectId ||
+                  candidate.repoKey === workspace.repoKey ||
+                  input.sourceRepoKeyByProject.get(candidate.projectId) ===
+                    workspace.repoKey,
+            )
+            .map((candidate) => candidate.projectId),
+        ),
+      ].sort();
       const key = projectIds.join("\u0000");
       const current = ambiguous.get(key) ?? {
         environmentIds: [],
@@ -302,12 +329,19 @@ export function inferWorkspaceOwnership(input: {
 
   const unseenByProject: Record<string, UnseenOwnedWorkspace[]> = {};
   for (const repo of input.repos) {
-    const candidates = sources.filter(
-      (source) =>
-        input.sourceRepoKeyByProject.get(source.projectId) === repo.key,
-    );
-    if (candidates.length !== 1) continue;
-    const projectId = candidates[0]?.projectId;
+    const candidateProjectIds = [
+      ...new Set(
+        sources
+          .filter(
+            (source) =>
+              source.repoKey === repo.key ||
+              input.sourceRepoKeyByProject.get(source.projectId) === repo.key,
+          )
+          .map((source) => source.projectId),
+      ),
+    ];
+    if (candidateProjectIds.length !== 1) continue;
+    const projectId = candidateProjectIds[0];
     if (projectId === undefined) continue;
     for (const worktree of repo.unseenWorktrees) {
       if (worktree.prunable || worktree.hostId === null || worktree.hostId === undefined) {

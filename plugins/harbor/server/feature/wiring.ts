@@ -11,6 +11,7 @@ import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
 
 import { resolveSingleProject } from "../../lib/agent/resolve-projects.ts";
+import type { SidebarIndex } from "../../lib/agent/index-cache.ts";
 import type {
   FeatureAgentPort,
   FeatureThreadSummaryRow,
@@ -27,6 +28,10 @@ import { createFeatureRepository } from "../../lib/stores/feature-repository.ts"
 import { createFeatureStore } from "../../lib/stores/feature-store.ts";
 import type { createLifecycleService } from "../lifecycle-service.ts";
 import { featureHandlers } from "../rpc/features.ts";
+import {
+  resolveSpawnEnvironment,
+  type SpawnEnvironmentArg,
+} from "../resolve-spawn-environment.ts";
 import { registerHarborEnvironmentProvider } from "./environment-provider.ts";
 import { createFeatureService } from "./service.ts";
 import type { FeatureHost } from "./types.ts";
@@ -40,8 +45,12 @@ export function wireFeatures(input: {
     projectId: string,
   ) => Promise<{ path: string; hostId: string } | null>;
   readonly lifecycle: ReturnType<typeof createLifecycleService>;
+  readonly getSidebarIndex?: () => SidebarIndex | null;
+  readonly refreshSidebarIndex?: (options?: {
+    readonly afterWrite?: boolean;
+  }) => Promise<unknown>;
 }) {
-  const { db, bb, worktreeHost, projectSource } = input;
+  const { db, bb, worktreeHost, projectSource, getSidebarIndex, refreshSidebarIndex } = input;
   const store = createFeatureStore(db);
   const metaStore = createFeatureMetaStore(db);
   const stateStore = createFeatureStateStore(db);
@@ -307,7 +316,10 @@ export function wireFeatures(input: {
     dispatchFeatureThread: (args) => service.dispatchThread(args),
     threadLocation,
     environment: async (environmentId) => {
-      const environment = await bb.sdk.environments.get({ environmentId });
+      const environment = await bb.sdk.environments
+        .get({ environmentId })
+        .catch(() => null);
+      if (environment === null) return null;
       return {
         path: environment.path ?? null,
         projectId: environment.projectId,
@@ -323,6 +335,13 @@ export function wireFeatures(input: {
         : null;
     },
     spawn: async (args) => {
+      const resolved = await resolveSpawnEnvironment({
+        bb,
+        projectId: args.projectId,
+        environment: args.environment as SpawnEnvironmentArg | undefined,
+        index: getSidebarIndex?.() ?? null,
+        ownershipMode: "claimed",
+      });
       const spawned = await bb.sdk.threads.spawn({
         projectId: args.projectId,
         prompt: args.prompt,
@@ -331,13 +350,18 @@ export function wireFeatures(input: {
         ...(args.parentThreadId === undefined
           ? {}
           : { parentThreadId: args.parentThreadId }),
-        ...(args.environment === undefined ? {} : { environment: args.environment }),
+        ...(resolved.environment === undefined
+          ? {}
+          : { environment: resolved.environment }),
         ...(args.providerId === undefined ? {} : { providerId: args.providerId }),
         ...(args.model === undefined ? {} : { model: args.model }),
         ...(args.reasoningLevel === undefined
           ? {}
           : { reasoningLevel: args.reasoningLevel }),
       } as Parameters<typeof bb.sdk.threads.spawn>[0]);
+      if (resolved.mayCreateEnvironment) {
+        void refreshSidebarIndex?.({ afterWrite: true });
+      }
       return spawned.id ?? null;
     },
   };

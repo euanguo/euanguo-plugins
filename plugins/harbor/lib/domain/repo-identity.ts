@@ -239,10 +239,12 @@ export interface RepoInferenceInput {
    */
   readonly featureOwnedPaths?: Iterable<FeatureOwnedPathInput>;
   /**
-   * Additional non-default project source paths so ephemeral snapshot isolation
+   * Additional non-default project source paths so multi-host projects match
+   * ownership across every configured source and ephemeral snapshot isolation
    * protects every configured source of a project, not only the default one.
    */
   readonly additionalProjectSources?: Iterable<{
+    readonly projectId?: string;
     readonly hostId: string;
     readonly path: string;
   }>;
@@ -265,8 +267,10 @@ export interface RepoInference {
   readonly diagnostics: readonly RepoDiagnostic[];
   /** projectId -> repoKey, for a caller that only wants the grouping. */
   readonly repoKeyByProject: ReadonlyMap<string, string>;
-  /** projectId -> the physical source every ownership decision starts from. */
+  /** projectId -> the default physical source anchor. */
   readonly sourceByProject: ReadonlyMap<string, ProjectSourceFacts>;
+  /** Every configured project source across all hosts (default and secondary). */
+  readonly allSources: readonly ProjectSourceFacts[];
   /**
    * The repository named by the source path itself.
    *
@@ -328,39 +332,69 @@ export const NO_REPO_FACTS: RepoFacts = {
   // ever hiding a configured project source directory.
   const sourceRepoKeyByProject = new Map<string, string>();
   const sourceByProject = new Map<string, ProjectSourceFacts>();
+  const allSources: ProjectSourceFacts[] = [];
+  const seenProjectSources = new Set<string>();
   const projectSourceKeys = new Set<string>();
-  for (const [projectId, project] of input.projects) {
-    const { sourcePath, sourceHostId } = project;
-    if (sourcePath === null || sourceHostId === null) continue;
+  const recordProjectSource = (
+    projectId: string,
+    hostId: string,
+    sourcePath: string,
+    isDefault: boolean,
+  ): void => {
     const rawSourcePath = normalizeRepoPath(sourcePath);
     if (rawSourcePath !== null) {
-      projectSourceKeys.add(physicalWorkspaceKey(sourceHostId, rawSourcePath));
+      projectSourceKeys.add(physicalWorkspaceKey(hostId, rawSourcePath));
     }
-    const sourceFacts = factsFor(factsIndex, sourceHostId, sourcePath);
+    const sourceFacts = factsFor(factsIndex, hostId, sourcePath);
     const sourcePathCanonical =
       normalizeRepoPath(sourceFacts?.realPath ?? null) ??
       rawSourcePath ??
       sourcePath;
-    projectSourceKeys.add(physicalWorkspaceKey(sourceHostId, sourcePathCanonical));
-    const repoKey = sourceFacts === undefined
-      ? `repo:dir:${sourceHostId}:${sourcePathCanonical}`
-      : repoKeyOf(sourceFacts);
-    sourceRepoKeyByProject.set(projectId, repoKey);
-    sourceByProject.set(projectId, {
+    projectSourceKeys.add(physicalWorkspaceKey(hostId, sourcePathCanonical));
+    const repoKey =
+      sourceFacts === undefined
+        ? `repo:dir:${hostId}:${sourcePathCanonical}`
+        : repoKeyOf(sourceFacts);
+    const entry: ProjectSourceFacts = {
       projectId,
-      hostId: sourceHostId,
+      hostId,
       path: sourcePathCanonical,
       repoKey,
       isGitRepository:
-        sourceFacts !== undefined &&
-        sourceFacts.commonDir !== null,
+        sourceFacts !== undefined && sourceFacts.commonDir !== null,
       repositoryRoot:
         sourceFacts?.repositoryRoot ??
         (sourceFacts?.isMainWorktree === true ? sourceFacts.realPath : null),
       facts: sourceFacts ?? null,
-    });
+    };
+    const dedupKey = `${projectId}\u0000${hostId}\u0000${sourcePathCanonical}`;
+    if (!seenProjectSources.has(dedupKey)) {
+      seenProjectSources.add(dedupKey);
+      allSources.push(entry);
+    }
+    if (isDefault) {
+      sourceRepoKeyByProject.set(projectId, repoKey);
+      sourceByProject.set(projectId, entry);
+    }
+  };
+  for (const [projectId, project] of input.projects) {
+    const { sourcePath, sourceHostId } = project;
+    if (sourcePath === null || sourceHostId === null) continue;
+    recordProjectSource(projectId, sourceHostId, sourcePath, true);
   }
   for (const extraSource of input.additionalProjectSources ?? []) {
+    if (
+      typeof extraSource.projectId === "string" &&
+      extraSource.projectId.length > 0
+    ) {
+      recordProjectSource(
+        extraSource.projectId,
+        extraSource.hostId,
+        extraSource.path,
+        false,
+      );
+      continue;
+    }
     const rawExtraPath = normalizeRepoPath(extraSource.path);
     if (rawExtraPath === null) continue;
     projectSourceKeys.add(physicalWorkspaceKey(extraSource.hostId, rawExtraPath));
@@ -556,7 +590,7 @@ export const NO_REPO_FACTS: RepoFacts = {
     repos.set(workspace.repoKey, bucket);
   }
 
-  for (const source of sourceByProject.values()) {
+  for (const source of allSources) {
     const bucket = repos.get(source.repoKey) ?? {
       key: source.repoKey,
       kind:
@@ -740,6 +774,7 @@ export const NO_REPO_FACTS: RepoFacts = {
     diagnostics,
     repoKeyByProject,
     sourceByProject,
+    allSources,
     sourceRepoKeyByProject,
   };
 }
