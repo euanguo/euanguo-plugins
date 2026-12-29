@@ -1,79 +1,51 @@
-import { definePluginApp, useComposer } from "@get-bb/plugin-sdk/app";
-import { Button } from "@bb-ui/button";
+import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
+import { GangwayMarkIcon } from "./src/app/components/GangwayMarkIcon.tsx";
+import { PeerContextAction } from "./src/app/composer/PeerContextAction.tsx";
+import { PeerContextBanner } from "./src/app/composer/PeerContextBanner.tsx";
+import {
+  GANGWAY_ACTION_ID,
+  GANGWAY_APPROVAL_RENDERER_ID,
+  GANGWAY_BANNER_ID,
+  GANGWAY_COMMAND_ID,
+  GANGWAY_COMPOSER_ID,
+  GANGWAY_DEFAULT_SHORTCUT,
+  GANGWAY_ICON_NAME,
+  GANGWAY_MESH_PANEL_ID,
+  GANGWAY_MESH_PANEL_PATH,
+  GANGWAY_POPUP_ID,
+  GANGWAY_SETTINGS_SECTION_ID,
+  GANGWAY_THREAD_TAB_ID,
+} from "./src/app/constants.ts";
 
-const GANGWAY_ICON_NAME = "gangway-mark";
-const GANGWAY_POPUP_ID = "gangway-peer-picker";
+const PeerContextPopup = experimental_lazy(() =>
+  import("./src/app/composer/PeerContextPopup.tsx").then((m) => ({
+    default: m.PeerContextPopup,
+  })),
+);
 
-function GangwayMarkIcon() {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className="size-4"
-      aria-hidden="true"
-    >
-      <rect x="2.5" y="13.5" width="4.5" height="5" rx="1" />
-      <rect x="17" y="5.5" width="4.5" height="5" rx="1" />
-      <path d="M7 15.25 17 8.75" />
-      <path d="M7 18.25 17 11.75" />
-      <path d="M9.75 13.45v2.9" />
-      <path d="M12 12v2.9" />
-      <path d="M14.25 10.55v2.9" />
-    </svg>
-  );
-}
+const PeerSyncTab = experimental_lazy(() =>
+  import("./src/app/thread-tab/PeerSyncTab.tsx").then((m) => ({
+    default: m.PeerSyncTab,
+  })),
+);
 
-function GangwayComposerAction() {
-  const composer = useComposer();
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      aria-label="Attach Gangway peer context"
-      onClick={() => composer.experimental_openPopup(GANGWAY_POPUP_ID)}
-    >
-      <GangwayMarkIcon />
-    </Button>
-  );
-}
+const MeshPage = experimental_lazy(() =>
+  import("./src/app/mesh-panel/MeshPage.tsx").then((m) => ({
+    default: m.MeshPage,
+  })),
+);
 
-function GangwayPopupPlaceholder() {
-  return (
-    <div className="p-3 text-sm text-muted-foreground">
-      Gangway peer picker placeholder (M0 skeleton).
-    </div>
-  );
-}
+const ApprovalCard = experimental_lazy(() =>
+  import("./src/app/interaction/ApprovalCard.tsx").then((m) => ({
+    default: m.ApprovalCard,
+  })),
+);
 
-function GangwayThreadTabPlaceholder() {
-  return (
-    <div className="p-4 text-sm text-muted-foreground">
-      Gangway peer sync tab placeholder (M0 skeleton).
-    </div>
-  );
-}
-
-function GangwayMeshPanelPlaceholder() {
-  return (
-    <div className="p-6 text-sm text-muted-foreground">
-      Gangway repository mesh &amp; migration workspace placeholder (M0 skeleton).
-    </div>
-  );
-}
-
-function GangwaySettingsPlaceholder() {
-  return (
-    <div className="text-sm text-muted-foreground">
-      Machine role, allowed clone roots, and traffic ledger matrix (M0 skeleton).
-    </div>
-  );
-}
+const SettingsSection = experimental_lazy(() =>
+  import("./src/app/settings/SettingsSection.tsx").then((m) => ({
+    default: m.SettingsSection,
+  })),
+);
 
 export default definePluginApp((app) => {
   app.experimental_icons.register({
@@ -81,45 +53,68 @@ export default definePluginApp((app) => {
     component: GangwayMarkIcon,
   });
 
+  app.composer.experimental_registerCommand({
+    id: GANGWAY_COMMAND_ID,
+    title: "挂载 Gangway 对端上下文",
+    defaultShortcut: GANGWAY_DEFAULT_SHORTCUT,
+    scopes: ["thread", "new-thread"],
+    run: ({ composer }) => {
+      composer.experimental_openPopup(GANGWAY_POPUP_ID);
+    },
+  });
+
   app.composer.customize({
-    id: "gangway-composer",
+    id: GANGWAY_COMPOSER_ID,
     scopes: ["thread", "new-thread"],
     actions: [
       {
-        id: "gangway-peer-action",
-        component: GangwayComposerAction,
+        id: GANGWAY_ACTION_ID,
+        component: PeerContextAction,
+      },
+    ],
+    banners: [
+      {
+        id: GANGWAY_BANNER_ID,
+        chrome: "bare",
+        component: PeerContextBanner,
       },
     ],
     experimental_popups: [
       {
         id: GANGWAY_POPUP_ID,
-        label: "Gangway Peer",
-        component: GangwayPopupPlaceholder,
+        label: "选择对端仓库上下文",
+        component: PeerContextPopup,
       },
     ],
   });
 
   app.slots.experimental_tab({
-    id: "gangway-peer-sync",
+    id: GANGWAY_THREAD_TAB_ID,
     context: { kind: "thread" },
     availability: "action",
     title: "Gangway",
     icon: GANGWAY_ICON_NAME,
-    component: GangwayThreadTabPlaceholder,
+    layout: "flush",
+    component: PeerSyncTab,
   });
 
   app.slots.navPanel({
-    id: "gangway-mesh",
+    id: GANGWAY_MESH_PANEL_ID,
     title: "Gangway",
     icon: GANGWAY_ICON_NAME,
-    path: "mesh",
-    component: GangwayMeshPanelPlaceholder,
+    path: GANGWAY_MESH_PANEL_PATH,
+    component: MeshPage,
+  });
+
+  app.slots.pendingInteraction({
+    id: GANGWAY_APPROVAL_RENDERER_ID,
+    component: ApprovalCard,
   });
 
   app.slots.settingsSection({
-    id: "gangway-settings",
+    id: GANGWAY_SETTINGS_SECTION_ID,
     title: "Gangway",
-    description: "Per-machine roles, allowed clone roots, and 30-day traffic ledger.",
-    component: GangwaySettingsPlaceholder,
+    description: "按设备管理角色、计量网络、允许克隆根目录与 30 天流量账本。",
+    component: SettingsSection,
   });
 });
