@@ -1,23 +1,21 @@
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type {
   ExperimentalHostRpcContext,
   ExperimentalHostWorkerLease,
 } from "@get-bb/plugin-sdk/host";
 import type { GangwayHostSignals } from "../shared/contract.ts";
-import {
-  isPathWithinAllowedRoots,
-  isValidGangwayRef,
-} from "../shared/policy-rules.ts";
+import { isValidGangwayRef } from "../shared/policy-rules.ts";
 import type { TransferJobPhase } from "../shared/types.ts";
 import {
   assertSafeId,
   assertSafeRefArg,
   filterExistingCommitShas,
   GitExecError,
-  isInsideDirectory,
-  realpathNearestExisting,
+  isRealPathWithinAllowedRoots,
+  makeTempSuffix,
   runGit,
   withRepoMutex,
 } from "./git-exec.ts";
@@ -49,22 +47,139 @@ function getStatusPath(dataDir: string, jobId: string): string {
   return path.join(getJobTransferDir(dataDir, jobId), "bundle-status.json");
 }
 
-function isRealPathWithinAllowedRoots(
-  targetPath: string,
-  allowedRoots: readonly string[],
-): boolean {
-  if (!path.isAbsolute(targetPath)) return false;
-  if (!isPathWithinAllowedRoots(targetPath, allowedRoots)) return false;
-  const resolvedTarget = realpathNearestExisting(targetPath);
-  if (!resolvedTarget) return false;
-  for (const root of allowedRoots) {
-    const resolvedRoot = realpathNearestExisting(root);
-    if (!resolvedRoot) continue;
-    if (isInsideDirectory(resolvedRoot, resolvedTarget)) {
-      return true;
+function rewriteCommitBuffer(raw: Buffer, remappedParents: ReadonlyMap<string, string>): Buffer {
+  const separator = raw.indexOf("\n\n");
+  const headerPart = (separator >= 0 ? raw.subarray(0, separator) : raw).toString("utf8");
+  const bodyPart = separator >= 0 ? raw.subarray(separator) : Buffer.alloc(0);
+
+  const outLines: string[] = [];
+  let skipContinuation = false;
+  for (const line of headerPart.split("\n")) {
+    if (line.startsWith(" ")) {
+      if (!skipContinuation) outLines.push(line);
+      continue;
+    }
+    skipContinuation = false;
+    if (line.startsWith("parent ")) {
+      const oldParent = line.slice(7).trim().toLowerCase();
+      const mapped = remappedParents.get(oldParent);
+      if (mapped) {
+        outLines.push(`parent ${mapped}`);
+      }
+      continue;
+    }
+    if (line.startsWith("gpgsig ") || line.startsWith("mergetag ")) {
+      skipContinuation = true;
+      continue;
+    }
+    outLines.push(line);
+  }
+  return Buffer.concat([Buffer.from(outLines.join("\n"), "utf8"), bodyPart]);
+}
+
+async function createSelfContainedShallowBundle(input: {
+  readonly repoPath: string;
+  readonly tmpShallowDir: string;
+  readonly tmpBundlePath: string;
+  readonly primaryWantRef: string;
+  readonly shallowDepth: number;
+  readonly signal: AbortSignal;
+}): Promise<void> {
+  const branchName = input.primaryWantRef.startsWith("refs/heads/")
+    ? input.primaryWantRef.slice("refs/heads/".length)
+    : input.primaryWantRef.startsWith("refs/tags/")
+      ? input.primaryWantRef.slice("refs/tags/".length)
+      : null;
+
+  const cloneArgs = ["clone", "--no-local", `--depth=${input.shallowDepth}`];
+  if (branchName) {
+    cloneArgs.push("--branch", assertSafeRefArg(branchName, "shallowBranch"));
+  }
+  cloneArgs.push(pathToFileURL(input.repoPath).href, input.tmpShallowDir);
+
+  await runGit({
+    cwd: path.dirname(input.tmpShallowDir),
+    args: cloneArgs,
+    allowLocalBundle: true,
+    timeoutMs: 10 * 60 * 1000,
+    signal: input.signal,
+  });
+
+  const shallowCheck = await runGit({
+    cwd: input.tmpShallowDir,
+    args: ["rev-parse", "--is-shallow-repository"],
+    allowNonZeroExit: true,
+    signal: input.signal,
+  });
+  const isShallow = shallowCheck.exitCode === 0 && shallowCheck.stdout.trim() === "true";
+
+  const targetHeadRef =
+    input.primaryWantRef.startsWith("refs/heads/") ? input.primaryWantRef : null;
+
+  if (isShallow) {
+    // Git refuses to clone a bundle containing raw shallow commits whose parents
+    // are missing. Rewrite only the <= shallowDepth commits via hash-object so
+    // the boundary commit(s) have zero parents and zero prerequisites.
+    const oldHeadRes = await runGit({
+      cwd: input.tmpShallowDir,
+      args: ["rev-parse", "HEAD"],
+      signal: input.signal,
+    });
+    const oldHeadSha = oldHeadRes.stdout.trim().toLowerCase();
+
+    const listRes = await runGit({
+      cwd: input.tmpShallowDir,
+      args: ["rev-list", "--reverse", "--topo-order", "HEAD"],
+      signal: input.signal,
+    });
+    const commitOrder = listRes.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => /^[0-9a-f]{40,64}$/.test(s));
+
+    const remapped = new Map<string, string>();
+    for (const oldSha of commitOrder) {
+      const catRes = await runGit({
+        cwd: input.tmpShallowDir,
+        args: ["cat-file", "commit", oldSha],
+        signal: input.signal,
+      });
+      const rewritten = rewriteCommitBuffer(Buffer.from(catRes.stdout, "utf8"), remapped);
+      const hashRes = await runGit({
+        cwd: input.tmpShallowDir,
+        args: ["hash-object", "-t", "commit", "-w", "--stdin"],
+        stdin: rewritten,
+        signal: input.signal,
+      });
+      remapped.set(oldSha, hashRes.stdout.trim().toLowerCase());
+    }
+
+    const newHeadSha = remapped.get(oldHeadSha);
+    if (!newHeadSha) {
+      throw new GitExecError("GIT_FAILED", "Failed to rewrite shallow HEAD commit.");
+    }
+    if (targetHeadRef) {
+      await runGit({
+        cwd: input.tmpShallowDir,
+        args: ["update-ref", targetHeadRef, newHeadSha],
+        signal: input.signal,
+      });
+    } else {
+      await runGit({
+        cwd: input.tmpShallowDir,
+        args: ["update-ref", "--no-deref", "HEAD", newHeadSha],
+        signal: input.signal,
+      });
     }
   }
-  return false;
+
+  const bundleRefs = targetHeadRef ? ["HEAD", targetHeadRef] : ["HEAD"];
+  await runGit({
+    cwd: input.tmpShallowDir,
+    args: ["bundle", "create", input.tmpBundlePath, ...bundleRefs],
+    timeoutMs: 10 * 60 * 1000,
+    signal: input.signal,
+  });
 }
 
 export function createBundleJobManager() {
@@ -124,7 +239,7 @@ export function createBundleJobManager() {
 
     ensureTransfersDir(dataDir, jobId);
     const artifactPath = getSourceArtifactPath(dataDir, jobId, "bundle");
-    const tmpBundlePath = `${artifactPath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpBundlePath = `${artifactPath}.${makeTempSuffix()}.tmp`;
 
     const lease = context.experimental_retainWorker();
     const controller = new AbortController();
@@ -174,48 +289,67 @@ export function createBundleJobManager() {
           controller.signal,
         );
 
-        const stdinLines = [
-          ...verifiedWantRefs,
-          ...validHaveShas.map((sha) => `^${sha}`),
-        ];
-
-        const bundleArgs = ["bundle", "create", tmpBundlePath];
-        if (input.shallowDepth !== undefined) {
-          bundleArgs.push(`--max-count=${input.shallowDepth}`);
-        }
-        bundleArgs.push("--stdin");
-
-        const res = await runGit({
-          cwd: repoPath,
-          args: bundleArgs,
-          stdin: `${stdinLines.join("\n")}\n`,
-          allowNonZeroExit: true,
-          timeoutMs: 10 * 60 * 1000,
-          signal: controller.signal,
-        });
-
-        if (res.exitCode !== 0) {
-          await fs.rm(tmpBundlePath, { force: true }).catch(() => undefined);
-          if (/empty bundle/i.test(res.stderr) || /refusing to create empty/i.test(res.stderr)) {
-            const emptyRec: BundleJobRecord = {
-              jobId,
-              phase: "completed",
-              rawBytes: 0,
-              bundleSha256: null,
-              empty: true,
-              errorMessage: null,
-              updatedAtMs: Date.now(),
-            };
-            await persistStatus(dataDir, emptyRec);
-            await emitProgress(context, emptyRec, "Bundle empty (target up to date)");
-            return;
-          }
-          throw new GitExecError(
-            "GIT_FAILED",
-            `git bundle create failed (exit ${res.exitCode}): ${res.stderr.trim()}`,
-            res.exitCode,
-            res.stderr,
+        if (input.shallowDepth !== undefined && validHaveShas.length === 0) {
+          const tmpShallowDir = path.join(
+            getJobTransferDir(dataDir, jobId),
+            `shallow-${makeTempSuffix()}`,
           );
+          try {
+            await createSelfContainedShallowBundle({
+              repoPath,
+              tmpShallowDir,
+              tmpBundlePath,
+              primaryWantRef: verifiedWantRefs[0]!,
+              shallowDepth: input.shallowDepth,
+              signal: controller.signal,
+            });
+          } finally {
+            await fs.rm(tmpShallowDir, { recursive: true, force: true }).catch(() => undefined);
+          }
+        } else {
+          const stdinLines = [
+            ...verifiedWantRefs,
+            ...validHaveShas.map((sha) => `^${sha}`),
+          ];
+
+          const bundleArgs = ["bundle", "create", tmpBundlePath];
+          if (input.shallowDepth !== undefined) {
+            bundleArgs.push(`--max-count=${input.shallowDepth}`);
+          }
+          bundleArgs.push("--stdin");
+
+          const res = await runGit({
+            cwd: repoPath,
+            args: bundleArgs,
+            stdin: `${stdinLines.join("\n")}\n`,
+            allowNonZeroExit: true,
+            timeoutMs: 10 * 60 * 1000,
+            signal: controller.signal,
+          });
+
+          if (res.exitCode !== 0) {
+            await fs.rm(tmpBundlePath, { force: true }).catch(() => undefined);
+            if (/empty bundle/i.test(res.stderr) || /refusing to create empty/i.test(res.stderr)) {
+              const emptyRec: BundleJobRecord = {
+                jobId,
+                phase: "completed",
+                rawBytes: 0,
+                bundleSha256: null,
+                empty: true,
+                errorMessage: null,
+                updatedAtMs: Date.now(),
+              };
+              await persistStatus(dataDir, emptyRec);
+              await emitProgress(context, emptyRec, "Bundle empty (target up to date)");
+              return;
+            }
+            throw new GitExecError(
+              "GIT_FAILED",
+              `git bundle create failed (exit ${res.exitCode}): ${res.stderr.trim()}`,
+              res.exitCode,
+              res.stderr,
+            );
+          }
         }
 
         const fh = await fs.open(tmpBundlePath, "r+");

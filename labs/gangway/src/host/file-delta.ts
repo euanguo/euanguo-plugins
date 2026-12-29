@@ -9,19 +9,24 @@ import path from "node:path";
 import zlib from "node:zlib";
 import {
   DEFAULT_MAX_FILE_MB,
+  isAlreadyCompressedPath,
   isIgnoredPath,
   isSecretPath,
   MIB,
   normalizeRelativePosixPath,
   PATCH_RATIO_THRESHOLD,
 } from "../shared/policy-rules.ts";
+import { sha256Hex } from "../shared/runtime-utils.ts";
 import type { SupportedEncoding, WorkingFileStatus } from "../shared/types.ts";
 import {
   assertSafeId,
+  assertSafeRefArg,
   BINARY_PROBE_BYTES,
   fileHasNulInHead,
   GitExecError,
   isInsideDirectory,
+  isRealPathWithinAllowedRoots,
+  makeTempSuffix,
   resolveContainedRealPath,
   runGit,
   runGitBuffer,
@@ -33,7 +38,6 @@ import {
   ensureTransfersDir,
   getSourceArtifactPath,
   sha256FileHex,
-  sha256Hex,
 } from "./transfer-store.ts";
 
 const FRAME_MAGIC = Buffer.from("GWD1", "ascii");
@@ -272,9 +276,140 @@ async function detectLfsPaths(
   return lfsSet;
 }
 
+interface ManifestEntryOutput {
+  relativePathNfc: string;
+  status: WorkingFileStatus;
+  mode: string;
+  sizeBytes: number;
+  baseBlobOid: string | null;
+  sha256: string | null;
+  isBinary: boolean;
+  isUntracked: boolean;
+  isSubmodule: boolean;
+  isLfs: boolean;
+  originalPathNfc?: string;
+}
+
+async function probeTargetTreeEntries(input: {
+  readonly repoPath: string;
+  readonly baseRef: string;
+  readonly probePaths: readonly string[];
+  readonly maxFiles: number;
+  readonly signal?: AbortSignal;
+}): Promise<{ entries: ManifestEntryOutput[]; truncated: boolean }> {
+  const safeBaseRef = assertSafeRefArg(input.baseRef, "baseRef");
+  const checkRes = await runGit({
+    cwd: input.repoPath,
+    args: ["rev-parse", "--verify", "--quiet", `${safeBaseRef}^{commit}`],
+    allowNonZeroExit: true,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  if (checkRes.exitCode !== 0) {
+    return { entries: [], truncated: false };
+  }
+
+  const wanted = new Set<string>();
+  for (const p of input.probePaths) {
+    const norm = normalizeRelativePosixPath(p);
+    if (norm.ok) wanted.add(norm.path);
+  }
+  if (wanted.size === 0) {
+    return { entries: [], truncated: false };
+  }
+
+  const treeRes = await runGit({
+    cwd: input.repoPath,
+    args: ["ls-tree", "-r", "-l", "-z", safeBaseRef],
+    allowNonZeroExit: true,
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  if (treeRes.exitCode !== 0 || !treeRes.stdout) {
+    return { entries: [], truncated: false };
+  }
+
+  const matched: Array<{
+    relNfc: string;
+    mode: string;
+    type: string;
+    oid: string;
+    sizeBytes: number;
+  }> = [];
+  let truncated = false;
+  for (const rec of treeRes.stdout.split("\0")) {
+    if (!rec) continue;
+    const tabIdx = rec.indexOf("\t");
+    if (tabIdx <= 0) continue;
+    const norm = normalizeRelativePosixPath(rec.slice(tabIdx + 1));
+    if (!norm.ok || !wanted.has(norm.path)) continue;
+    const meta = rec.slice(0, tabIdx).trim().split(/\s+/);
+    const mode = meta[0] ?? "100644";
+    const type = meta[1] ?? "blob";
+    const oid = meta[2] ?? "";
+    const sizeBytes = Number.parseInt(meta[3] ?? "0", 10) || 0;
+    if (matched.length >= input.maxFiles) {
+      truncated = true;
+      break;
+    }
+    matched.push({ relNfc: norm.path, mode, type, oid, sizeBytes });
+  }
+
+  const lfsSet = await detectLfsPaths(
+    input.repoPath,
+    matched.map((m) => m.relNfc),
+    input.signal,
+  );
+
+  const entries: ManifestEntryOutput[] = [];
+  for (const item of matched) {
+    if (item.mode === "160000") {
+      entries.push({
+        relativePathNfc: item.relNfc,
+        status: "M",
+        mode: item.mode,
+        sizeBytes: 0,
+        baseBlobOid: item.oid || null,
+        sha256: null,
+        isBinary: false,
+        isUntracked: false,
+        isSubmodule: true,
+        isLfs: false,
+      });
+      continue;
+    }
+    if (item.type !== "blob" || item.mode === "120000" || !item.oid) {
+      continue;
+    }
+    const blobRes = await runGitBuffer({
+      cwd: input.repoPath,
+      args: ["cat-file", "blob", item.oid],
+      maxBufferBytes: Math.max(32 * 1024 * 1024, item.sizeBytes + 1024),
+      allowNonZeroExit: true,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (blobRes.exitCode !== 0) continue;
+    entries.push({
+      relativePathNfc: item.relNfc,
+      status: "M",
+      mode: item.mode === "100755" ? "100755" : "100644",
+      sizeBytes: blobRes.stdout.byteLength,
+      baseBlobOid: item.oid,
+      sha256: sha256Hex(blobRes.stdout),
+      isBinary: blobRes.stdout.subarray(0, BINARY_PROBE_BYTES).includes(0),
+      isUntracked: false,
+      isSubmodule: false,
+      isLfs: lfsSet.has(item.relNfc),
+    });
+  }
+
+  return { entries, truncated };
+}
+
 export async function collectFileManifest(
   input: {
     readonly repoPath: string;
+    readonly mode?: "working_tree" | "code_only_snapshot";
+    readonly baseRef?: string;
+    readonly probePaths?: readonly string[];
     readonly paths?: readonly string[];
     readonly extraIgnoreGlobs?: readonly string[];
     readonly includeUntracked?: boolean;
@@ -287,6 +422,103 @@ export async function collectFileManifest(
   const includeUntracked = input.includeUntracked ?? true;
   const extraIgnoreGlobs = input.extraIgnoreGlobs ?? [];
   const maxFiles = input.maxFiles ?? 2000;
+  const mode = input.mode ?? "working_tree";
+
+  const headRes = await runGit({
+    cwd: repoPath,
+    args: ["rev-parse", "--verify", "--quiet", "HEAD"],
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  const headSha = headRes.exitCode === 0 ? headRes.stdout.trim() || null : null;
+
+  // Target baseline probe mode: compare against `baseRef` tree object (for isolated_worktree)
+  // or directly hash existing files on target disk (for direct_worktree / staging_patch).
+  if (input.probePaths !== undefined) {
+    if (input.baseRef) {
+      const treeProbe = await probeTargetTreeEntries({
+        repoPath,
+        baseRef: input.baseRef,
+        probePaths: input.probePaths,
+        maxFiles,
+        signal,
+      });
+      return {
+        repoPath,
+        headSha,
+        entries: treeProbe.entries,
+        skippedSecretCount: 0,
+        skippedIgnoredCount: 0,
+        skippedSubmoduleCount: 0,
+        truncated: treeProbe.truncated,
+      };
+    }
+
+    const indexMap = await readIndexMap(repoPath, undefined, signal);
+    const seen = new Set<string>();
+    const rawList: string[] = [];
+    for (const raw of input.probePaths) {
+      const norm = normalizeRelativePosixPath(raw);
+      if (!norm.ok || seen.has(norm.path)) continue;
+      seen.add(norm.path);
+      rawList.push(norm.path);
+    }
+    const lfsSet = await detectLfsPaths(repoPath, rawList, signal);
+    const entries: ManifestEntryOutput[] = [];
+    let truncated = false;
+    let skippedSubmoduleCount = 0;
+
+    for (const relNfc of rawList) {
+      if (entries.length >= maxFiles) {
+        truncated = true;
+        break;
+      }
+      const indexInfo = indexMap.get(relNfc);
+      if (indexInfo?.mode === "160000") {
+        skippedSubmoduleCount += 1;
+        continue;
+      }
+      const candidateAbs = path.join(realRepoRoot, relNfc);
+      let resolvedReal: string;
+      try {
+        resolvedReal = resolveContainedRealPath(realRepoRoot, candidateAbs).resolvedPath;
+      } catch {
+        continue;
+      }
+      let stat;
+      try {
+        stat = lstatSync(resolvedReal);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile()) continue;
+      const digest = await sha256FileHex(resolvedReal);
+      const fileMode =
+        (stat.mode & 0o111) !== 0 ? "100755" : indexInfo?.mode === "100755" ? "100755" : "100644";
+      entries.push({
+        relativePathNfc: relNfc,
+        status: indexInfo ? "M" : "A",
+        mode: fileMode,
+        sizeBytes: stat.size,
+        baseBlobOid: indexInfo?.blobOid ?? null,
+        sha256: digest,
+        isBinary: fileHasNulInHead(resolvedReal),
+        isUntracked: !indexInfo,
+        isSubmodule: false,
+        isLfs: lfsSet.has(relNfc),
+      });
+    }
+
+    return {
+      repoPath,
+      headSha,
+      entries,
+      skippedSecretCount: 0,
+      skippedIgnoredCount: 0,
+      skippedSubmoduleCount,
+      truncated,
+    };
+  }
 
   let pathFilter: Set<string> | null = null;
   if (input.paths && input.paths.length > 0) {
@@ -297,24 +529,37 @@ export async function collectFileManifest(
     }
   }
 
-  const [headRes, statusRes, indexMap] = await Promise.all([
-    runGit({
+  const indexMap = await readIndexMap(repoPath, undefined, signal);
+  let rawEntries: ParsedStatusEntry[];
+  if (mode === "code_only_snapshot") {
+    const lsArgs = includeUntracked
+      ? ["ls-files", "-co", "--exclude-standard", "-z"]
+      : ["ls-files", "-c", "-z"];
+    const lsRes = await runGit({
       cwd: repoPath,
-      args: ["rev-parse", "--verify", "--quiet", "HEAD"],
+      args: lsArgs,
       allowNonZeroExit: true,
       ...(signal ? { signal } : {}),
-    }),
-    runGit({
+    });
+    const seenRaw = new Set<string>();
+    rawEntries = [];
+    for (const rawPath of lsRes.stdout.split("\0")) {
+      if (!rawPath || seenRaw.has(rawPath)) continue;
+      seenRaw.add(rawPath);
+      const norm = normalizeRelativePosixPath(rawPath);
+      const isUntracked = norm.ok ? !indexMap.has(norm.path) : true;
+      rawEntries.push({ rawPath, status: "A", isUntracked });
+    }
+  } else {
+    const statusRes = await runGit({
       cwd: repoPath,
       args: ["status", "--porcelain=v1", "-z", includeUntracked ? "-uall" : "-uno"],
       allowNonZeroExit: true,
       ...(signal ? { signal } : {}),
-    }),
-    readIndexMap(repoPath, undefined, signal),
-  ]);
+    });
+    rawEntries = parsePorcelainStatusEntries(statusRes.stdout);
+  }
 
-  const headSha = headRes.exitCode === 0 ? headRes.stdout.trim() || null : null;
-  const rawEntries = parsePorcelainStatusEntries(statusRes.stdout);
   const candidateRawPaths = rawEntries.map((e) => e.rawPath);
   const lfsSet = await detectLfsPaths(repoPath, candidateRawPaths, signal);
 
@@ -323,19 +568,7 @@ export async function collectFileManifest(
   let skippedSubmoduleCount = 0;
   let truncated = false;
 
-  const entries: Array<{
-    relativePathNfc: string;
-    status: WorkingFileStatus;
-    mode: string;
-    sizeBytes: number;
-    baseBlobOid: string | null;
-    sha256: string | null;
-    isBinary: boolean;
-    isUntracked: boolean;
-    isSubmodule: boolean;
-    isLfs: boolean;
-    originalPathNfc?: string;
-  }> = [];
+  const entries: ManifestEntryOutput[] = [];
 
   for (const item of rawEntries) {
     const norm = normalizeRelativePosixPath(item.rawPath);
@@ -606,7 +839,13 @@ export async function packFileDelta(
   }
 
   const rawFrame = encodeDeltaFrame(frameEntries, payloads);
-  const packed = compressBuffer(rawFrame, encoding);
+  const allAlreadyCompressed =
+    frameEntries.length > 0 &&
+    frameEntries.every(
+      (e) => e.kind === "delete" || (e.kind === "full" && isAlreadyCompressedPath(e.path)),
+    );
+  const effectiveEncoding: SupportedEncoding = allAlreadyCompressed ? "identity" : encoding;
+  const packed = compressBuffer(rawFrame, effectiveEncoding);
 
   ensureTransfersDir(dataDir, jobId);
   const artifactPath = getSourceArtifactPath(dataDir, jobId, "delta");
@@ -615,7 +854,7 @@ export async function packFileDelta(
 
   return {
     jobId,
-    encoding,
+    encoding: effectiveEncoding,
     rawBytes: totalRawBytes,
     packedBytes: packed.length,
     artifactSha256,
@@ -664,6 +903,10 @@ export async function applyFileDelta(
     readonly encoding: SupportedEncoding;
     readonly destination: "isolated_worktree" | "staging_patch" | "direct_worktree";
     readonly expectedTargetHashes?: Readonly<Record<string, string | null>>;
+    readonly createTargetDir?: boolean;
+    readonly allowedCloneRoots?: readonly string[];
+    readonly initGitRepo?: boolean;
+    readonly dietMode?: boolean;
   },
   signal?: AbortSignal,
 ) {
@@ -743,14 +986,37 @@ export async function applyFileDelta(
     targetRootRaw = checked.resolvedPath;
   } else {
     targetRootRaw = path.resolve(input.targetWorktreePath ?? input.repoPath);
+    if (input.createTargetDir || (input.allowedCloneRoots && input.allowedCloneRoots.length > 0)) {
+      const roots = input.allowedCloneRoots ?? [];
+      if (roots.length === 0 || !isRealPathWithinAllowedRoots(targetRootRaw, roots)) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `PATH_OUTSIDE_ROOT: ${targetRootRaw} is outside allowedCloneRoots (or escapes via symlink).`,
+        );
+      }
+      if (input.createTargetDir && !existsSync(targetRootRaw)) {
+        await fs.mkdir(targetRootRaw, { recursive: true });
+      }
+    }
   }
   const realTargetRoot = realpathSync(targetRootRaw);
+  if (
+    input.destination === "direct_worktree" &&
+    input.allowedCloneRoots &&
+    input.allowedCloneRoots.length > 0 &&
+    !isRealPathWithinAllowedRoots(targetRootRaw, input.allowedCloneRoots)
+  ) {
+    throw new GitExecError(
+      "GIT_INVALID_ARG",
+      `PATH_OUTSIDE_ROOT: ${targetRootRaw} escapes allowedCloneRoots.`,
+    );
+  }
 
   return withRepoMutex(realTargetRoot, async () => {
     const conflicts: string[] = [];
     let appliedCount = 0;
     let deletedCount = 0;
-    const tempPatchDir = path.join(path.resolve(dataDir), "staging", `.tmp-${jobId}-${Date.now()}`);
+    const tempPatchDir = path.join(path.resolve(dataDir), "staging", `.tmp-${jobId}-${makeTempSuffix()}`);
 
     try {
       for (let i = 0; i < header.entries.length; i += 1) {
@@ -831,6 +1097,20 @@ export async function applyFileDelta(
         await atomicWriteFile(resolvedPath, payload, targetMode);
         chmodSync(resolvedPath, targetMode);
         appliedCount += 1;
+      }
+      if (input.initGitRepo && !existsSync(path.join(realTargetRoot, ".git"))) {
+        await runGit({
+          cwd: realTargetRoot,
+          args: ["init", "-b", "main"],
+          ...(signal ? { signal } : {}),
+        });
+      }
+      if (input.dietMode && existsSync(path.join(realTargetRoot, ".git"))) {
+        await runGit({
+          cwd: realTargetRoot,
+          args: ["config", "gangway.diet", "true"],
+          ...(signal ? { signal } : {}),
+        });
       }
     } finally {
       await fs.rm(tempPatchDir, { recursive: true, force: true }).catch(() => undefined);

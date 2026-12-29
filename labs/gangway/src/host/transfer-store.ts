@@ -9,7 +9,10 @@ import {
 } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { assertSafeId, GitExecError } from "./git-exec.ts";
+import { sha256Hex } from "../shared/runtime-utils.ts";
+import { assertSafeId, GitExecError, makeTempSuffix } from "./git-exec.ts";
+
+export { sha256Hex };
 
 export type ArtifactKind = "bundle" | "delta";
 
@@ -43,10 +46,6 @@ async function withManifestLock<T>(key: string, fn: () => Promise<T>): Promise<T
       manifestLocks.delete(key);
     }
   }
-}
-
-export function sha256Hex(data: Buffer): string {
-  return createHash("sha256").update(data).digest("hex");
 }
 
 export async function sha256FileHex(filePath: string): Promise<string> {
@@ -106,7 +105,7 @@ export async function atomicWriteFile(
   mode = 0o600,
 ): Promise<void> {
   await fs.mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 });
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  const tmpPath = `${targetPath}.${makeTempSuffix()}.tmp`;
   const handle = await fs.open(tmpPath, "w", mode);
   try {
     await handle.writeFile(data);
@@ -213,6 +212,7 @@ export async function writeChunk(
     readonly totalChunks: number;
     readonly chunkSha256: string;
     readonly payloadBase64: string;
+    readonly allowTailResize?: boolean;
   },
 ): Promise<{
   jobId: string;
@@ -256,10 +256,19 @@ export async function writeChunk(
       updatedAtMs: Date.now(),
     };
     if (existingManifest.totalChunks !== input.totalChunks) {
-      throw new GitExecError(
-        "GIT_FAILED",
-        `CHUNK_MANIFEST_CONFLICT: totalChunks mismatch (${existingManifest.totalChunks} vs ${input.totalChunks}).`,
-      );
+      if (!input.allowTailResize) {
+        throw new GitExecError(
+          "GIT_FAILED",
+          `CHUNK_MANIFEST_CONFLICT: totalChunks mismatch (${existingManifest.totalChunks} vs ${input.totalChunks}).`,
+        );
+      }
+      if (input.totalChunks <= input.chunkIndex) {
+        throw new GitExecError(
+          "GIT_INVALID_ARG",
+          `totalChunks (${input.totalChunks}) must be > chunkIndex (${input.chunkIndex}).`,
+        );
+      }
+      existingManifest.totalChunks = input.totalChunks;
     }
 
     if (existsSync(chunkPath)) {
@@ -281,10 +290,15 @@ export async function writeChunk(
           completedChunks: Object.keys(existingManifest.chunks).length,
         };
       }
-      throw new GitExecError(
-        "GIT_FAILED",
-        `CHUNK_CONFLICT: chunk ${input.chunkIndex} already exists with a different digest.`,
-      );
+      const existingMeta = existingManifest.chunks[String(input.chunkIndex)];
+      const canReplaceResizedTail =
+        Boolean(input.allowTailResize) && existingMeta?.sizeBytes !== payload.length;
+      if (!canReplaceResizedTail) {
+        throw new GitExecError(
+          "GIT_FAILED",
+          `CHUNK_CONFLICT: chunk ${input.chunkIndex} already exists with a different digest.`,
+        );
+      }
     }
 
     const handle = await fs.open(partPath, "w", 0o600);
@@ -346,7 +360,7 @@ export async function assembleVerifiedArtifact(
     }
 
     const assembledPath = getAssembledArtifactPath(dataDir, jobId, artifactKind);
-    const tmpPath = `${assembledPath}.${process.pid}.${Date.now()}.tmp`;
+    const tmpPath = `${assembledPath}.${makeTempSuffix()}.tmp`;
     const hash = createHash("sha256");
     const outHandle = await fs.open(tmpPath, "w", 0o600);
     const readBuf = Buffer.allocUnsafe(256 * 1024);

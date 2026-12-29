@@ -1,61 +1,7 @@
 import { createHash } from "node:crypto";
+import { normalizeRemoteUrl } from "../../shared/policy-rules.ts";
 import type { PeerRepoMatch, RepoInstance } from "../../shared/types.ts";
 import type { ManualRepoLinkRecord } from "../storage.ts";
-
-/**
- * Normalize SSH/HTTPS/git remote URLs for safe cross-machine comparison.
- * Strips credentials, default ports, trailing slashes, and `.git` suffix.
- */
-export function normalizeRemoteUrl(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  // SCP-style SSH remote: [user@]host:owner/repo[.git]
-  const scpMatch = /^(?:[^@/\s]+@)?([a-zA-Z0-9.-]+):([^\s/].*)$/.exec(trimmed);
-  if (scpMatch && !trimmed.includes("://")) {
-    const host = scpMatch[1]!.toLowerCase();
-    const repoPath = normalizeRemotePath(scpMatch[2]!);
-    if (!repoPath) return null;
-    return `${host}/${repoPath}`;
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return null;
-  }
-
-  const protocol = parsed.protocol.toLowerCase();
-  if (protocol === "file:") {
-    return null;
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (!host) return null;
-
-  const isDefaultPort =
-    !parsed.port ||
-    (protocol === "ssh:" && parsed.port === "22") ||
-    (protocol === "https:" && parsed.port === "443") ||
-    (protocol === "http:" && parsed.port === "80") ||
-    (protocol === "git:" && parsed.port === "9418");
-
-  const authority = isDefaultPort ? host : `${host}:${parsed.port}`;
-  const repoPath = normalizeRemotePath(parsed.pathname);
-  if (!repoPath) return null;
-  return `${authority}/${repoPath}`;
-}
-
-function normalizeRemotePath(rawPath: string): string | null {
-  const cleaned = rawPath
-    .replace(/\\/g, "/")
-    .replace(/^\/+/, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "")
-    .replace(/\/+$/, "");
-  return cleaned.length > 0 ? cleaned.toLowerCase() : null;
-}
 
 function shortHash(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex").slice(0, 12);

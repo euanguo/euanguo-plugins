@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -12,6 +13,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isPathWithinAllowedRoots } from "../shared/policy-rules.ts";
+import { delayWithAbort } from "../shared/runtime-utils.ts";
 
 const DEFAULT_GIT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
@@ -111,6 +114,7 @@ export interface GitRunOptions {
   readonly maxBufferBytes?: number;
   readonly stopCaptureAtBytes?: number;
   readonly extraConfig?: readonly (readonly [string, string])[];
+  readonly extraEnv?: Readonly<Record<string, string>>;
   readonly retryIndexLock?: boolean;
 }
 
@@ -135,20 +139,12 @@ export function isIndexLockError(stderr: string): boolean {
 }
 
 function delayWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(new GitExecError("GIT_ABORTED", "Git operation aborted."));
-  }
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(new GitExecError("GIT_ABORTED", "Git operation aborted."));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
+  return delayWithAbort(ms, signal, () => new GitExecError("GIT_ABORTED", "Git operation aborted."));
+}
+
+/** Generate a collision-resistant suffix for temp files and scratch dirs. */
+export function makeTempSuffix(): string {
+  return `${process.pid}.${Date.now()}.${randomBytes(6).toString("hex")}`;
 }
 
 function buildGitArgv(options: GitRunOptions): string[] {
@@ -183,7 +179,7 @@ function runGitBufferOnce(options: GitRunOptions): Promise<GitBufferResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
   const maxBufferBytes = options.maxBufferBytes ?? DEFAULT_MAX_BUFFER_BYTES;
   const stopCaptureAtBytes = options.stopCaptureAtBytes;
-  const env = buildScrubbedEnv();
+  const env = buildScrubbedEnv(options.extraEnv);
 
   return new Promise((resolve, reject) => {
     const child = spawn("git", argv, {
@@ -480,17 +476,48 @@ export function realpathNearestExisting(targetPath: string): string | null {
   let cursor = path.resolve(targetPath);
   const tail: string[] = [];
   while (true) {
+    let exists = false;
     try {
       lstatSync(cursor);
-      const realBase = realpathSync(cursor);
-      return tail.length === 0 ? realBase : path.join(realBase, ...tail);
+      exists = true;
     } catch {
       const parent = path.dirname(cursor);
       if (parent === cursor) return null;
       tail.unshift(path.basename(cursor));
       cursor = parent;
     }
+    if (exists) {
+      try {
+        const realBase = realpathSync(cursor);
+        return tail.length === 0 ? realBase : path.join(realBase, ...tail);
+      } catch {
+        // Reject existing entries whose target cannot be resolved (e.g. dangling symlinks).
+        return null;
+      }
+    }
   }
+}
+
+/**
+ * Verify `targetPath` is both lexically and after `realpathSync` resolution of
+ * its nearest existing ancestor strictly anchored inside `allowedRoots`.
+ */
+export function isRealPathWithinAllowedRoots(
+  targetPath: string,
+  allowedRoots: readonly string[],
+): boolean {
+  if (!path.isAbsolute(targetPath)) return false;
+  if (!isPathWithinAllowedRoots(targetPath, allowedRoots)) return false;
+  const resolvedTarget = realpathNearestExisting(targetPath);
+  if (!resolvedTarget) return false;
+  for (const root of allowedRoots) {
+    const resolvedRoot = realpathNearestExisting(root);
+    if (!resolvedRoot) continue;
+    if (isInsideDirectory(resolvedRoot, resolvedTarget)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

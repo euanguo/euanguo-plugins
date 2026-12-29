@@ -16,6 +16,7 @@ import {
   MAX_WAN_CHUNK_BYTES,
   METERED_WIRE_GUARD_MB,
   MIB,
+  normalizeRemoteUrl,
 } from "../src/shared/policy-rules.ts";
 import type {
   GangwaySettingsSnapshot,
@@ -33,7 +34,7 @@ import {
   type SqliteDatabase,
   writeSpillFile,
 } from "../src/server/storage.ts";
-import { matchPeerRepos, normalizeRemoteUrl } from "../src/server/topology/fingerprint.ts";
+import { matchPeerRepos } from "../src/server/topology/fingerprint.ts";
 import { TopologyRegistry } from "../src/server/topology/registry.ts";
 import {
   AdaptiveCongestionController,

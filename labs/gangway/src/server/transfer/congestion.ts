@@ -210,7 +210,9 @@ export class AdaptiveCongestionController {
     if (this.profile === "metered-cellular") {
       this.inFlight = 1;
       const isSpike =
-        this.baselineRttMs !== null && rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
+        this.baselineRttMs !== null &&
+        rttMs >= 5 &&
+        rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
       if (rttMs >= LAN_RTT_THRESHOLD_MS || isSpike) {
         this.congested = true;
         this.chunkSizeBytes = this.clampChunk(DEFAULT_WAN_CHUNK_BYTES);
@@ -227,7 +229,9 @@ export class AdaptiveCongestionController {
 
     // `auto` mode
     const spike =
-      this.baselineRttMs !== null && rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
+      this.baselineRttMs !== null &&
+      rttMs >= 5 &&
+      rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
     const throughput = this.latestThroughputBps;
     const fastLan =
       rttMs < LAN_RTT_THRESHOLD_MS &&
@@ -298,7 +302,9 @@ export class AdaptiveCongestionController {
     }
 
     const rttSpike =
-      this.baselineRttMs !== null && rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
+      this.baselineRttMs !== null &&
+      rttMs >= 5 &&
+      rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
     const isCongestedEvent =
       Boolean(sample.failed) || rttMs >= LAN_RTT_THRESHOLD_MS || rttSpike;
 

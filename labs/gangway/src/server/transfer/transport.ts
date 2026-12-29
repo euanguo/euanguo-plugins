@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
 import type { z } from "zod";
 import type { gangwayHostContract } from "../../shared/contract.ts";
 import { BASE64_WIRE_OVERHEAD } from "../../shared/policy-rules.ts";
+import { delayWithAbort, sha256Hex } from "../../shared/runtime-utils.ts";
 import type { HostCapabilities } from "../../shared/types.ts";
 import type { GangwayStore, SyncJobChunkRecord } from "../storage.ts";
 import {
@@ -92,6 +92,7 @@ export interface TransferTransport {
     readonly chunkSha256: string;
     readonly payloadBase64: string;
     readonly timeoutMs: number;
+    readonly allowTailResize?: boolean;
     readonly signal?: AbortSignal;
   }): Promise<HostRpcOutput<"writeChunk">>;
   transferArtifact(req: TransferArtifactRequest): Promise<TransferArtifactResult>;
@@ -144,7 +145,10 @@ export class ActiveInputBudgetLimiter {
       };
       const onAbort = () => {
         const idx = this.waiters.indexOf(entry);
-        if (idx >= 0) this.waiters.splice(idx, 1);
+        if (idx >= 0) {
+          this.waiters.splice(idx, 1);
+          this.drain();
+        }
         reject(signal?.reason ?? new Error("Operation aborted while waiting for RPC budget."));
       };
       signal?.addEventListener("abort", onAbort, { once: true });
@@ -175,10 +179,6 @@ export class ActiveInputBudgetLimiter {
   }
 }
 
-function sha256Hex(buffer: Buffer): string {
-  return createHash("sha256").update(buffer).digest("hex");
-}
-
 function buildRemainingChunkLayout(
   startIndex: number,
   startOffset: number,
@@ -196,24 +196,6 @@ function buildRemainingChunkLayout(
     index += 1;
   }
   return out;
-}
-
-async function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0) return;
-  if (signal?.aborted) {
-    throw signal.reason ?? new Error("Operation aborted.");
-  }
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new Error("Operation aborted."));
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 function assertNotAborted(signal?: AbortSignal): void {
@@ -247,7 +229,7 @@ export class BbHostRpcTransport implements TransferTransport {
     this.rpcClient = options.rpcClient;
     this.budgetLimiter = options.budgetLimiter ?? new ActiveInputBudgetLimiter();
     this.now = options.now ?? (() => Date.now());
-    this.sleep = options.sleep ?? sleepWithAbort;
+    this.sleep = options.sleep ?? delayWithAbort;
   }
 
   async probe(input: {
@@ -264,9 +246,11 @@ export class BbHostRpcTransport implements TransferTransport {
         {},
         { hostId: input.sourceHostId, signal: input.signal, timeoutMs },
       );
+      const rttMs = Math.max(0.5, this.now() - startMs);
+      const probeBytes = Math.max(256, Buffer.byteLength(JSON.stringify(caps), "utf8"));
       return {
-        rttMs: Math.max(0.5, this.now() - startMs),
-        throughputBps: null,
+        rttMs,
+        throughputBps: Math.max(1, Math.round((probeBytes / rttMs) * 1000)),
         sourceCaps: caps,
         targetCaps: caps,
       };
@@ -285,9 +269,13 @@ export class BbHostRpcTransport implements TransferTransport {
       ),
     ]);
 
+    const rttMs = Math.max(0.5, this.now() - startMs);
+    const probeBytes =
+      Math.max(256, Buffer.byteLength(JSON.stringify(sourceCaps), "utf8")) +
+      Math.max(256, Buffer.byteLength(JSON.stringify(targetCaps), "utf8"));
     return {
-      rttMs: Math.max(0.5, this.now() - startMs),
-      throughputBps: null,
+      rttMs,
+      throughputBps: Math.max(1, Math.round((probeBytes / rttMs) * 1000)),
       sourceCaps,
       targetCaps,
     };
@@ -348,6 +336,7 @@ export class BbHostRpcTransport implements TransferTransport {
     readonly chunkSha256: string;
     readonly payloadBase64: string;
     readonly timeoutMs: number;
+    readonly allowTailResize?: boolean;
     readonly signal?: AbortSignal;
   }): Promise<HostRpcOutput<"writeChunk">> {
     assertNotAborted(input.signal);
@@ -364,6 +353,7 @@ export class BbHostRpcTransport implements TransferTransport {
           totalChunks: input.totalChunks,
           chunkSha256: input.chunkSha256,
           payloadBase64: input.payloadBase64,
+          ...(input.allowTailResize ? { allowTailResize: true } : {}),
         },
         {
           hostId: input.hostId,
@@ -395,6 +385,40 @@ export class BbHostRpcTransport implements TransferTransport {
     let planChunks: SyncJobChunkRecord[] = req.store.getJobChunks(req.jobId, req.artifactKind);
     const initialPlan = req.congestion.getPlan(req.totalBytes);
     const isResume = planChunks.length > 0;
+    let tailResized = false;
+
+    const replanTailIfNeeded = (fromIndex: number, fromOffset: number, desiredChunkSize: number) => {
+      if (fromOffset >= req.totalBytes) return;
+      const upcoming = planChunks[fromIndex];
+      const expectedNextLen = Math.min(desiredChunkSize, req.totalBytes - fromOffset);
+      // Only shrink uncompleted tail chunks (never up-size already-planned chunks)
+      // so resume preserves `alreadyPresent` idempotency after lost ACKs.
+      if (upcoming && expectedNextLen >= upcoming.lengthBytes) {
+        return;
+      }
+      const newTail = buildRemainingChunkLayout(
+        fromIndex,
+        fromOffset,
+        req.totalBytes,
+        desiredChunkSize,
+      );
+      req.store.replaceUncompletedJobChunks(
+        req.jobId,
+        req.artifactKind,
+        fromIndex,
+        newTail.map((c) => ({
+          jobId: req.jobId,
+          artifactKind: req.artifactKind,
+          chunkIndex: c.chunkIndex,
+          offsetBytes: c.offsetBytes,
+          lengthBytes: c.lengthBytes,
+          chunkSha256: null,
+          completed: false,
+        })),
+      );
+      planChunks = req.store.getJobChunks(req.jobId, req.artifactKind);
+      tailResized = true;
+    };
 
     if (!isResume) {
       const generated = buildRemainingChunkLayout(
@@ -415,9 +439,21 @@ export class BbHostRpcTransport implements TransferTransport {
         })),
       );
       planChunks = req.store.getJobChunks(req.jobId, req.artifactKind);
+    } else {
+      // On resume (e.g. switching to `relay-safe`), re-slice any uncompleted tail
+      // immediately after the contiguous completed prefix using current chunk plan.
+      let prefixEnd = 0;
+      let prefixOffset = 0;
+      while (prefixEnd < planChunks.length && planChunks[prefixEnd]!.completed) {
+        prefixOffset = planChunks[prefixEnd]!.offsetBytes + planChunks[prefixEnd]!.lengthBytes;
+        prefixEnd += 1;
+      }
+      const restAllPending = planChunks.slice(prefixEnd).every((c) => !c.completed);
+      if (restAllPending && prefixOffset < req.totalBytes) {
+        replanTailIfNeeded(prefixEnd, prefixOffset, initialPlan.chunkSizeBytes);
+      }
     }
 
-    const totalChunks = planChunks.length;
     let completedChunks = planChunks.filter((c) => c.completed).length;
     let skippedChunks = 0;
     let alreadyPresentChunks = 0;
@@ -474,10 +510,11 @@ export class BbHostRpcTransport implements TransferTransport {
           jobId: req.jobId,
           artifactKind: req.artifactKind,
           chunkIndex: chunkMeta.chunkIndex,
-          totalChunks,
+          totalChunks: planChunks.length,
           chunkSha256: readRes.chunkSha256,
           payloadBase64: readRes.payloadBase64,
           timeoutMs: plan.timeoutMs,
+          allowTailResize: tailResized,
           signal: req.signal,
         });
       } catch (err) {
@@ -521,9 +558,16 @@ export class BbHostRpcTransport implements TransferTransport {
         durationMs: chunkDurationMs,
       });
 
+      // Dynamically re-slice unstarted tail if congestion control changed chunk size.
+      const nextOffset = chunkMeta.offsetBytes + readRes.byteLength;
+      if (nextOffset < req.totalBytes && completedChunks === i + 1) {
+        const nextPlan = req.congestion.getPlan(req.totalBytes);
+        replanTailIfNeeded(i + 1, nextOffset, nextPlan.chunkSizeBytes);
+      }
+
       req.onProgress?.({
         completedChunks,
-        totalChunks,
+        totalChunks: planChunks.length,
         rawBytesTransferred,
         wireBytesTransferred,
         chunkSizeBytes: lastChunkSize,
@@ -543,7 +587,7 @@ export class BbHostRpcTransport implements TransferTransport {
     }
 
     return {
-      totalChunks,
+      totalChunks: planChunks.length,
       completedChunks,
       skippedChunks,
       alreadyPresentChunks,

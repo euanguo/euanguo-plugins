@@ -68,6 +68,131 @@ const AWS_DIR_PATTERN = /(^|\/)\.aws(\/|$)/i;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
 const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:([\\/]|$)/;
 const REF_INVALID_CHAR_PATTERN = /[\u0000-\u0020\u007f~^:?*[\\]/g;
+const ALREADY_COMPRESSED_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".avif",
+  ".ico",
+  ".mp4",
+  ".mov",
+  ".mkv",
+  ".webm",
+  ".mp3",
+  ".m4a",
+  ".aac",
+  ".ogg",
+  ".flac",
+  ".zip",
+  ".gz",
+  ".tgz",
+  ".bz2",
+  ".xz",
+  ".zst",
+  ".7z",
+  ".rar",
+  ".woff2",
+  ".pdf",
+]);
+
+function normalizeRemotePath(rawPath: string): string | null {
+  const cleaned = rawPath
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+  return cleaned.length > 0 ? cleaned.toLowerCase() : null;
+}
+
+/**
+ * Single authoritative, strictly idempotent remote URL normalizer shared by
+ * Host probing and Server topology matching.
+ *
+ * Canonical form: `<lowercase-host>[:non-default-port]/<lowercase-path-without-.git>`.
+ * Local `file://` URLs and filesystem paths return `null` so distinct machines'
+ * local paths never collide or falsely pair.
+ */
+export function normalizeRemoteUrl(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  if (/^file:\/\//i.test(trimmed) || trimmed.startsWith("/")) {
+    return null;
+  }
+
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed);
+  if (!hasScheme) {
+    // Already-normalized form with explicit numeric port: host:port/owner/repo
+    const canonPortMatch = /^([a-zA-Z0-9.-]+|\[[^\]]+\]):(\d+)\/(.+)$/.exec(trimmed);
+    if (canonPortMatch) {
+      const host = canonPortMatch[1]!.toLowerCase();
+      const port = canonPortMatch[2]!;
+      const repoPath = normalizeRemotePath(canonPortMatch[3]!);
+      return repoPath ? `${host}:${port}/${repoPath}`.slice(0, 1024) : null;
+    }
+
+    // SCP-style SSH remote: [user@]host:owner/repo[.git]
+    const scpMatch = /^(?:[^@/\s]+@)?([a-zA-Z0-9.-]+|\[[^\]]+\]):([^\s/].*)$/.exec(trimmed);
+    if (scpMatch) {
+      const host = scpMatch[1]!.toLowerCase();
+      const repoPath = normalizeRemotePath(scpMatch[2]!);
+      return repoPath ? `${host}/${repoPath}`.slice(0, 1024) : null;
+    }
+
+    // Already-normalized form without port: host/owner/repo
+    const canonMatch = /^([a-zA-Z0-9.-]+|\[[^\]]+\])\/(.+)$/.exec(trimmed);
+    if (canonMatch) {
+      const host = canonMatch[1]!.toLowerCase();
+      const repoPath = normalizeRemotePath(canonMatch[2]!);
+      return repoPath ? `${host}/${repoPath}`.slice(0, 1024) : null;
+    }
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol === "file:") {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return null;
+
+  const isDefaultPort =
+    !parsed.port ||
+    ((protocol === "ssh:" || protocol === "git+ssh:") && parsed.port === "22") ||
+    (protocol === "https:" && parsed.port === "443") ||
+    (protocol === "http:" && parsed.port === "80") ||
+    (protocol === "git:" && parsed.port === "9418");
+
+  const authority = isDefaultPort ? host : `${host}:${parsed.port}`;
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname);
+  } catch {
+    decodedPath = parsed.pathname;
+  }
+  const repoPath = normalizeRemotePath(decodedPath);
+  if (!repoPath) return null;
+  return `${authority}/${repoPath}`.slice(0, 1024);
+}
+
+/** Returns true for file extensions that are already compressed binary formats. */
+export function isAlreadyCompressedPath(relPath: string): boolean {
+  const lower = relPath.toLowerCase();
+  const dotIdx = lower.lastIndexOf(".");
+  if (dotIdx < 0) return false;
+  return ALREADY_COMPRESSED_EXTENSIONS.has(lower.slice(dotIdx));
+}
 
 export type NormalizedRelativePathResult =
   | { readonly ok: true; readonly path: string }

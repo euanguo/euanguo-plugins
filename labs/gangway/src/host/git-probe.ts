@@ -2,8 +2,10 @@ import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import {
   DEFAULT_IGNORED_DIRS,
+  isIgnoredPath,
   isSecretPath,
   normalizeRelativePosixPath,
+  normalizeRemoteUrl,
 } from "../shared/policy-rules.ts";
 import type { RepoFingerprint } from "../shared/types.ts";
 import {
@@ -36,56 +38,6 @@ export interface ScannedRepoOutput {
   dirtyCount: number;
   untrackedCount: number;
   scannedAtMs: number;
-}
-
-/**
- * Normalize SSH/HTTPS/git remote URLs into a scheme-independent canonical form
- * (`<lowercase-host>[:non-default-port]/<path-without-.git>`) without credentials.
- */
-export function normalizeRemoteUrl(raw: string | null): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  const stripGitSuffix = (p: string) => p.replace(/\/+$/, "").replace(/\.git$/i, "").replace(/^\/+/, "");
-
-  // file:// or absolute local path
-  if (trimmed.startsWith("file://")) {
-    return `file:///${stripGitSuffix(trimmed.slice("file://".length))}`;
-  }
-  if (trimmed.startsWith("/")) {
-    return `file:///${stripGitSuffix(trimmed)}`;
-  }
-
-  // SCP-like syntax: [user@]host:path
-  const scpMatch = /^(?:[^@/\s]+@)?([a-zA-Z0-9.-]+|\[[^\]]+\]):([^/\s].*)$/.exec(trimmed);
-  if (scpMatch && !/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    const host = scpMatch[1]!.toLowerCase();
-    const repoPath = stripGitSuffix(scpMatch[2]!);
-    return repoPath ? `${host}/${repoPath}`.slice(0, 1024) : null;
-  }
-
-  try {
-    const parsed = new URL(trimmed);
-    const scheme = parsed.protocol.toLowerCase();
-    const host = parsed.hostname.toLowerCase();
-    if (!host) return null;
-    let port = parsed.port;
-    if (
-      (scheme === "https:" && port === "443") ||
-      (scheme === "http:" && port === "80") ||
-      ((scheme === "ssh:" || scheme === "git+ssh:") && port === "22") ||
-      (scheme === "git:" && port === "9418")
-    ) {
-      port = "";
-    }
-    const repoPath = stripGitSuffix(decodeURIComponent(parsed.pathname));
-    if (!repoPath) return null;
-    const hostPort = port ? `${host}:${port}` : host;
-    return `${hostPort}/${repoPath}`.slice(0, 1024);
-  } catch {
-    return trimmed.replace(/\.git$/i, "").replace(/\/+$/, "").slice(0, 1024);
-  }
 }
 
 export function countPorcelainStatus(porcelainZ: string): {
@@ -370,26 +322,119 @@ export async function scanRepos(
   return { repos, truncated };
 }
 
+async function estimateRefObjects(
+  repoPath: string,
+  wantRef: string,
+  haveShas: readonly string[],
+  shallowDepth: number | undefined,
+  signal?: AbortSignal,
+): Promise<{ commitCount: number; rawBytes: number }> {
+  const safeWant = assertSafeRefArg(wantRef, "wantRef");
+  const wantCheck = await runGit({
+    cwd: repoPath,
+    args: ["rev-parse", "--verify", "--quiet", `${safeWant}^{commit}`],
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  if (wantCheck.exitCode !== 0) {
+    return { commitCount: 0, rawBytes: 0 };
+  }
+
+  const validHaves = await filterExistingCommitShas(repoPath, haveShas, signal);
+  const stdin = `${[safeWant, ...validHaves.map((s) => `^${s}`)].join("\n")}\n`;
+
+  const countArgs = ["rev-list", "--count"];
+  if (shallowDepth !== undefined) countArgs.push(`--max-count=${shallowDepth}`);
+  countArgs.push("--stdin");
+  const countRes = await runGit({
+    cwd: repoPath,
+    args: countArgs,
+    stdin,
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  const commitCount =
+    countRes.exitCode === 0 ? Number.parseInt(countRes.stdout.trim(), 10) || 0 : 0;
+  if (commitCount === 0) {
+    return { commitCount: 0, rawBytes: 0 };
+  }
+
+  const objArgs = ["rev-list", "--objects"];
+  if (shallowDepth !== undefined) objArgs.push(`--max-count=${shallowDepth}`);
+  objArgs.push("--stdin");
+  const objRes = await runGit({
+    cwd: repoPath,
+    args: objArgs,
+    stdin,
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  if (objRes.exitCode !== 0 || !objRes.stdout.trim()) {
+    return { commitCount, rawBytes: 0 };
+  }
+
+  const uniqueOids = [
+    ...new Set(
+      objRes.stdout
+        .split(/\r?\n/)
+        .map((line) => line.split(" ")[0]?.trim() ?? "")
+        .filter((oid) => /^[0-9a-f]{40,64}$/i.test(oid)),
+    ),
+  ];
+  if (uniqueOids.length === 0) {
+    return { commitCount, rawBytes: 0 };
+  }
+
+  const sizeRes = await runGit({
+    cwd: repoPath,
+    args: ["cat-file", "--batch-check=%(objectsize:disk)"],
+    stdin: `${uniqueOids.join("\n")}\n`,
+    allowNonZeroExit: true,
+    ...(signal ? { signal } : {}),
+  });
+  let rawBytes = 0;
+  if (sizeRes.exitCode === 0) {
+    for (const line of sizeRes.stdout.split(/\r?\n/)) {
+      const parsed = Number.parseInt(line.trim(), 10);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        rawBytes += parsed;
+      }
+    }
+  }
+  return { commitCount, rawBytes };
+}
+
 export async function inspectRepo(
   input: {
     readonly repoPath: string;
     readonly includeRefs?: boolean;
     readonly maxRefs?: number;
+    readonly estimateWantRef?: string;
+    readonly estimateHaveShas?: readonly string[];
+    readonly estimateShallowDepth?: number;
   },
   signal?: AbortSignal,
 ): Promise<{
   repo: ScannedRepoOutput;
   refs: Array<{ name: string; sha: string; isHead: boolean }>;
   haveShas: string[];
+  estimatedCommitCount?: number;
+  estimatedCommitBytes?: number;
 }> {
-  const repoPath = path.resolve(input.repoPath);
+  const resolvedInput = path.resolve(input.repoPath);
   const topRes = await runGit({
-    cwd: repoPath,
+    cwd: resolvedInput,
     args: ["rev-parse", "--show-toplevel"],
     ...(signal ? { signal } : {}),
   });
   if (topRes.exitCode !== 0) {
-    throw new GitExecError("GIT_FAILED", `Not a git repository: ${repoPath}`);
+    throw new GitExecError("GIT_FAILED", `Not a git repository: ${resolvedInput}`);
+  }
+  let repoPath = resolvedInput;
+  try {
+    repoPath = realpathSync(resolvedInput);
+  } catch {
+    repoPath = resolvedInput;
   }
 
   const repo = await probeSingleRepo(repoPath, signal);
@@ -454,10 +499,26 @@ export async function inspectRepo(
     }
   }
 
+  let estimatedCommitCount: number | undefined;
+  let estimatedCommitBytes: number | undefined;
+  if (input.estimateWantRef) {
+    const est = await estimateRefObjects(
+      repoPath,
+      input.estimateWantRef,
+      input.estimateHaveShas ?? [],
+      input.estimateShallowDepth,
+      signal,
+    );
+    estimatedCommitCount = est.commitCount;
+    estimatedCommitBytes = est.rawBytes;
+  }
+
   return {
     repo,
     refs,
     haveShas: [...haveSet].slice(0, maxRefs),
+    ...(estimatedCommitCount !== undefined ? { estimatedCommitCount } : {}),
+    ...(estimatedCommitBytes !== undefined ? { estimatedCommitBytes } : {}),
   };
 }
 
@@ -582,9 +643,37 @@ export async function readDiff(
   const baseRef = headRes.exitCode === 0 ? headRes.stdout.trim() : EMPTY_TREE_SHA;
 
   if (input.target === "working_tree") {
+    const namesRes = await runGit({
+      cwd: repoPath,
+      args: ["diff", "--name-only", "-z", baseRef, "--"],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    });
+    const safePaths: string[] = [];
+    for (const rawPath of namesRes.stdout.split("\0")) {
+      if (!rawPath) continue;
+      const norm = normalizeRelativePosixPath(rawPath);
+      if (!norm.ok) continue;
+      if (isSecretPath(norm.path) || isIgnoredPath(norm.path)) continue;
+      safePaths.push(rawPath);
+    }
+    if (safePaths.length === 0) {
+      return {
+        target: "working_tree",
+        aheadCount: 0,
+        behindCount: 0,
+        commits: [],
+        patch: "",
+        isBinary: false,
+        truncated: false,
+      };
+    }
+
+    const cappedPaths = safePaths.slice(0, 500);
+    const pathsTruncated = safePaths.length > cappedPaths.length;
     const diffArgs = input.statOnly
-      ? ["diff", "--no-ext-diff", "--no-textconv", "--stat", baseRef, "--"]
-      : ["diff", "--no-ext-diff", "--no-textconv", baseRef, "--"];
+      ? ["diff", "--no-ext-diff", "--no-textconv", "--stat", baseRef, "--", ...cappedPaths]
+      : ["diff", "--no-ext-diff", "--no-textconv", baseRef, "--", ...cappedPaths];
     const res = await runGitBuffer({
       cwd: repoPath,
       args: diffArgs,
@@ -603,7 +692,7 @@ export async function readDiff(
         truncated: false,
       };
     }
-    const truncated = res.captureTruncated || res.stdout.length > maxBytes;
+    const truncated = pathsTruncated || res.captureTruncated || res.stdout.length > maxBytes;
     const sliced = sliceUtf8Buffer(res.stdout, maxBytes);
     return {
       target: "working_tree",
@@ -647,12 +736,33 @@ export async function readDiff(
     ? ["diff", "--no-ext-diff", "--no-textconv", "--stat", baseRef, "--", normalized.path]
     : ["diff", "--no-ext-diff", "--no-textconv", baseRef, "--", normalized.path];
 
-  const res = await runGitBuffer({
+  let res = await runGitBuffer({
     cwd: repoPath,
     args: diffArgs,
     stopCaptureAtBytes: maxBytes + 1,
     ...(signal ? { signal } : {}),
   });
+
+  if (res.stdout.length === 0 && fileExists) {
+    const untrackedCheck = await runGit({
+      cwd: repoPath,
+      args: ["ls-files", "--others", "--exclude-standard", "-z", "--", normalized.path],
+      allowNonZeroExit: true,
+      ...(signal ? { signal } : {}),
+    });
+    if (untrackedCheck.stdout.split("\0").some((entry) => entry.length > 0)) {
+      const noIndexArgs = input.statOnly
+        ? ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--stat", "--", "/dev/null", normalized.path]
+        : ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--", "/dev/null", normalized.path];
+      res = await runGitBuffer({
+        cwd: repoPath,
+        args: noIndexArgs,
+        allowNonZeroExit: true,
+        stopCaptureAtBytes: maxBytes + 1,
+        ...(signal ? { signal } : {}),
+      });
+    }
+  }
 
   if (res.stdout.includes(0)) {
     return {

@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { z } from "zod";
 import type { gangwayHostContract } from "../../shared/contract.ts";
+import { normalizeRemoteUrl } from "../../shared/policy-rules.ts";
 import type {
   MachineInfo,
   PeerRepoMatch,
@@ -8,7 +9,7 @@ import type {
   ThreadPeerBinding,
 } from "../../shared/types.ts";
 import { buildRepoInstanceId, type GangwayStore } from "../storage.ts";
-import { matchPeerRepos, normalizeRemoteUrl } from "./fingerprint.ts";
+import { matchPeerRepos } from "./fingerprint.ts";
 
 export type ScanReposOutput = z.infer<typeof gangwayHostContract.scanRepos.output>;
 export type InspectRepoOutput = z.infer<typeof gangwayHostContract.inspectRepo.output>;
@@ -355,9 +356,10 @@ export class TopologyRegistry {
       localProbe.instance ??
       match?.instances.find((inst) => inst.instanceId === localId) ??
       null;
-    const peers = match
-      ? match.instances.filter((inst) => inst.instanceId !== localId)
-      : [];
+    const peers =
+      match && match.status === "matched"
+        ? match.instances.filter((inst) => inst.instanceId !== localId)
+        : [];
 
     return {
       repoKey: match?.repoKey ?? binding?.repoKey ?? null,

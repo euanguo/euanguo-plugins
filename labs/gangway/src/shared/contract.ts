@@ -145,6 +145,9 @@ export const gangwayHostContract = {
       repoPath: RepoPathSchema,
       includeRefs: z.boolean().optional(),
       maxRefs: z.number().int().min(1).max(500).optional(),
+      estimateWantRef: RefNameSchema.optional(),
+      estimateHaveShas: z.array(ShaSchema).max(2048).optional(),
+      estimateShallowDepth: z.number().int().positive().max(1000).optional(),
     }),
     output: z.strictObject({
       repo: ScannedRepoSchema,
@@ -156,10 +159,12 @@ export const gangwayHostContract = {
         }),
       ).max(500),
       haveShas: z.array(ShaSchema).max(500),
+      estimatedCommitCount: z.number().int().nonnegative().optional(),
+      estimatedCommitBytes: z.number().int().nonnegative().optional(),
     }),
     experimental_retryable: true,
     experimental_description:
-      "Inspect a single repository's fingerprint, refs, dirty counts, and compact have-list.",
+      "Inspect a single repository's fingerprint, refs, dirty counts, compact have-list, and optional commit byte estimate.",
   },
   startBundleJob: {
     input: z.strictObject({
@@ -224,6 +229,7 @@ export const gangwayHostContract = {
       totalChunks: z.number().int().positive(),
       chunkSha256: Sha256HexSchema,
       payloadBase64: z.string().max(MAX_LAN_CHUNK_BYTES * 2),
+      allowTailResize: z.boolean().optional(),
     }),
     output: z.strictObject({
       jobId: JobIdSchema,
@@ -266,6 +272,9 @@ export const gangwayHostContract = {
   collectFileManifest: {
     input: z.strictObject({
       repoPath: RepoPathSchema,
+      mode: z.enum(["working_tree", "code_only_snapshot"]).optional(),
+      baseRef: RefNameSchema.optional(),
+      probePaths: z.array(RelativePathSchema).max(5000).optional(),
       paths: z.array(RelativePathSchema).max(512).optional(),
       extraIgnoreGlobs: z.array(z.string().max(256)).max(64).optional(),
       includeUntracked: z.boolean().optional(),
@@ -282,7 +291,7 @@ export const gangwayHostContract = {
     }),
     experimental_retryable: true,
     experimental_description:
-      "Collect normalized NFC working-tree manifest with baseBlobOid, sha256, mode, and skip counts.",
+      "Collect normalized NFC manifest (working-tree delta, full code-only snapshot, or target baseRef/disk baseline probes).",
   },
   packFileDelta: {
     input: z.strictObject({
@@ -316,6 +325,10 @@ export const gangwayHostContract = {
       encoding: SupportedEncodingSchema,
       destination: z.enum(["isolated_worktree", "staging_patch", "direct_worktree"]),
       expectedTargetHashes: z.record(RelativePathSchema, Sha256HexSchema.nullable()).optional(),
+      createTargetDir: z.boolean().optional(),
+      allowedCloneRoots: z.array(RepoPathSchema).max(32).optional(),
+      initGitRepo: z.boolean().optional(),
+      dietMode: z.boolean().optional(),
     }),
     output: z.strictObject({
       jobId: JobIdSchema,

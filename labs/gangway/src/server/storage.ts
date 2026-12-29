@@ -1290,6 +1290,45 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
     this.db.prepare(`DELETE FROM sync_job_chunks WHERE job_id = ?`).run(jobId);
   }
 
+  /**
+   * Replace uncompleted tail chunk rows starting at `fromChunkIndex` inside a
+   * single transaction when congestion control dynamically resizes remaining chunks.
+   */
+  replaceUncompletedJobChunks(
+    jobId: string,
+    artifactKind: "bundle" | "delta",
+    fromChunkIndex: number,
+    chunks: readonly Omit<SyncJobChunkRecord, "updatedAtMs">[],
+  ): void {
+    const nowMs = this.now();
+    const deleteStmt = this.db.prepare(
+      `DELETE FROM sync_job_chunks
+       WHERE job_id = ? AND artifact_kind = ? AND chunk_index >= ? AND completed = 0`,
+    );
+    const insertStmt = this.db.prepare(
+      `INSERT INTO sync_job_chunks (
+        job_id, artifact_kind, chunk_index, offset_bytes, length_bytes,
+        chunk_sha256, completed, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const tx = this.db.transaction((rows: readonly Omit<SyncJobChunkRecord, "updatedAtMs">[]) => {
+      deleteStmt.run(jobId, artifactKind, fromChunkIndex);
+      for (const chunk of rows) {
+        insertStmt.run(
+          chunk.jobId,
+          chunk.artifactKind,
+          chunk.chunkIndex,
+          chunk.offsetBytes,
+          chunk.lengthBytes,
+          chunk.chunkSha256,
+          chunk.completed ? 1 : 0,
+          nowMs,
+        );
+      }
+    });
+    tx(chunks);
+  }
+
   // ---- Managed Worktrees ----
 
   upsertWorktree(worktree: WorktreeInfo): WorktreeInfo {

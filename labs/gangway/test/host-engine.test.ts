@@ -22,7 +22,7 @@ import type {
 } from "@get-bb/plugin-sdk/host";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import hostEntry from "../host.ts";
-import { normalizeRemoteUrl } from "../src/host/git-probe.ts";
+import { normalizeRemoteUrl } from "../src/shared/policy-rules.ts";
 import { runGit, withRepoMutex } from "../src/host/git-exec.ts";
 
 const tempDirs: string[] = [];
@@ -174,20 +174,33 @@ describe("host-engine: scanRepos, fingerprint, inspectRepo & readDiff", () => {
   it("normalizes SSH/HTTPS remotes consistently and distinguishes distinct orgs", () => {
     assert.equal(
       normalizeRemoteUrl("git@github.com:Example-Org/Acme-App.git"),
-      "github.com/Example-Org/Acme-App",
+      "github.com/example-org/acme-app",
     );
     assert.equal(
       normalizeRemoteUrl("https://GitHub.COM/Example-Org/Acme-App"),
-      "github.com/Example-Org/Acme-App",
+      "github.com/example-org/acme-app",
     );
     assert.equal(
       normalizeRemoteUrl("ssh://git@github.com:22/Example-Org/Acme-App.git/"),
-      "github.com/Example-Org/Acme-App",
+      "github.com/example-org/acme-app",
+    );
+    assert.equal(
+      normalizeRemoteUrl("github.com/example-org/acme-app"),
+      "github.com/example-org/acme-app",
     );
     assert.equal(
       normalizeRemoteUrl("https://user:secret@github.com/org-a/app.git"),
       "github.com/org-a/app",
     );
+    assert.equal(
+      normalizeRemoteUrl("https://git.example.com:8443/Org/Repo.git"),
+      "git.example.com:8443/org/repo",
+    );
+    assert.equal(
+      normalizeRemoteUrl("git.example.com:8443/Org/Repo.git"),
+      "git.example.com:8443/org/repo",
+    );
+    assert.equal(normalizeRemoteUrl("file:///repos/acme-app"), null);
     assert.notEqual(
       normalizeRemoteUrl("https://github.com/org-a/app.git"),
       normalizeRemoteUrl("https://github.com/org-b/app.git"),
@@ -410,6 +423,10 @@ describe("host-engine: bundles, chunking, CAS, cloneFromBundle, deleteRef & clea
       assert.equal(done.empty, false);
       assert.ok(done.rawBytes > 0);
       assert.ok(done.bundleSha256);
+      const leaseDeadline = Date.now() + 2_000;
+      while (srcHarness.experimental_getRetainedWorkerLeaseCount() > 0 && Date.now() < leaseDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
       assert.equal(srcHarness.experimental_getRetainedWorkerLeaseCount(), 0);
 
       // 2. Empty bundle when target already has HEAD
@@ -538,7 +555,7 @@ describe("host-engine: bundles, chunking, CAS, cloneFromBundle, deleteRef & clea
       assert.equal(fullDone.phase, "completed");
       assert.ok(fullDone.bundleSha256);
 
-      // Reject shallowDepth=1 smoke (creates prerequisite bundle cleanly without crashing)
+      // Self-contained shallowDepth=1 bundle must clone cleanly into an empty dir with zero prerequisites
       await srcHarness.experimental_call("startBundleJob", {
         jobId: "job-shallow",
         repoPath: src,
@@ -549,6 +566,23 @@ describe("host-engine: bundles, chunking, CAS, cloneFromBundle, deleteRef & clea
       const shallowDone = await waitForBundleDone(srcHarness, "job-shallow");
       assert.equal(shallowDone.phase, "completed");
       assert.ok(shallowDone.rawBytes > 0 && shallowDone.rawBytes <= fullDone.rawBytes);
+      assert.ok(shallowDone.bundleSha256);
+
+      const shallowCloneDest = path.join(allowedRoot, "shallow-migrated-app");
+      const shallowCloned = await srcHarness.experimental_call("cloneFromBundle", {
+        jobId: "job-shallow",
+        targetRepoPath: shallowCloneDest,
+        allowedCloneRoots: [allowedRoot],
+        expectedBundleSha256: shallowDone.bundleSha256,
+        dietMode: true,
+      });
+      assert.equal(shallowCloned.dietMode, true);
+      assert.equal(git(shallowCloneDest, ["config", "--get", "gangway.diet"]), "true");
+      assert.equal(git(shallowCloneDest, ["rev-list", "--count", "HEAD"]), "1");
+      assert.equal(
+        readFileSync(path.join(shallowCloneDest, "app.txt"), "utf8"),
+        readFileSync(path.join(src, "app.txt"), "utf8"),
+      );
 
       const cloneDest = path.join(allowedRoot, "migrated-app");
       const cloned = await srcHarness.experimental_call("cloneFromBundle", {

@@ -26,12 +26,6 @@ import {
 
 const bundleJobs = createBundleJobManager();
 const watchers = createRepoWatcherManager();
-let lastDataDir: string | null = null;
-
-function rememberDataDir(dataDir: string): string {
-  lastDataDir = dataDir;
-  return dataDir;
-}
 
 function detectGitVersion(): string | null {
   try {
@@ -63,79 +57,51 @@ export default experimental_defineHostEntry({
   contract: gangwayHostContract,
   experimental_signals: gangwayHostSignals,
   handlers: {
-    probeCapabilities: (_input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return probeHostCapabilities();
-    },
-    scanRepos: (input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return scanRepos(input, context.signal);
-    },
-    inspectRepo: (input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return inspectRepo(input, context.signal);
-    },
-    startBundleJob: (input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return bundleJobs.startBundleJob(input, context);
-    },
+    probeCapabilities: () => probeHostCapabilities(),
+    scanRepos: (input, context) => scanRepos(input, context.signal),
+    inspectRepo: (input, context) => inspectRepo(input, context.signal),
+    startBundleJob: (input, context) => bundleJobs.startBundleJob(input, context),
     bundleJobStatus: (input, context) =>
-      bundleJobs.bundleJobStatus(rememberDataDir(context.experimental_paths.dataDir), input),
+      bundleJobs.bundleJobStatus(context.experimental_paths.dataDir, input),
     readChunk: (input, context) =>
-      readChunk(rememberDataDir(context.experimental_paths.dataDir), input),
+      readChunk(context.experimental_paths.dataDir, input),
     writeChunk: (input, context) =>
-      writeChunk(rememberDataDir(context.experimental_paths.dataDir), input),
+      writeChunk(context.experimental_paths.dataDir, input),
     applyBundle: (input, context) =>
-      applyBundle(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
-    collectFileManifest: (input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return collectFileManifest(input, context.signal);
-    },
+      applyBundle(context.experimental_paths.dataDir, input, context.signal),
+    collectFileManifest: (input, context) =>
+      collectFileManifest(input, context.signal),
     packFileDelta: (input, context) =>
-      packFileDelta(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
+      packFileDelta(context.experimental_paths.dataDir, input, context.signal),
     applyFileDelta: (input, context) =>
-      applyFileDelta(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
+      applyFileDelta(context.experimental_paths.dataDir, input, context.signal),
     createIsolatedWorktree: (input, context) =>
       createIsolatedWorktree(
-        rememberDataDir(context.experimental_paths.dataDir),
+        context.experimental_paths.dataDir,
         input,
         context.signal,
       ),
     removeIsolatedWorktree: (input, context) =>
       removeIsolatedWorktree(
-        rememberDataDir(context.experimental_paths.dataDir),
+        context.experimental_paths.dataDir,
         input,
         context.signal,
       ),
     listManagedWorktrees: (input, context) =>
-      listManagedWorktrees(rememberDataDir(context.experimental_paths.dataDir), input),
-    watchRepo: (input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return watchers.watchRepo(input, context);
-    },
+      listManagedWorktrees(context.experimental_paths.dataDir, input),
+    watchRepo: (input, context) => watchers.watchRepo(input, context),
     unwatchRepo: (input) => watchers.unwatchRepo(input),
     cleanupTransfers: (input, context) => {
-      const dataDir = rememberDataDir(context.experimental_paths.dataDir);
       const preserved = [...new Set([...input.preserveJobIds, ...bundleJobs.getActiveJobIds()])];
-      return cleanupTransfers(dataDir, { ...input, preserveJobIds: preserved });
+      return cleanupTransfers(context.experimental_paths.dataDir, { ...input, preserveJobIds: preserved });
     },
-    readDiff: (input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return readDiff(input, context.signal);
-    },
+    readDiff: (input, context) => readDiff(input, context.signal),
     cloneFromBundle: (input, context) =>
-      cloneFromBundle(rememberDataDir(context.experimental_paths.dataDir), input, context.signal),
-    deleteRef: (input, context) => {
-      rememberDataDir(context.experimental_paths.dataDir);
-      return deleteRef(input, context.signal);
-    },
+      cloneFromBundle(context.experimental_paths.dataDir, input, context.signal),
+    deleteRef: (input, context) => deleteRef(input, context.signal),
   },
   dispose: async () => {
     await watchers.disposeAll();
-    const activeIds = bundleJobs.getActiveJobIds();
     await bundleJobs.disposeAll();
-    if (lastDataDir !== null) {
-      cleanupTransfers(lastDataDir, { preserveJobIds: activeIds });
-    }
   },
 });
