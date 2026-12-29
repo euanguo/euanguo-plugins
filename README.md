@@ -66,6 +66,7 @@ Work-in-progress experiments and shelved addons live under `labs/`. They are exc
 | --- | --- | --- | --- |
 | Atmosphere | Archived | [`labs/atmosphere`](labs/atmosphere) | Theme Hub, T3/GitHub/BB theme browser, and opt-in visual FX compositor prototype (`bb-fx-pack-v1`, 3-dialect GLSL sandbox, composer particles). Preserved for reference. |
 | Concierge | Shelved | [`labs/concierge`](labs/concierge) | Personal Agent command desk (`Chats` / `Inbox` / `Routines` / `Console`, L0–L3 autonomy, machine pinning, `#Channels`). Historical releases tagged through `concierge/v0.1.4`. |
+| Gangway | WIP (M0) | [`labs/gangway`](labs/gangway) | Multi-machine repo topology, adaptive incremental sync, and zero-GitHub migration prototype for BB (`docs/ARCHITECTURE.md` v3.0). |
 
 ---
 
