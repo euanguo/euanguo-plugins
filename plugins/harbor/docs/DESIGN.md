@@ -98,7 +98,10 @@ at the workspace and draws its conversations as tabs under the thread header.
 In Workspaces mode, `variant="card"` uses an independent 1-line or auto-collapsing
 2-line layout (`workspaceRowLayout`, shared via `hasWorkspaceCardSecondLine`
 between live rows and Harbor Studio's `WorkspaceRowsPreview`): line 1 shows the
-fixed-width leading glyph, workspace title, and quick actions; line 2 carries
+fixed-width leading glyph, workspace title, and quick actions; line 2 aligns via
+`workspaceMetaAlign` (`"spread"` by default — branch subtitle on the left,
+badges and age grouped flush right; `"left"` or `"right"` pack the whole second
+line to one side) and carries
 enabled metadata badges (`workspaceShowBranch`, `workspaceShowConflict`, host
 badge, `workspaceShowThreadCount`, non-interactive `workspaceShowPullRequest`,
 `workspaceShowDiff`, and trailing `workspaceShowLastActive`), automatically
@@ -323,12 +326,13 @@ semantic colour.
 
 Settings live in a single-layer 3-section workbench (**Sidebar & Layout**,
 **Agent & Features**, and **Diagnostics**) rather than a host `Configuration`
-wall. `appearance:v2` stores `46` curated display, workspace-card, diff, host,
+wall. `appearance:v2` stores `47` curated display, workspace-card, diff, host,
 and feature defaults (including opt-in `showTitleAttention: false`,
-`workspaceRowLayout: "two-line"`, `workspaceGlyphMode: "separate"`,
+`workspaceRowLayout: "two-line"`, `workspaceMetaAlign: "spread"`,
+`workspaceGlyphMode: "separate"`,
 `workspaceActionsVisibility: "always"`, `workspaceHostScope: "remote-only"`,
 `workspaceHostStyle: "icon"`, 6 independent Workspace badge flags, and
-`diffDisplayMode: "full"`), and `sidebarPresets:v1` captures `37` block keys
+`diffDisplayMode: "full"`), and `sidebarPresets:v1` captures `38` block keys
 plus optional view-order snapshots. Workspace row layout, badges, and machine
 badge scope/style are surfaced consistently in three places: the mode-aware
 Quick View Popover (`ViewMenuWorkspaceBlocks` in Workspaces mode; 2-axis host +

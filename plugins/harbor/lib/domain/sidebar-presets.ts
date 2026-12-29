@@ -63,6 +63,7 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   showInactiveWorktrees: true,
   showFeatureLinkRow: true,
   workspaceRowLayout: "two-line",
+  workspaceMetaAlign: "spread",
   workspaceGlyphMode: "separate",
   workspaceActionsVisibility: "always",
   workspaceHostScope: "remote-only",
@@ -301,6 +302,7 @@ export function extractPresetBlocksFromPreferences(
     showInactiveWorktrees: preferences.showInactiveWorktrees,
     showFeatureLinkRow: preferences.showFeatureLinkRow,
     workspaceRowLayout: preferences.workspaceRowLayout,
+    workspaceMetaAlign: preferences.workspaceMetaAlign,
     workspaceGlyphMode: preferences.workspaceGlyphMode,
     workspaceActionsVisibility: preferences.workspaceActionsVisibility,
     workspaceHostScope: preferences.workspaceHostScope,
@@ -396,6 +398,7 @@ export const SIDEBAR_BLOCK_LABELS: Readonly<
   showInactiveWorktrees: "Inactive worktrees",
   showFeatureLinkRow: "In-Feature cross-links",
   workspaceRowLayout: "Workspace card layout",
+  workspaceMetaAlign: "Workspace second-line align",
   workspaceGlyphMode: "Workspace leading icons",
   workspaceActionsVisibility: "Workspace quick actions",
   workspaceHostScope: "Workspace machine scope",
@@ -531,6 +534,8 @@ export interface SidebarElementCapabilities {
   readonly dedupeWorktreeRowsNote: string | null;
   readonly workspaceHostStyleApplicable: boolean;
   readonly workspaceHostStyleNote: string | null;
+  readonly workspaceMetaAlignApplicable: boolean;
+  readonly workspaceMetaAlignNote: string | null;
   readonly workspaceBranchSubtitleApplicable: boolean;
   readonly workspaceBranchSubtitleNote: string | null;
   readonly remoteHostNote: string | null;
@@ -571,6 +576,8 @@ export function resolveSidebarCapabilities(input: {
     ? preferences.workspaceHostScope === "remote-only"
     : hostAxesFromLayout(sidebarRowLayout).scope === "remote-only";
   const workspaceHostStyleApplicable = preferences.workspaceHostScope !== "off";
+  const workspaceMetaAlignApplicable =
+    preferences.workspaceRowLayout === "two-line";
   const workspaceBranchSubtitleApplicable =
     preferences.worktreeLabel === "alias-over-branch" ||
     preferences.worktreeLabel === "alias-and-branch";
@@ -632,6 +639,10 @@ export function resolveSidebarCapabilities(input: {
     workspaceHostStyleNote: workspaceHostStyleApplicable
       ? null
       : "Set Machine badge scope to Remote or All to choose Icon vs Name.",
+    workspaceMetaAlignApplicable,
+    workspaceMetaAlignNote: workspaceMetaAlignApplicable
+      ? null
+      : "Switch Workspace card layout to 2-line to align second-line metadata.",
     workspaceBranchSubtitleApplicable,
     workspaceBranchSubtitleNote: workspaceBranchSubtitleApplicable
       ? null

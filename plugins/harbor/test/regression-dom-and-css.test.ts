@@ -2282,5 +2282,43 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       "utf8",
     );
     assert.doesNotMatch(wsBlocksSrc, /from\s+["']@\/components\/inbox\/view-menu-blocks["']/);
+
+    const spreadPreviewHtml = renderToStaticMarkup(
+      createElement(WorkspaceRowsPreview, {
+        preferences: resolveHarborPreferences({
+          workspaceRowLayout: "two-line",
+        }),
+        multipleMachines: true,
+      }),
+    );
+    assert.match(spreadPreviewHtml, /data-harbor-preview-align="spread"/);
+    assert.match(spreadPreviewHtml, /ml-auto flex min-w-0 flex-wrap items-center justify-end/);
+
+    const rightPreviewHtml = renderToStaticMarkup(
+      createElement(WorkspaceRowsPreview, {
+        preferences: resolveHarborPreferences({
+          workspaceRowLayout: "two-line",
+          workspaceMetaAlign: "right",
+        }),
+        multipleMachines: true,
+      }),
+    );
+    assert.match(rightPreviewHtml, /data-harbor-preview-align="right"/);
+    assert.match(rightPreviewHtml, /justify-end/);
+
+    const leftPreviewHtml = renderToStaticMarkup(
+      createElement(WorkspaceRowsPreview, {
+        preferences: resolveHarborPreferences({
+          workspaceRowLayout: "two-line",
+          workspaceMetaAlign: "left",
+        }),
+        multipleMachines: true,
+      }),
+    );
+    assert.match(leftPreviewHtml, /data-harbor-preview-align="left"/);
+    assert.doesNotMatch(
+      leftPreviewHtml,
+      /ml-auto flex min-w-0 flex-wrap items-center justify-end/,
+    );
   });
 });

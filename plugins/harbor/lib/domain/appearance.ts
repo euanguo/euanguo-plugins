@@ -29,6 +29,7 @@ import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -79,6 +80,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   showInactiveWorktrees: true,
   showFeatureLinkRow: true,
   workspaceRowLayout: "two-line",
+  workspaceMetaAlign: "spread",
   workspaceGlyphMode: "separate",
   workspaceActionsVisibility: "always",
   workspaceHostScope: "remote-only",
@@ -134,6 +136,8 @@ export function validAppearanceValue(
       return isOption(value, PROJECT_BADGE_DISPLAY_OPTIONS);
     case "workspaceRowLayout":
       return isOption(value, WORKSPACE_ROW_LAYOUT_OPTIONS);
+    case "workspaceMetaAlign":
+      return isOption(value, WORKSPACE_META_ALIGN_OPTIONS);
     case "workspaceGlyphMode":
       return isOption(value, WORKSPACE_GLYPH_MODES);
     case "workspaceActionsVisibility":

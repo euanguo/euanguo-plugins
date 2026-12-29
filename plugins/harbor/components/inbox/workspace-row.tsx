@@ -332,7 +332,11 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                           </div>
                           <div
                             data-harbor-workspace-line="2"
-                            className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs tabular-nums text-muted-foreground"
+                            data-harbor-workspace-align={row.workspaceMetaAlign}
+                            className={cn(
+                              "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs tabular-nums text-muted-foreground",
+                              row.workspaceMetaAlign === "right" && "justify-end",
+                            )}
                           >
                             {branchDetailVisible && row.rowLabel.detail !== null ? (
                               <span
@@ -342,15 +346,38 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                                 {row.rowLabel.detail}
                               </span>
                             ) : null}
-                            {badges}
-                            {row.lastActiveLabel !== null ? (
-                              <span
-                                className="ml-auto shrink-0 text-muted-foreground/70"
-                                title="Last active"
-                              >
-                                {row.lastActiveLabel}
-                              </span>
-                            ) : null}
+                            {row.workspaceMetaAlign === "spread" ? (
+                              row.showConflictBadge ||
+                              row.showHostBadge ||
+                              (row.showThreadCount && row.threadCount > 1) ||
+                              row.showPullRequest ||
+                              row.showDiffCounts ||
+                              row.lastActiveLabel !== null ? (
+                                <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5">
+                                  {badges}
+                                  {row.lastActiveLabel !== null ? (
+                                    <span
+                                      className="shrink-0 text-muted-foreground/70"
+                                      title="Last active"
+                                    >
+                                      {row.lastActiveLabel}
+                                    </span>
+                                  ) : null}
+                                </span>
+                              ) : null
+                            ) : (
+                              <>
+                                {badges}
+                                {row.lastActiveLabel !== null ? (
+                                  <span
+                                    className="shrink-0 text-muted-foreground/70"
+                                    title="Last active"
+                                  >
+                                    {row.lastActiveLabel}
+                                  </span>
+                                ) : null}
+                              </>
+                            )}
                           </div>
                         </div>
                       </>

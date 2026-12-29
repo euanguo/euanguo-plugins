@@ -14,6 +14,7 @@ import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_BADGE_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
@@ -35,6 +36,7 @@ import type {
   StoredSidebarSectionLayout,
   WorkspaceActionsVisibility,
   WorkspaceGlyphMode,
+  WorkspaceMetaAlign,
   WorkspaceOwnershipMode,
   WorkspaceRowLayoutMode,
   WorktreeGroupingMode,
@@ -68,6 +70,7 @@ export {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_BADGE_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
@@ -88,6 +91,7 @@ export {
   type StoredSidebarSectionLayout,
   type WorkspaceActionsVisibility,
   type WorkspaceGlyphMode,
+  type WorkspaceMetaAlign,
   type WorkspaceOwnershipMode,
   type WorkspaceRowBadge,
   type WorkspaceRowLayoutMode,
@@ -364,6 +368,8 @@ export interface HarborPreferences {
   showFeatureLinkRow: boolean;
   /** Layout density for Workspaces mode cards (`single-line` | `two-line`). */
   workspaceRowLayout: WorkspaceRowLayoutMode;
+  /** Horizontal alignment for second-line metadata on two-line Workspace cards (`left` | `spread` | `right`). */
+  workspaceMetaAlign: WorkspaceMetaAlign;
   /** Leading glyph style on Workspaces mode cards (`separate` | `merged`). */
   workspaceGlyphMode: WorkspaceGlyphMode;
   /** Visibility rule for inline quick actions on Workspace & worktree group rows. */
@@ -587,6 +593,11 @@ export function resolveHarborPreferences(
       values?.workspaceRowLayout,
       WORKSPACE_ROW_LAYOUT_OPTIONS,
       "two-line",
+    ),
+    workspaceMetaAlign: readOption(
+      values?.workspaceMetaAlign,
+      WORKSPACE_META_ALIGN_OPTIONS,
+      "spread",
     ),
     workspaceGlyphMode: readOption(
       values?.workspaceGlyphMode,

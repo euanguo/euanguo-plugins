@@ -95,6 +95,7 @@ export function useWorkspaceRow({
   const prefs = treeActions.preferences;
   const rowLayout = prefs.sidebarRowLayout;
   const workspaceRowLayout = prefs.workspaceRowLayout;
+  const workspaceMetaAlign = prefs.workspaceMetaAlign;
   const workspaceGlyphMode = prefs.workspaceGlyphMode;
   const actionsVisibility = prefs.workspaceActionsVisibility;
   const diffDisplayMode = prefs.diffDisplayMode;
@@ -345,6 +346,7 @@ export function useWorkspaceRow({
     treeActions,
     workspaceGlyphMode,
     workspaceMenu,
+    workspaceMetaAlign,
     workspaceRowLayout,
   };
 }

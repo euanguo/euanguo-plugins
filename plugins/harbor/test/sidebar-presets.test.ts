@@ -40,7 +40,7 @@ describe("sidebar presets and element capabilities", () => {
         "clean-workspaces",
       ],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 37);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 38);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);

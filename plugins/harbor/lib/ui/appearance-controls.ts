@@ -13,6 +13,7 @@ import {
   type SidebarRowItemId,
   type WorkspaceActionsVisibility,
   type WorkspaceGlyphMode,
+  type WorkspaceMetaAlign,
   type WorkspaceRowLayoutMode,
 } from "@/lib/domain/constants";
 import {
@@ -100,6 +101,19 @@ export const WORKSPACE_ROW_LAYOUT_SEGMENT_OPTIONS: readonly ControlOption<Worksp
     { value: "single-line", label: "1-line" },
     { value: "two-line", label: "2-line" },
   ];
+
+export const WORKSPACE_META_ALIGN_SEGMENT_OPTIONS: readonly ControlOption<WorkspaceMetaAlign>[] =
+  [
+    { value: "left", label: "Left" },
+    { value: "spread", label: "Split" },
+    { value: "right", label: "Right" },
+  ];
+
+export const QUICK_WORKSPACE_META_ALIGN_LABELS: Readonly<Record<WorkspaceMetaAlign, string>> = {
+  left: "Left",
+  spread: "Split",
+  right: "Right",
+};
 
 export const WORKSPACE_GLYPH_SEGMENT_OPTIONS: readonly ControlOption<WorkspaceGlyphMode>[] =
   [

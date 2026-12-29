@@ -194,6 +194,10 @@ function WorkspaceSampleCard({
     </>
   );
 
+  const metaAlign = preferences.workspaceMetaAlign;
+  const hasTrailingMeta =
+    showHost || showThreadCount || showPullRequest || showDiff || showLastActive;
+
   return (
     <div
       ref={reveal.ref}
@@ -242,18 +246,39 @@ function WorkspaceSampleCard({
             </span>
             {actions}
           </div>
-          <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+          <div
+            data-harbor-preview-align={metaAlign}
+            className={cn(
+              "flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-2xs text-muted-foreground",
+              metaAlign === "right" && "justify-end",
+            )}
+          >
             {showBranchDetail ? (
               <span className="min-w-0 truncate font-mono text-muted-foreground/75">
                 {branchDetail}
               </span>
             ) : null}
-            {metaItems}
-            {showLastActive ? (
-              <span className="ml-auto shrink-0 tabular-nums text-muted-foreground/75">
-                {sample.age}
-              </span>
-            ) : null}
+            {metaAlign === "spread" ? (
+              hasTrailingMeta ? (
+                <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5">
+                  {metaItems}
+                  {showLastActive ? (
+                    <span className="shrink-0 tabular-nums text-muted-foreground/75">
+                      {sample.age}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null
+            ) : (
+              <>
+                {metaItems}
+                {showLastActive ? (
+                  <span className="shrink-0 tabular-nums text-muted-foreground/75">
+                    {sample.age}
+                  </span>
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       ) : (

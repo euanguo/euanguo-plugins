@@ -28,6 +28,7 @@ import {
   THREAD_SORT_MODES,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -71,6 +72,7 @@ export {
   THREAD_SORT_MODES,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -96,6 +98,7 @@ export type HostBadgeScope = (typeof HOST_BADGE_SCOPES)[number];
 export type HostBadgeStyle = (typeof HOST_BADGE_STYLES)[number];
 export type WorkspaceRowLayoutMode =
   (typeof WORKSPACE_ROW_LAYOUT_OPTIONS)[number];
+export type WorkspaceMetaAlign = (typeof WORKSPACE_META_ALIGN_OPTIONS)[number];
 export type WorkspaceGlyphMode = (typeof WORKSPACE_GLYPH_MODES)[number];
 export type WorkspaceActionsVisibility =
   (typeof WORKSPACE_ACTIONS_VISIBILITIES)[number];
@@ -171,6 +174,7 @@ export const appearanceSchema = z.object({
   showInactiveWorktrees: z.boolean().default(true),
   showFeatureLinkRow: z.boolean().default(true),
   workspaceRowLayout: z.enum(WORKSPACE_ROW_LAYOUT_OPTIONS).default("two-line"),
+  workspaceMetaAlign: z.enum(WORKSPACE_META_ALIGN_OPTIONS).default("spread"),
   workspaceGlyphMode: z.enum(WORKSPACE_GLYPH_MODES).default("separate"),
   workspaceActionsVisibility: z
     .enum(WORKSPACE_ACTIONS_VISIBILITIES)

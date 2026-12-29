@@ -20,6 +20,7 @@ import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
@@ -85,6 +86,7 @@ export const sidebarPresetAppearanceSchema = z.object({
   showInactiveWorktrees: z.boolean(),
   showFeatureLinkRow: z.boolean(),
   workspaceRowLayout: z.enum(WORKSPACE_ROW_LAYOUT_OPTIONS).default("two-line"),
+  workspaceMetaAlign: z.enum(WORKSPACE_META_ALIGN_OPTIONS).default("spread"),
   workspaceGlyphMode: z.enum(WORKSPACE_GLYPH_MODES).default("separate"),
   workspaceActionsVisibility: z
     .enum(WORKSPACE_ACTIONS_VISIBILITIES)

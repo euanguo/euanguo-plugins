@@ -265,6 +265,42 @@ export function useWorkspaceRowMenuModel({
           ],
         },
         {
+          key: "second-line-align",
+          icon: "SlidersHorizontal",
+          label: "Second-line align",
+          hint:
+            prefs.workspaceRowLayout !== "two-line"
+              ? "1-line"
+              : prefs.workspaceMetaAlign === "left"
+                ? "Left"
+                : prefs.workspaceMetaAlign === "right"
+                  ? "Right"
+                  : "Split",
+          choices: [
+            {
+              key: "left",
+              label: "Left",
+              checked: prefs.workspaceMetaAlign === "left",
+              disabled: prefs.workspaceRowLayout !== "two-line",
+              onSelect: () => patchAppearance({ workspaceMetaAlign: "left" }),
+            },
+            {
+              key: "spread",
+              label: "Split (branch left, badges right)",
+              checked: prefs.workspaceMetaAlign === "spread",
+              disabled: prefs.workspaceRowLayout !== "two-line",
+              onSelect: () => patchAppearance({ workspaceMetaAlign: "spread" }),
+            },
+            {
+              key: "right",
+              label: "Right (all flush right)",
+              checked: prefs.workspaceMetaAlign === "right",
+              disabled: prefs.workspaceRowLayout !== "two-line",
+              onSelect: () => patchAppearance({ workspaceMetaAlign: "right" }),
+            },
+          ],
+        },
+        {
           key: "machine-badge",
           icon: "Laptop",
           label: "Machine badge",

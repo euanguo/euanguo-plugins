@@ -26,6 +26,7 @@ import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
@@ -133,6 +134,10 @@ function alternateAppearanceRecord(rng: () => number): AppearanceValues {
     showInactiveWorktrees: false,
     showFeatureLinkRow: false,
     workspaceRowLayout: pick(rng, WORKSPACE_ROW_LAYOUT_OPTIONS.slice(0, 1)),
+    workspaceMetaAlign: pick(
+      rng,
+      WORKSPACE_META_ALIGN_OPTIONS.filter((v) => v !== "spread"),
+    ),
     workspaceGlyphMode: pick(rng, WORKSPACE_GLYPH_MODES.slice(1)),
     workspaceActionsVisibility: pick(rng, WORKSPACE_ACTIONS_VISIBILITIES.slice(1)),
     workspaceHostScope: pick(rng, HOST_BADGE_SCOPES.slice(1)),

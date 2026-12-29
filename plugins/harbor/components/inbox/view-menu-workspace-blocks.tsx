@@ -6,6 +6,7 @@ import {
   HOST_BADGE_STYLES,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   type WorkspaceActionsVisibility,
   type WorkspaceGlyphMode,
@@ -18,6 +19,7 @@ import {
   QUICK_DIFF_DISPLAY_LABELS,
   QUICK_HOST_SCOPE_LABELS,
   QUICK_HOST_STYLE_LABELS,
+  QUICK_WORKSPACE_META_ALIGN_LABELS,
 } from "@/lib/ui/appearance-controls";
 
 const WORKSPACE_LAYOUT_LABELS: Readonly<Record<WorkspaceRowLayoutMode, string>> = {
@@ -63,6 +65,17 @@ export function ViewMenuWorkspaceBlocks({
         options={WORKSPACE_ROW_LAYOUT_OPTIONS}
         labels={WORKSPACE_LAYOUT_LABELS}
         onChange={(workspaceRowLayout) => onPatchAppearance({ workspaceRowLayout })}
+      />
+      <QuickSegmentedRow
+        label="Second-line align"
+        value={preferences.workspaceMetaAlign}
+        options={WORKSPACE_META_ALIGN_OPTIONS}
+        labels={QUICK_WORKSPACE_META_ALIGN_LABELS}
+        disabled={!capabilities.workspaceMetaAlignApplicable}
+        note={capabilities.workspaceMetaAlignNote}
+        quickFixLabel="Use 2-line"
+        onQuickFix={() => onPatchAppearance({ workspaceRowLayout: "two-line" })}
+        onChange={(workspaceMetaAlign) => onPatchAppearance({ workspaceMetaAlign })}
       />
       <QuickSegmentedRow
         label="Leading icons"

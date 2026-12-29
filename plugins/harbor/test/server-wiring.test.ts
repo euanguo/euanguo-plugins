@@ -379,6 +379,7 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
             showInactiveWorktrees: false,
             showFeatureLinkRow: false,
             workspaceRowLayout: "single-line",
+            workspaceMetaAlign: "right",
             workspaceGlyphMode: "merged",
             workspaceActionsVisibility: "off",
             workspaceHostScope: "always",
