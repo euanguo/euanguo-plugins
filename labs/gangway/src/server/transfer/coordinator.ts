@@ -1,0 +1,1933 @@
+import { randomUUID } from "node:crypto";
+import {
+  buildGangwayRef,
+  DEFAULT_MAX_FILE_MB,
+  FAST_LANE_BYTES,
+  isSecretPath,
+  isValidGangwayRef,
+  MIB,
+} from "../../shared/policy-rules.ts";
+import type {
+  GangwaySettingsSnapshot,
+  MigrationStrategy,
+  SupportedEncoding,
+  ThrottleProfile,
+  TransferDestination,
+  TransferDirection,
+  TransferEstimate,
+  TransferJobRecord,
+  TransferMode,
+  WorkingFileEntry,
+} from "../../shared/types.ts";
+import {
+  ApprovalBridge,
+  type ApprovalRequestResult,
+} from "../policy/approval.ts";
+import {
+  classifyError,
+  type ClassifiedError,
+} from "../policy/error-classifier.ts";
+import {
+  type PolicyCaller,
+  type PolicyDecision,
+  PolicyGate,
+} from "../policy/gate.ts";
+import type { GangwayStore, JobResumeRefUpdate, JobResumeState } from "../storage.ts";
+import {
+  AdaptiveCongestionController,
+  computeCallTimeoutMs,
+  MIN_AIMD_RATE_BPS,
+  negotiateEncoding,
+} from "./congestion.ts";
+import type { HostRpcClient, TransferTransport } from "./transport.ts";
+
+export interface ProjectsSourceAdapter {
+  listSources?(projectId: string, signal?: AbortSignal): Promise<
+    readonly { readonly hostId: string; readonly path: string; readonly type?: string }[]
+  >;
+  addLocalPathSource(input: {
+    readonly projectId: string;
+    readonly hostId: string;
+    readonly path: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly sourceId?: string | null; readonly added: boolean }>;
+}
+
+export interface TransferCoordinatorDeps {
+  readonly store: GangwayStore;
+  readonly transport: TransferTransport;
+  readonly hostClient: HostRpcClient;
+  readonly policyGate: PolicyGate;
+  readonly approvalBridge?: ApprovalBridge | null;
+  readonly projectsAdapter?: ProjectsSourceAdapter | null;
+  readonly settingsProvider: () => GangwaySettingsSnapshot | Promise<GangwaySettingsSnapshot>;
+  readonly isDoubleHop?: (sourceHostId: string, targetHostId: string) => boolean;
+  readonly pollIntervalMs?: number;
+  readonly maxBundlePollAttempts?: number;
+  readonly now?: () => number;
+  readonly generateId?: (prefix: string) => string;
+}
+
+export interface EstimateTransferRequest {
+  readonly sourceHostId: string;
+  readonly sourceRepoPath: string;
+  readonly targetHostId: string;
+  readonly targetRepoPath: string;
+  readonly mode: TransferMode;
+  readonly sourceBranch?: string | null;
+  readonly paths?: readonly string[];
+  readonly profile?: ThrottleProfile;
+  readonly signal?: AbortSignal;
+}
+
+export interface ExecuteSyncRequest {
+  readonly direction: TransferDirection;
+  readonly mode: TransferMode;
+  readonly destination: TransferDestination;
+  readonly sourceHostId: string;
+  readonly sourceRepoPath: string;
+  readonly targetHostId: string;
+  readonly targetRepoPath: string;
+  readonly sourceBranch?: string | null;
+  readonly targetBranch?: string | null;
+  readonly paths?: readonly string[];
+  readonly dryRun?: boolean;
+  readonly caller: PolicyCaller;
+  readonly threadId?: string | null;
+  readonly includeSecrets?: boolean;
+  readonly directOverwrite?: boolean;
+  readonly profile?: ThrottleProfile;
+  readonly approvalAlreadyGranted?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export interface ExecuteMigrationRequest {
+  readonly strategy: MigrationStrategy;
+  readonly sourceHostId: string;
+  readonly sourceRepoPath: string;
+  readonly targetHostId: string;
+  readonly targetRepoPath: string;
+  readonly sourceBranch?: string | null;
+  readonly projectId?: string | null;
+  readonly shallowDepth?: number;
+  readonly caller: PolicyCaller;
+  readonly threadId?: string | null;
+  readonly profile?: ThrottleProfile;
+  readonly approvalAlreadyGranted?: boolean;
+  readonly signal?: AbortSignal;
+}
+
+export type TransferExecutionStatus =
+  | "completed"
+  | "noop"
+  | "dry_run"
+  | "paused"
+  | "failed"
+  | "cancelled"
+  | "denied"
+  | "rejected"
+  | "requires_ui_dialog";
+
+export interface TransferExecutionResult {
+  readonly status: TransferExecutionStatus;
+  readonly job: TransferJobRecord | null;
+  readonly estimate: TransferEstimate | null;
+  readonly decision: PolicyDecision | null;
+  readonly approval: ApprovalRequestResult | null;
+  readonly error: ClassifiedError | null;
+  readonly sourceRegistered: boolean;
+  readonly message: string;
+}
+
+const DEFAULT_POLL_INTERVAL_MS = 100;
+const DEFAULT_MAX_BUNDLE_POLL_ATTEMPTS = 600;
+const DEFAULT_TRANSFER_GC_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_TRANSFER_GC_MAX_BYTES = 512 * MIB;
+
+function normalizeComparePath(p: string): string {
+  return p.normalize("NFC").replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+}
+
+function splitIgnoreGlobs(settings: GangwaySettingsSnapshot): string[] {
+  return settings.defaultIgnoreGlobs
+    .map((g) => g.trim())
+    .filter((g) => g.length > 0);
+}
+
+function estimateCompressedRatio(encoding: SupportedEncoding, isBundle: boolean): number {
+  if (isBundle) return 1;
+  if (encoding === "zstd") return 0.45;
+  if (encoding === "gzip") return 0.55;
+  return 1;
+}
+
+function isResumableCategory(category: ClassifiedError["category"]): boolean {
+  return category === "offline" || category === "timeout";
+}
+
+function diffFileManifests(
+  sourceEntries: readonly WorkingFileEntry[],
+  targetEntries: readonly WorkingFileEntry[],
+): {
+  readonly changedPaths: string[];
+  readonly changedRawBytes: number;
+  readonly knownTargetBaseOids: Record<string, string>;
+  readonly expectedTargetHashes: Record<string, string | null>;
+} {
+  const targetByPath = new Map<string, WorkingFileEntry>();
+  for (const entry of targetEntries) {
+    targetByPath.set(entry.relativePathNfc, entry);
+  }
+
+  const changedPaths: string[] = [];
+  let changedRawBytes = 0;
+  const knownTargetBaseOids: Record<string, string> = {};
+  const expectedTargetHashes: Record<string, string | null> = {};
+
+  for (const src of sourceEntries) {
+    if (src.isSubmodule || isSecretPath(src.relativePathNfc)) continue;
+    const dst = targetByPath.get(src.relativePathNfc);
+
+    if (src.status === "D") {
+      if (dst && dst.status !== "D") {
+        changedPaths.push(src.relativePathNfc);
+        expectedTargetHashes[src.relativePathNfc] = dst.sha256 ?? null;
+      }
+      continue;
+    }
+
+    if (
+      dst &&
+      dst.status !== "D" &&
+      src.sha256 !== null &&
+      dst.sha256 === src.sha256 &&
+      src.mode === dst.mode
+    ) {
+      // Identical content and mode -> skip!
+      continue;
+    }
+
+    changedPaths.push(src.relativePathNfc);
+    changedRawBytes += src.sizeBytes;
+    if (dst?.baseBlobOid) {
+      knownTargetBaseOids[src.relativePathNfc] = dst.baseBlobOid;
+    }
+    expectedTargetHashes[src.relativePathNfc] = dst?.sha256 ?? null;
+  }
+
+  return {
+    changedPaths,
+    changedRawBytes,
+    knownTargetBaseOids,
+    expectedTargetHashes,
+  };
+}
+
+function toFileDeltaDestination(
+  destination: TransferDestination,
+): "isolated_worktree" | "staging_patch" {
+  // Never overwrite a working tree directly via generic sync destination;
+  // `isolated_ref` maps safely to a non-destructive `staging_patch`.
+  return destination === "isolated_worktree" ? "isolated_worktree" : "staging_patch";
+}
+
+function isAbortError(err: unknown): boolean {
+  if (err instanceof Error && err.name === "AbortError") return true;
+  if (err instanceof Error && /cancelled|canceled|aborted/i.test(err.message)) return true;
+  return false;
+}
+
+async function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return;
+  if (signal?.aborted) {
+    const err = new Error("Operation aborted.");
+    err.name = "AbortError";
+    throw err;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      const err = new Error("Operation aborted.");
+      err.name = "AbortError";
+      reject(err);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * Unified directed `SourceHost -> TargetHost` coordinator for incremental
+ * commit bundles, deduplicated working-tree deltas, zero-GitHub migrations,
+ * exact chunk resume, cancellation, traffic accounting, and safe GC.
+ */
+export class TransferCoordinator {
+  private readonly store: GangwayStore;
+  private readonly transport: TransferTransport;
+  private readonly hostClient: HostRpcClient;
+  private readonly policyGate: PolicyGate;
+  private readonly approvalBridge: ApprovalBridge | null;
+  private readonly projectsAdapter: ProjectsSourceAdapter | null;
+  private readonly settingsProvider: () => GangwaySettingsSnapshot | Promise<GangwaySettingsSnapshot>;
+  private readonly isDoubleHop: (sourceHostId: string, targetHostId: string) => boolean;
+  private readonly pollIntervalMs: number;
+  private readonly maxBundlePollAttempts: number;
+  private readonly now: () => number;
+  private readonly generateId: (prefix: string) => string;
+
+  private readonly activeControllers = new Map<string, AbortController>();
+
+  constructor(deps: TransferCoordinatorDeps) {
+    this.store = deps.store;
+    this.transport = deps.transport;
+    this.hostClient = deps.hostClient;
+    this.policyGate = deps.policyGate;
+    this.approvalBridge = deps.approvalBridge ?? null;
+    this.projectsAdapter = deps.projectsAdapter ?? null;
+    this.settingsProvider = deps.settingsProvider;
+    this.isDoubleHop = deps.isDoubleHop ?? ((src, dst) => src !== dst);
+    this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.maxBundlePollAttempts = deps.maxBundlePollAttempts ?? DEFAULT_MAX_BUNDLE_POLL_ATTEMPTS;
+    this.now = deps.now ?? (() => Date.now());
+    this.generateId = deps.generateId ?? ((prefix) => `${prefix}_${randomUUID().slice(0, 12)}`);
+  }
+
+  async estimateTransfer(req: EstimateTransferRequest): Promise<TransferEstimate> {
+    const settings = await this.settingsProvider();
+    const probe = await this.transport.probe({
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      signal: req.signal,
+    });
+    const encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
+    const doubleHop = this.isDoubleHop(req.sourceHostId, req.targetHostId);
+    const targetMachine = this.store.getMachine(req.targetHostId);
+
+    const previewDecision = this.policyGate.evaluate({
+      action: "pull",
+      caller: "ui",
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      doubleHop,
+      profile: req.profile,
+      settings,
+      targetMetered: targetMachine?.metered,
+      rawBytes: 0,
+    });
+
+    let commitRawBytes = 0;
+    let commitCount = 0;
+    if (req.mode === "commits" || req.mode === "both") {
+      const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
+      const [srcInfo, dstInfo] = await Promise.all([
+        this.hostClient.call(
+          "inspectRepo",
+          { repoPath: req.sourceRepoPath, includeRefs: true },
+          { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeout },
+        ),
+        this.hostClient.call(
+          "inspectRepo",
+          { repoPath: req.targetRepoPath, includeRefs: true },
+          { hostId: req.targetHostId, signal: req.signal, timeoutMs: rpcTimeout },
+        ),
+      ]);
+      const srcHead = srcInfo.repo.fingerprint.headSha;
+      const dstHasHead = srcHead ? dstInfo.haveShas.includes(srcHead) : true;
+      if (srcHead && !dstHasHead) {
+        commitCount = 1;
+        // Conservative minimum estimate when exact bundle bytes are not packed yet.
+        commitRawBytes = 4096;
+      }
+    }
+
+    let fileRawBytes = 0;
+    let fileCount = 0;
+    let skippedSecretCount = 0;
+    let skippedIgnoredCount = 0;
+
+    if (req.mode === "files" || req.mode === "both") {
+      const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
+      const extraIgnoreGlobs = splitIgnoreGlobs(settings);
+      const [srcManifest, dstManifest] = await Promise.all([
+        this.hostClient.call(
+          "collectFileManifest",
+          {
+            repoPath: req.sourceRepoPath,
+            paths: req.paths ? [...req.paths] : undefined,
+            extraIgnoreGlobs,
+            includeUntracked: true,
+          },
+          { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeout },
+        ),
+        this.hostClient.call(
+          "collectFileManifest",
+          {
+            repoPath: req.targetRepoPath,
+            paths: req.paths ? [...req.paths] : undefined,
+            extraIgnoreGlobs,
+            includeUntracked: true,
+          },
+          { hostId: req.targetHostId, signal: req.signal, timeoutMs: rpcTimeout },
+        ),
+      ]);
+      const diff = diffFileManifests(srcManifest.entries, dstManifest.entries);
+      fileRawBytes = diff.changedRawBytes;
+      fileCount = diff.changedPaths.length;
+      skippedSecretCount = srcManifest.skippedSecretCount;
+      skippedIgnoredCount = srcManifest.skippedIgnoredCount;
+    }
+
+    const rawBytes = commitRawBytes + fileRawBytes;
+    const estCompressed =
+      Math.ceil(commitRawBytes * estimateCompressedRatio(encoding, true)) +
+      Math.ceil(fileRawBytes * estimateCompressedRatio(encoding, false));
+
+    const wireDecision = this.policyGate.evaluate({
+      action: "pull",
+      caller: "ui",
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      doubleHop,
+      profile: req.profile,
+      settings,
+      targetMetered: targetMachine?.metered,
+      estimatedCompressedBytes: estCompressed,
+    });
+
+    return {
+      rawBytes,
+      estimatedCompressedBytes: estCompressed,
+      estimatedWireBytes: wireDecision.estimatedWireBytes,
+      encoding,
+      doubleHop,
+      commitCount,
+      fileCount,
+      skippedSecretCount,
+      skippedIgnoredCount,
+      fastLane: rawBytes < FAST_LANE_BYTES,
+      exceedsWireGuard: wireDecision.estimatedWireBytes > previewDecision.wireGuardBytes,
+      wireGuardBytes: previewDecision.wireGuardBytes,
+    };
+  }
+
+  async executeSync(req: ExecuteSyncRequest): Promise<TransferExecutionResult> {
+    const settings = await this.settingsProvider();
+    const doubleHop = this.isDoubleHop(req.sourceHostId, req.targetHostId);
+    const targetMachine = this.store.getMachine(req.targetHostId);
+
+    // Gate 1: upfront structural policy check (blocks agent directOverwrite/secrets immediately).
+    const initialDecision = this.policyGate.evaluate({
+      action: req.direction,
+      caller: req.caller,
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      targetRepoPath: req.targetRepoPath,
+      destination: req.directOverwrite ? "direct_worktree" : req.destination,
+      directOverwrite: req.directOverwrite,
+      includeSecrets: req.includeSecrets,
+      paths: req.paths,
+      doubleHop,
+      profile: req.profile,
+      settings,
+      targetMetered: targetMachine?.metered,
+      approvalAlreadyGranted: req.approvalAlreadyGranted,
+      rawBytes: 0,
+    });
+
+    if (!initialDecision.allowed && !initialDecision.requiresApproval) {
+      return {
+        status: "denied",
+        job: null,
+        estimate: null,
+        decision: initialDecision,
+        approval: null,
+        error: initialDecision.classifiedError,
+        sourceRegistered: false,
+        message: initialDecision.reasons.join(" ") || "Action denied by policy.",
+      };
+    }
+
+    const estimate = await this.estimateTransfer({
+      sourceHostId: req.sourceHostId,
+      sourceRepoPath: req.sourceRepoPath,
+      targetHostId: req.targetHostId,
+      targetRepoPath: req.targetRepoPath,
+      mode: req.mode,
+      sourceBranch: req.sourceBranch,
+      paths: req.paths,
+      profile: req.profile,
+      signal: req.signal,
+    });
+
+    const wireDecision = this.policyGate.evaluate({
+      action: req.direction,
+      caller: req.caller,
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      targetRepoPath: req.targetRepoPath,
+      destination: req.directOverwrite ? "direct_worktree" : req.destination,
+      directOverwrite: req.directOverwrite,
+      includeSecrets: req.includeSecrets,
+      paths: req.paths,
+      doubleHop,
+      profile: req.profile,
+      settings,
+      targetMetered: targetMachine?.metered,
+      estimatedCompressedBytes: estimate.estimatedCompressedBytes,
+      approvalAlreadyGranted: req.approvalAlreadyGranted,
+    });
+
+    if (req.dryRun) {
+      return {
+        status: "dry_run",
+        job: null,
+        estimate,
+        decision: wireDecision,
+        approval: null,
+        error: null,
+        sourceRegistered: false,
+        message: `Dry run complete: ${estimate.commitCount} commit ref(s), ${estimate.fileCount} file(s), ~${estimate.estimatedWireBytes} wire bytes.`,
+      };
+    }
+
+    if (!wireDecision.allowed) {
+      if (wireDecision.requiresApproval && this.approvalBridge) {
+        const approval = await this.approvalBridge.requestApproval({
+          action: req.directOverwrite ? "direct_apply" : "transfer",
+          tier: wireDecision.tier,
+          sourceHostId: req.sourceHostId,
+          targetHostId: req.targetHostId,
+          destination: req.directOverwrite ? "direct_worktree" : req.destination,
+          summary: `${req.direction.toUpperCase()} (${req.mode}) from ${req.sourceHostId} to ${req.targetHostId}`,
+          estimatedWireBytes: wireDecision.estimatedWireBytes,
+          fileCount: estimate.fileCount,
+          commitCount: estimate.commitCount,
+          samplePaths: req.paths ?? [],
+          reasons: wireDecision.reasons,
+          threadId: req.threadId,
+          signal: req.signal,
+        });
+        if (approval.status !== "approved") {
+          return {
+            status: approval.status,
+            job: null,
+            estimate,
+            decision: wireDecision,
+            approval,
+            error: wireDecision.classifiedError,
+            sourceRegistered: false,
+            message: approval.decision.reason ?? `Transfer ${approval.status}.`,
+          };
+        }
+      } else {
+        return {
+          status: "denied",
+          job: null,
+          estimate,
+          decision: wireDecision,
+          approval: null,
+          error: wireDecision.classifiedError,
+          sourceRegistered: false,
+          message: wireDecision.reasons.join(" ") || "Transfer requires approval.",
+        };
+      }
+    }
+
+    // Begin actual sync job.
+    const jobId = this.generateId("job");
+    const startedAtMs = this.now();
+    const probe = await this.transport.probe({
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      signal: req.signal,
+    });
+    const encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
+    const congestion = new AdaptiveCongestionController({
+      profile: wireDecision.effectiveProfile,
+      doubleHop,
+      sourceMaxChunkBytes: probe.sourceCaps.maxChunkBytes,
+      targetMaxChunkBytes: probe.targetCaps.maxChunkBytes,
+      meteredSoftConfirmMb: settings.meteredWireGuardMb,
+    });
+    congestion.recordProbe({ rttMs: probe.rttMs, throughputBps: probe.throughputBps });
+
+    const initialResumeState: JobResumeState = {
+      kind: "sync",
+      doubleHop,
+      commitPending: req.mode === "commits" || req.mode === "both",
+      filePending: req.mode === "files" || req.mode === "both",
+      deltaEncoding: encoding,
+      ledgerRecorded: false,
+    };
+
+    const job = this.store.createSyncJob(
+      {
+        jobId,
+        direction: req.direction,
+        mode: req.mode,
+        destination: req.destination,
+        sourceHostId: req.sourceHostId,
+        sourceRepoPath: req.sourceRepoPath,
+        targetHostId: req.targetHostId,
+        targetRepoPath: req.targetRepoPath,
+        sourceBranch: req.sourceBranch ?? null,
+        targetRef: null,
+        worktreePath: null,
+        phase: "probing",
+        encoding,
+        chunkSizeBytes: congestion.getPlan(estimate.rawBytes).chunkSizeBytes,
+        totalChunks: 0,
+        completedChunks: 0,
+        rawBytes: 0,
+        wireBytesTransferred: 0,
+        errorCategory: null,
+        errorMessage: null,
+        createdAtMs: startedAtMs,
+        updatedAtMs: startedAtMs,
+        completedAtMs: null,
+      },
+      initialResumeState,
+    );
+
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(req.signal?.reason);
+    if (req.signal?.aborted) {
+      controller.abort(req.signal.reason);
+    }
+    req.signal?.addEventListener("abort", onParentAbort, { once: true });
+    this.activeControllers.set(jobId, controller);
+
+    let accumulatedRawBytes = 0;
+    let accumulatedWireBytes = 0;
+    let totalChunksAcc = 0;
+    let completedChunksAcc = 0;
+    let ledgerRecorded = false;
+    let state: JobResumeState = initialResumeState;
+    let targetRefFinal: string | null = null;
+    let worktreePathFinal: string | null = null;
+    let commitNoop = true;
+    let fileNoop = true;
+
+    try {
+      // ---- Commit Layer ----
+      if (req.mode === "commits" || req.mode === "both") {
+        this.store.updateSyncJob(jobId, { phase: "packing" });
+        const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
+        const [targetInfo, sourceInfo] = await Promise.all([
+          this.hostClient.call(
+            "inspectRepo",
+            { repoPath: req.targetRepoPath, includeRefs: true },
+            { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          ),
+          this.hostClient.call(
+            "inspectRepo",
+            { repoPath: req.sourceRepoPath, includeRefs: true },
+            { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          ),
+        ]);
+
+        const sourceBranch =
+          req.sourceBranch ?? sourceInfo.repo.fingerprint.currentBranch ?? null;
+        const shortSha =
+          sourceInfo.repo.fingerprint.headSha?.slice(0, 12) ?? "0000000";
+        const wantRef = sourceBranch
+          ? sourceBranch.startsWith("refs/")
+            ? sourceBranch
+            : `refs/heads/${sourceBranch}`
+          : "HEAD";
+
+        const startBundle = await this.hostClient.call(
+          "startBundleJob",
+          {
+            jobId,
+            repoPath: req.sourceRepoPath,
+            wantRefs: [wantRef],
+            haveShas: targetInfo.haveShas,
+          },
+          { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+        );
+
+        let bundleRawBytes = startBundle.rawBytes;
+        let bundleEmpty = startBundle.empty;
+        let bundleSha256: string | null = null;
+
+        if (!bundleEmpty) {
+          const finalStatus = await this.pollBundleJob(
+            req.sourceHostId,
+            jobId,
+            controller.signal,
+          );
+          bundleRawBytes = finalStatus.rawBytes;
+          bundleEmpty = finalStatus.empty || bundleRawBytes === 0;
+          bundleSha256 = finalStatus.bundleSha256;
+        }
+
+        if (bundleEmpty) {
+          state = {
+            ...state,
+            commitPending: false,
+            bundleTransferred: true,
+            bundleApplied: true,
+            bundleRawBytes: 0,
+            bundleSha256: null,
+          };
+          this.store.setJobResumeState(jobId, state);
+        } else {
+          if (!bundleSha256) {
+            throw new Error(`Bundle job ${jobId} finished without a bundleSha256 digest.`);
+          }
+          commitNoop = false;
+          const targetRef = buildGangwayRef(req.sourceHostId, sourceBranch, shortSha);
+          if (!isValidGangwayRef(targetRef)) {
+            throw new Error(`Invalid target Gangway ref: ${targetRef}`);
+          }
+          targetRefFinal = targetRef;
+          const existingTargetRef = targetInfo.refs.find((r) => r.name === targetRef);
+          const refUpdates: JobResumeRefUpdate[] = [
+            {
+              sourceRef: wantRef,
+              targetRef,
+              expectedOldSha: existingTargetRef?.sha ?? null,
+            },
+          ];
+
+          state = {
+            ...state,
+            bundleTransferred: false,
+            bundleApplied: false,
+            bundleRawBytes,
+            bundleSha256,
+            refUpdates,
+          };
+          this.store.updateSyncJob(jobId, {
+            phase: "transferring",
+            targetRef,
+            resumeState: state,
+          });
+
+          const xfer = await this.transport.transferArtifact({
+            jobId,
+            artifactKind: "bundle",
+            sourceHostId: req.sourceHostId,
+            targetHostId: req.targetHostId,
+            totalBytes: bundleRawBytes,
+            doubleHop,
+            store: this.store,
+            congestion,
+            signal: controller.signal,
+            onProgress: (p) => {
+              this.store.updateSyncJob(jobId, {
+                phase: "transferring",
+                totalChunks: totalChunksAcc + p.totalChunks,
+                completedChunks: completedChunksAcc + p.completedChunks,
+                rawBytes: accumulatedRawBytes + p.rawBytesTransferred,
+                wireBytesTransferred: accumulatedWireBytes + p.wireBytesTransferred,
+                chunkSizeBytes: p.chunkSizeBytes,
+              });
+            },
+          });
+
+          accumulatedRawBytes += xfer.rawBytesTransferred;
+          accumulatedWireBytes += xfer.wireBytesTransferred;
+          totalChunksAcc += xfer.totalChunks;
+          completedChunksAcc += xfer.completedChunks;
+
+          state = { ...state, bundleTransferred: true };
+          this.store.updateSyncJob(jobId, {
+            phase: "applying",
+            rawBytes: accumulatedRawBytes,
+            wireBytesTransferred: accumulatedWireBytes,
+            totalChunks: totalChunksAcc,
+            completedChunks: completedChunksAcc,
+            resumeState: state,
+          });
+
+          const applyTimeout = computeCallTimeoutMs(bundleRawBytes, MIN_AIMD_RATE_BPS);
+          await this.hostClient.call(
+            "applyBundle",
+            {
+              jobId,
+              repoPath: req.targetRepoPath,
+              expectedBundleSha256: bundleSha256,
+              refUpdates: [...refUpdates],
+            },
+            { hostId: req.targetHostId, signal: controller.signal, timeoutMs: applyTimeout },
+          );
+
+          state = { ...state, bundleApplied: true };
+          this.store.setJobResumeState(jobId, state);
+        }
+      }
+
+      // ---- File Layer ----
+      if (req.mode === "files" || req.mode === "both") {
+        this.store.updateSyncJob(jobId, { phase: "packing" });
+        const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
+        const extraIgnoreGlobs = splitIgnoreGlobs(settings);
+
+        const [srcManifest, dstManifest] = await Promise.all([
+          this.hostClient.call(
+            "collectFileManifest",
+            {
+              repoPath: req.sourceRepoPath,
+              paths: req.paths ? [...req.paths] : undefined,
+              extraIgnoreGlobs,
+              includeUntracked: true,
+            },
+            { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          ),
+          this.hostClient.call(
+            "collectFileManifest",
+            {
+              repoPath: req.targetRepoPath,
+              paths: req.paths ? [...req.paths] : undefined,
+              extraIgnoreGlobs,
+              includeUntracked: true,
+            },
+            { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          ),
+        ]);
+
+        const diff = diffFileManifests(srcManifest.entries, dstManifest.entries);
+        if (diff.changedPaths.length === 0) {
+          state = {
+            ...state,
+            filePending: false,
+            deltaTransferred: true,
+            deltaApplied: true,
+          };
+          this.store.setJobResumeState(jobId, state);
+        } else {
+          fileNoop = false;
+          const packed = await this.hostClient.call(
+            "packFileDelta",
+            {
+              jobId,
+              repoPath: req.sourceRepoPath,
+              paths: diff.changedPaths,
+              knownTargetBaseOids: diff.knownTargetBaseOids,
+              preferredEncoding: encoding,
+              maxFileBytes: Math.floor((settings.maxFileMb || DEFAULT_MAX_FILE_MB) * MIB),
+            },
+            { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          );
+
+          state = {
+            ...state,
+            deltaTransferred: false,
+            deltaApplied: false,
+            deltaRawBytes: packed.rawBytes,
+            deltaPackedBytes: packed.packedBytes,
+            deltaSha256: packed.artifactSha256,
+            deltaEncoding: packed.encoding,
+            filePaths: diff.changedPaths,
+            expectedTargetHashes: diff.expectedTargetHashes,
+          };
+          this.store.updateSyncJob(jobId, {
+            phase: "transferring",
+            encoding: packed.encoding,
+            resumeState: state,
+          });
+
+          const xfer = await this.transport.transferArtifact({
+            jobId,
+            artifactKind: "delta",
+            sourceHostId: req.sourceHostId,
+            targetHostId: req.targetHostId,
+            totalBytes: packed.packedBytes,
+            doubleHop,
+            store: this.store,
+            congestion,
+            signal: controller.signal,
+            onProgress: (p) => {
+              this.store.updateSyncJob(jobId, {
+                phase: "transferring",
+                totalChunks: totalChunksAcc + p.totalChunks,
+                completedChunks: completedChunksAcc + p.completedChunks,
+                rawBytes: accumulatedRawBytes + p.rawBytesTransferred,
+                wireBytesTransferred: accumulatedWireBytes + p.wireBytesTransferred,
+                chunkSizeBytes: p.chunkSizeBytes,
+              });
+            },
+          });
+
+          accumulatedRawBytes += xfer.rawBytesTransferred;
+          accumulatedWireBytes += xfer.wireBytesTransferred;
+          totalChunksAcc += xfer.totalChunks;
+          completedChunksAcc += xfer.completedChunks;
+
+          state = { ...state, deltaTransferred: true };
+          this.store.updateSyncJob(jobId, {
+            phase: "applying",
+            rawBytes: accumulatedRawBytes,
+            wireBytesTransferred: accumulatedWireBytes,
+            totalChunks: totalChunksAcc,
+            completedChunks: completedChunksAcc,
+            resumeState: state,
+          });
+
+          if (req.destination === "isolated_worktree") {
+            const worktreeId = this.generateId("wt");
+            const baseRef = targetRefFinal ?? "HEAD";
+            const createdWt = await this.hostClient.call(
+              "createIsolatedWorktree",
+              {
+                worktreeId,
+                jobId,
+                repoPath: req.targetRepoPath,
+                baseRef,
+              },
+              { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+            );
+            worktreePathFinal = createdWt.worktreePath;
+            this.store.upsertWorktree({
+              worktreeId: createdWt.worktreeId,
+              jobId,
+              hostId: req.targetHostId,
+              repoPath: createdWt.repoPath,
+              worktreePath: createdWt.worktreePath,
+              refName: createdWt.refName,
+              headSha: createdWt.headSha,
+              createdAtMs: createdWt.createdAtMs,
+              managedByGangway: true,
+            });
+            state = { ...state, targetWorktreePath: worktreePathFinal };
+            this.store.updateSyncJob(jobId, {
+              worktreePath: worktreePathFinal,
+              resumeState: state,
+            });
+          }
+
+          await this.hostClient.call(
+            "applyFileDelta",
+            {
+              jobId,
+              repoPath: req.targetRepoPath,
+              targetWorktreePath: worktreePathFinal ?? undefined,
+              expectedArtifactSha256: packed.artifactSha256,
+              encoding: packed.encoding,
+              destination: toFileDeltaDestination(req.destination),
+              expectedTargetHashes: diff.expectedTargetHashes,
+            },
+            { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          );
+
+          state = { ...state, deltaApplied: true };
+          this.store.setJobResumeState(jobId, state);
+        }
+      }
+
+      // Completed!
+      const finishedMs = this.now();
+      const updatedJob = this.store.updateSyncJob(jobId, {
+        phase: "completed",
+        targetRef: targetRefFinal,
+        worktreePath: worktreePathFinal,
+        rawBytes: accumulatedRawBytes,
+        wireBytesTransferred: accumulatedWireBytes,
+        totalChunks: totalChunksAcc,
+        completedChunks: completedChunksAcc,
+        completedAtMs: finishedMs,
+        errorCategory: null,
+        errorMessage: null,
+        resumeState: { ...state, ledgerRecorded: true },
+      })!;
+
+      this.store.recordTraffic({
+        jobId,
+        sourceHostId: req.sourceHostId,
+        targetHostId: req.targetHostId,
+        mode: req.mode,
+        encoding: updatedJob.encoding,
+        doubleHop,
+        rawBytes: accumulatedRawBytes,
+        wireBytes: accumulatedWireBytes,
+        durationMs: Math.max(0, finishedMs - startedAtMs),
+      });
+      ledgerRecorded = true;
+
+      const isNoop = commitNoop && fileNoop;
+      return {
+        status: isNoop ? "noop" : "completed",
+        job: updatedJob,
+        estimate,
+        decision: wireDecision,
+        approval: null,
+        error: null,
+        sourceRegistered: false,
+        message: isNoop
+          ? "Already up to date (0 B transferred)."
+          : `Sync completed (${accumulatedRawBytes} raw B / ${accumulatedWireBytes} wire B).`,
+      };
+    } catch (err) {
+      const classified = classifyError(err);
+      const isCancelled = isAbortError(err) || classified.category === "cancelled";
+      const nextPhase = isCancelled
+        ? "cancelled"
+        : isResumableCategory(classified.category)
+          ? "paused"
+          : "failed";
+
+      const currentJob = this.store.getSyncJob(jobId);
+      const loggedRaw = Math.max(accumulatedRawBytes, currentJob?.rawBytes ?? 0);
+      const loggedWire = Math.max(accumulatedWireBytes, currentJob?.wireBytesTransferred ?? 0);
+
+      const updatedJob = this.store.updateSyncJob(jobId, {
+        phase: nextPhase,
+        errorCategory: isCancelled ? "cancelled" : classified.category,
+        errorMessage: classified.plainCause,
+        resumeState: { ...state, ledgerRecorded: true },
+      });
+
+      if (!ledgerRecorded) {
+        this.store.recordTraffic({
+          jobId,
+          sourceHostId: req.sourceHostId,
+          targetHostId: req.targetHostId,
+          mode: req.mode,
+          encoding: updatedJob?.encoding ?? job.encoding,
+          doubleHop,
+          rawBytes: loggedRaw,
+          wireBytes: loggedWire,
+          durationMs: Math.max(0, this.now() - startedAtMs),
+        });
+      }
+
+      return {
+        status: nextPhase,
+        job: updatedJob,
+        estimate,
+        decision: wireDecision,
+        approval: null,
+        error: classified,
+        sourceRegistered: false,
+        message: classified.plainCause,
+      };
+    } finally {
+      req.signal?.removeEventListener("abort", onParentAbort);
+      this.activeControllers.delete(jobId);
+      await this.runGarbageCollection([req.sourceHostId, req.targetHostId]);
+    }
+  }
+
+  async executeMigration(req: ExecuteMigrationRequest): Promise<TransferExecutionResult> {
+    const settings = await this.settingsProvider();
+    const doubleHop = this.isDoubleHop(req.sourceHostId, req.targetHostId);
+    const targetMachine = this.store.getMachine(req.targetHostId);
+    const effectiveRoots =
+      targetMachine && targetMachine.allowedCloneRoots.length > 0
+        ? targetMachine.allowedCloneRoots
+        : settings.allowedCloneRoots;
+
+    const decision = this.policyGate.evaluate({
+      action: "migrate",
+      caller: req.caller,
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      targetRepoPath: req.targetRepoPath,
+      destination: "isolated_worktree",
+      doubleHop,
+      profile: req.profile,
+      settings,
+      machineAllowedCloneRoots: effectiveRoots,
+      targetMetered: targetMachine?.metered,
+      approvalAlreadyGranted: req.approvalAlreadyGranted,
+      rawBytes: 0,
+    });
+
+    if (!decision.allowed && !decision.requiresApproval) {
+      return {
+        status: "denied",
+        job: null,
+        estimate: null,
+        decision,
+        approval: null,
+        error: decision.classifiedError,
+        sourceRegistered: false,
+        message: decision.reasons.join(" ") || "Migration target path denied.",
+      };
+    }
+
+    if (!decision.allowed && decision.requiresApproval) {
+      if (this.approvalBridge) {
+        const approval = await this.approvalBridge.requestApproval({
+          action: "migrate",
+          tier: decision.tier,
+          sourceHostId: req.sourceHostId,
+          targetHostId: req.targetHostId,
+          destination: "isolated_worktree",
+          summary: `Migrate (${req.strategy}) from ${req.sourceHostId} to ${req.targetHostId}:${req.targetRepoPath}`,
+          estimatedWireBytes: decision.estimatedWireBytes,
+          fileCount: 0,
+          commitCount: 0,
+          samplePaths: [req.targetRepoPath],
+          reasons: decision.reasons,
+          threadId: req.threadId,
+          signal: req.signal,
+        });
+        if (approval.status !== "approved") {
+          return {
+            status: approval.status,
+            job: null,
+            estimate: null,
+            decision,
+            approval,
+            error: decision.classifiedError,
+            sourceRegistered: false,
+            message: approval.decision.reason ?? `Migration ${approval.status}.`,
+          };
+        }
+      } else {
+        return {
+          status: "denied",
+          job: null,
+          estimate: null,
+          decision,
+          approval: null,
+          error: decision.classifiedError,
+          sourceRegistered: false,
+          message: decision.reasons.join(" ") || "Migration requires approval.",
+        };
+      }
+    }
+
+    const jobId = this.generateId("mig");
+    const startedAtMs = this.now();
+    const probe = await this.transport.probe({
+      sourceHostId: req.sourceHostId,
+      targetHostId: req.targetHostId,
+      signal: req.signal,
+    });
+    const encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
+    const congestion = new AdaptiveCongestionController({
+      profile: decision.effectiveProfile,
+      doubleHop,
+      sourceMaxChunkBytes: probe.sourceCaps.maxChunkBytes,
+      targetMaxChunkBytes: probe.targetCaps.maxChunkBytes,
+      meteredSoftConfirmMb: settings.meteredWireGuardMb,
+    });
+    congestion.recordProbe({ rttMs: probe.rttMs, throughputBps: probe.throughputBps });
+
+    const mode: TransferMode = req.strategy === "code_only" ? "files" : "commits";
+    const initialState: JobResumeState = {
+      kind: "migrate",
+      doubleHop,
+      migrateStrategy: req.strategy,
+      allowedCloneRoots: [...effectiveRoots],
+      projectId: req.projectId ?? null,
+      initialBranch: req.sourceBranch ?? undefined,
+      dietMode: req.strategy === "shallow",
+      commitPending: mode === "commits",
+      filePending: mode === "files",
+      deltaEncoding: encoding,
+    };
+
+    const job = this.store.createSyncJob(
+      {
+        jobId,
+        direction: "push",
+        mode,
+        destination: "isolated_worktree",
+        sourceHostId: req.sourceHostId,
+        sourceRepoPath: req.sourceRepoPath,
+        targetHostId: req.targetHostId,
+        targetRepoPath: req.targetRepoPath,
+        sourceBranch: req.sourceBranch ?? null,
+        targetRef: null,
+        worktreePath: req.targetRepoPath,
+        phase: "probing",
+        encoding,
+        chunkSizeBytes: congestion.getPlan(MIB).chunkSizeBytes,
+        totalChunks: 0,
+        completedChunks: 0,
+        rawBytes: 0,
+        wireBytesTransferred: 0,
+        errorCategory: null,
+        errorMessage: null,
+        createdAtMs: startedAtMs,
+        updatedAtMs: startedAtMs,
+        completedAtMs: null,
+      },
+      initialState,
+    );
+
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(req.signal?.reason);
+    if (req.signal?.aborted) controller.abort(req.signal.reason);
+    req.signal?.addEventListener("abort", onParentAbort, { once: true });
+    this.activeControllers.set(jobId, controller);
+
+    let accumulatedRawBytes = 0;
+    let accumulatedWireBytes = 0;
+    let totalChunksAcc = 0;
+    let completedChunksAcc = 0;
+    let state = initialState;
+
+    try {
+      const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
+
+      if (req.strategy === "code_only") {
+        const extraIgnoreGlobs = splitIgnoreGlobs(settings);
+        const srcManifest = await this.hostClient.call(
+          "collectFileManifest",
+          {
+            repoPath: req.sourceRepoPath,
+            extraIgnoreGlobs,
+            includeUntracked: true,
+          },
+          { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+        );
+        const safePaths = srcManifest.entries
+          .filter((e) => !e.isSubmodule && e.status !== "D" && !isSecretPath(e.relativePathNfc))
+          .map((e) => e.relativePathNfc);
+
+        if (safePaths.length > 0) {
+          const packed = await this.hostClient.call(
+            "packFileDelta",
+            {
+              jobId,
+              repoPath: req.sourceRepoPath,
+              paths: safePaths,
+              preferredEncoding: encoding,
+              maxFileBytes: Math.floor((settings.maxFileMb || DEFAULT_MAX_FILE_MB) * MIB),
+            },
+            { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          );
+          state = {
+            ...state,
+            deltaTransferred: false,
+            deltaApplied: false,
+            deltaRawBytes: packed.rawBytes,
+            deltaPackedBytes: packed.packedBytes,
+            deltaSha256: packed.artifactSha256,
+            deltaEncoding: packed.encoding,
+            filePaths: safePaths,
+          };
+          this.store.updateSyncJob(jobId, {
+            phase: "transferring",
+            encoding: packed.encoding,
+            resumeState: state,
+          });
+
+          const xfer = await this.transport.transferArtifact({
+            jobId,
+            artifactKind: "delta",
+            sourceHostId: req.sourceHostId,
+            targetHostId: req.targetHostId,
+            totalBytes: packed.packedBytes,
+            doubleHop,
+            store: this.store,
+            congestion,
+            signal: controller.signal,
+            onProgress: (p) => {
+              this.store.updateSyncJob(jobId, {
+                phase: "transferring",
+                totalChunks: p.totalChunks,
+                completedChunks: p.completedChunks,
+                rawBytes: p.rawBytesTransferred,
+                wireBytesTransferred: p.wireBytesTransferred,
+                chunkSizeBytes: p.chunkSizeBytes,
+              });
+            },
+          });
+          accumulatedRawBytes = xfer.rawBytesTransferred;
+          accumulatedWireBytes = xfer.wireBytesTransferred;
+          totalChunksAcc = xfer.totalChunks;
+          completedChunksAcc = xfer.completedChunks;
+
+          state = { ...state, deltaTransferred: true };
+          this.store.updateSyncJob(jobId, { phase: "applying", resumeState: state });
+
+          await this.hostClient.call(
+            "applyFileDelta",
+            {
+              jobId,
+              repoPath: req.targetRepoPath,
+              expectedArtifactSha256: packed.artifactSha256,
+              encoding: packed.encoding,
+              destination: "direct_worktree",
+            },
+            { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          );
+          state = { ...state, deltaApplied: true };
+        }
+      } else {
+        const srcInfo = await this.hostClient.call(
+          "inspectRepo",
+          { repoPath: req.sourceRepoPath, includeRefs: true },
+          { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+        );
+        const branch =
+          req.sourceBranch ?? srcInfo.repo.fingerprint.currentBranch ?? srcInfo.repo.fingerprint.defaultBranch ?? null;
+        const wantRef = branch
+          ? branch.startsWith("refs/")
+            ? branch
+            : `refs/heads/${branch}`
+          : "HEAD";
+
+        const startBundle = await this.hostClient.call(
+          "startBundleJob",
+          {
+            jobId,
+            repoPath: req.sourceRepoPath,
+            wantRefs: [wantRef],
+            haveShas: [],
+            shallowDepth: req.strategy === "shallow" ? (req.shallowDepth ?? 1) : undefined,
+          },
+          { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+        );
+
+        const status = startBundle.empty
+          ? {
+              rawBytes: 0,
+              empty: true,
+              bundleSha256: null as string | null,
+            }
+          : await this.pollBundleJob(req.sourceHostId, jobId, controller.signal);
+
+        if (!status.empty && status.rawBytes > 0) {
+          if (!status.bundleSha256) {
+            throw new Error(`Migration bundle job ${jobId} missing bundleSha256.`);
+          }
+          state = {
+            ...state,
+            bundleTransferred: false,
+            bundleApplied: false,
+            bundleRawBytes: status.rawBytes,
+            bundleSha256: status.bundleSha256,
+          };
+          this.store.updateSyncJob(jobId, { phase: "transferring", resumeState: state });
+
+          const xfer = await this.transport.transferArtifact({
+            jobId,
+            artifactKind: "bundle",
+            sourceHostId: req.sourceHostId,
+            targetHostId: req.targetHostId,
+            totalBytes: status.rawBytes,
+            doubleHop,
+            store: this.store,
+            congestion,
+            signal: controller.signal,
+            onProgress: (p) => {
+              this.store.updateSyncJob(jobId, {
+                phase: "transferring",
+                totalChunks: p.totalChunks,
+                completedChunks: p.completedChunks,
+                rawBytes: p.rawBytesTransferred,
+                wireBytesTransferred: p.wireBytesTransferred,
+                chunkSizeBytes: p.chunkSizeBytes,
+              });
+            },
+          });
+          accumulatedRawBytes = xfer.rawBytesTransferred;
+          accumulatedWireBytes = xfer.wireBytesTransferred;
+          totalChunksAcc = xfer.totalChunks;
+          completedChunksAcc = xfer.completedChunks;
+
+          state = { ...state, bundleTransferred: true };
+          this.store.updateSyncJob(jobId, { phase: "applying", resumeState: state });
+
+          const cloneTimeout = computeCallTimeoutMs(status.rawBytes, MIN_AIMD_RATE_BPS);
+          await this.hostClient.call(
+            "cloneFromBundle",
+            {
+              jobId,
+              targetRepoPath: req.targetRepoPath,
+              allowedCloneRoots: [...effectiveRoots],
+              expectedBundleSha256: status.bundleSha256,
+              initialBranch: branch ?? undefined,
+              dietMode: req.strategy === "shallow",
+            },
+            { hostId: req.targetHostId, signal: controller.signal, timeoutMs: cloneTimeout },
+          );
+          state = { ...state, bundleApplied: true };
+        }
+      }
+
+      const sourceRegistered = await this.registerProjectSourceDedup(
+        req.projectId ?? null,
+        req.targetHostId,
+        req.targetRepoPath,
+        controller.signal,
+      );
+
+      const finishedMs = this.now();
+      const updatedJob = this.store.updateSyncJob(jobId, {
+        phase: "completed",
+        rawBytes: accumulatedRawBytes,
+        wireBytesTransferred: accumulatedWireBytes,
+        totalChunks: totalChunksAcc,
+        completedChunks: completedChunksAcc,
+        completedAtMs: finishedMs,
+        errorCategory: null,
+        errorMessage: null,
+        resumeState: { ...state, ledgerRecorded: true },
+      })!;
+
+      this.store.recordTraffic({
+        jobId,
+        sourceHostId: req.sourceHostId,
+        targetHostId: req.targetHostId,
+        mode,
+        encoding: updatedJob.encoding,
+        doubleHop,
+        rawBytes: accumulatedRawBytes,
+        wireBytes: accumulatedWireBytes,
+        durationMs: Math.max(0, finishedMs - startedAtMs),
+      });
+
+      return {
+        status: "completed",
+        job: updatedJob,
+        estimate: null,
+        decision,
+        approval: null,
+        error: null,
+        sourceRegistered,
+        message: sourceRegistered
+          ? `Migration (${req.strategy}) completed and project source registered.`
+          : `Migration (${req.strategy}) completed.`,
+      };
+    } catch (err) {
+      const classified = classifyError(err);
+      const isCancelled = isAbortError(err) || classified.category === "cancelled";
+      const nextPhase = isCancelled
+        ? "cancelled"
+        : isResumableCategory(classified.category)
+          ? "paused"
+          : "failed";
+      const currentJob = this.store.getSyncJob(jobId);
+      const loggedRaw = Math.max(accumulatedRawBytes, currentJob?.rawBytes ?? 0);
+      const loggedWire = Math.max(accumulatedWireBytes, currentJob?.wireBytesTransferred ?? 0);
+
+      const updatedJob = this.store.updateSyncJob(jobId, {
+        phase: nextPhase,
+        errorCategory: isCancelled ? "cancelled" : classified.category,
+        errorMessage: classified.plainCause,
+        resumeState: { ...state, ledgerRecorded: true },
+      });
+
+      this.store.recordTraffic({
+        jobId,
+        sourceHostId: req.sourceHostId,
+        targetHostId: req.targetHostId,
+        mode,
+        encoding: updatedJob?.encoding ?? job.encoding,
+        doubleHop,
+        rawBytes: loggedRaw,
+        wireBytes: loggedWire,
+        durationMs: Math.max(0, this.now() - startedAtMs),
+      });
+
+      return {
+        status: nextPhase,
+        job: updatedJob,
+        estimate: null,
+        decision,
+        approval: null,
+        error: classified,
+        sourceRegistered: false,
+        message: classified.plainCause,
+      };
+    } finally {
+      req.signal?.removeEventListener("abort", onParentAbort);
+      this.activeControllers.delete(jobId);
+      await this.runGarbageCollection([req.sourceHostId, req.targetHostId]);
+    }
+  }
+
+  async resumeJob(
+    jobId: string,
+    options: { readonly signal?: AbortSignal; readonly profile?: ThrottleProfile } = {},
+  ): Promise<TransferExecutionResult> {
+    const job = this.store.getSyncJob(jobId);
+    if (!job) {
+      const err = classifyError(new Error(`Transfer job "${jobId}" was not found.`));
+      return {
+        status: "failed",
+        job: null,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: err,
+        sourceRegistered: false,
+        message: `Job "${jobId}" not found.`,
+      };
+    }
+    if (job.phase === "completed" || job.phase === "cancelled") {
+      return {
+        status: job.phase,
+        job,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: null,
+        sourceRegistered: false,
+        message: `Job "${jobId}" is already ${job.phase}.`,
+      };
+    }
+
+    const resumeState = this.store.getJobResumeState(jobId);
+    if (!resumeState) {
+      const err = classifyError(new Error(`Job "${jobId}" has no persisted resume checkpoint.`));
+      return {
+        status: "failed",
+        job,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: err,
+        sourceRegistered: false,
+        message: err.plainCause,
+      };
+    }
+
+    const missingPreparedBundle =
+      Boolean(resumeState.commitPending) &&
+      !resumeState.bundleApplied &&
+      (!resumeState.bundleRawBytes || !resumeState.bundleSha256);
+    const missingPreparedDelta =
+      Boolean(resumeState.filePending) &&
+      !resumeState.deltaApplied &&
+      (!resumeState.deltaPackedBytes || !resumeState.deltaSha256);
+    if (missingPreparedBundle || missingPreparedDelta) {
+      const err = classifyError(
+        new Error(`Job "${jobId}" failed before artifacts were prepared; start a new job.`),
+      );
+      return {
+        status: "failed",
+        job,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: err,
+        sourceRegistered: false,
+        message: err.plainCause,
+      };
+    }
+
+    const settings = await this.settingsProvider();
+    const startedAtMs = this.now();
+    const probe = await this.transport.probe({
+      sourceHostId: job.sourceHostId,
+      targetHostId: job.targetHostId,
+      signal: options.signal,
+    });
+    const congestion = new AdaptiveCongestionController({
+      profile: options.profile ?? settings.throttleProfile,
+      doubleHop: resumeState.doubleHop,
+      sourceMaxChunkBytes: probe.sourceCaps.maxChunkBytes,
+      targetMaxChunkBytes: probe.targetCaps.maxChunkBytes,
+      meteredSoftConfirmMb: settings.meteredWireGuardMb,
+    });
+    congestion.recordProbe({ rttMs: probe.rttMs, throughputBps: probe.throughputBps });
+
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(options.signal?.reason);
+    if (options.signal?.aborted) controller.abort(options.signal.reason);
+    options.signal?.addEventListener("abort", onParentAbort, { once: true });
+    this.activeControllers.set(jobId, controller);
+
+    let deltaRawThisRun = 0;
+    let deltaWireThisRun = 0;
+    let state = resumeState;
+    let sourceRegistered = false;
+
+    try {
+      const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
+
+      // Resume bundle transfer/apply if pending.
+      const bundleRawBytes = state.bundleRawBytes;
+      const bundleSha256 = state.bundleSha256;
+      if (state.commitPending && bundleRawBytes && bundleSha256) {
+        if (!state.bundleTransferred) {
+          this.store.updateSyncJob(jobId, { phase: "transferring" });
+          const xfer = await this.transport.transferArtifact({
+            jobId,
+            artifactKind: "bundle",
+            sourceHostId: job.sourceHostId,
+            targetHostId: job.targetHostId,
+            totalBytes: bundleRawBytes,
+            doubleHop: state.doubleHop,
+            store: this.store,
+            congestion,
+            signal: controller.signal,
+            onProgress: (p) => {
+              this.store.updateSyncJob(jobId, {
+                phase: "transferring",
+                totalChunks: p.totalChunks,
+                completedChunks: p.completedChunks,
+                rawBytes: job.rawBytes + p.rawBytesTransferred,
+                wireBytesTransferred: job.wireBytesTransferred + p.wireBytesTransferred,
+                chunkSizeBytes: p.chunkSizeBytes,
+              });
+            },
+          });
+          deltaRawThisRun += xfer.rawBytesTransferred;
+          deltaWireThisRun += xfer.wireBytesTransferred;
+          state = { ...state, bundleTransferred: true };
+          this.store.setJobResumeState(jobId, state);
+        }
+
+        if (!state.bundleApplied) {
+          this.store.updateSyncJob(jobId, { phase: "applying" });
+          const applyTimeout = computeCallTimeoutMs(bundleRawBytes, MIN_AIMD_RATE_BPS);
+          if (state.kind === "migrate") {
+            await this.hostClient.call(
+              "cloneFromBundle",
+              {
+                jobId,
+                targetRepoPath: job.targetRepoPath,
+                allowedCloneRoots: [...(state.allowedCloneRoots ?? [])],
+                expectedBundleSha256: bundleSha256,
+                initialBranch: state.initialBranch,
+                dietMode: state.dietMode,
+              },
+              { hostId: job.targetHostId, signal: controller.signal, timeoutMs: applyTimeout },
+            );
+          } else {
+            await this.hostClient.call(
+              "applyBundle",
+              {
+                jobId,
+                repoPath: job.targetRepoPath,
+                expectedBundleSha256: bundleSha256,
+                refUpdates: [...(state.refUpdates ?? [])],
+              },
+              { hostId: job.targetHostId, signal: controller.signal, timeoutMs: applyTimeout },
+            );
+          }
+          state = { ...state, bundleApplied: true };
+          this.store.setJobResumeState(jobId, state);
+        }
+      }
+
+      // Resume delta transfer/apply if pending.
+      const deltaPackedBytes = state.deltaPackedBytes;
+      const deltaSha256 = state.deltaSha256;
+      if (state.filePending && deltaPackedBytes && deltaSha256) {
+        if (!state.deltaTransferred) {
+          this.store.updateSyncJob(jobId, { phase: "transferring" });
+          const xfer = await this.transport.transferArtifact({
+            jobId,
+            artifactKind: "delta",
+            sourceHostId: job.sourceHostId,
+            targetHostId: job.targetHostId,
+            totalBytes: deltaPackedBytes,
+            doubleHop: state.doubleHop,
+            store: this.store,
+            congestion,
+            signal: controller.signal,
+            onProgress: (p) => {
+              this.store.updateSyncJob(jobId, {
+                phase: "transferring",
+                totalChunks: p.totalChunks,
+                completedChunks: p.completedChunks,
+                rawBytes: job.rawBytes + deltaRawThisRun + p.rawBytesTransferred,
+                wireBytesTransferred:
+                  job.wireBytesTransferred + deltaWireThisRun + p.wireBytesTransferred,
+                chunkSizeBytes: p.chunkSizeBytes,
+              });
+            },
+          });
+          deltaRawThisRun += xfer.rawBytesTransferred;
+          deltaWireThisRun += xfer.wireBytesTransferred;
+          state = { ...state, deltaTransferred: true };
+          this.store.setJobResumeState(jobId, state);
+        }
+
+        if (!state.deltaApplied) {
+          this.store.updateSyncJob(jobId, { phase: "applying" });
+          let worktreePath = state.targetWorktreePath ?? job.worktreePath;
+          if (state.kind === "sync" && job.destination === "isolated_worktree" && !worktreePath) {
+            const createdWt = await this.hostClient.call(
+              "createIsolatedWorktree",
+              {
+                worktreeId: this.generateId("wt"),
+                jobId,
+                repoPath: job.targetRepoPath,
+                baseRef: job.targetRef ?? "HEAD",
+              },
+              { hostId: job.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+            );
+            worktreePath = createdWt.worktreePath;
+            this.store.upsertWorktree({
+              worktreeId: createdWt.worktreeId,
+              jobId,
+              hostId: job.targetHostId,
+              repoPath: createdWt.repoPath,
+              worktreePath: createdWt.worktreePath,
+              refName: createdWt.refName,
+              headSha: createdWt.headSha,
+              createdAtMs: createdWt.createdAtMs,
+              managedByGangway: true,
+            });
+            state = { ...state, targetWorktreePath: worktreePath };
+          }
+
+          await this.hostClient.call(
+            "applyFileDelta",
+            {
+              jobId,
+              repoPath: job.targetRepoPath,
+              targetWorktreePath:
+                state.kind === "migrate" ? undefined : (worktreePath ?? undefined),
+              expectedArtifactSha256: deltaSha256,
+              encoding: state.deltaEncoding ?? job.encoding,
+              destination:
+                state.kind === "migrate"
+                  ? "direct_worktree"
+                  : toFileDeltaDestination(job.destination),
+              expectedTargetHashes: state.expectedTargetHashes
+                ? { ...state.expectedTargetHashes }
+                : undefined,
+            },
+            { hostId: job.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          );
+          state = { ...state, deltaApplied: true };
+          this.store.setJobResumeState(jobId, state);
+        }
+      }
+
+      if (state.kind === "migrate" && state.projectId) {
+        sourceRegistered = await this.registerProjectSourceDedup(
+          state.projectId,
+          job.targetHostId,
+          job.targetRepoPath,
+          controller.signal,
+        );
+      }
+
+      const finishedMs = this.now();
+      const updatedJob = this.store.updateSyncJob(jobId, {
+        phase: "completed",
+        rawBytes: job.rawBytes + deltaRawThisRun,
+        wireBytesTransferred: job.wireBytesTransferred + deltaWireThisRun,
+        worktreePath: state.targetWorktreePath ?? job.worktreePath,
+        completedAtMs: finishedMs,
+        errorCategory: null,
+        errorMessage: null,
+        resumeState: state,
+      })!;
+
+      this.store.recordTraffic({
+        jobId,
+        sourceHostId: job.sourceHostId,
+        targetHostId: job.targetHostId,
+        mode: job.mode,
+        encoding: updatedJob.encoding,
+        doubleHop: state.doubleHop,
+        rawBytes: deltaRawThisRun,
+        wireBytes: deltaWireThisRun,
+        durationMs: Math.max(0, finishedMs - startedAtMs),
+      });
+
+      return {
+        status: "completed",
+        job: updatedJob,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: null,
+        sourceRegistered,
+        message: `Resumed job completed (${deltaRawThisRun} incremental raw B).`,
+      };
+    } catch (err) {
+      const classified = classifyError(err);
+      const isCancelled = isAbortError(err) || classified.category === "cancelled";
+      const nextPhase = isCancelled
+        ? "cancelled"
+        : isResumableCategory(classified.category)
+          ? "paused"
+          : "failed";
+      const updatedJob = this.store.updateSyncJob(jobId, {
+        phase: nextPhase,
+        rawBytes: job.rawBytes + deltaRawThisRun,
+        wireBytesTransferred: job.wireBytesTransferred + deltaWireThisRun,
+        errorCategory: isCancelled ? "cancelled" : classified.category,
+        errorMessage: classified.plainCause,
+        resumeState: state,
+      });
+
+      this.store.recordTraffic({
+        jobId,
+        sourceHostId: job.sourceHostId,
+        targetHostId: job.targetHostId,
+        mode: job.mode,
+        encoding: updatedJob?.encoding ?? job.encoding,
+        doubleHop: state.doubleHop,
+        rawBytes: deltaRawThisRun,
+        wireBytes: deltaWireThisRun,
+        durationMs: Math.max(0, this.now() - startedAtMs),
+      });
+
+      return {
+        status: nextPhase,
+        job: updatedJob,
+        estimate: null,
+        decision: null,
+        approval: null,
+        error: classified,
+        sourceRegistered: false,
+        message: classified.plainCause,
+      };
+    } finally {
+      options.signal?.removeEventListener("abort", onParentAbort);
+      this.activeControllers.delete(jobId);
+      await this.runGarbageCollection([job.sourceHostId, job.targetHostId]);
+    }
+  }
+
+  cancelJob(jobId: string): TransferJobRecord | null {
+    const active = this.activeControllers.get(jobId);
+    if (active) {
+      const err = new Error("Transfer cancelled by user.");
+      err.name = "AbortError";
+      active.abort(err);
+    }
+    const job = this.store.getSyncJob(jobId);
+    if (!job || job.phase === "completed" || job.phase === "cancelled") {
+      return job;
+    }
+    return this.store.updateSyncJob(jobId, {
+      phase: "cancelled",
+      errorCategory: "cancelled",
+      errorMessage: "Cancelled by user.",
+    });
+  }
+
+  async cleanupWorktree(input: {
+    readonly hostId: string;
+    readonly worktreeId: string;
+    readonly repoPath?: string;
+    readonly worktreePath?: string;
+    readonly force?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly removed: boolean; readonly pruned: boolean }> {
+    const record = this.store.getWorktree(input.worktreeId);
+    const repoPath = input.repoPath ?? record?.repoPath;
+    const worktreePath = input.worktreePath ?? record?.worktreePath;
+    if (!repoPath || !worktreePath) {
+      throw new Error(`Worktree "${input.worktreeId}" not found.`);
+    }
+    const res = await this.hostClient.call(
+      "removeIsolatedWorktree",
+      {
+        worktreeId: input.worktreeId,
+        repoPath,
+        worktreePath,
+        force: input.force ?? true,
+      },
+      { hostId: input.hostId, signal: input.signal, timeoutMs: 120_000 },
+    );
+    if (res.removed) {
+      this.store.deleteWorktree(input.worktreeId);
+    }
+    return { removed: res.removed, pruned: res.pruned };
+  }
+
+  async cleanupRef(input: {
+    readonly hostId: string;
+    readonly repoPath: string;
+    readonly refName: string;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly refName: string; readonly deleted: boolean }> {
+    if (!isValidGangwayRef(input.refName)) {
+      throw new Error(
+        `Refusal: cleanupRef only deletes valid refs/gangway/* references (got "${input.refName}").`,
+      );
+    }
+    const res = await this.hostClient.call(
+      "deleteRef",
+      {
+        repoPath: input.repoPath,
+        refName: input.refName,
+      },
+      { hostId: input.hostId, signal: input.signal, timeoutMs: 120_000 },
+    );
+    return { refName: res.refName, deleted: res.deleted };
+  }
+
+  private async pollBundleJob(
+    hostId: string,
+    jobId: string,
+    signal: AbortSignal,
+  ): Promise<{ rawBytes: number; bundleSha256: string | null; empty: boolean }> {
+    const rpcTimeout = computeCallTimeoutMs(16 * 1024, MIN_AIMD_RATE_BPS);
+    for (let attempt = 0; attempt < this.maxBundlePollAttempts; attempt += 1) {
+      const status = await this.hostClient.call(
+        "bundleJobStatus",
+        { jobId },
+        { hostId, signal, timeoutMs: rpcTimeout },
+      );
+      if (status.phase === "completed" || status.empty) {
+        return {
+          rawBytes: status.rawBytes,
+          bundleSha256: status.bundleSha256,
+          empty: status.empty,
+        };
+      }
+      if (status.phase === "failed") {
+        throw new Error(status.errorMessage ?? `Bundle job ${jobId} failed.`);
+      }
+      if (status.phase === "cancelled") {
+        const err = new Error(`Bundle job ${jobId} was cancelled.`);
+        err.name = "AbortError";
+        throw err;
+      }
+      await delay(this.pollIntervalMs, signal);
+    }
+    const err = new Error(`Bundle job ${jobId} timed out while packing.`);
+    err.name = "TimeoutError";
+    throw err;
+  }
+
+  private async registerProjectSourceDedup(
+    projectId: string | null,
+    hostId: string,
+    repoPath: string,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (!projectId || !this.projectsAdapter) return false;
+    const normalizedTarget = normalizeComparePath(repoPath);
+    if (this.projectsAdapter.listSources) {
+      const existing = await this.projectsAdapter.listSources(projectId, signal);
+      const duplicate = existing.some(
+        (s) => s.hostId === hostId && normalizeComparePath(s.path) === normalizedTarget,
+      );
+      if (duplicate) return false;
+    }
+    const added = await this.projectsAdapter.addLocalPathSource({
+      projectId,
+      hostId,
+      path: repoPath,
+      signal,
+    });
+    return added.added;
+  }
+
+  private async runGarbageCollection(hostIds: readonly string[]): Promise<void> {
+    const preserveJobIds = this.store.listActiveOrPausedJobIds();
+    const uniqueHosts = [...new Set(hostIds)];
+    await Promise.all(
+      uniqueHosts.map(async (hostId) => {
+        try {
+          await this.hostClient.call(
+            "cleanupTransfers",
+            {
+              preserveJobIds,
+              maxAgeMs: DEFAULT_TRANSFER_GC_MAX_AGE_MS,
+              maxTotalBytes: DEFAULT_TRANSFER_GC_MAX_BYTES,
+            },
+            { hostId, timeoutMs: 120_000 },
+          );
+        } catch {
+          // Best-effort GC must never overwrite the job outcome.
+        }
+      }),
+    );
+  }
+}
