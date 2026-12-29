@@ -1,8 +1,5 @@
-import {
-  cliCommand,
-  defineCli,
-  type BbPluginApi,
-} from "@get-bb/plugin-sdk";
+import { randomUUID } from "node:crypto";
+import type { BbPluginApi, JsonValue } from "@get-bb/plugin-sdk";
 import { gangwayHostContract, gangwayHostSignals } from "./src/shared/contract.ts";
 import {
   DEFAULT_IGNORE_GLOBS,
@@ -11,14 +8,98 @@ import {
   METERED_WIRE_GUARD_MB,
 } from "./src/shared/policy-rules.ts";
 import { gangwayUiContract } from "./src/shared/rpc-contract.ts";
+import type {
+  GangwaySettingsSnapshot,
+  MachineInfo,
+  PeerRepoMatch,
+  RepoInstance,
+  ThrottleProfile,
+  TrafficLedgerSummary,
+} from "./src/shared/types.ts";
+import { createGangwayCli } from "./src/server/aci/cli.ts";
+import {
+  type GangwaySdk,
+  readDiffSummary,
+  resolvePrimaryHostId,
+  resolveThreadContext,
+} from "./src/server/aci/context.ts";
+import { createGangwayMentionProvider } from "./src/server/aci/mentions.ts";
+import { OffloadManager } from "./src/server/aci/offload.ts";
+import { registerGangwayTools } from "./src/server/aci/tools.ts";
+import { ApprovalBridge } from "./src/server/policy/approval.ts";
+import { PolicyGate } from "./src/server/policy/gate.ts";
+import { GangwayStore, type SqliteDatabase } from "./src/server/storage.ts";
+import {
+  TopologyRegistry,
+  type TopologySdkAdapter,
+} from "./src/server/topology/registry.ts";
+import {
+  type ProjectsSourceAdapter,
+  TransferCoordinator,
+} from "./src/server/transfer/coordinator.ts";
+import {
+  selectTransport,
+  type HostRpcClient,
+} from "./src/server/transfer/transport.ts";
 
 export { gangwayHostContract, gangwayHostSignals } from "./src/shared/contract.ts";
 export { gangwayUiContract } from "./src/shared/rpc-contract.ts";
 
-const GANGWAY_MENTION_PROVIDER_ID = "gangway-peer";
+/** Safety cap for a single `experimental_whileWatched` lease so idle workers always exit < 5 min. */
+const WATCH_MAX_LIFETIME_MS = 4 * 60_000;
+const PRIMARY_HOST_CACHE_TTL_MS = 60_000;
 
-function notImplemented(method: string): never {
-  throw new Error(`NOT_IMPLEMENTED_YET: UI RPC "${method}" is scheduled for Wave 2.`);
+function splitLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+function safeGetSdk(bb: BbPluginApi): GangwaySdk | null {
+  try {
+    return bb.sdk;
+  } catch {
+    return null;
+  }
+}
+
+function toMachineDto(m: MachineInfo) {
+  return {
+    ...m,
+    allowedCloneRoots: [...m.allowedCloneRoots],
+    capabilities: m.capabilities
+      ? {
+          ...m.capabilities,
+          supportedEncodings: [...m.capabilities.supportedEncodings],
+        }
+      : null,
+  };
+}
+
+function toInstanceDto(inst: RepoInstance) {
+  return {
+    ...inst,
+    fingerprint: {
+      ...inst.fingerprint,
+      rootCommitShas: [...inst.fingerprint.rootCommitShas],
+    },
+  };
+}
+
+function toPeerGroupDto(group: PeerRepoMatch) {
+  return {
+    ...group,
+    instances: group.instances.map(toInstanceDto),
+  };
+}
+
+function toTrafficDto(summary: TrafficLedgerSummary) {
+  return {
+    ...summary,
+    byHostPair: summary.byHostPair.map((p) => ({ ...p })),
+    recentEntries: [...summary.recentEntries],
+  };
 }
 
 export default async function plugin(bb: BbPluginApi): Promise<void> {
@@ -74,103 +155,637 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     },
   });
 
-  const currentSettings = await settings.get();
+  const initialSettingsRaw = await settings.get();
+  const toSnapshot = (raw: typeof initialSettingsRaw): GangwaySettingsSnapshot => ({
+    throttleProfile: raw.throttleProfile as ThrottleProfile,
+    wireGuardMb: raw.wireGuardMb,
+    meteredWireGuardMb: raw.meteredWireGuardMb,
+    maxFileMb: raw.maxFileMb,
+    defaultIgnoreGlobs: splitLines(raw.defaultIgnoreGlobs),
+    allowedCloneRoots: splitLines(raw.allowedCloneRoots),
+  });
+
+  let cachedSnapshot = toSnapshot(initialSettingsRaw);
+  const getSettings = async (): Promise<GangwaySettingsSnapshot> => {
+    try {
+      cachedSnapshot = toSnapshot(await settings.get());
+    } catch {
+      // Keep last known snapshot if settings read fails transiently.
+    }
+    return cachedSnapshot;
+  };
+
+  let cachedPrimaryHostId: string | null = null;
+  let primaryHostFetchedAtMs = 0;
+  const getPrimaryHostId = async (): Promise<string | null> => {
+    const nowMs = Date.now();
+    if (cachedPrimaryHostId && nowMs - primaryHostFetchedAtMs < PRIMARY_HOST_CACHE_TTL_MS) {
+      return cachedPrimaryHostId;
+    }
+    const resolved = await resolvePrimaryHostId(() => safeGetSdk(bb));
+    if (resolved) {
+      cachedPrimaryHostId = resolved;
+      primaryHostFetchedAtMs = nowMs;
+    }
+    return cachedPrimaryHostId;
+  };
+
+  const invalidateAll = () => {
+    try {
+      bb.rpc.experimental_invalidateAll();
+    } catch {
+      // Ignore if called during teardown.
+    }
+  };
+
+  // Authoritative SQLite store via bb.storage.
+  const rawDb = bb.storage.database();
+  const store = new GangwayStore(rawDb as unknown as SqliteDatabase, {
+    migrate: (db, statements) => {
+      bb.storage.migrate(db as unknown as typeof rawDb, statements);
+    },
+  });
+
   const hostClient = bb.hosts.experimental_client({
     contract: gangwayHostContract,
     experimental_signals: gangwayHostSignals,
   });
 
-  bb.rpc.register(gangwayUiContract, {
-    topologyGet: () => ({
-      machines: [],
-      repos: [],
-      scannedAtMs: Date.now(),
-      stale: true,
-    }),
-    threadRepoSummary: () => ({
-      repoKey: null,
-      localInstance: null,
-      peers: [],
-      binding: null,
-      stale: true,
-    }),
-    threadPeerBindingGet: () => ({ binding: null }),
-    threadPeerBindingSet: () => notImplemented("threadPeerBindingSet"),
-    diffGet: () => notImplemented("diffGet"),
-    transferStart: () => notImplemented("transferStart"),
-    jobsList: () => ({ jobs: [] }),
-    jobControl: () => notImplemented("jobControl"),
-    worktreesList: () => ({ worktrees: [] }),
-    worktreeCleanup: () => notImplemented("worktreeCleanup"),
-    trafficLedgerGet: (input) => ({
-      windowDays: input.windowDays ?? 30,
-      totalJobs: 0,
-      totalRawBytes: 0,
-      totalWireBytes: 0,
-      savedBytes: 0,
-      byHostPair: [],
-      recentEntries: [],
-    }),
-    machineConfigGet: () => ({ machines: [] }),
-    machineConfigSet: () => notImplemented("machineConfigSet"),
+  const rpcClient: HostRpcClient = {
+    call: (method, input, options) => {
+      const cleanInput =
+        input && typeof input === "object" && !Array.isArray(input)
+          ? Object.fromEntries(
+              Object.entries(input as Record<string, unknown>).filter(([, v]) => v !== undefined),
+            )
+          : input;
+      return hostClient.call(method as never, cleanInput as never, options as never) as Promise<never>;
+    },
+  };
+
+  const { transport } = selectTransport({ rpcClient });
+  const policyGate = new PolicyGate();
+  const approvalBridge = new ApprovalBridge({
+    store,
+    ui: {
+      requestInput: (req, options) =>
+        bb.ui.requestInput(
+          {
+            ...req,
+            payload: req.payload as unknown as JsonValue,
+          },
+          options,
+        ),
+    },
   });
 
-  bb.ui.registerMentionProvider({
-    id: GANGWAY_MENTION_PROVIDER_ID,
-    label: "Gangway Peer",
-    triggers: ["@"],
-    search: () => [],
-    resolve: (itemId) => ({
-      context: `gangway_peer: ${itemId} (M0 skeleton — live peer resolution arrives in Wave 2)`,
-    }),
-  });
+  const topologySdk: TopologySdkAdapter = {
+    async listHosts({ signal } = {}) {
+      const sdk = safeGetSdk(bb);
+      if (!sdk) return [];
+      const hosts = await sdk.hosts.list({ signal });
+      return hosts.map((h) => ({
+        id: h.id,
+        name: h.name,
+        connected: h.status === "connected",
+      }));
+    },
+    async listProjects({ includePersonal, signal }) {
+      const sdk = safeGetSdk(bb);
+      if (!sdk) return [];
+      const projects = await sdk.projects.list({ includePersonal, signal });
+      return projects.map((p) => ({
+        id: p.id,
+        name: p.name,
+        gitRemoteUrl: p.gitRemoteUrl,
+        sources: p.sources.map((s) => ({
+          id: s.id,
+          hostId: s.hostId,
+          path: s.path,
+          type: s.type,
+        })),
+      }));
+    },
+    async discoverRepos({ hostId, signal }) {
+      const sdk = safeGetSdk(bb);
+      if (!sdk) return { repos: [] };
+      const res = await sdk.hosts.experimental_discoverRepos({ hostId, signal });
+      return {
+        repos: res.repos.map((r) => ({
+          path: r.path,
+          name: r.name,
+          originUrl: r.originUrl,
+          projectId: r.projectId,
+        })),
+      };
+    },
+  };
 
-  bb.cli.register(
-    defineCli({
-      name: "gangway",
-      summary: "Multi-machine repo topology, incremental sync, and migration",
-      commands: {
-        status: cliCommand({
-          summary: "Show Gangway skeleton status and active settings",
-          options: {
-            json: { type: "boolean", description: "Emit JSON output" },
-          },
-          async run(input) {
-            const latest = await settings.get().catch(() => currentSettings);
-            const payload = {
-              plugin: "gangway",
-              milestone: "M0",
-              hostClientReady: typeof hostClient.call === "function",
-              throttleProfile: latest.throttleProfile,
-              wireGuardMb: latest.wireGuardMb,
-              meteredWireGuardMb: latest.meteredWireGuardMb,
-              maxFileMb: latest.maxFileMb,
-            };
-            if (input.options.json) {
-              return { exitCode: 0, stdout: JSON.stringify(payload, null, 2) };
-            }
-            return {
-              exitCode: 0,
-              stdout: [
-                `gangway: M0 skeleton`,
-                `throttleProfile: ${payload.throttleProfile}`,
-                `wireGuardMb: ${payload.wireGuardMb} (metered: ${payload.meteredWireGuardMb})`,
-                `maxFileMb: ${payload.maxFileMb}`,
-              ].join("\n"),
-            };
-          },
-        }),
+  const topology = new TopologyRegistry({
+    store,
+    hostClient: rpcClient,
+    sdk: topologySdk,
+    options: {
+      defaultSearchRoots: (hostId) => {
+        const machine = store.getMachine(hostId);
+        if (machine && machine.allowedCloneRoots.length > 0) {
+          return machine.allowedCloneRoots;
+        }
+        return cachedSnapshot.allowedCloneRoots;
       },
+    },
+  });
+
+  const projectsAdapter: ProjectsSourceAdapter = {
+    async listSources(projectId, signal) {
+      const sdk = safeGetSdk(bb);
+      if (!sdk) return [];
+      const project = await sdk.projects.get({ projectId, signal });
+      return project.sources.map((s) => ({
+        hostId: s.hostId,
+        path: s.path,
+        type: s.type,
+      }));
+    },
+    async addLocalPathSource({ projectId, hostId, path: repoPath }) {
+      const sdk = safeGetSdk(bb);
+      if (!sdk) return { added: false };
+      const created = await sdk.projects.sources.add({
+        projectId,
+        type: "local_path",
+        hostId,
+        path: repoPath,
+      });
+      return { sourceId: created.id, added: true };
+    },
+  };
+
+  const coordinator = new TransferCoordinator({
+    store,
+    transport,
+    hostClient: rpcClient,
+    policyGate,
+    approvalBridge,
+    projectsAdapter,
+    settingsProvider: getSettings,
+    isDoubleHop: (src, dst) => {
+      if (src === dst) return false;
+      if (cachedPrimaryHostId && (src === cachedPrimaryHostId || dst === cachedPrimaryHostId)) {
+        return false;
+      }
+      return true;
+    },
+  });
+
+  const offloadManager = new OffloadManager({
+    store,
+    coordinator,
+    hostClient: rpcClient,
+    getSdk: () => safeGetSdk(bb),
+    kv: bb.storage.kv,
+    onChanged: invalidateAll,
+  });
+
+  // Best-effort hydration of tracked offload verification threads across reloads.
+  void offloadManager.hydrate();
+
+  // Warm primary host id lazily once handlers run; do not block startup if unbound.
+  const ensurePrimaryHostWarm = async () => {
+    await getPrimaryHostId();
+  };
+
+  // Register all 13 UI RPC handlers (zero NOT_IMPLEMENTED_YET placeholders).
+  bb.rpc.register(gangwayUiContract, {
+    async topologyGet(input, ctx) {
+      await ensurePrimaryHostWarm();
+      const snapshot = await topology.getTopology({
+        forceRefresh: input.forceRefresh,
+        hostId: input.hostId,
+        signal: ctx.experimental_signal,
+      });
+      return {
+        machines: snapshot.machines.map(toMachineDto),
+        repos: snapshot.repos.map(toPeerGroupDto),
+        scannedAtMs: snapshot.scannedAtMs,
+        stale: snapshot.stale,
+      };
+    },
+
+    async threadRepoSummary(input, ctx) {
+      await ensurePrimaryHostWarm();
+      const binding = store.getThreadPeerBinding(input.threadId);
+      const threadCtx = await resolveThreadContext(() => safeGetSdk(bb), {
+        threadId: input.threadId,
+        signal: ctx.experimental_signal,
+      });
+      if (!threadCtx.hostId || !threadCtx.repoPath) {
+        return {
+          repoKey: binding?.repoKey ?? null,
+          localInstance: null,
+          peers: [],
+          binding,
+          stale: true,
+        };
+      }
+      const summary = await topology.getThreadRepoSummary({
+        threadId: input.threadId,
+        localHostId: threadCtx.hostId,
+        localRepoPath: threadCtx.repoPath,
+        forceRefresh: input.forceRefresh,
+        signal: ctx.experimental_signal,
+      });
+      return {
+        repoKey: summary.repoKey,
+        localInstance: summary.localInstance ? toInstanceDto(summary.localInstance) : null,
+        peers: summary.peers.map(toInstanceDto),
+        binding: summary.binding,
+        stale: summary.stale,
+      };
+    },
+
+    threadPeerBindingGet(input) {
+      return { binding: store.getThreadPeerBinding(input.threadId) };
+    },
+
+    threadPeerBindingSet(input) {
+      if (input.binding === null) {
+        store.deleteThreadPeerBinding(input.threadId);
+        invalidateAll();
+        return { binding: null };
+      }
+      const saved = store.setThreadPeerBinding({
+        threadId: input.threadId,
+        repoKey: input.binding.repoKey,
+        peerHostId: input.binding.peerHostId,
+        peerRepoPath: input.binding.peerRepoPath,
+        peerBranch: input.binding.peerBranch,
+        sticky: input.binding.sticky,
+      });
+      invalidateAll();
+      return { binding: saved };
+    },
+
+    async diffGet(input, ctx) {
+      await ensurePrimaryHostWarm();
+      const latest = await getSettings();
+      const diff = await readDiffSummary({
+        hostClient: rpcClient,
+        ignoreGlobs: latest.defaultIgnoreGlobs,
+        localHostId: input.localHostId,
+        localRepoPath: input.localRepoPath,
+        peerHostId: input.peerHostId,
+        peerRepoPath: input.peerRepoPath,
+        target: input.target,
+        sourceBranch: input.sourceBranch,
+        filePath: input.filePath,
+        statOnly: input.statOnly,
+        offset: input.offset,
+        limit: input.limit,
+        maxPatchBytes: 200_000,
+        signal: ctx.experimental_signal,
+      });
+      return {
+        target: diff.target,
+        aheadCount: diff.aheadCount,
+        behindCount: diff.behindCount,
+        files: [...diff.files],
+        patch: diff.patch,
+        isBinary: diff.isBinary,
+        truncated: diff.truncated,
+      };
+    },
+
+    async transferStart(input, ctx) {
+      await ensurePrimaryHostWarm();
+      if (input.action === "migrate") {
+        const res = await coordinator.executeMigration({
+          strategy: input.migrationStrategy ?? "shallow",
+          sourceHostId: input.sourceHostId,
+          sourceRepoPath: input.sourceRepoPath,
+          targetHostId: input.targetHostId,
+          targetRepoPath: input.targetRepoPath,
+          sourceBranch: input.sourceBranch,
+          caller: "ui",
+          signal: ctx.experimental_signal,
+        });
+        invalidateAll();
+        return {
+          job: res.job,
+          estimatedWireBytes: res.decision?.estimatedWireBytes ?? res.job?.wireBytesTransferred ?? 0,
+          requiresApproval: res.status === "requires_ui_dialog" || Boolean(res.decision?.requiresApproval && !res.job),
+          message: res.message.slice(0, 512),
+        };
+      }
+
+      if (input.action === "offload") {
+        const offload = await offloadManager.runOffloadVerify({
+          sourceHostId: input.sourceHostId,
+          sourceRepoPath: input.sourceRepoPath,
+          targetHostId: input.targetHostId,
+          targetRepoPath: input.targetRepoPath,
+          mode: input.mode,
+          sourceBranch: input.sourceBranch,
+          targetBranch: input.targetBranch,
+          paths: input.paths,
+          dryRun: input.dryRun,
+          caller: "ui",
+          signal: ctx.experimental_signal,
+        });
+        invalidateAll();
+        return {
+          job: offload.syncResult.job,
+          estimatedWireBytes:
+            offload.syncResult.estimate?.estimatedWireBytes ??
+            offload.syncResult.job?.wireBytesTransferred ??
+            0,
+          requiresApproval:
+            offload.status === "requires_ui_dialog" ||
+            Boolean(offload.syncResult.decision?.requiresApproval && !offload.syncResult.job),
+          message: offload.message.slice(0, 512),
+        };
+      }
+
+      const res = await coordinator.executeSync({
+        direction: input.action,
+        mode: input.mode,
+        destination: input.destination,
+        sourceHostId: input.sourceHostId,
+        sourceRepoPath: input.sourceRepoPath,
+        targetHostId: input.targetHostId,
+        targetRepoPath: input.targetRepoPath,
+        sourceBranch: input.sourceBranch,
+        targetBranch: input.targetBranch,
+        paths: input.paths,
+        dryRun: input.dryRun,
+        caller: "ui",
+        signal: ctx.experimental_signal,
+      });
+      invalidateAll();
+      return {
+        job: res.job,
+        estimatedWireBytes: res.estimate?.estimatedWireBytes ?? res.job?.wireBytesTransferred ?? 0,
+        requiresApproval: res.status === "requires_ui_dialog" || Boolean(res.decision?.requiresApproval && !res.job),
+        message: res.message.slice(0, 512),
+      };
+    },
+
+    jobsList(input) {
+      return {
+        jobs: store.listSyncJobs({ phase: input.phase, limit: input.limit }),
+      };
+    },
+
+    async jobControl(input, ctx) {
+      if (input.action === "cancel") {
+        const job = coordinator.cancelJob(input.jobId);
+        invalidateAll();
+        return {
+          job,
+          message: job ? `Job ${job.jobId} is now ${job.phase}.` : `Job ${input.jobId} not found.`,
+        };
+      }
+      const res = await coordinator.resumeJob(input.jobId, { signal: ctx.experimental_signal });
+      invalidateAll();
+      return {
+        job: res.job,
+        message: res.message.slice(0, 512),
+      };
+    },
+
+    worktreesList(input) {
+      return {
+        worktrees: store.listWorktrees({
+          hostId: input.hostId,
+          repoPath: input.repoPath,
+        }),
+      };
+    },
+
+    async worktreeCleanup(input, ctx) {
+      const res = await coordinator.cleanupWorktree({
+        hostId: input.hostId,
+        worktreeId: input.worktreeId,
+        repoPath: input.repoPath,
+        worktreePath: input.worktreePath,
+        force: input.force ?? true,
+        signal: ctx.experimental_signal,
+      });
+      invalidateAll();
+      return {
+        removed: res.removed,
+        message: res.removed
+          ? `Removed worktree ${input.worktreeId} (pruned=${res.pruned}).`
+          : `Worktree ${input.worktreeId} was already removed.`,
+      };
+    },
+
+    trafficLedgerGet(input) {
+      return toTrafficDto(
+        store.getTrafficLedgerSummary(input.windowDays ?? 30, input.limit ?? 50),
+      );
+    },
+
+    machineConfigGet(input) {
+      return { machines: store.listMachines(input.hostId).map(toMachineDto) };
+    },
+
+    machineConfigSet(input) {
+      const machine = store.updateMachineConfig({
+        hostId: input.hostId,
+        role: input.role,
+        allowedCloneRoots: input.allowedCloneRoots,
+        metered: input.metered,
+      });
+      topology.invalidateHost(input.hostId);
+      invalidateAll();
+      return { machine: toMachineDto(machine) };
+    },
+  });
+
+  // Track active `whileWatched` repo watches so idle workers always exit < 5 min.
+  const activeWatches = new Map<string, { readonly hostId: string; readonly release: () => Promise<void> }>();
+
+  const registerActiveWatch = async (
+    hostId: string,
+    repoPath: string,
+    signal: AbortSignal,
+  ): Promise<void> => {
+    const watchId = `w_${randomUUID().slice(0, 10)}`;
+    const release = async () => {
+      if (!activeWatches.has(watchId)) return;
+      activeWatches.delete(watchId);
+      try {
+        await rpcClient.call("unwatchRepo", { watchId }, { hostId, timeoutMs: 10_000 });
+      } catch {
+        // Host may already be offline or idle-exited.
+      }
+    };
+
+    try {
+      const res = await rpcClient.call(
+        "watchRepo",
+        {
+          watchId,
+          repoPath,
+          ignoredPaths: [...cachedSnapshot.defaultIgnoreGlobs],
+        },
+        { hostId, signal, timeoutMs: 15_000 },
+      );
+      if (!res.active || signal.aborted) {
+        if (res.active) await release();
+        return;
+      }
+      activeWatches.set(watchId, { hostId, release });
+    } catch {
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      }, WATCH_MAX_LIFETIME_MS);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+
+    await release();
+  };
+
+  if (typeof bb.rpc.experimental_whileWatched === "function") {
+    bb.rpc.experimental_whileWatched("threadRepoSummary", async (read, signal) => {
+      if (!("input" in read) || !read.input || typeof read.input !== "object") return;
+      const threadId = (read.input as { threadId?: unknown }).threadId;
+      if (typeof threadId !== "string" || !threadId) return;
+
+      const threadCtx = await resolveThreadContext(() => safeGetSdk(bb), {
+        threadId,
+        signal,
+      });
+      if (signal.aborted || !threadCtx.hostId || !threadCtx.repoPath) return;
+
+      const targets: Array<{ hostId: string; repoPath: string }> = [
+        { hostId: threadCtx.hostId, repoPath: threadCtx.repoPath },
+      ];
+      const binding = store.getThreadPeerBinding(threadId);
+      if (
+        binding &&
+        !(binding.peerHostId === threadCtx.hostId && binding.peerRepoPath === threadCtx.repoPath)
+      ) {
+        targets.push({ hostId: binding.peerHostId, repoPath: binding.peerRepoPath });
+      }
+      await Promise.all(targets.map((t) => registerActiveWatch(t.hostId, t.repoPath, signal)));
+    });
+  }
+
+  // Register Mention Provider, 5 ACI tools (+ static configure), and `bb gangway` CLI.
+  bb.ui.registerMentionProvider(
+    createGangwayMentionProvider({
+      store,
+      topology,
+      getSdk: () => safeGetSdk(bb),
     }),
   );
 
-  const disposeWorkerExit = hostClient.experimental_onWorkerExit(() => {
-    /* Wave 2 will mark in-flight host jobs as interrupted here. */
+  registerGangwayTools(bb, {
+    store,
+    topology,
+    coordinator,
+    offloadManager,
+    hostClient: rpcClient,
+    getSdk: () => safeGetSdk(bb),
+    getSettings,
+    getStorageDir: () => bb.storage.experimental_directory(),
+    onChanged: invalidateAll,
   });
 
-  bb.onDispose(() => {
+  bb.cli.register(
+    createGangwayCli({
+      store,
+      topology,
+      coordinator,
+      offloadManager,
+      hostClient: rpcClient,
+      getSdk: () => safeGetSdk(bb),
+      getSettings,
+      onChanged: invalidateAll,
+    }),
+  );
+
+  // Wire host signals and worker lifecycle events.
+  const disposeRepoChanged = hostClient.experimental_onSignal("repoChanged", (event) => {
+    topology.handleRepoChanged(event.hostId, event.payload.repoPath);
+    invalidateAll();
+  });
+
+  const disposeJobProgress = hostClient.experimental_onSignal("jobProgress", (event) => {
+    const existing = store.getSyncJob(event.payload.jobId);
+    if (!existing) return;
+    if (
+      existing.phase === "completed" ||
+      existing.phase === "failed" ||
+      existing.phase === "cancelled"
+    ) {
+      return;
+    }
+    store.updateSyncJob(event.payload.jobId, {
+      phase: event.payload.phase,
+      ...(event.payload.completedChunks !== undefined
+        ? { completedChunks: event.payload.completedChunks }
+        : {}),
+      ...(event.payload.totalChunks !== undefined
+        ? { totalChunks: event.payload.totalChunks }
+        : {}),
+      ...(event.payload.message ? { errorMessage: event.payload.message } : {}),
+    });
+    invalidateAll();
+  });
+
+  const disposeWorkerExit = hostClient.experimental_onWorkerExit(({ hostId }) => {
+    topology.invalidateHost(hostId);
+    const activeIds = store.listActiveOrPausedJobIds();
+    let changed = false;
+    for (const jobId of activeIds) {
+      const job = store.getSyncJob(jobId);
+      if (!job) continue;
+      if (job.sourceHostId !== hostId && job.targetHostId !== hostId) continue;
+      if (
+        job.phase !== "probing" &&
+        job.phase !== "packing" &&
+        job.phase !== "transferring" &&
+        job.phase !== "applying"
+      ) {
+        continue;
+      }
+      const hasResumeState = Boolean(
+        store.getJobResumeState(jobId)?.bundleSha256 ||
+          store.getJobResumeState(jobId)?.deltaSha256,
+      );
+      store.updateSyncJob(jobId, {
+        phase: hasResumeState ? "paused" : "failed",
+        errorCategory: "offline",
+        errorMessage: `Host worker "${hostId}" exited while job was ${job.phase}.`,
+      });
+      changed = true;
+    }
+    if (changed) invalidateAll();
+  });
+
+  bb.events.on("experimental_thread.settled", (event) => {
+    return offloadManager.handleThreadSettled(event).then(() => undefined);
+  });
+
+  bb.onDispose(async () => {
+    disposeRepoChanged();
+    disposeJobProgress();
     disposeWorkerExit();
+    const pendingReleases = [...activeWatches.values()].map((entry) => entry.release());
+    await Promise.allSettled(pendingReleases);
+    activeWatches.clear();
   });
 
-  bb.log.info("Gangway M0 skeleton loaded");
+  bb.log.info("Gangway server loaded (M3+M4+M5 ACI, mentions, offload, and CLI active)");
 }
