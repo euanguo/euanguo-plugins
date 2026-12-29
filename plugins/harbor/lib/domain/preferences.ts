@@ -2,26 +2,41 @@ import {
   CHILD_EXPANSION_OPTIONS,
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
+  DIFF_DISPLAY_MODES,
+  DIFF_MAJOR_THRESHOLD,
   FEATURE_ROW_ICON_OPTIONS,
   HEADER_WORKSPACE_TABS_OPTIONS,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
+  WORKSPACE_ACTIONS_VISIBILITIES,
+  WORKSPACE_GLYPH_MODES,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKSPACE_ROW_BADGE_OPTIONS,
+  WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
+  type WorkspaceRowBadge,
 } from "./constants.ts";
 import type {
   ChildExpansionOption,
+  DiffDisplayMode,
   FeatureRowIcon,
   HeaderWorkspaceTabsMode,
+  HostBadgeScope,
+  HostBadgeStyle,
   PalettePreset,
   ProjectBadgeDisplayMode,
   SidebarTextSize,
   StoredSidebarRowLayout,
   StoredSidebarSectionLayout,
+  WorkspaceActionsVisibility,
+  WorkspaceGlyphMode,
   WorkspaceOwnershipMode,
+  WorkspaceRowLayoutMode,
   WorktreeGroupingMode,
   WorktreeLabelOption,
 } from "../schemas/settings.ts";
@@ -41,18 +56,29 @@ export {
   CHILD_EXPANSION_OPTIONS,
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
+  DIFF_DISPLAY_MODES,
+  DIFF_MAJOR_THRESHOLD,
   FEATURE_ROW_ICON_OPTIONS,
   HEADER_WORKSPACE_TABS_OPTIONS,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
+  WORKSPACE_ACTIONS_VISIBILITIES,
+  WORKSPACE_GLYPH_MODES,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKSPACE_ROW_BADGE_OPTIONS,
+  WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   type ChildExpansionOption,
+  type DiffDisplayMode,
   type FeatureRowIcon,
   type HeaderWorkspaceTabsMode,
+  type HostBadgeScope,
+  type HostBadgeStyle,
   type PalettePreset,
   type ProjectBadgeDisplayMode,
   type SidebarRowLayout,
@@ -60,7 +86,11 @@ export {
   type SidebarTextSize,
   type StoredSidebarRowLayout,
   type StoredSidebarSectionLayout,
+  type WorkspaceActionsVisibility,
+  type WorkspaceGlyphMode,
   type WorkspaceOwnershipMode,
+  type WorkspaceRowBadge,
+  type WorkspaceRowLayoutMode,
   type WorktreeGroupingMode,
   type WorktreeLabelOption,
 };
@@ -188,6 +218,90 @@ export function visibleFeatureRowIconCount(
   return count;
 }
 
+export type WorkspaceRowBadgeAppearanceKey =
+  | "workspaceShowBranch"
+  | "workspaceShowThreadCount"
+  | "workspaceShowPullRequest"
+  | "workspaceShowDiff"
+  | "workspaceShowLastActive"
+  | "workspaceShowConflict";
+
+export interface WorkspaceRowBadgeDescriptor {
+  readonly id: WorkspaceRowBadge;
+  readonly appearanceKey: WorkspaceRowBadgeAppearanceKey;
+  readonly label: string;
+  readonly hint: string;
+}
+
+export const WORKSPACE_ROW_BADGE_ITEMS: readonly WorkspaceRowBadgeDescriptor[] = [
+  {
+    id: "branch",
+    appearanceKey: "workspaceShowBranch",
+    label: "Workspace branch",
+    hint: "Branch subtitle on two-line workspace cards",
+  },
+  {
+    id: "threadCount",
+    appearanceKey: "workspaceShowThreadCount",
+    label: "Workspace thread count",
+    hint: "Conversation badge on Workspaces",
+  },
+  {
+    id: "pullRequest",
+    appearanceKey: "workspaceShowPullRequest",
+    label: "Workspace PR badge",
+    hint: "Pull request number and state on Workspaces",
+  },
+  {
+    id: "diff",
+    appearanceKey: "workspaceShowDiff",
+    label: "Workspace diff counts",
+    hint: "Uncommitted line changes on Workspaces",
+  },
+  {
+    id: "lastActive",
+    appearanceKey: "workspaceShowLastActive",
+    label: "Workspace last active",
+    hint: "Relative activity age on two-line workspace cards",
+  },
+  {
+    id: "conflict",
+    appearanceKey: "workspaceShowConflict",
+    label: "Workspace conflict marker",
+    hint: "Warning when active threads share a workspace",
+  },
+];
+
+const WORKSPACE_ROW_BADGE_APPEARANCE_KEYS: Readonly<
+  Record<WorkspaceRowBadge, WorkspaceRowBadgeAppearanceKey>
+> = {
+  branch: "workspaceShowBranch",
+  threadCount: "workspaceShowThreadCount",
+  pullRequest: "workspaceShowPullRequest",
+  diff: "workspaceShowDiff",
+  lastActive: "workspaceShowLastActive",
+  conflict: "workspaceShowConflict",
+};
+
+/** Build a partial `appearance:v2` patch for one Workspace row badge flag. */
+export function workspaceRowBadgePatch(
+  badge: WorkspaceRowBadge,
+  visible: boolean,
+): Partial<Record<WorkspaceRowBadgeAppearanceKey, boolean>> {
+  return { [WORKSPACE_ROW_BADGE_APPEARANCE_KEYS[badge]]: visible };
+}
+
+/** Count how many of the 6 Workspace card metadata badges are enabled. */
+export function visibleWorkspaceRowBadgeCount(
+  preferences: Pick<HarborPreferences, WorkspaceRowBadgeAppearanceKey>,
+): number {
+  let count = 0;
+  for (const item of WORKSPACE_ROW_BADGE_ITEMS) {
+    if (preferences[item.appearanceKey]) count += 1;
+  }
+  return count;
+}
+
 export interface HarborPreferences {
   palettePreset: PalettePreset;
   colors: SemanticPalette;
@@ -248,10 +362,30 @@ export interface HarborPreferences {
   showInactiveWorktrees: boolean;
   /** Whether `In N Feature` link lines appear below project workspaces/threads. */
   showFeatureLinkRow: boolean;
+  /** Layout density for Workspaces mode cards (`single-line` | `two-line`). */
+  workspaceRowLayout: WorkspaceRowLayoutMode;
+  /** Leading glyph style on Workspaces mode cards (`separate` | `merged`). */
+  workspaceGlyphMode: WorkspaceGlyphMode;
+  /** Visibility rule for inline quick actions on Workspace & worktree group rows. */
+  workspaceActionsVisibility: WorkspaceActionsVisibility;
+  /** Host badge visibility rule on Workspaces & worktree group rows. */
+  workspaceHostScope: HostBadgeScope;
+  /** Host badge presentation style on Workspaces & worktree group rows. */
+  workspaceHostStyle: HostBadgeStyle;
+  /** Whether two-line workspace cards show branch subtitles below aliases. */
+  workspaceShowBranch: boolean;
   /** Whether Workspaces cards show conversation count badges. */
   workspaceShowThreadCount: boolean;
-  /** Whether Workspaces & worktree group rows render inline action buttons. */
-  workspaceShowQuickActions: boolean;
+  /** Whether Workspaces cards & group rows show linked pull requests. */
+  workspaceShowPullRequest: boolean;
+  /** Whether Workspaces cards & group rows show uncommitted diff counts. */
+  workspaceShowDiff: boolean;
+  /** Whether two-line workspace cards show relative last-active age. */
+  workspaceShowLastActive: boolean;
+  /** Whether Workspaces cards & group rows show shared-checkout conflict warnings. */
+  workspaceShowConflict: boolean;
+  /** Formatting style for uncommitted diff counts across sidebar rows and previews. */
+  diffDisplayMode: DiffDisplayMode;
   /** Suppress repeated branch and diff badges when nested inside a worktree header. */
   dedupeWorktreeRows: boolean;
 }
@@ -449,8 +583,42 @@ export function resolveHarborPreferences(
     projectShowQuickActions: readBoolean(values?.projectShowQuickActions, true),
     showInactiveWorktrees: readBoolean(values?.showInactiveWorktrees, true),
     showFeatureLinkRow: readBoolean(values?.showFeatureLinkRow, true),
+    workspaceRowLayout: readOption(
+      values?.workspaceRowLayout,
+      WORKSPACE_ROW_LAYOUT_OPTIONS,
+      "two-line",
+    ),
+    workspaceGlyphMode: readOption(
+      values?.workspaceGlyphMode,
+      WORKSPACE_GLYPH_MODES,
+      "separate",
+    ),
+    workspaceActionsVisibility: readOption(
+      values?.workspaceActionsVisibility,
+      WORKSPACE_ACTIONS_VISIBILITIES,
+      "always",
+    ),
+    workspaceHostScope: readOption(
+      values?.workspaceHostScope,
+      HOST_BADGE_SCOPES,
+      "remote-only",
+    ),
+    workspaceHostStyle: readOption(
+      values?.workspaceHostStyle,
+      HOST_BADGE_STYLES,
+      "icon",
+    ),
+    workspaceShowBranch: readBoolean(values?.workspaceShowBranch, true),
     workspaceShowThreadCount: readBoolean(values?.workspaceShowThreadCount, true),
-    workspaceShowQuickActions: readBoolean(values?.workspaceShowQuickActions, true),
+    workspaceShowPullRequest: readBoolean(values?.workspaceShowPullRequest, true),
+    workspaceShowDiff: readBoolean(values?.workspaceShowDiff, true),
+    workspaceShowLastActive: readBoolean(values?.workspaceShowLastActive, true),
+    workspaceShowConflict: readBoolean(values?.workspaceShowConflict, true),
+    diffDisplayMode: readOption(
+      values?.diffDisplayMode,
+      DIFF_DISPLAY_MODES,
+      "full",
+    ),
     dedupeWorktreeRows: readBoolean(values?.dedupeWorktreeRows, true),
   };
 }

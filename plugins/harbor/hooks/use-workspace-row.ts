@@ -93,7 +93,7 @@ export function useWorkspaceRow({
   const showDiffCounts = isSidebarRowItemVisible(rowLayout, "diff");
   const showPullRequest = isSidebarRowItemVisible(rowLayout, "pullRequest") && pullRequest !== null;
   const showThreadCount = treeActions.preferences.workspaceShowThreadCount;
-  const showQuickActions = treeActions.preferences.workspaceShowQuickActions;
+  const showQuickActions = treeActions.preferences.workspaceActionsVisibility !== "off";
   const enableHoverPreview = treeActions.preferences.enableHoverPreview;
   const statusDisplay = layoutStatusDisplay(rowLayout);
   const glyphKind = workspaceGlyphKind({

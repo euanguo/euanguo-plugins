@@ -31,12 +31,39 @@ export interface SidebarPresetStore {
   ): Promise<{ readonly deleted: boolean; readonly presets: readonly UserSidebarPreset[] }>;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizeLegacyPresetItem(item: unknown): unknown {
+  if (!isRecord(item) || !isRecord(item.snapshot) || !isRecord(item.snapshot.blocks)) {
+    return item;
+  }
+  const blocks = item.snapshot.blocks;
+  if (
+    blocks.workspaceActionsVisibility === undefined &&
+    blocks.workspaceShowQuickActions === false
+  ) {
+    return {
+      ...item,
+      snapshot: {
+        ...item.snapshot,
+        blocks: {
+          ...blocks,
+          workspaceActionsVisibility: "off",
+        },
+      },
+    };
+  }
+  return item;
+}
+
 export function resolveStoredSidebarPresets(raw: unknown): UserSidebarPreset[] {
   if (!Array.isArray(raw)) return [];
   const seenIds = new Set<string>();
   const resolved: UserSidebarPreset[] = [];
   for (const item of raw) {
-    const parsed = userSidebarPresetSchema.safeParse(item);
+    const parsed = userSidebarPresetSchema.safeParse(normalizeLegacyPresetItem(item));
     if (!parsed.success) continue;
     if (seenIds.has(parsed.data.id)) continue;
     seenIds.add(parsed.data.id);

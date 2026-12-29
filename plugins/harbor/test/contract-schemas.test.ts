@@ -451,5 +451,25 @@ describe("appearanceSchema", () => {
       appearancePatchSchema.safeParse({ featureRowShowHub: "no" }).success,
       false,
     );
+    assert.deepEqual(
+      appearancePatchSchema.parse({
+        workspaceRowLayout: "single-line",
+        diffDisplayMode: "major-only",
+      }),
+      {
+        workspaceRowLayout: "single-line",
+        diffDisplayMode: "major-only",
+      },
+    );
+    assert.equal(
+      appearanceSchema.partial().safeParse({ diffDisplayMode: "summary" })
+        .success,
+      false,
+    );
+    assert.equal(
+      appearanceSchema.partial().safeParse({ workspaceHostScope: "never" })
+        .success,
+      false,
+    );
   });
 });

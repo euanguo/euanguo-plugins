@@ -131,7 +131,7 @@ const SIDEBAR_ROW_ITEM_FORMS: Readonly<
   title: ["truncate", "wrap"],
   project: ["cross-project", "always"],
   branch: ["wide", "compact"],
-  host: ["remote", "always", "icon"],
+  host: ["remote-icon", "remote", "icon", "always"],
   children: ["tree", "chip"],
   time: ["smart", "always", "time-only"],
 };
@@ -147,7 +147,8 @@ export const SIDEBAR_ROW_FORM_LABELS: Readonly<
   always: "Always show",
   wide: "Icon and name",
   compact: "Compact",
-  remote: "Remote hosts only",
+  "remote-icon": "Remote · icon only",
+  remote: "Remote · icon & name",
   tree: "Expandable tree",
   chip: "Count pill only",
   smart: "Smart (hide redundant)",
@@ -160,8 +161,8 @@ export function sidebarRowFormLabel(
   form: SidebarRowItemForm,
 ): string {
   if (itemId === "status" && form === "icon") return "Status glyph";
-  if (itemId === "host" && form === "icon") return "Icon only (hide hostname)";
-  if (itemId === "host" && form === "always") return "All machines";
+  if (itemId === "host" && form === "icon") return "All machines · icon only";
+  if (itemId === "host" && form === "always") return "All machines · icon & name";
   if (itemId === "branch" && form === "compact") return "Icon only";
   if (itemId === "time" && form === "always") return "Always show text";
   return SIDEBAR_ROW_FORM_LABELS[form];
@@ -225,7 +226,7 @@ export const DEFAULT_STORED_ROW_LAYOUT: DefaultStoredLayout = {
     "project:cross-project",
     "branch:wide",
     "conflict",
-    "host:remote",
+    "host:remote-icon",
     "spacer",
     "diff",
     "pullRequest",

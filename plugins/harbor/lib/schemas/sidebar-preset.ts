@@ -12,9 +12,15 @@ import {
   MAX_SIDEBAR_PRESET_NAME_LENGTH,
   SIDEBAR_PRESET_IDS,
   CHILD_EXPANSION_OPTIONS,
+  DIFF_DISPLAY_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
+  WORKSPACE_ACTIONS_VISIBILITIES,
+  WORKSPACE_GLYPH_MODES,
+  WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
 } from "../domain/constants.ts";
@@ -78,8 +84,20 @@ export const sidebarPresetAppearanceSchema = z.object({
   projectShowQuickActions: z.boolean(),
   showInactiveWorktrees: z.boolean(),
   showFeatureLinkRow: z.boolean(),
+  workspaceRowLayout: z.enum(WORKSPACE_ROW_LAYOUT_OPTIONS).default("two-line"),
+  workspaceGlyphMode: z.enum(WORKSPACE_GLYPH_MODES).default("separate"),
+  workspaceActionsVisibility: z
+    .enum(WORKSPACE_ACTIONS_VISIBILITIES)
+    .default("always"),
+  workspaceHostScope: z.enum(HOST_BADGE_SCOPES).default("remote-only"),
+  workspaceHostStyle: z.enum(HOST_BADGE_STYLES).default("icon"),
+  workspaceShowBranch: z.boolean().default(true),
   workspaceShowThreadCount: z.boolean(),
-  workspaceShowQuickActions: z.boolean(),
+  workspaceShowPullRequest: z.boolean().default(true),
+  workspaceShowDiff: z.boolean().default(true),
+  workspaceShowLastActive: z.boolean().default(true),
+  workspaceShowConflict: z.boolean().default(true),
+  diffDisplayMode: z.enum(DIFF_DISPLAY_MODES).default("full"),
   dedupeWorktreeRows: z.boolean().default(true),
 });
 

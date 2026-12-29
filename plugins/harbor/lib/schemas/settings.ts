@@ -8,9 +8,12 @@ import {
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   DEFAULT_PAGE_SIZE,
+  DIFF_DISPLAY_MODES,
   FEATURE_ROW_ICON_OPTIONS,
   FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   MAX_PAGE_SIZE,
   MIN_PAGE_SIZE,
@@ -23,7 +26,10 @@ import {
   SIDEBAR_PRESET_IDS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
   THREAD_SORT_MODES,
+  WORKSPACE_ACTIONS_VISIBILITIES,
+  WORKSPACE_GLYPH_MODES,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   WORKTREE_SORT_MODES,
@@ -45,9 +51,12 @@ export {
   DEFAULT_FEATURE_BASE_BRANCH,
   DEFAULT_FEATURE_BRANCH_TEMPLATE,
   DEFAULT_PAGE_SIZE,
+  DIFF_DISPLAY_MODES,
   FEATURE_ROW_ICON_OPTIONS,
   FEATURES_SURFACE_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   MAX_FEATURE_TEMPLATE_LENGTH,
   MAX_PAGE_SIZE,
   MIN_PAGE_SIZE,
@@ -60,7 +69,10 @@ export {
   SIDEBAR_PRESET_IDS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
   THREAD_SORT_MODES,
+  WORKSPACE_ACTIONS_VISIBILITIES,
+  WORKSPACE_GLYPH_MODES,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   WORKTREE_SORT_MODES,
@@ -80,6 +92,14 @@ export type ProjectBadgeDisplayMode = (typeof PROJECT_BADGE_DISPLAY_OPTIONS)[num
 export type HeaderWorkspaceTabsMode = (typeof HEADER_WORKSPACE_TABS_OPTIONS)[number];
 export type WorkspaceOwnershipMode =
   (typeof WORKSPACE_OWNERSHIP_OPTIONS)[number];
+export type HostBadgeScope = (typeof HOST_BADGE_SCOPES)[number];
+export type HostBadgeStyle = (typeof HOST_BADGE_STYLES)[number];
+export type WorkspaceRowLayoutMode =
+  (typeof WORKSPACE_ROW_LAYOUT_OPTIONS)[number];
+export type WorkspaceGlyphMode = (typeof WORKSPACE_GLYPH_MODES)[number];
+export type WorkspaceActionsVisibility =
+  (typeof WORKSPACE_ACTIONS_VISIBILITIES)[number];
+export type DiffDisplayMode = (typeof DIFF_DISPLAY_MODES)[number];
 export type WorktreeGroupingMode = (typeof WORKTREE_GROUPING_OPTIONS)[number];
 export type SidebarPresetId = (typeof SIDEBAR_PRESET_IDS)[number];
 
@@ -150,8 +170,20 @@ export const appearanceSchema = z.object({
   projectShowQuickActions: z.boolean().default(true),
   showInactiveWorktrees: z.boolean().default(true),
   showFeatureLinkRow: z.boolean().default(true),
+  workspaceRowLayout: z.enum(WORKSPACE_ROW_LAYOUT_OPTIONS).default("two-line"),
+  workspaceGlyphMode: z.enum(WORKSPACE_GLYPH_MODES).default("separate"),
+  workspaceActionsVisibility: z
+    .enum(WORKSPACE_ACTIONS_VISIBILITIES)
+    .default("always"),
+  workspaceHostScope: z.enum(HOST_BADGE_SCOPES).default("remote-only"),
+  workspaceHostStyle: z.enum(HOST_BADGE_STYLES).default("icon"),
+  workspaceShowBranch: z.boolean().default(true),
   workspaceShowThreadCount: z.boolean().default(true),
-  workspaceShowQuickActions: z.boolean().default(true),
+  workspaceShowPullRequest: z.boolean().default(true),
+  workspaceShowDiff: z.boolean().default(true),
+  workspaceShowLastActive: z.boolean().default(true),
+  workspaceShowConflict: z.boolean().default(true),
+  diffDisplayMode: z.enum(DIFF_DISPLAY_MODES).default("full"),
   dedupeWorktreeRows: z.boolean().default(true),
 });
 

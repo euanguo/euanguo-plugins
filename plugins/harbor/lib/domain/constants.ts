@@ -24,6 +24,21 @@ export const CHILD_EXPANSION_OPTIONS = ["expanded", "collapsed"] as const;
 export const PROJECT_BADGE_DISPLAY_OPTIONS = ["icon", "swatch", "dot", "off"] as const;
 export const HEADER_WORKSPACE_TABS_OPTIONS = ["auto", "always", "off"] as const;
 export const WORKSPACE_OWNERSHIP_OPTIONS = ["filesystem", "claimed"] as const;
+export const HOST_BADGE_SCOPES = ["remote-only", "always", "off"] as const;
+export const HOST_BADGE_STYLES = ["icon", "label"] as const;
+export const WORKSPACE_ROW_LAYOUT_OPTIONS = ["single-line", "two-line"] as const;
+export const WORKSPACE_GLYPH_MODES = ["separate", "merged"] as const;
+export const WORKSPACE_ACTIONS_VISIBILITIES = ["always", "hover", "off"] as const;
+export const DIFF_DISPLAY_MODES = ["full", "compact", "major-only", "dot"] as const;
+export const DIFF_MAJOR_THRESHOLD = 50;
+export const WORKSPACE_ROW_BADGE_OPTIONS = [
+  "branch",
+  "threadCount",
+  "pullRequest",
+  "diff",
+  "lastActive",
+  "conflict",
+] as const;
 
 export const PROJECT_SORT_MODES = [
   "manual",
@@ -70,6 +85,13 @@ export type ChildExpansionOption = (typeof CHILD_EXPANSION_OPTIONS)[number];
 export type ProjectBadgeDisplayMode = (typeof PROJECT_BADGE_DISPLAY_OPTIONS)[number];
 export type HeaderWorkspaceTabsMode = (typeof HEADER_WORKSPACE_TABS_OPTIONS)[number];
 export type WorkspaceOwnershipMode = (typeof WORKSPACE_OWNERSHIP_OPTIONS)[number];
+export type HostBadgeScope = (typeof HOST_BADGE_SCOPES)[number];
+export type HostBadgeStyle = (typeof HOST_BADGE_STYLES)[number];
+export type WorkspaceRowLayoutMode = (typeof WORKSPACE_ROW_LAYOUT_OPTIONS)[number];
+export type WorkspaceGlyphMode = (typeof WORKSPACE_GLYPH_MODES)[number];
+export type WorkspaceActionsVisibility = (typeof WORKSPACE_ACTIONS_VISIBILITIES)[number];
+export type DiffDisplayMode = (typeof DIFF_DISPLAY_MODES)[number];
+export type WorkspaceRowBadge = (typeof WORKSPACE_ROW_BADGE_OPTIONS)[number];
 export type WorktreeGroupingMode = (typeof WORKTREE_GROUPING_OPTIONS)[number];
 export type SidebarPresetId = (typeof SIDEBAR_PRESET_IDS)[number];
 export type ProjectSortMode = (typeof PROJECT_SORT_MODES)[number];
@@ -133,6 +155,7 @@ export const SIDEBAR_ROW_ITEM_FORMS = [
   "always",
   "wide",
   "compact",
+  "remote-icon",
   "remote",
   "tree",
   "chip",

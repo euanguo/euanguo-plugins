@@ -20,11 +20,17 @@ import type {
 import { resolvePageSize } from "./paging.ts";
 import {
   CHILD_EXPANSION_OPTIONS,
+  DIFF_DISPLAY_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
+  WORKSPACE_ACTIONS_VISIBILITIES,
+  WORKSPACE_GLYPH_MODES,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
   normalizeFeatureBranchTemplate,
@@ -72,8 +78,18 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   projectShowQuickActions: true,
   showInactiveWorktrees: true,
   showFeatureLinkRow: true,
+  workspaceRowLayout: "two-line",
+  workspaceGlyphMode: "separate",
+  workspaceActionsVisibility: "always",
+  workspaceHostScope: "remote-only",
+  workspaceHostStyle: "icon",
+  workspaceShowBranch: true,
   workspaceShowThreadCount: true,
-  workspaceShowQuickActions: true,
+  workspaceShowPullRequest: true,
+  workspaceShowDiff: true,
+  workspaceShowLastActive: true,
+  workspaceShowConflict: true,
+  diffDisplayMode: "full",
   dedupeWorktreeRows: true,
 };
 
@@ -116,6 +132,18 @@ export function validAppearanceValue(
       return isOption(value, HEADER_WORKSPACE_TABS_OPTIONS);
     case "projectBadgeDisplay":
       return isOption(value, PROJECT_BADGE_DISPLAY_OPTIONS);
+    case "workspaceRowLayout":
+      return isOption(value, WORKSPACE_ROW_LAYOUT_OPTIONS);
+    case "workspaceGlyphMode":
+      return isOption(value, WORKSPACE_GLYPH_MODES);
+    case "workspaceActionsVisibility":
+      return isOption(value, WORKSPACE_ACTIONS_VISIBILITIES);
+    case "workspaceHostScope":
+      return isOption(value, HOST_BADGE_SCOPES);
+    case "workspaceHostStyle":
+      return isOption(value, HOST_BADGE_STYLES);
+    case "diffDisplayMode":
+      return isOption(value, DIFF_DISPLAY_MODES);
     case "pageSize":
       return (
         typeof value === "number" &&
@@ -147,8 +175,12 @@ export function validAppearanceValue(
     case "projectShowQuickActions":
     case "showInactiveWorktrees":
     case "showFeatureLinkRow":
+    case "workspaceShowBranch":
     case "workspaceShowThreadCount":
-    case "workspaceShowQuickActions":
+    case "workspaceShowPullRequest":
+    case "workspaceShowDiff":
+    case "workspaceShowLastActive":
+    case "workspaceShowConflict":
     case "dedupeWorktreeRows":
       return typeof value === "boolean";
   }

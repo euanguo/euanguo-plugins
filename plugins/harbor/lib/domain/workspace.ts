@@ -7,6 +7,7 @@ import type {
   WorkspacePaths,
   WorkspaceProjectDescriptor,
 } from "../schemas/workspace.ts";
+import { DIFF_MAJOR_THRESHOLD, type DiffDisplayMode } from "./constants.ts";
 import { isEphemeralReviewSnapshotPath } from "./ephemeral-snapshot.ts";
 import {
   environmentWorkspaceKey,
@@ -570,4 +571,87 @@ export function formatLineCount(count: number): string {
   if (count < 1000) return String(count);
   const thousands = count / 1000;
   return `${thousands >= 100 ? Math.round(thousands) : Number(thousands.toFixed(1))}k`;
+}
+
+export interface WorkspaceChangeCount {
+  readonly insertions: number;
+  readonly deletions: number;
+}
+
+export type DiffPresentation =
+  | {
+      readonly kind: "full";
+      readonly insertionsText: string | null;
+      readonly deletionsText: string | null;
+      readonly tooltip: string;
+    }
+  | {
+      readonly kind: "compact";
+      readonly text: string;
+      readonly tone: "add" | "del" | "mixed";
+      readonly tooltip: string;
+    }
+  | {
+      readonly kind: "dot";
+      readonly tooltip: string;
+    };
+
+/** Most recent activity timestamp across threads in a workspace and the workspace metadata. */
+export function workspaceLastActiveAt(
+  latestThreadUpdatedAt: number | null,
+  refLastActiveAt: number | null = null,
+): number | null {
+  if (latestThreadUpdatedAt === null) return refLastActiveAt;
+  if (refLastActiveAt === null) return latestThreadUpdatedAt;
+  return Math.max(latestThreadUpdatedAt, refLastActiveAt);
+}
+
+/** Pure diff presentation model shared by sidebar rows, live preview, and visibility guards. */
+export function describeDiffDisplay(
+  changes: WorkspaceChangeCount | null,
+  mode: DiffDisplayMode = "full",
+): DiffPresentation | null {
+  if (changes === null || (changes.insertions <= 0 && changes.deletions <= 0)) {
+    return null;
+  }
+  const total = changes.insertions + changes.deletions;
+  if (mode === "major-only" && total < DIFF_MAJOR_THRESHOLD) {
+    return null;
+  }
+  const tooltip = `Uncommitted changes: +${changes.insertions} -${changes.deletions}`;
+  if (mode === "dot") {
+    return { kind: "dot", tooltip };
+  }
+  if (mode === "full") {
+    return {
+      kind: "full",
+      insertionsText:
+        changes.insertions > 0 ? `+${formatLineCount(changes.insertions)}` : null,
+      deletionsText:
+        changes.deletions > 0 ? `-${formatLineCount(changes.deletions)}` : null,
+      tooltip,
+    };
+  }
+  if (changes.deletions <= 0) {
+    return {
+      kind: "compact",
+      text: `+${formatLineCount(changes.insertions)}`,
+      tone: "add",
+      tooltip,
+    };
+  }
+  if (changes.insertions <= 0) {
+    return {
+      kind: "compact",
+      text: `-${formatLineCount(changes.deletions)}`,
+      tone: "del",
+      tooltip,
+    };
+  }
+  return {
+    kind: "compact",
+    text: `±${formatLineCount(total)}`,
+    tone: "mixed",
+    tooltip,
+  };
 }

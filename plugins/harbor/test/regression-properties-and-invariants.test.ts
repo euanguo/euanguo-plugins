@@ -17,11 +17,17 @@ import { buildInboxView } from "../lib/domain/inbox-view.ts";
 import type { OrganizationSections } from "../lib/domain/organization.ts";
 import {
   CHILD_EXPANSION_OPTIONS,
+  DIFF_DISPLAY_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   PALETTE_PRESET_OPTIONS,
   PROJECT_BADGE_DISPLAY_OPTIONS,
   SIDEBAR_TEXT_SIZE_OPTIONS,
+  WORKSPACE_ACTIONS_VISIBILITIES,
+  WORKSPACE_GLYPH_MODES,
   WORKSPACE_OWNERSHIP_OPTIONS,
+  WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
 } from "../lib/domain/preferences.ts";
@@ -126,8 +132,18 @@ function alternateAppearanceRecord(rng: () => number): AppearanceValues {
     projectShowQuickActions: false,
     showInactiveWorktrees: false,
     showFeatureLinkRow: false,
+    workspaceRowLayout: pick(rng, WORKSPACE_ROW_LAYOUT_OPTIONS.slice(0, 1)),
+    workspaceGlyphMode: pick(rng, WORKSPACE_GLYPH_MODES.slice(1)),
+    workspaceActionsVisibility: pick(rng, WORKSPACE_ACTIONS_VISIBILITIES.slice(1)),
+    workspaceHostScope: pick(rng, HOST_BADGE_SCOPES.slice(1)),
+    workspaceHostStyle: pick(rng, HOST_BADGE_STYLES.slice(1)),
+    workspaceShowBranch: false,
     workspaceShowThreadCount: false,
-    workspaceShowQuickActions: false,
+    workspaceShowPullRequest: false,
+    workspaceShowDiff: false,
+    workspaceShowLastActive: false,
+    workspaceShowConflict: false,
+    diffDisplayMode: pick(rng, DIFF_DISPLAY_MODES.slice(1)),
     dedupeWorktreeRows: false,
   };
 }

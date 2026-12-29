@@ -3,11 +3,21 @@ import { describe, it } from "node:test";
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import {
   activeWorkspaceConflictIds,
+  applyHostAxesToLayout,
   classifyHostDeviceKind,
+  hostAxesFromLayout,
+  hostFormFromAxes,
   inferPrimaryHostId,
+  layoutHostVisibility,
   shortHostLabel,
   shouldShowHostBadge,
 } from "../lib/domain/host-identity.ts";
+import {
+  DEFAULT_SIDEBAR_ROW_LAYOUT,
+  findSidebarRowToken,
+  moveSidebarRowToken,
+  resolveSidebarRowLayout,
+} from "../lib/domain/thread-row-layout.ts";
 import type { WorkspacePaths } from "../lib/domain/workspace.ts";
 
 function thread(
@@ -214,5 +224,83 @@ describe("host identity & conflict detection", () => {
     assert.equal(shortHostLabel("studio"), "studio");
     assert.equal(shortHostLabel("example-host.local"), "example-host");
     assert.equal(shortHostLabel("very-long-workstation-name"), "very-long-wor…");
+  });
+
+  it("maps host visibility and two-axis scope/style helpers across hidden round-trips and spacers", () => {
+    assert.equal(hostFormFromAxes("remote-only", "icon"), "remote-icon");
+    assert.equal(hostFormFromAxes("remote-only", "label"), "remote");
+    assert.equal(hostFormFromAxes("always", "icon"), "icon");
+    assert.equal(hostFormFromAxes("always", "label"), "always");
+
+    assert.deepEqual(hostAxesFromLayout(DEFAULT_SIDEBAR_ROW_LAYOUT), {
+      scope: "remote-only",
+      style: "icon",
+    });
+    assert.deepEqual(layoutHostVisibility(DEFAULT_SIDEBAR_ROW_LAYOUT), {
+      mode: "remote-only",
+      compact: true,
+    });
+
+    const remoteLabel = applyHostAxesToLayout(
+      DEFAULT_SIDEBAR_ROW_LAYOUT,
+      "remote-only",
+      "label",
+    );
+    assert.deepEqual(layoutHostVisibility(remoteLabel), {
+      mode: "remote-only",
+      compact: false,
+    });
+    const hiddenLabel = applyHostAxesToLayout(remoteLabel, "off", "label");
+    assert.deepEqual(layoutHostVisibility(hiddenLabel), {
+      mode: "off",
+      compact: false,
+    });
+    assert.deepEqual(hostAxesFromLayout(hiddenLabel), {
+      scope: "off",
+      style: "label",
+    });
+    assert.equal(findSidebarRowToken(hiddenLabel, "host")?.token.form, "remote");
+
+    // Re-enabling from hidden on bottom lands before the first bottom spacer.
+    const restored = applyHostAxesToLayout(hiddenLabel, "always", "label", "bottom");
+    const bottomSpacer = restored.bottom.findIndex((t) => t.id === "spacer");
+    const hostIdx = restored.bottom.findIndex((t) => t.id === "host");
+    assert.ok(hostIdx >= 0 && hostIdx < bottomSpacer);
+    assert.deepEqual(layoutHostVisibility(restored), {
+      mode: "always",
+      compact: false,
+    });
+
+    // When bottom has no spacer, re-enabling appends cleanly at the end.
+    const noSpacer = resolveSidebarRowLayout({
+      top: ["status:dot", "title:truncate", "spacer", "time:smart"],
+      middle: [],
+      bottom: ["branch:wide"],
+      hidden: ["host:remote-icon"],
+      keep: [],
+    });
+    const appendedBottom = applyHostAxesToLayout(noSpacer, "remote-only", "icon", "bottom");
+    assert.equal(appendedBottom.bottom.at(-1)?.id, "host");
+    assert.equal(appendedBottom.bottom.at(-1)?.form, "remote-icon");
+
+    // When targeting top, re-enabling appends at the end of top.
+    const appendedTop = applyHostAxesToLayout(noSpacer, "always", "icon", "top");
+    assert.equal(appendedTop.top.at(-1)?.id, "host");
+    assert.deepEqual(layoutHostVisibility(appendedTop), {
+      mode: "always",
+      compact: true,
+    });
+
+    // Hiding an icon host remembers "icon" style.
+    const hiddenIcon = applyHostAxesToLayout(
+      moveSidebarRowToken(DEFAULT_SIDEBAR_ROW_LAYOUT, "host", "hidden", 0),
+      "off",
+      "icon",
+    );
+    assert.deepEqual(hostAxesFromLayout(hiddenIcon), {
+      scope: "off",
+      style: "icon",
+    });
+    assert.equal(findSidebarRowToken(hiddenIcon, "host")?.token.form, "remote-icon");
   });
 });

@@ -455,7 +455,7 @@ export function RowLayoutPreview({
                     {ws.count}
                   </span>
                 ) : null}
-                {preferences.workspaceShowQuickActions ? (
+                {preferences.workspaceActionsVisibility !== "off" ? (
                   <Icon name="Plus" className="size-3 text-muted-foreground" aria-hidden />
                 ) : null}
               </div>

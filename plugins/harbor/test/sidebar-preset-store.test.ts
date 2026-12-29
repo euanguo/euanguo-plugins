@@ -99,6 +99,17 @@ describe("sidebar preset store & schemas", () => {
       sidebarRowLayout: _omitted,
       sidebarSectionLayout: _sectionOmitted,
       dedupeWorktreeRows: _dedupeOmitted,
+      workspaceRowLayout: _wsLayout,
+      workspaceGlyphMode: _wsGlyph,
+      workspaceActionsVisibility: _wsActions,
+      workspaceHostScope: _wsHostScope,
+      workspaceHostStyle: _wsHostStyle,
+      workspaceShowBranch: _wsBranch,
+      workspaceShowPullRequest: _wsPr,
+      workspaceShowDiff: _wsDiff,
+      workspaceShowLastActive: _wsLastActive,
+      workspaceShowConflict: _wsConflict,
+      diffDisplayMode: _diffMode,
       ...minimalBlocks
     } = validSnapshot.blocks;
     const normalizedResolved = resolveStoredSidebarPresets([
@@ -112,14 +123,65 @@ describe("sidebar preset store & schemas", () => {
           },
         },
       },
+      {
+        ...validItem,
+        id: "custom-legacy-off",
+        snapshot: {
+          ...validSnapshot,
+          blocks: {
+            ...minimalBlocks,
+            workspaceShowQuickActions: false,
+          },
+        },
+      },
+      {
+        ...validItem,
+        id: "custom-explicit-wins",
+        snapshot: {
+          ...validSnapshot,
+          blocks: {
+            ...minimalBlocks,
+            workspaceShowQuickActions: false,
+            workspaceActionsVisibility: "hover",
+          },
+        },
+      },
+      {
+        ...validItem,
+        id: "custom-array-blocks",
+        snapshot: {
+          ...validSnapshot,
+          blocks: [],
+        },
+      },
+      {
+        ...validItem,
+        id: "custom-null-snapshot",
+        snapshot: null,
+      },
     ]);
-    assert.equal(normalizedResolved.length, 1);
+    assert.equal(normalizedResolved.length, 3);
     assert.deepEqual(normalizedResolved[0]?.snapshot.blocks.sidebarRowLayout, {});
     assert.deepEqual(
       normalizedResolved[0]?.snapshot.blocks.sidebarSectionLayout,
       {},
     );
     assert.equal(normalizedResolved[0]?.snapshot.blocks.dedupeWorktreeRows, true);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceRowLayout, "two-line");
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceGlyphMode, "separate");
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceActionsVisibility, "always");
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceHostScope, "remote-only");
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceHostStyle, "icon");
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowBranch, true);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowPullRequest, true);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowDiff, true);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowLastActive, true);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.workspaceShowConflict, true);
+    assert.equal(normalizedResolved[0]?.snapshot.blocks.diffDisplayMode, "full");
+    assert.equal(normalizedResolved[1]?.id, "custom-legacy-off");
+    assert.equal(normalizedResolved[1]?.snapshot.blocks.workspaceActionsVisibility, "off");
+    assert.equal(normalizedResolved[2]?.id, "custom-explicit-wins");
+    assert.equal(normalizedResolved[2]?.snapshot.blocks.workspaceActionsVisibility, "hover");
   });
 
   it("supports serialized create, unique slugging, update, rename, delete, and max cap", async () => {

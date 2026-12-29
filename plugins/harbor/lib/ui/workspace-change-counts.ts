@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { experimental_useRpcKeyedQuery } from "@get-bb/plugin-sdk/app";
+import type { WorkspaceChangeCount } from "@/lib/domain/workspace";
 import { defineRpcContract } from "./standard-schema.ts";
 import {
   isNonEmptyString,
@@ -59,10 +60,7 @@ const gitReadContract = defineRpcContract({
   },
 });
 
-export interface WorkspaceChangeCount {
-  readonly insertions: number;
-  readonly deletions: number;
-}
+export type { WorkspaceChangeCount } from "@/lib/domain/workspace";
 
 export function useWorkspaceChanges(
   environmentId: string | null,

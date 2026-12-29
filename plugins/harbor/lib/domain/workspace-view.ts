@@ -85,16 +85,39 @@ export type WorkspaceGlyphKind = (typeof WORKSPACE_GLYPH_KINDS)[number];
 export function workspaceGlyphKind(input: {
   readonly rollupKind: string;
   readonly hasPullRequest: boolean;
+  readonly showStatus?: boolean;
 }): WorkspaceGlyphKind {
   if (
-    input.rollupKind === "failed" ||
-    input.rollupKind === "needs-you" ||
-    input.rollupKind === "working" ||
-    input.rollupKind === "unread"
+    input.showStatus !== false &&
+    (input.rollupKind === "failed" ||
+      input.rollupKind === "needs-you" ||
+      input.rollupKind === "working" ||
+      input.rollupKind === "unread")
   ) {
     return "status";
   }
   return input.hasPullRequest ? "pull-request" : "type";
+}
+
+/** Whether a two-line workspace card has any metadata to display on line 2. */
+export function hasWorkspaceCardSecondLine(input: {
+  readonly showBranchDetail: boolean;
+  readonly showConflict: boolean;
+  readonly showHost: boolean;
+  readonly showThreadCount: boolean;
+  readonly showPullRequest: boolean;
+  readonly showDiff: boolean;
+  readonly showLastActive: boolean;
+}): boolean {
+  return (
+    input.showBranchDetail ||
+    input.showConflict ||
+    input.showHost ||
+    input.showThreadCount ||
+    input.showPullRequest ||
+    input.showDiff ||
+    input.showLastActive
+  );
 }
 
 /** Which directory icon a workspace draws when nothing outranks it. */

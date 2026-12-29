@@ -14,6 +14,7 @@ import type {
   SidebarPresetViewOrder,
   UserSidebarPreset,
 } from "../schemas/sidebar-preset.ts";
+import { hostAxesFromLayout } from "./host-identity.ts";
 import type { HarborPreferences } from "./preferences.ts";
 import {
   findSidebarRowItemPlacement,
@@ -61,8 +62,18 @@ const FULL_BLOCKS_BASE: SidebarPresetAppearance = {
   projectShowQuickActions: true,
   showInactiveWorktrees: true,
   showFeatureLinkRow: true,
+  workspaceRowLayout: "two-line",
+  workspaceGlyphMode: "separate",
+  workspaceActionsVisibility: "always",
+  workspaceHostScope: "remote-only",
+  workspaceHostStyle: "icon",
+  workspaceShowBranch: true,
   workspaceShowThreadCount: true,
-  workspaceShowQuickActions: true,
+  workspaceShowPullRequest: true,
+  workspaceShowDiff: true,
+  workspaceShowLastActive: true,
+  workspaceShowConflict: true,
+  diffDisplayMode: "full",
   dedupeWorktreeRows: true,
 };
 
@@ -72,7 +83,7 @@ const WORKSPACE_BOARD_ROW_LAYOUT: SidebarPresetAppearance["sidebarRowLayout"] = 
     "pin",
     "title:truncate",
     "spacer",
-    "host:remote",
+    "host:remote-icon",
     "diff",
     "pullRequest",
     "children:tree",
@@ -120,6 +131,11 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
       },
       sidebarRowLayout: WORKSPACE_BOARD_ROW_LAYOUT,
       worktreeGrouping: "always",
+      workspaceRowLayout: "single-line",
+      workspaceActionsVisibility: "hover",
+      workspaceShowBranch: false,
+      workspaceShowLastActive: false,
+      diffDisplayMode: "compact",
       dedupeWorktreeRows: true,
     },
   },
@@ -147,7 +163,7 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
           "spacer",
           "project:cross-project",
           "branch:compact",
-          "host:remote",
+          "host:remote-icon",
           "pullRequest",
           "children:tree",
           "time:smart",
@@ -193,7 +209,7 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
         hidden: [
           "project:cross-project",
           "conflict",
-          "host:remote",
+          "host:remote-icon",
           "pullRequest",
           "subagents",
           "children:tree",
@@ -228,6 +244,11 @@ export const SIDEBAR_PRESETS: readonly SidebarPresetDefinition[] = [
       },
       sidebarRowLayout: WORKSPACE_BOARD_ROW_LAYOUT,
       worktreeGrouping: "always",
+      workspaceRowLayout: "single-line",
+      workspaceActionsVisibility: "hover",
+      workspaceShowBranch: false,
+      workspaceShowLastActive: false,
+      diffDisplayMode: "compact",
       dedupeWorktreeRows: true,
     },
   },
@@ -279,8 +300,18 @@ export function extractPresetBlocksFromPreferences(
     projectShowQuickActions: preferences.projectShowQuickActions,
     showInactiveWorktrees: preferences.showInactiveWorktrees,
     showFeatureLinkRow: preferences.showFeatureLinkRow,
+    workspaceRowLayout: preferences.workspaceRowLayout,
+    workspaceGlyphMode: preferences.workspaceGlyphMode,
+    workspaceActionsVisibility: preferences.workspaceActionsVisibility,
+    workspaceHostScope: preferences.workspaceHostScope,
+    workspaceHostStyle: preferences.workspaceHostStyle,
+    workspaceShowBranch: preferences.workspaceShowBranch,
     workspaceShowThreadCount: preferences.workspaceShowThreadCount,
-    workspaceShowQuickActions: preferences.workspaceShowQuickActions,
+    workspaceShowPullRequest: preferences.workspaceShowPullRequest,
+    workspaceShowDiff: preferences.workspaceShowDiff,
+    workspaceShowLastActive: preferences.workspaceShowLastActive,
+    workspaceShowConflict: preferences.workspaceShowConflict,
+    diffDisplayMode: preferences.diffDisplayMode,
     dedupeWorktreeRows: preferences.dedupeWorktreeRows,
   };
 }
@@ -364,8 +395,18 @@ export const SIDEBAR_BLOCK_LABELS: Readonly<
   projectShowQuickActions: "Project hover actions",
   showInactiveWorktrees: "Inactive worktrees",
   showFeatureLinkRow: "In-Feature cross-links",
+  workspaceRowLayout: "Workspace card layout",
+  workspaceGlyphMode: "Workspace leading icons",
+  workspaceActionsVisibility: "Workspace quick actions",
+  workspaceHostScope: "Workspace machine scope",
+  workspaceHostStyle: "Workspace machine style",
+  workspaceShowBranch: "Workspace branch subtitle",
   workspaceShowThreadCount: "Workspace thread count",
-  workspaceShowQuickActions: "Workspace quick actions",
+  workspaceShowPullRequest: "Workspace PR badge",
+  workspaceShowDiff: "Workspace diff counts",
+  workspaceShowLastActive: "Workspace last active",
+  workspaceShowConflict: "Workspace conflict marker",
+  diffDisplayMode: "Diff display mode",
   dedupeWorktreeRows: "Dedupe worktree rows",
 };
 
@@ -467,6 +508,7 @@ export function matchSidebarPreset(input: {
 }
 
 export interface SidebarElementCapabilities {
+  readonly sidebarMode: SidebarMode;
   readonly featuresModuleActive: boolean;
   readonly featuresModuleNote: string | null;
   readonly worktreeGroupingApplicable: boolean;
@@ -487,6 +529,10 @@ export interface SidebarElementCapabilities {
   readonly defaultChildExpansionNote: string | null;
   readonly dedupeWorktreeRowsApplicable: boolean;
   readonly dedupeWorktreeRowsNote: string | null;
+  readonly workspaceHostStyleApplicable: boolean;
+  readonly workspaceHostStyleNote: string | null;
+  readonly workspaceBranchSubtitleApplicable: boolean;
+  readonly workspaceBranchSubtitleNote: string | null;
   readonly remoteHostNote: string | null;
 }
 
@@ -521,12 +567,16 @@ export function resolveSidebarCapabilities(input: {
   const childPlacement = findSidebarRowItemPlacement(sidebarRowLayout, "children");
   const childTreeActive =
     childPlacement.visible && (childPlacement.form ?? "tree") === "tree";
-  const hostPlacement = findSidebarRowItemPlacement(sidebarRowLayout, "host");
-  const hostRemoteMode =
-    hostPlacement.visible && (hostPlacement.form ?? "remote") === "remote";
+  const hostRemoteMode = isWorkspaces
+    ? preferences.workspaceHostScope === "remote-only"
+    : hostAxesFromLayout(sidebarRowLayout).scope === "remote-only";
+  const workspaceHostStyleApplicable = preferences.workspaceHostScope !== "off";
+  const workspaceBranchSubtitleApplicable =
+    preferences.worktreeLabel !== "branch-only";
   const branchVisible = isSidebarRowItemVisible(sidebarRowLayout, "branch");
 
   return {
+    sidebarMode,
     featuresModuleActive,
     featuresModuleNote: featuresModuleActive
       ? null
@@ -577,6 +627,14 @@ export function resolveSidebarCapabilities(input: {
         ? "Note: Branch block is currently Hidden."
         : null
       : "Applies inside Tree mode when threads are grouped under expandable worktree headers.",
+    workspaceHostStyleApplicable,
+    workspaceHostStyleNote: workspaceHostStyleApplicable
+      ? null
+      : "Set Machine badge scope to Remote or All to choose Icon vs Name.",
+    workspaceBranchSubtitleApplicable,
+    workspaceBranchSubtitleNote: workspaceBranchSubtitleApplicable
+      ? null
+      : "Worktree label is set to Branch only, so there is no separate branch subtitle.",
     remoteHostNote:
       hostRemoteMode && hostCount !== undefined && hostCount <= 1
         ? "Only one machine is currently detected, so Remote-only stays quiet until another host appears."

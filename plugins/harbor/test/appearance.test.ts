@@ -12,10 +12,11 @@ import {
 describe("appearance:v2 domain model", () => {
   it("stores under appearance:v2 with curated keys only and zero hex overrides", () => {
     assert.equal(APPEARANCE_KV_KEY, "appearance:v2");
-    assert.equal(APPEARANCE_KEYS.length, 36);
+    assert.equal(APPEARANCE_KEYS.length, 46);
     for (const key of APPEARANCE_KEYS) {
       assert.equal(key.endsWith("Color"), false);
     }
+    assert.equal("workspaceShowQuickActions" in APPEARANCE_DEFAULTS, false);
     assert.equal("rowLayout" in APPEARANCE_DEFAULTS, false);
     assert.equal("rowDetails" in APPEARANCE_DEFAULTS, false);
     assert.equal("rowDensity" in APPEARANCE_DEFAULTS, false);
@@ -129,6 +130,27 @@ describe("appearance:v2 domain model", () => {
     assert.equal(validAppearanceValue("sidebarTextSize", "xl"), false);
     assert.equal(normalizeAppearanceValue("sidebarTextSize", "large"), "large");
     assert.equal(normalizeAppearanceValue("sidebarTextSize", "huge"), undefined);
+
+    assert.equal(validAppearanceValue("workspaceRowLayout", "single-line"), true);
+    assert.equal(validAppearanceValue("workspaceRowLayout", "three-line"), false);
+    assert.equal(validAppearanceValue("workspaceGlyphMode", "merged"), true);
+    assert.equal(validAppearanceValue("workspaceGlyphMode", "stacked"), false);
+    assert.equal(validAppearanceValue("workspaceActionsVisibility", "hover"), true);
+    assert.equal(validAppearanceValue("workspaceActionsVisibility", "never"), false);
+    assert.equal(validAppearanceValue("workspaceHostScope", "remote-only"), true);
+    assert.equal(validAppearanceValue("workspaceHostScope", "none"), false);
+    assert.equal(validAppearanceValue("workspaceHostStyle", "label"), true);
+    assert.equal(validAppearanceValue("workspaceHostStyle", "pill"), false);
+    assert.equal(validAppearanceValue("diffDisplayMode", "major-only"), true);
+    assert.equal(validAppearanceValue("diffDisplayMode", "summary"), false);
+    assert.equal(normalizeAppearanceValue("diffDisplayMode", "compact"), "compact");
+    assert.equal(normalizeAppearanceValue("diffDisplayMode", "bad"), undefined);
+    assert.equal(validAppearanceValue("workspaceShowBranch", false), true);
+    assert.equal(validAppearanceValue("workspaceShowPullRequest", false), true);
+    assert.equal(validAppearanceValue("workspaceShowDiff", false), true);
+    assert.equal(validAppearanceValue("workspaceShowLastActive", false), true);
+    assert.equal(validAppearanceValue("workspaceShowConflict", false), true);
+    assert.equal(normalizeAppearanceValue("workspaceShowDiff", "yes"), undefined);
 
     assert.equal(normalizeAppearanceValue("pageSize", 0), 1);
     assert.equal(normalizeAppearanceValue("pageSize", 999), 100);

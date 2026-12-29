@@ -21,6 +21,7 @@ import {
   setSidebarRowLineKept,
   setSidebarRowTokenForm,
   SIDEBAR_ROW_ITEMS,
+  sidebarRowFormLabel,
   storedSidebarRowLayout,
   toggleSidebarRowItemVisibility,
 } from "../lib/domain/thread-row-layout.ts";
@@ -36,8 +37,12 @@ describe("lane-based sidebar thread row layout engine", () => {
     assert.equal(layoutRowStatusLabel(resolved), "smart");
     assert.deepEqual(layoutHostVisibility(resolved), {
       mode: "remote-only",
-      compact: false,
+      compact: true,
     });
+    assert.equal(sidebarRowFormLabel("host", "remote-icon"), "Remote · icon only");
+    assert.equal(sidebarRowFormLabel("host", "remote"), "Remote · icon & name");
+    assert.equal(sidebarRowFormLabel("host", "icon"), "All machines · icon only");
+    assert.equal(sidebarRowFormLabel("host", "always"), "All machines · icon & name");
 
     // Forward compatibility: unknown tokens are skipped, and newly introduced items
     // omitted from an older saved layout append cleanly onto their default lanes.

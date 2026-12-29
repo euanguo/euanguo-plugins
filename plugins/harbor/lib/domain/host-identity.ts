@@ -4,14 +4,23 @@
  */
 
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import type {
+  HostBadgeScope,
+  HostBadgeStyle,
+  SidebarRowItemForm,
+} from "./constants.ts";
 import { threadIsWorking } from "./inbox.ts";
 import {
   findSidebarRowItemPlacement,
+  findSidebarRowToken,
+  moveSidebarRowToken,
+  setSidebarRowTokenForm,
   type SidebarRowLayout,
 } from "./thread-row-layout.ts";
 import { threadEnvironmentIds, type WorkspacePaths } from "./workspace.ts";
 
-export type HostBadgeMode = "off" | "remote-only" | "always";
+export type { HostBadgeScope, HostBadgeStyle };
+export type HostBadgeMode = HostBadgeScope;
 
 export type HostDeviceKind = "laptop" | "desktop" | "cloud" | "server";
 
@@ -166,6 +175,9 @@ export function layoutHostVisibility(layout: SidebarRowLayout): {
   if (!placement.visible) {
     return { mode: "off", compact: false };
   }
+  if (placement.form === "remote-icon") {
+    return { mode: "remote-only", compact: true };
+  }
   if (placement.form === "icon") {
     return { mode: "always", compact: true };
   }
@@ -173,6 +185,73 @@ export function layoutHostVisibility(layout: SidebarRowLayout): {
     return { mode: "always", compact: false };
   }
   return { mode: "remote-only", compact: false };
+}
+
+/** Map visible host scope + style axes to the stored `sidebarRowLayout` host token form. */
+export function hostFormFromAxes(
+  scope: Exclude<HostBadgeScope, "off">,
+  style: HostBadgeStyle,
+): SidebarRowItemForm {
+  if (scope === "always") {
+    return style === "icon" ? "icon" : "always";
+  }
+  return style === "icon" ? "remote-icon" : "remote";
+}
+
+/**
+ * Read both host axes from `sidebarRowLayout`, inspecting hidden tokens so the
+ * remembered icon/label style survives toggling scope to `"off"` and back.
+ */
+export function hostAxesFromLayout(layout: SidebarRowLayout): {
+  readonly scope: HostBadgeScope;
+  readonly style: HostBadgeStyle;
+} {
+  const found = findSidebarRowToken(layout, "host");
+  const form = found?.token.form ?? null;
+  const style: HostBadgeStyle =
+    form === "remote-icon" || form === "icon" ? "icon" : "label";
+  if (!found || found.line === "hidden") {
+    return { scope: "off", style };
+  }
+  if (form === "icon" || form === "always") {
+    return { scope: "always", style };
+  }
+  return { scope: "remote-only", style };
+}
+
+/**
+ * Update `sidebarRowLayout` from independent scope & style axes without losing
+ * the preferred style while hidden or pushing `host` past the bottom spacer.
+ */
+export function applyHostAxesToLayout(
+  layout: SidebarRowLayout,
+  scope: HostBadgeScope,
+  style: HostBadgeStyle,
+  defaultLine: "top" | "bottom" = "bottom",
+): SidebarRowLayout {
+  const found = findSidebarRowToken(layout, "host");
+  if (!found) return layout;
+  if (scope === "off") {
+    const withForm = setSidebarRowTokenForm(
+      layout,
+      "host",
+      hostFormFromAxes("remote-only", style),
+    );
+    return found.line === "hidden"
+      ? withForm
+      : moveSidebarRowToken(withForm, "host", "hidden", Number.POSITIVE_INFINITY);
+  }
+  let ensured = layout;
+  if (found.line === "hidden") {
+    const spacerIndex =
+      defaultLine === "bottom"
+        ? layout.bottom.findIndex((token) => token.id === "spacer")
+        : -1;
+    const insertIndex =
+      spacerIndex >= 0 ? spacerIndex : layout[defaultLine].length;
+    ensured = moveSidebarRowToken(layout, "host", defaultLine, insertIndex);
+  }
+  return setSidebarRowTokenForm(ensured, "host", hostFormFromAxes(scope, style));
 }
 
 /**

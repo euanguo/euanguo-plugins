@@ -14,6 +14,10 @@ import {
   resolvePalette,
   SEMANTIC_COLOR_ROLES,
   visibleFeatureRowIconCount,
+  visibleWorkspaceRowBadgeCount,
+  WORKSPACE_ROW_BADGE_ITEMS,
+  WORKSPACE_ROW_BADGE_OPTIONS,
+  workspaceRowBadgePatch,
 } from "../lib/domain/preferences.ts";
 
 import {
@@ -77,8 +81,18 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.projectShowQuickActions, true);
     assert.equal(prefs.showInactiveWorktrees, true);
     assert.equal(prefs.showFeatureLinkRow, true);
+    assert.equal(prefs.workspaceRowLayout, "two-line");
+    assert.equal(prefs.workspaceGlyphMode, "separate");
+    assert.equal(prefs.workspaceActionsVisibility, "always");
+    assert.equal(prefs.workspaceHostScope, "remote-only");
+    assert.equal(prefs.workspaceHostStyle, "icon");
+    assert.equal(prefs.workspaceShowBranch, true);
     assert.equal(prefs.workspaceShowThreadCount, true);
-    assert.equal(prefs.workspaceShowQuickActions, true);
+    assert.equal(prefs.workspaceShowPullRequest, true);
+    assert.equal(prefs.workspaceShowDiff, true);
+    assert.equal(prefs.workspaceShowLastActive, true);
+    assert.equal(prefs.workspaceShowConflict, true);
+    assert.equal(prefs.diffDisplayMode, "full");
     assert.equal(prefs.dedupeWorktreeRows, true);
   });
 
@@ -124,8 +138,18 @@ describe("resolveHarborPreferences", () => {
       projectShowQuickActions: false,
       showInactiveWorktrees: false,
       showFeatureLinkRow: false,
+      workspaceRowLayout: "single-line",
+      workspaceGlyphMode: "merged",
+      workspaceActionsVisibility: "hover",
+      workspaceHostScope: "always",
+      workspaceHostStyle: "label",
+      workspaceShowBranch: false,
       workspaceShowThreadCount: false,
-      workspaceShowQuickActions: false,
+      workspaceShowPullRequest: false,
+      workspaceShowDiff: false,
+      workspaceShowLastActive: false,
+      workspaceShowConflict: false,
+      diffDisplayMode: "major-only",
       dedupeWorktreeRows: false,
     });
     assert.equal(featuresSurfaceModeFromLayout(prefs.sidebarSectionLayout), "auto");
@@ -159,8 +183,18 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.projectShowQuickActions, false);
     assert.equal(prefs.showInactiveWorktrees, false);
     assert.equal(prefs.showFeatureLinkRow, false);
+    assert.equal(prefs.workspaceRowLayout, "single-line");
+    assert.equal(prefs.workspaceGlyphMode, "merged");
+    assert.equal(prefs.workspaceActionsVisibility, "hover");
+    assert.equal(prefs.workspaceHostScope, "always");
+    assert.equal(prefs.workspaceHostStyle, "label");
+    assert.equal(prefs.workspaceShowBranch, false);
     assert.equal(prefs.workspaceShowThreadCount, false);
-    assert.equal(prefs.workspaceShowQuickActions, false);
+    assert.equal(prefs.workspaceShowPullRequest, false);
+    assert.equal(prefs.workspaceShowDiff, false);
+    assert.equal(prefs.workspaceShowLastActive, false);
+    assert.equal(prefs.workspaceShowConflict, false);
+    assert.equal(prefs.diffDisplayMode, "major-only");
     assert.equal(prefs.dedupeWorktreeRows, false);
   });
 
@@ -171,6 +205,13 @@ describe("resolveHarborPreferences", () => {
       sidebarSectionLayout: "bad",
       projectBadgeDisplay: "emoji",
       headerWorkspaceTabs: 123,
+      workspaceRowLayout: "three-line",
+      workspaceGlyphMode: "stacked",
+      workspaceActionsVisibility: "sometimes",
+      workspaceHostScope: "never",
+      workspaceHostStyle: "badge",
+      diffDisplayMode: "minimal",
+      workspaceShowBranch: "no",
       dedupeWorktreeRows: "sometimes",
     });
     assert.equal(prefs.worktreeGrouping, "flat");
@@ -179,6 +220,13 @@ describe("resolveHarborPreferences", () => {
     assert.deepEqual(prefs.sidebarSectionLayout, DEFAULT_SIDEBAR_SECTION_LAYOUT);
     assert.equal(prefs.projectBadgeDisplay, "icon");
     assert.equal(prefs.headerWorkspaceTabs, "auto");
+    assert.equal(prefs.workspaceRowLayout, "two-line");
+    assert.equal(prefs.workspaceGlyphMode, "separate");
+    assert.equal(prefs.workspaceActionsVisibility, "always");
+    assert.equal(prefs.workspaceHostScope, "remote-only");
+    assert.equal(prefs.workspaceHostStyle, "icon");
+    assert.equal(prefs.diffDisplayMode, "full");
+    assert.equal(prefs.workspaceShowBranch, true);
     assert.equal(prefs.dedupeWorktreeRows, true);
   });
 
@@ -353,5 +401,28 @@ describe("resolveHarborPreferences", () => {
     );
     const resetPrefs = resolveHarborPreferences(ALL_FEATURE_ROW_ICONS_PATCH);
     assert.equal(visibleFeatureRowIconCount(resetPrefs.featureRowIcons), 4);
+  });
+
+  it("maps Workspace row badge patches and counts enabled badges", () => {
+    assert.deepEqual(WORKSPACE_ROW_BADGE_OPTIONS, [
+      "branch",
+      "threadCount",
+      "pullRequest",
+      "diff",
+      "lastActive",
+      "conflict",
+    ]);
+    assert.equal(WORKSPACE_ROW_BADGE_ITEMS.length, 6);
+    assert.deepEqual(workspaceRowBadgePatch("branch", false), {
+      workspaceShowBranch: false,
+    });
+    assert.deepEqual(workspaceRowBadgePatch("lastActive", false), {
+      workspaceShowLastActive: false,
+    });
+    const prefs = resolveHarborPreferences({
+      workspaceShowBranch: false,
+      workspaceShowDiff: false,
+    });
+    assert.equal(visibleWorkspaceRowBadgeCount(prefs), 4);
   });
 });

@@ -6,10 +6,19 @@ import type { AppearanceKey } from "@/lib/domain/appearance";
 import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
+  type DiffDisplayMode,
+  type HostBadgeScope,
+  type HostBadgeStyle,
   type SidebarRowItemForm,
   type SidebarRowItemId,
+  type WorkspaceActionsVisibility,
+  type WorkspaceGlyphMode,
+  type WorkspaceRowLayoutMode,
 } from "@/lib/domain/constants";
-import type { HarborPreferences } from "@/lib/domain/preferences";
+import {
+  WORKSPACE_ROW_BADGE_ITEMS,
+  type HarborPreferences,
+} from "@/lib/domain/preferences";
 import type { SidebarElementCapabilities } from "@/lib/domain/sidebar-presets";
 import {
   findSidebarSectionPlacement,
@@ -86,6 +95,46 @@ export const WORKSPACE_OWNERSHIP_SEGMENT_OPTIONS: readonly ControlOption[] = [
   { value: "claimed", label: "Claimed only" },
 ];
 
+export const WORKSPACE_ROW_LAYOUT_SEGMENT_OPTIONS: readonly ControlOption<WorkspaceRowLayoutMode>[] =
+  [
+    { value: "single-line", label: "1-line" },
+    { value: "two-line", label: "2-line" },
+  ];
+
+export const WORKSPACE_GLYPH_SEGMENT_OPTIONS: readonly ControlOption<WorkspaceGlyphMode>[] =
+  [
+    { value: "separate", label: "Separate" },
+    { value: "merged", label: "Merged" },
+  ];
+
+export const WORKSPACE_ACTIONS_SEGMENT_OPTIONS: readonly ControlOption<WorkspaceActionsVisibility>[] =
+  [
+    { value: "always", label: "Always" },
+    { value: "hover", label: "Hover" },
+    { value: "off", label: "Off" },
+  ];
+
+export const HOST_SCOPE_SEGMENT_OPTIONS: readonly ControlOption<HostBadgeScope>[] =
+  [
+    { value: "remote-only", label: "Remote" },
+    { value: "always", label: "All" },
+    { value: "off", label: "Off" },
+  ];
+
+export const HOST_STYLE_SEGMENT_OPTIONS: readonly ControlOption<HostBadgeStyle>[] =
+  [
+    { value: "icon", label: "Icon" },
+    { value: "label", label: "Name" },
+  ];
+
+export const DIFF_DISPLAY_SEGMENT_OPTIONS: readonly ControlOption<DiffDisplayMode>[] =
+  [
+    { value: "full", label: "Full" },
+    { value: "compact", label: "±Total" },
+    { value: "major-only", label: "≥50L" },
+    { value: "dot", label: "Dot" },
+  ];
+
 export const STUDIO_BOOL_SPECS: readonly StudioBoolSpec[] = [
   {
     id: "showGroupHeaders",
@@ -159,22 +208,24 @@ export const STUDIO_BOOL_SPECS: readonly StudioBoolSpec[] = [
     hint: "Folded drawer for quiet worktrees",
     read: (p) => p.showInactiveWorktrees,
   },
-  {
-    id: "workspaceShowThreadCount",
-    patchKey: "workspaceShowThreadCount",
-    group: "containers",
-    label: "Workspace thread count",
-    hint: "Conversation badge on Workspaces",
-    read: (p) => p.workspaceShowThreadCount,
-  },
-  {
-    id: "workspaceShowQuickActions",
-    patchKey: "workspaceShowQuickActions",
-    group: "containers",
-    label: "Workspace actions",
-    hint: "New chat & context menu buttons",
-    read: (p) => p.workspaceShowQuickActions,
-  },
+  ...WORKSPACE_ROW_BADGE_ITEMS.map(
+    (badge): StudioBoolSpec => ({
+      id: badge.appearanceKey,
+      patchKey: badge.appearanceKey,
+      group: "containers",
+      label: badge.label,
+      hint: badge.hint,
+      ...(badge.id === "branch"
+        ? {
+            isDisabled: (c: SidebarElementCapabilities) =>
+              !c.workspaceBranchSubtitleApplicable,
+            resolveHint: (c: SidebarElementCapabilities) =>
+              c.workspaceBranchSubtitleNote ?? undefined,
+          }
+        : {}),
+      read: (p: HarborPreferences) => p[badge.appearanceKey],
+    }),
+  ),
   {
     id: "showFeatureLinkRow",
     patchKey: "showFeatureLinkRow",
@@ -228,7 +279,7 @@ export const QUICK_ONE_LINE_LAYOUT = resolveSidebarRowLayout({
     "pin",
     "title:truncate",
     "spacer",
-    "host:remote",
+    "host:remote-icon",
     "diff",
     "pullRequest",
     "children:tree",

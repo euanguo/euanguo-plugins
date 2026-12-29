@@ -403,11 +403,13 @@ export function ViewMenuBlocksTab({
   const hostP = findSidebarRowItemPlacement(rowLayout, "host");
   const hostChoice = !hostP.visible
     ? "off"
-    : hostP.form === "icon"
-      ? "icon"
-      : hostP.form === "always"
-        ? "always"
-        : "remote";
+    : hostP.form === "remote-icon"
+      ? "remote-icon"
+      : hostP.form === "icon"
+        ? "icon"
+        : hostP.form === "always"
+          ? "always"
+          : "remote";
   const featP = findSidebarSectionPlacement(sectionLayout, "featuresSwitch");
   const featuresChoice: QuickFeaturesChoice =
     featP.zone === "hidden" ? "off" : featP.token.form === "auto" ? "auto" : "always";
@@ -511,8 +513,14 @@ export function ViewMenuBlocksTab({
       <QuickSegmentedRow
         label="Machine badge"
         value={hostChoice}
-        options={["remote", "always", "icon", "off"] as const}
-        labels={{ remote: "Remote", always: "All", icon: "Icon", off: "Off" }}
+        options={["remote-icon", "remote", "icon", "always", "off"] as const}
+        labels={{
+          "remote-icon": "R·Icon",
+          remote: "Remote",
+          icon: "A·Icon",
+          always: "All",
+          off: "Off",
+        }}
         note={capabilities.remoteHostNote}
         onChange={(next) => saveRowLayout(applyRowTokenChoice(rowLayout, "host", next, "bottom"))}
       />

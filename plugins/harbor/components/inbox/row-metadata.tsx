@@ -8,11 +8,14 @@ import {
   type HostDeviceKind,
   type HostSummary,
 } from "@/lib/domain/host-identity";
+import type { DiffDisplayMode } from "@/lib/domain/constants";
 import { pullRequestPresentation } from "@/lib/domain/pull-request-presentation";
 import type { WorkspacePullRequest } from "@/lib/domain/pull-request";
-import { formatLineCount } from "@/lib/domain/workspace";
+import {
+  describeDiffDisplay,
+  type WorkspaceChangeCount,
+} from "@/lib/domain/workspace";
 import { cn } from "@/lib/ui/utils";
-import type { WorkspaceChangeCount } from "@/lib/ui/workspace-change-counts";
 
 export function PullRequestMetadata({
   pullRequest,
@@ -235,11 +238,14 @@ export function HostDeviceBadge({
       {resolvedIcon !== null ? (
         <HostIcon
           name={resolvedIcon}
-          className="size-2.5 shrink-0 opacity-85"
+          className={cn(compact ? "size-3" : "size-2.5", "shrink-0 opacity-85")}
           aria-hidden
         />
       ) : (
-        <HostDeviceIcon kind={kind} className="size-2.5 opacity-85" />
+        <HostDeviceIcon
+          kind={kind}
+          className={cn(compact ? "size-3" : "size-2.5", "opacity-85")}
+        />
       )}
       {compact ? (
         <span className="sr-only">{title}</span>
@@ -253,32 +259,67 @@ export function HostDeviceBadge({
 /** Uncommitted git additions/deletions badge shared by workspace and thread rows. */
 export function ChangeCounts({
   changes,
+  mode = "full",
   className,
 }: {
   readonly changes: WorkspaceChangeCount | null;
+  readonly mode?: DiffDisplayMode;
   readonly className?: string;
 }) {
-  if (changes === null || (changes.insertions === 0 && changes.deletions === 0)) {
-    return null;
+  const desc = describeDiffDisplay(changes, mode);
+  if (desc === null) return null;
+  if (desc.kind === "dot") {
+    return (
+      <span
+        data-harbor-diff-counts=""
+        data-harbor-diff-mode="dot"
+        title={desc.tooltip}
+        className={cn(
+          "pointer-events-none inline-flex shrink-0 items-center justify-center",
+          className,
+        )}
+      >
+        <span aria-hidden className="size-1.5 rounded-full bg-amber-500/85" />
+        <span className="sr-only">{desc.tooltip}</span>
+      </span>
+    );
+  }
+  if (desc.kind === "compact") {
+    const toneClass =
+      desc.tone === "add"
+        ? "text-success-foreground"
+        : desc.tone === "del"
+          ? "text-destructive"
+          : "text-muted-foreground";
+    return (
+      <span
+        data-harbor-diff-counts=""
+        data-harbor-diff-mode={mode}
+        title={desc.tooltip}
+        className={cn(
+          "pointer-events-none inline-flex shrink-0 items-center font-mono text-2xs tabular-nums",
+          toneClass,
+          className,
+        )}
+      >
+        {desc.text}
+      </span>
+    );
   }
   return (
     <span
       data-harbor-diff-counts=""
-      title={`Uncommitted changes: +${changes.insertions} -${changes.deletions}`}
+      title={desc.tooltip}
       className={cn(
         "pointer-events-none inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs tabular-nums",
         className,
       )}
     >
-      {changes.insertions > 0 ? (
-        <span className="text-success-foreground">
-          +{formatLineCount(changes.insertions)}
-        </span>
+      {desc.insertionsText !== null ? (
+        <span className="text-success-foreground">{desc.insertionsText}</span>
       ) : null}
-      {changes.deletions > 0 ? (
-        <span className="text-destructive">
-          -{formatLineCount(changes.deletions)}
-        </span>
+      {desc.deletionsText !== null ? (
+        <span className="text-destructive">{desc.deletionsText}</span>
       ) : null}
     </span>
   );

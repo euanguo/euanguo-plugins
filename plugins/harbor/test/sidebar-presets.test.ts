@@ -40,7 +40,7 @@ describe("sidebar presets and element capabilities", () => {
         "clean-workspaces",
       ],
     );
-    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 27);
+    assert.equal(SIDEBAR_PRESET_BLOCK_KEYS.length, 37);
 
     for (const preset of SIDEBAR_PRESETS) {
       const parsed = appearancePatchSchema.safeParse(preset.appearance);
@@ -109,6 +109,11 @@ describe("sidebar presets and element capabilities", () => {
     assert.equal(featuresSurfaceModeFromLayout(cleanWsSections), "off");
     assert.equal(isSidebarSectionVisible(cleanWsSections, "modeSwitcher"), false);
     assert.equal(isSidebarSectionVisible(cleanWsSections, "groupTabs"), true);
+    assert.equal(cleanWorkspaces.appearance.workspaceRowLayout, "single-line");
+    assert.equal(cleanWorkspaces.appearance.workspaceActionsVisibility, "hover");
+    assert.equal(cleanWorkspaces.appearance.workspaceShowBranch, false);
+    assert.equal(cleanWorkspaces.appearance.workspaceShowLastActive, false);
+    assert.equal(cleanWorkspaces.appearance.diffDisplayMode, "compact");
     assert.equal(cleanWorkspaces.appearance.dedupeWorktreeRows, true);
 
     const focusStream = getSidebarPreset("focus-stream");
@@ -229,7 +234,7 @@ describe("sidebar presets and element capabilities", () => {
         sidebarRowLayout: {
           top: ["status:dot", "pin", "title:truncate", "spacer", "time:smart"],
           middle: [],
-          bottom: ["host:remote", "children:chip"],
+          bottom: ["host:remote-icon", "children:chip"],
           hidden: [],
           keep: [],
         },
@@ -240,6 +245,7 @@ describe("sidebar presets and element capabilities", () => {
       preferences: treePrefs,
       hostCount: 1,
     });
+    assert.equal(treeCaps.sidebarMode, "threads");
     assert.equal(treeCaps.featuresModuleActive, false);
     assert.ok(treeCaps.featuresModuleNote !== null);
     assert.equal(treeCaps.worktreeGroupingApplicable, true);
@@ -269,6 +275,7 @@ describe("sidebar presets and element capabilities", () => {
       preferences: focusPrefs,
       hostCount: 2,
     });
+    assert.equal(focusCaps.sidebarMode, "focus");
     assert.equal(focusCaps.featuresModuleActive, true);
     assert.equal(focusCaps.worktreeGroupingApplicable, false);
     assert.equal(focusCaps.showWorkingSectionApplicable, false);
@@ -284,6 +291,8 @@ describe("sidebar presets and element capabilities", () => {
     const workspacePrefs = resolveHarborPreferences(
       resolveAppearance({
         ...APPEARANCE_DEFAULTS,
+        worktreeLabel: "branch-only",
+        workspaceHostScope: "remote-only",
         sidebarRowLayout: {
           top: ["status:dot", "title:truncate", "spacer", "time:smart"],
           middle: [],
@@ -296,10 +305,31 @@ describe("sidebar presets and element capabilities", () => {
     const workspaceCaps = resolveSidebarCapabilities({
       sidebarMode: "workspaces",
       preferences: workspacePrefs,
-      hostCount: 2,
+      hostCount: 1,
     });
+    assert.equal(workspaceCaps.sidebarMode, "workspaces");
     assert.equal(workspaceCaps.showPinnedSectionApplicable, false);
     assert.equal(workspaceCaps.projectBadgeApplicable, false);
+    assert.equal(workspaceCaps.workspaceHostStyleApplicable, true);
+    assert.equal(workspaceCaps.workspaceHostStyleNote, null);
+    assert.equal(workspaceCaps.workspaceBranchSubtitleApplicable, false);
+    assert.ok(workspaceCaps.workspaceBranchSubtitleNote !== null);
+    assert.ok(workspaceCaps.remoteHostNote !== null);
+
+    const workspaceHostOffPrefs = resolveHarborPreferences(
+      resolveAppearance({
+        ...APPEARANCE_DEFAULTS,
+        workspaceHostScope: "off",
+      }),
+    );
+    const workspaceHostOffCaps = resolveSidebarCapabilities({
+      sidebarMode: "workspaces",
+      preferences: workspaceHostOffPrefs,
+      hostCount: 1,
+    });
+    assert.equal(workspaceHostOffCaps.workspaceHostStyleApplicable, false);
+    assert.ok(workspaceHostOffCaps.workspaceHostStyleNote !== null);
+    assert.equal(workspaceHostOffCaps.remoteHostNote, null);
   });
 
   it("diffs customized preset blocks against a baseline in stable Studio order", () => {

@@ -5,11 +5,16 @@ import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 import { buildInboxView } from "../lib/domain/inbox-view.ts";
 import type { ThreadFamily } from "../lib/domain/inbox.ts";
 import { rollupThreads } from "../lib/domain/rollup.ts";
-import type { WorkspaceEnvironmentDescriptor } from "../lib/domain/workspace.ts";
+import {
+  describeDiffDisplay,
+  workspaceLastActiveAt,
+  type WorkspaceEnvironmentDescriptor,
+} from "../lib/domain/workspace.ts";
 import type { Workspace } from "../lib/domain/workspace-index.ts";
 import { personalWorkspaceKey } from "../lib/domain/workspace-key.ts";
 import { workspaceTabs } from "../lib/domain/workspace-tabs.ts";
 import {
+  hasWorkspaceCardSecondLine,
   workspaceGlyphKind,
   workspaceNewThreadAction,
   workspaceOpenTarget,
@@ -209,6 +214,84 @@ describe("a workspace row's leading glyph", () => {
     assert.equal(workspaceGlyphKind({ rollupKind: "unread", hasPullRequest: false }), "status");
     assert.equal(workspaceGlyphKind({ rollupKind: "inactive", hasPullRequest: true }), "pull-request");
     assert.equal(workspaceGlyphKind({ rollupKind: "stale", hasPullRequest: false }), "type");
+    assert.equal(
+      workspaceGlyphKind({ rollupKind: "failed", hasPullRequest: true, showStatus: false }),
+      "pull-request",
+    );
+    assert.equal(
+      workspaceGlyphKind({ rollupKind: "working", hasPullRequest: false, showStatus: false }),
+      "type",
+    );
+  });
+
+  it("collapses empty two-line cards and computes shared last-active timestamp", () => {
+    const empty = {
+      showBranchDetail: false,
+      showConflict: false,
+      showHost: false,
+      showThreadCount: false,
+      showPullRequest: false,
+      showDiff: false,
+      showLastActive: false,
+    };
+    assert.equal(hasWorkspaceCardSecondLine(empty), false);
+    for (const key of Object.keys(empty) as (keyof typeof empty)[]) {
+      assert.equal(hasWorkspaceCardSecondLine({ ...empty, [key]: true }), true);
+    }
+
+    assert.equal(workspaceLastActiveAt(null, null), null);
+    assert.equal(workspaceLastActiveAt(null, 50), 50);
+    assert.equal(workspaceLastActiveAt(80, null), 80);
+    assert.equal(workspaceLastActiveAt(80, 120), 120);
+    assert.equal(workspaceLastActiveAt(200, 120), 200);
+  });
+
+  it("formats uncommitted diff counts across full, compact, major-only, and dot modes", () => {
+    assert.equal(describeDiffDisplay(null, "full"), null);
+    assert.equal(describeDiffDisplay({ insertions: 0, deletions: 0 }, "full"), null);
+    assert.equal(describeDiffDisplay({ insertions: 0, deletions: 0 }, "dot"), null);
+
+    assert.deepEqual(describeDiffDisplay({ insertions: 1200, deletions: 34 }, "full"), {
+      kind: "full",
+      insertionsText: "+1.2k",
+      deletionsText: "-34",
+      tooltip: "Uncommitted changes: +1200 -34",
+    });
+    assert.deepEqual(describeDiffDisplay({ insertions: 18, deletions: 0 }, "full"), {
+      kind: "full",
+      insertionsText: "+18",
+      deletionsText: null,
+      tooltip: "Uncommitted changes: +18 -0",
+    });
+    assert.deepEqual(describeDiffDisplay({ insertions: 18, deletions: 0 }, "compact"), {
+      kind: "compact",
+      text: "+18",
+      tone: "add",
+      tooltip: "Uncommitted changes: +18 -0",
+    });
+    assert.deepEqual(describeDiffDisplay({ insertions: 0, deletions: 9 }, "compact"), {
+      kind: "compact",
+      text: "-9",
+      tone: "del",
+      tooltip: "Uncommitted changes: +0 -9",
+    });
+    assert.deepEqual(describeDiffDisplay({ insertions: 20, deletions: 29 }, "compact"), {
+      kind: "compact",
+      text: "±49",
+      tone: "mixed",
+      tooltip: "Uncommitted changes: +20 -29",
+    });
+    assert.equal(describeDiffDisplay({ insertions: 20, deletions: 29 }, "major-only"), null);
+    assert.deepEqual(describeDiffDisplay({ insertions: 20, deletions: 30 }, "major-only"), {
+      kind: "compact",
+      text: "±50",
+      tone: "mixed",
+      tooltip: "Uncommitted changes: +20 -30",
+    });
+    assert.deepEqual(describeDiffDisplay({ insertions: 5, deletions: 1 }, "dot"), {
+      kind: "dot",
+      tooltip: "Uncommitted changes: +5 -1",
+    });
   });
 
   it("tells a checkout, a worktree, a feature folder and a person apart", () => {
