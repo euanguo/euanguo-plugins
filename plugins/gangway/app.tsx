@@ -1,6 +1,5 @@
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
 import { GangwayMarkIcon } from "./src/app/components/GangwayMarkIcon.tsx";
-import { PeerContextAction } from "./src/app/composer/PeerContextAction.tsx";
 import { PeerContextBanner } from "./src/app/composer/PeerContextBanner.tsx";
 import {
   GANGWAY_ACTION_ID,
@@ -66,10 +65,15 @@ export default definePluginApp((app) => {
   app.composer.customize({
     id: GANGWAY_COMPOSER_ID,
     scopes: ["thread", "new-thread"],
-    actions: [
+    plusMenu: [
       {
         id: GANGWAY_ACTION_ID,
-        component: PeerContextAction,
+        label: "挂载对端仓库上下文",
+        icon: GANGWAY_ICON_NAME,
+        description: "选择另一台设备的分支注入当前会话",
+        run: ({ composer }) => {
+          composer.experimental_openPopup(GANGWAY_POPUP_ID);
+        },
       },
     ],
     banners: [

@@ -12,7 +12,7 @@
 | # | Decision | v3.0 Specification | Why (SDK & Physics Verified) |
 | :-: | :--- | :--- | :--- |
 | 1 | **Plugin ID & Manifest** | `gangway` declared inside `package.json["bb"]` (`server`, `host`, `app`, `skills`, `branding`; **no `bb.plugin.json`**) | BB's manifest is `package.json["bb"]`; CLI registers at runtime via `bb.cli.register(defineCli(...))`. |
-| 2 | **Per-Thread Peer Context (Default OFF)** | **Composer Toolbar Button + `bb.ui.registerMentionProvider` Mention Chip** (works identically on `new-thread`, existing threads, and active sessions!) | Solves two hard BB SDK constraints cleanly: `composer.customize` cannot intercept native Enter/Send, and `bb.agents.configure` never hot-mutates a running provider session. Inserting a Mention Chip via the Composer button fires `resolve(itemId)` **at send time on that exact turn** (0 tokens when omitted, instant live context when attached, zero `message.dispatch` global lock, survives draft reload and queue retries). |
+| 2 | **Per-Thread Peer Context (Default OFF)** | **Composer `+` Menu (`plusMenu`) + `Mod+Shift+G` Shortcut + `bb.ui.registerMentionProvider` Mention Chip** (works identically on `new-thread`, existing threads, and active sessions, without occupying an inline composer toolbar slot!) | Solves two hard BB SDK constraints cleanly: `composer.customize` cannot intercept native Enter/Send, and `bb.agents.configure` never hot-mutates a running provider session. Inserting a Mention Chip via the `+` menu, shortcut, or `@` picker fires `resolve(itemId)` **at send time on that exact turn** (0 tokens when omitted, instant live context when attached, zero `message.dispatch` global lock, survives draft reload and queue retries). |
 | 3 | **Tool Exposure Model** | **Static 5-tool compact set (~600 tokens total)** registered on Git project threads (`gangway_inspect` marked `experimental_alwaysListed: true` for Antigravity) | Because BB never hot-adds tools mid-session, toggling tools dynamically in `configure()` silently fails on warm/running sessions. Instead, all 5 compact tools stay statically mounted while **0 bytes of peer context** are injected until the user clicks the Composer button; calling write tools without an active peer binding or explicit `peerHost` returns a 1-line self-correcting hint. |
 | 4 | **Bidirectional Push + Pull** | Unified directed `SourceHost → TargetHost` pipeline with **asymmetric safety** | Commits always land in `refs/gangway/<hostId>/<safeBranchOrDetached>` via CAS (`git update-ref` with `expectedOldSha`). Working-tree deltas always default to an isolated worktree under `dataDir/worktrees/<jobId>` or a staging patch—never overwriting an active peer branch or dirty working tree. |
 | 5 | **Adaptive Congestion Control & Speed** | **`auto` (zero-config adaptive)** default, with explicit **`lan-fast`** (unthrottled) and **`metered-cellular`** (`5 MiB` soft wire guard) presets in `bb.settings.define` | Fast Lane (`< 128 KiB`) is always unthrottled. On true LAN (`RTT < 15 ms`, high throughput), `auto` runs full speed (`512 KiB–1 MiB` chunks). On relayed/WAN links (`RTT >= 15 ms` or `> 1.8×` RTT spike), `auto` steps down to **`128–256 KiB` raw chunks**, `inFlight = 1`, smooth pacing, and dynamic `timeoutMs` (`120s–300s`), preventing 5 Mbps bufferbloat, 30s RPC timeouts, and cellular retry waste. |
@@ -25,7 +25,7 @@
 ```mermaid
 flowchart TB
   subgraph UI["Layer 6 · BB UI Surfaces (@bb-ui/* via bb-ui.json)"]
-    COMP["Composer Action + Peer Branch Picker Popup + Mention Chip + Sticky Banner"]
+    COMP["Composer + Menu & Shortcut + Peer Branch Picker Popup + Mention Chip + Sticky Banner"]
     TAB["Thread Right-Panel Tab (Current Repo Peer Sync · useTabVisible)"]
     NAV["navPanel (path: mesh · Matrix · Resumable Queue · Migration Wizard)"]
     APPR["pendingInteraction (Thread Approval Card <=16KiB · Esc-safe)"]
@@ -117,7 +117,7 @@ flowchart TB
 - **Companion CLI & Skill**: `bb gangway status|topology|diff|pull|push|migrate|offload|jobs|cleanup|traffic` (10 subcommands) via `defineCli` + lean `skills/gangway/SKILL.md` (`<= 60` lines).
 
 #### Layer 6 · UI Surface Set (`@bb-ui/*` + `ai-ux-iron-laws`)
-- **Composer Action + Picker Popup + Mention Chip + Sticky Banner** (`app.composer.customize`, `scopes: ["thread", "new-thread"]`).
+- **Composer `+` Menu (`plusMenu`), Shortcut (`Mod+Shift+G`), Picker Popup, Mention Chip & Sticky Banner** (`app.composer.customize`, `scopes: ["thread", "new-thread"]`; intentionally omits inline `actions` so narrow mobile composers keep full model-picker visibility).
 - **Thread Peer Sync Tab** (`experimental_tab`, `context: { kind: "thread" }`, `availability: "action"`): respects `experimental_useTabVisible()` to pause watches when hidden; feeds single-file patches to `experimental_Diff` (metadata placeholder for binaries).
 - **Repo Mesh & Migrations Page** (`navPanel`, `path: "mesh"` → `/plugins/gangway/mesh`): machine strip, Repo × Machine divergence matrix (synced repos receded), resumable transfer queue with 4-step safe-data error recovery, Zero-GitHub Migration Wizard (`full` / `shallow` / `code_only` snapshot archive with honest non-full-history disclosure).
 - **High-Risk Approval Card** (`pendingInteraction`): `<= 16 KiB` unfolded impact summary, `Escape`-safe, always offers isolated-worktree alternative.

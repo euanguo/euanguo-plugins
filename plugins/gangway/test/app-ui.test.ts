@@ -357,6 +357,7 @@ describe("Wave 3B static UI & AI-UX invariants", () => {
     for (const marker of [
       "experimental_lazy",
       "composer.customize",
+      "plusMenu:",
       'chrome: "bare"',
       "experimental_tab",
       'availability: "action"',
@@ -367,6 +368,11 @@ describe("Wave 3B static UI & AI-UX invariants", () => {
     ]) {
       assert.ok(entry.includes(marker), `app.tsx missing ${marker}`);
     }
+    assert.equal(
+      /\bactions:\s*\[/.test(entry),
+      false,
+      "app.tsx should use plusMenu + shortcut instead of consuming an inline composer action slot",
+    );
   });
 
   it("uses only allowed @bb-ui primitives, zero raw controls, zero AI sparkles, and zero node/localStorage imports", () => {
@@ -508,12 +514,6 @@ describe("Wave 4 cross-seam parity regressions", () => {
     assert.ok(tabSrc.includes("useBbContext"));
     assert.ok(tabSrc.includes("verifyPrompt"));
     assert.ok(tabSrc.includes("ApprovalConfirmDialog"));
-
-    const actionSrc = readFileSync(
-      path.join(PKG_ROOT, "src/app/composer/PeerContextAction.tsx"),
-      "utf8",
-    );
-    assert.equal(actionSrc.includes("text-[10px]"), false);
 
     const approvalSrc = readFileSync(
       path.join(PKG_ROOT, "src/app/interaction/ApprovalCard.tsx"),

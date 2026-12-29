@@ -1,6 +1,5 @@
 import "./components/workbench/workbench.css";
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
-import { BelayComposerAction } from "./components/composer/BelayComposerAction.tsx";
 import {
   BELAY_PICKER_POPUP_ID,
   BELAY_PICKER_POPUP_LABEL,
@@ -59,7 +58,6 @@ export default definePluginApp((app) => {
   app.composer.customize({
     id: "belay-picker",
     scopes: ["thread", "new-thread", "queued-message", "threads"],
-    actions: [{ id: "picker", component: BelayComposerAction }],
     experimental_popups: [
       {
         id: BELAY_PICKER_POPUP_ID,
