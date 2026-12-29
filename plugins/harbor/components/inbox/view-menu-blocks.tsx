@@ -5,14 +5,24 @@ import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
 import { Label } from "@bb-ui/label";
 import { ToggleGroup, ToggleGroupItem } from "@bb-ui/toggle-group";
+import {
+  QUICK_DIFF_DISPLAY_LABELS,
+  QUICK_HOST_SCOPE_LABELS,
+  QUICK_HOST_STYLE_LABELS,
+  ViewMenuWorkspaceBlocks,
+} from "@/components/inbox/view-menu-workspace-blocks";
 import type { AppearanceKey } from "@/lib/domain/appearance";
 import {
+  DIFF_DISPLAY_MODES,
+  HOST_BADGE_SCOPES,
+  HOST_BADGE_STYLES,
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   type SidebarMode,
   type SidebarTextSize,
   type WorktreeGroupingMode,
 } from "@/lib/domain/constants";
+import { applyHostAxesToLayout, hostAxesFromLayout } from "@/lib/domain/host-identity";
 import { SIDEBAR_MODE_LABELS } from "@/lib/domain/organization";
 import type { HarborPreferences } from "@/lib/domain/preferences";
 import {
@@ -125,7 +135,7 @@ export function QuickSegmentedRow<T extends string>({
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
-      {disabled && note ? (
+      {note ? (
         <p className="text-2xs leading-snug text-muted-foreground">{note}</p>
       ) : null}
     </div>
@@ -400,16 +410,8 @@ export function ViewMenuBlocksTab({
     timeForm === "always" ? "always" : timeForm === "time-only" ? "time-only" : "smart";
   const childrenP = findSidebarRowItemPlacement(rowLayout, "children");
   const childrenChoice = !childrenP.visible ? "off" : childrenP.form === "chip" ? "chip" : "tree";
-  const hostP = findSidebarRowItemPlacement(rowLayout, "host");
-  const hostChoice = !hostP.visible
-    ? "off"
-    : hostP.form === "remote-icon"
-      ? "remote-icon"
-      : hostP.form === "icon"
-        ? "icon"
-        : hostP.form === "always"
-          ? "always"
-          : "remote";
+  const hostAxes = hostAxesFromLayout(rowLayout);
+  const isWorkspaces = capabilities.sidebarMode === "workspaces";
   const featP = findSidebarSectionPlacement(sectionLayout, "featuresSwitch");
   const featuresChoice: QuickFeaturesChoice =
     featP.zone === "hidden" ? "off" : featP.token.form === "auto" ? "auto" : "always";
@@ -459,96 +461,130 @@ export function ViewMenuBlocksTab({
         labels={TEXT_SIZE_LABELS}
         onChange={(sidebarTextSize) => onPatchAppearance({ sidebarTextSize })}
       />
-      <QuickSegmentedRow
-        label="Row density"
-        value={isSidebarRowCompact(rowLayout) ? "compact" : "detailed"}
-        options={["compact", "detailed"] as const}
-        labels={{ compact: "1-line", detailed: "Multi-line" }}
-        onChange={(next) =>
-          saveRowLayout(
-            next === "compact"
-              ? QUICK_ONE_LINE_LAYOUT
-              : resolveSidebarRowLayout(DEFAULT_STORED_ROW_LAYOUT),
-          )
-        }
-      />
-      <QuickSegmentedRow
-        label="Row height"
-        value={rowLayout.keepLines.length > 0 ? "same" : "fit"}
-        options={["fit", "same"] as const}
-        labels={{ fit: "Fit each", same: "Same height" }}
-        onChange={(next) =>
-          saveRowLayout(
-            setSidebarRowLineKept(
-              setSidebarRowLineKept(rowLayout, "middle", next === "same"),
-              "bottom",
-              next === "same",
-            ),
-          )
-        }
-      />
-      <QuickSegmentedRow
-        label="Status indicator"
-        value={statusChoice}
-        options={["dot", "icon", "off"] as const}
-        labels={{ dot: "Dot", icon: "Icon", off: "Hidden" }}
-        onChange={(next) => saveRowLayout(applyRowTokenChoice(rowLayout, "status", next, "top"))}
-      />
-      <QuickSegmentedRow
-        label="Trailing status text"
-        value={timeChoice}
-        options={["smart", "always", "time-only"] as const}
-        labels={{ smart: "Smart", always: "Always", "time-only": "Time only" }}
-        onChange={(next) => saveRowLayout(applyRowTokenChoice(rowLayout, "time", next, "top"))}
-      />
-      <QuickSegmentedRow
-        label="Child threads"
-        value={childrenChoice}
-        options={["tree", "chip", "off"] as const}
-        labels={{ tree: "Tree", chip: "Count", off: "Hidden" }}
-        onChange={(next) =>
-          saveRowLayout(applyRowTokenChoice(rowLayout, "children", next, "bottom"))
-        }
-      />
-      <QuickSegmentedRow
-        label="Machine badge"
-        value={hostChoice}
-        options={["remote-icon", "remote", "icon", "always", "off"] as const}
-        labels={{
-          "remote-icon": "R·Icon",
-          remote: "Remote",
-          icon: "A·Icon",
-          always: "All",
-          off: "Off",
-        }}
-        note={capabilities.remoteHostNote}
-        onChange={(next) => saveRowLayout(applyRowTokenChoice(rowLayout, "host", next, "bottom"))}
-      />
+      {isWorkspaces ? (
+        <ViewMenuWorkspaceBlocks
+          preferences={preferences}
+          capabilities={capabilities}
+          onPatchAppearance={onPatchAppearance}
+        />
+      ) : (
+        <>
+          <QuickSegmentedRow
+            label="Row density"
+            value={isSidebarRowCompact(rowLayout) ? "compact" : "detailed"}
+            options={["compact", "detailed"] as const}
+            labels={{ compact: "1-line", detailed: "Multi-line" }}
+            onChange={(next) =>
+              saveRowLayout(
+                next === "compact"
+                  ? QUICK_ONE_LINE_LAYOUT
+                  : resolveSidebarRowLayout(DEFAULT_STORED_ROW_LAYOUT),
+              )
+            }
+          />
+          <QuickSegmentedRow
+            label="Row height"
+            value={rowLayout.keepLines.length > 0 ? "same" : "fit"}
+            options={["fit", "same"] as const}
+            labels={{ fit: "Fit each", same: "Same height" }}
+            onChange={(next) =>
+              saveRowLayout(
+                setSidebarRowLineKept(
+                  setSidebarRowLineKept(rowLayout, "middle", next === "same"),
+                  "bottom",
+                  next === "same",
+                ),
+              )
+            }
+          />
+          <QuickSegmentedRow
+            label="Status indicator"
+            value={statusChoice}
+            options={["dot", "icon", "off"] as const}
+            labels={{ dot: "Dot", icon: "Icon", off: "Hidden" }}
+            onChange={(next) => saveRowLayout(applyRowTokenChoice(rowLayout, "status", next, "top"))}
+          />
+          <QuickSegmentedRow
+            label="Trailing status text"
+            value={timeChoice}
+            options={["smart", "always", "time-only"] as const}
+            labels={{ smart: "Smart", always: "Always", "time-only": "Time only" }}
+            onChange={(next) => saveRowLayout(applyRowTokenChoice(rowLayout, "time", next, "top"))}
+          />
+          <QuickSegmentedRow
+            label="Child threads"
+            value={childrenChoice}
+            options={["tree", "chip", "off"] as const}
+            labels={{ tree: "Tree", chip: "Count", off: "Hidden" }}
+            onChange={(next) =>
+              saveRowLayout(applyRowTokenChoice(rowLayout, "children", next, "bottom"))
+            }
+          />
+          <QuickSegmentedRow
+            label="Machine scope"
+            value={hostAxes.scope}
+            options={HOST_BADGE_SCOPES}
+            labels={QUICK_HOST_SCOPE_LABELS}
+            note={capabilities.remoteHostNote}
+            onChange={(scope) =>
+              saveRowLayout(applyHostAxesToLayout(rowLayout, scope, hostAxes.style, "bottom"))
+            }
+          />
+          <QuickSegmentedRow
+            label="Machine style"
+            value={hostAxes.style}
+            options={HOST_BADGE_STYLES}
+            labels={QUICK_HOST_STYLE_LABELS}
+            disabled={hostAxes.scope === "off"}
+            note={
+              hostAxes.scope === "off"
+                ? "Set Machine scope to Remote or All to choose Icon vs Name."
+                : null
+            }
+            quickFixLabel="Enable"
+            onQuickFix={() =>
+              saveRowLayout(
+                applyHostAxesToLayout(rowLayout, "remote-only", hostAxes.style, "bottom"),
+              )
+            }
+            onChange={(style) =>
+              saveRowLayout(applyHostAxesToLayout(rowLayout, hostAxes.scope, style, "bottom"))
+            }
+          />
+          <QuickSegmentedRow
+            label="Diff display"
+            value={preferences.diffDisplayMode}
+            options={DIFF_DISPLAY_MODES}
+            labels={QUICK_DIFF_DISPLAY_LABELS}
+            onChange={(diffDisplayMode) => onPatchAppearance({ diffDisplayMode })}
+          />
 
-      <div className="space-y-1.5">
-        <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Row tokens
-        </span>
-        <div className="grid grid-cols-2 gap-1.5">
-          {ROW_TOKEN_TOGGLES.map((t) => (
-            <QuickToggleChip
-              key={t.id}
-              label={t.label}
-              checked={isSidebarRowItemVisible(rowLayout, t.id)}
-              onToggle={() =>
-                saveRowLayout(
-                  toggleSidebarRowItemVisibility(
-                    rowLayout,
-                    t.id,
-                    !isSidebarRowItemVisible(rowLayout, t.id),
-                    t.line ?? "bottom",
-                  ),
-                )
-              }
-            />
-          ))}
-        </div>
-      </div>
+          <div className="space-y-1.5">
+            <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Row tokens
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {ROW_TOKEN_TOGGLES.map((t) => (
+                <QuickToggleChip
+                  key={t.id}
+                  label={t.label}
+                  checked={isSidebarRowItemVisible(rowLayout, t.id)}
+                  onToggle={() =>
+                    saveRowLayout(
+                      toggleSidebarRowItemVisibility(
+                        rowLayout,
+                        t.id,
+                        !isSidebarRowItemVisible(rowLayout, t.id),
+                        t.line ?? "bottom",
+                      ),
+                    )
+                  }
+                />
+              ))}
+            </div>
+          </div>
+        </>
+      )}
 
       <div className="space-y-1.5">
         <span className="block text-2xs font-semibold uppercase tracking-wide text-muted-foreground">

@@ -50,13 +50,23 @@ const LINE_LABELS: Readonly<Record<SidebarRowLine, string>> = {
 };
 
 const FORM_BADGE_LABELS: Readonly<Record<string, string>> = {
-  "Icon only (hide hostname)": "Icon",
+  "Remote · icon only": "Icon",
+  "All machines · icon only": "All · Icon",
+  "All machines · icon & name": "All",
   "Wrap two lines": "2 lines",
   "Count pill only": "Count",
   "Time / duration only": "Age",
 };
 
-const BADGE_VISIBLE_FORMS = new Set(["icon", "compact", "wrap", "always", "chip", "time-only"]);
+const BADGE_VISIBLE_FORMS = new Set([
+  "remote-icon",
+  "icon",
+  "compact",
+  "wrap",
+  "always",
+  "chip",
+  "time-only",
+]);
 
 const ROW_GLYPHS: Readonly<Record<SidebarRowItemId, ReactNode>> = {
   status: <span aria-hidden className="size-2 shrink-0 rounded-full bg-emerald-500" />,

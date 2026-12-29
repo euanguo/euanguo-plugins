@@ -1,3 +1,6 @@
+import type { WorkspacePullRequest } from "@/lib/domain/pull-request";
+import type { WorkspaceChangeCount } from "@/lib/domain/workspace";
+
 export interface SampleThreadSpec {
   readonly id: string;
   readonly title: string;
@@ -155,6 +158,73 @@ export function buildSampleThreads(seed: number): readonly SampleThreadSpec[] {
       childCount: 0,
       provider: "Claude",
       isCrossProject: false,
+    },
+  ];
+}
+
+export interface SampleWorkspaceSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly branchDetail: string | null;
+  readonly remoteHost: string | null;
+  readonly localHost: string;
+  readonly diff: WorkspaceChangeCount | null;
+  readonly pr: WorkspacePullRequest | null;
+  readonly threadCount: number;
+  readonly age: string | null;
+  readonly status: "working" | "unread" | "idle";
+  readonly isWorktree: boolean;
+}
+
+/** Realistic Workspaces-mode samples demonstrating 2-line metadata, `<50L` hiding, and 1-line auto-collapse. */
+export function buildSampleWorkspaces(
+  multipleMachines: boolean,
+): readonly SampleWorkspaceSpec[] {
+  return [
+    {
+      id: "ws-active",
+      label: "UI Refresh",
+      branchDetail: "feat/ui-refresh",
+      remoteHost: multipleMachines ? "Mac mini" : null,
+      localHost: "studio",
+      diff: { insertions: 721_000, deletions: 113_000 },
+      pr: {
+        number: 128,
+        title: "Refresh workspace card layout",
+        state: "open",
+        url: "https://github.com/example/acme-app/pull/128",
+        attention: "ready_to_merge",
+      },
+      threadCount: 4,
+      age: "2m",
+      status: "working",
+      isWorktree: true,
+    },
+    {
+      id: "ws-primary",
+      label: "main",
+      branchDetail: null,
+      remoteHost: null,
+      localHost: "studio",
+      diff: { insertions: 18, deletions: 6 },
+      pr: null,
+      threadCount: 2,
+      age: "1h",
+      status: "unread",
+      isWorktree: false,
+    },
+    {
+      id: "ws-idle",
+      label: "docs-cleanup",
+      branchDetail: null,
+      remoteHost: null,
+      localHost: "studio",
+      diff: null,
+      pr: null,
+      threadCount: 1,
+      age: null,
+      status: "idle",
+      isWorktree: true,
     },
   ];
 }

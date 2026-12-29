@@ -14,6 +14,7 @@ Harbor replaces BB's flat scrolling thread list with a project-first sidebar and
 
 - Choose clear feature row icons and badges to tell active initiatives, dirty checkouts, and review states apart at a glance.
 - Tune layout density, group organization, workspace ownership (`filesystem` vs `claimed`), and presentation inside **Harbor Studio**.
+- Configure **Workspaces** cards independently from thread rows: 1-line or auto-collapsing 2-line cards, zero-jitter corner status badges overlaid on directory/branch icons (`separate` vs `merged`), coarse-safe quick actions (`always` / `hover` / `off`), two-axis machine badges (`remote-only` / `always` / `off` × `icon` / `label`, defaulting to remote icon-only), four diff formats (`full`, `±total`, `≥50L`, `dot`), and six per-badge toggles — reachable from the Quick View Popover, Harbor Studio with live auto-collapsing preview, and the workspace row right-click menu (`Row layout & badges` / `Machine badge`).
 
 ## Migration from Nest
 
