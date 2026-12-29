@@ -285,8 +285,9 @@ describe("M0 host probeCapabilities", () => {
     assert.equal(parsed.nodeVersion, process.version);
     assert.ok(parsed.supportedEncodings.includes("gzip"));
     assert.ok(parsed.supportedEncodings.includes("identity"));
-    assert.throws(
-      () => hostEntry.handlers.scanRepos({ searchRoots: ["/repos/acme"] }, {
+    const scanResult = await hostEntry.handlers.scanRepos(
+      { searchRoots: ["/nonexistent/gangway-empty-probe-dir"] },
+      {
         signal: controller.signal,
         lifecycle: { signal: controller.signal },
         experimental_paths: {
@@ -296,8 +297,8 @@ describe("M0 host probeCapabilities", () => {
         experimental_emitSignal: async () => {},
         experimental_watch: async () => ({ dispose: async () => {} }),
         experimental_retainWorker: () => ({ dispose: async () => {} }),
-      }),
-      /NOT_IMPLEMENTED_YET/,
+      },
     );
+    assert.deepEqual(scanResult, { repos: [], truncated: false });
   });
 });
