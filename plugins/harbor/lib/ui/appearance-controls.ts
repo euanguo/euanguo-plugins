@@ -135,6 +135,24 @@ export const DIFF_DISPLAY_SEGMENT_OPTIONS: readonly ControlOption<DiffDisplayMod
     { value: "dot", label: "Dot" },
   ];
 
+export const QUICK_HOST_SCOPE_LABELS: Readonly<Record<HostBadgeScope, string>> = {
+  "remote-only": "Remote",
+  always: "All",
+  off: "Off",
+};
+
+export const QUICK_HOST_STYLE_LABELS: Readonly<Record<HostBadgeStyle, string>> = {
+  icon: "Icon",
+  label: "Icon + Name",
+};
+
+export const QUICK_DIFF_DISPLAY_LABELS: Readonly<Record<DiffDisplayMode, string>> = {
+  full: "Full",
+  compact: "±Total",
+  "major-only": "≥50L",
+  dot: "Dot",
+};
+
 export const STUDIO_BOOL_SPECS: readonly StudioBoolSpec[] = [
   {
     id: "showGroupHeaders",

@@ -1,4 +1,4 @@
-import { QuickSegmentedRow, QuickToggleChip } from "@/components/inbox/view-menu-blocks";
+import { QuickSegmentedRow, QuickToggleChip } from "@/components/inbox/view-menu-primitives";
 import type { AppearanceKey } from "@/lib/domain/appearance";
 import {
   DIFF_DISPLAY_MODES,
@@ -7,9 +7,6 @@ import {
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
-  type DiffDisplayMode,
-  type HostBadgeScope,
-  type HostBadgeStyle,
   type WorkspaceActionsVisibility,
   type WorkspaceGlyphMode,
   type WorkspaceRowBadge,
@@ -17,24 +14,11 @@ import {
 } from "@/lib/domain/constants";
 import { WORKSPACE_ROW_BADGE_ITEMS, type HarborPreferences } from "@/lib/domain/preferences";
 import type { SidebarElementCapabilities } from "@/lib/domain/sidebar-presets";
-
-export const QUICK_HOST_SCOPE_LABELS: Readonly<Record<HostBadgeScope, string>> = {
-  "remote-only": "Remote",
-  always: "All",
-  off: "Off",
-};
-
-export const QUICK_HOST_STYLE_LABELS: Readonly<Record<HostBadgeStyle, string>> = {
-  icon: "Icon",
-  label: "Icon + Name",
-};
-
-export const QUICK_DIFF_DISPLAY_LABELS: Readonly<Record<DiffDisplayMode, string>> = {
-  full: "Full",
-  compact: "±Total",
-  "major-only": "≥50L",
-  dot: "Dot",
-};
+import {
+  QUICK_DIFF_DISPLAY_LABELS,
+  QUICK_HOST_SCOPE_LABELS,
+  QUICK_HOST_STYLE_LABELS,
+} from "@/lib/ui/appearance-controls";
 
 const WORKSPACE_LAYOUT_LABELS: Readonly<Record<WorkspaceRowLayoutMode, string>> = {
   "single-line": "1-line",

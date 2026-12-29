@@ -106,10 +106,13 @@ function WorkspaceSampleCard({
   const separateGlyph = preferences.workspaceGlyphMode === "separate";
 
   const branchOnlyMode = preferences.worktreeLabel === "branch-only";
+  const supportsSubtitle =
+    preferences.worktreeLabel === "alias-over-branch" ||
+    preferences.worktreeLabel === "alias-and-branch";
   const primaryLabel =
     branchOnlyMode && sample.branchDetail !== null ? sample.branchDetail : sample.label;
   const labelIsBranch = branchOnlyMode && sample.branchDetail !== null;
-  const branchDetail = branchOnlyMode ? null : sample.branchDetail;
+  const branchDetail = supportsSubtitle ? sample.branchDetail : null;
 
   const isRemote = sample.remoteHost !== null;
   const hostId = isRemote ? "host_remote" : PREVIEW_PRIMARY_HOST_ID;
@@ -128,17 +131,17 @@ function WorkspaceSampleCard({
     describeDiffDisplay(sample.diff, preferences.diffDisplayMode) !== null;
   const showLastActive = preferences.workspaceShowLastActive && sample.age !== null;
 
+  const hasSecondLineMeta = hasWorkspaceCardSecondLine({
+    showBranchDetail,
+    showConflict: false,
+    showHost,
+    showThreadCount,
+    showPullRequest,
+    showDiff,
+    showLastActive,
+  });
   const isTwoLine =
-    preferences.workspaceRowLayout === "two-line" &&
-    hasWorkspaceCardSecondLine({
-      showBranchDetail,
-      showConflict: false,
-      showHost,
-      showThreadCount,
-      showPullRequest,
-      showDiff,
-      showLastActive,
-    });
+    preferences.workspaceRowLayout === "two-line" && hasSecondLineMeta;
 
   const actionsMode = preferences.workspaceActionsVisibility;
   const actionsVisible =
@@ -149,14 +152,19 @@ function WorkspaceSampleCard({
     actionsMode === "off" ? null : (
       <RowActions
         className={cn(
-          "relative z-20 transition-opacity duration-150 ease-out motion-reduce:transition-none",
-          actionsVisible ? "pointer-events-auto" : "pointer-events-none opacity-0",
+          "relative z-20",
+          actionsVisible ? "pointer-events-auto" : "pointer-events-none",
         )}
       >
         <RowActionButton
           label={`New conversation in ${primaryLabel}`}
           icon="Plus"
+          tabIndex={actionsVisible ? 0 : -1}
           onClick={() => undefined}
+          className={cn(
+            "transition-opacity duration-150 ease-out motion-reduce:transition-none",
+            !actionsVisible && "pointer-events-none w-0 overflow-hidden opacity-0",
+          )}
         />
       </RowActions>
     );
@@ -260,9 +268,24 @@ function WorkspaceSampleCard({
           >
             {primaryLabel}
           </span>
-          <span className="pointer-events-none relative flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
-            {metaItems}
-          </span>
+          {showBranchDetail ? (
+            <span
+              title={`Branch: ${branchDetail}`}
+              className="pointer-events-none relative max-w-[6.5rem] shrink truncate font-mono text-2xs text-muted-foreground/80"
+            >
+              {branchDetail}
+            </span>
+          ) : null}
+          {showHost || showThreadCount || showPullRequest || showDiff || showLastActive ? (
+            <span className="pointer-events-none relative flex shrink-0 items-center gap-1.5 text-2xs tabular-nums text-muted-foreground">
+              {metaItems}
+              {showLastActive ? (
+                <span className="shrink-0 tabular-nums text-muted-foreground/75">
+                  {sample.age}
+                </span>
+              ) : null}
+            </span>
+          ) : null}
           {actions}
         </>
       )}

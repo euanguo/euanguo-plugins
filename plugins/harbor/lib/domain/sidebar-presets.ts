@@ -572,7 +572,8 @@ export function resolveSidebarCapabilities(input: {
     : hostAxesFromLayout(sidebarRowLayout).scope === "remote-only";
   const workspaceHostStyleApplicable = preferences.workspaceHostScope !== "off";
   const workspaceBranchSubtitleApplicable =
-    preferences.worktreeLabel !== "branch-only";
+    preferences.worktreeLabel === "alias-over-branch" ||
+    preferences.worktreeLabel === "alias-and-branch";
   const branchVisible = isSidebarRowItemVisible(sidebarRowLayout, "branch");
 
   return {

@@ -74,6 +74,7 @@ function compileHarnessModules(): void {
       },
       include: [
         path.join(pluginRoot, "components/settings/settings-tabs.tsx"),
+        path.join(pluginRoot, "components/settings/workspace-row-preview.tsx"),
         path.join(pluginRoot, "components/inbox/features-switch.tsx"),
         path.join(pluginRoot, "components/inbox/thread-row-lines.tsx"),
         path.join(pluginRoot, "components/inbox/thread-row-link.tsx"),
@@ -481,6 +482,7 @@ const [
   { overlayCoordinator },
   { resolveSidebarRowLayout },
   { familyStatusPresentation },
+  { WorkspaceRowsPreview },
 ] = await Promise.all([
   compiledImport("components/inbox/thread-row-lines.js"),
   compiledImport("components/inbox/features-switch.js"),
@@ -510,6 +512,7 @@ const [
   compiledImport("lib/ui/overlay-coordinator.js"),
   compiledImport("lib/domain/thread-row-layout.js"),
   compiledImport("lib/domain/family-status.js"),
+  compiledImport("components/settings/workspace-row-preview.js"),
 ]);
 
 const makeThread = (overrides: Record<string, unknown> = {}) =>
@@ -2254,5 +2257,30 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       globals.window = prevWindow;
       globals.__harborStubMenuHandlers = prevHandlers;
     }
+  });
+
+  it("keeps WorkspaceRowsPreview 1-line parity (branch subtitle + age + hover collapse) and zero circular view-menu imports", () => {
+    const singleLinePreviewHtml = renderToStaticMarkup(
+      createElement(WorkspaceRowsPreview, {
+        preferences: resolveHarborPreferences({
+          workspaceRowLayout: "single-line",
+          workspaceActionsVisibility: "hover",
+          workspaceShowBranch: true,
+          workspaceShowLastActive: true,
+        }),
+        multipleMachines: true,
+      }),
+    );
+    assert.match(singleLinePreviewHtml, /data-harbor-preview-layout="single-line"/);
+    assert.match(singleLinePreviewHtml, /feat\/ui-refresh/);
+    assert.match(singleLinePreviewHtml, />2m</);
+    assert.match(singleLinePreviewHtml, /tabindex="-1"/);
+    assert.match(singleLinePreviewHtml, /w-0 overflow-hidden opacity-0/);
+
+    const wsBlocksSrc = readFileSync(
+      path.join(pluginRoot, "components/inbox/view-menu-workspace-blocks.tsx"),
+      "utf8",
+    );
+    assert.doesNotMatch(wsBlocksSrc, /from\s+["']@\/components\/inbox\/view-menu-blocks["']/);
   });
 });
