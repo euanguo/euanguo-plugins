@@ -84,6 +84,9 @@ export default experimental_defineHostEntry({
     watchRepo: () => notImplemented("watchRepo"),
     unwatchRepo: () => notImplemented("unwatchRepo"),
     cleanupTransfers: () => notImplemented("cleanupTransfers"),
+    readDiff: () => notImplemented("readDiff"),
+    cloneFromBundle: () => notImplemented("cloneFromBundle"),
+    deleteRef: () => notImplemented("deleteRef"),
   },
   dispose: () => {
     /* Wave 2A will release active watchers, jobs, and worker leases here. */

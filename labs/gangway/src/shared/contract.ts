@@ -406,6 +406,68 @@ export const gangwayHostContract = {
     experimental_description:
       "Garbage-collect expired transfer artifacts while preserving active/paused jobs.",
   },
+  readDiff: {
+    input: z.strictObject({
+      repoPath: RepoPathSchema,
+      target: z.enum(["commits", "working_tree", "file"]),
+      sourceRef: RefNameSchema.optional(),
+      baseShas: z.array(ShaSchema).max(500).optional(),
+      filePath: RelativePathSchema.optional(),
+      statOnly: z.boolean().optional(),
+      maxBytes: z.number().int().min(1024).max(1_000_000).optional(),
+    }),
+    output: z.strictObject({
+      target: z.enum(["commits", "working_tree", "file"]),
+      aheadCount: z.number().int().nonnegative(),
+      behindCount: z.number().int().nonnegative(),
+      commits: z.array(
+        z.strictObject({
+          sha: ShaSchema,
+          subject: z.string().max(512),
+          authorDateIso: z.string().max(64),
+        }),
+      ).max(200),
+      patch: z.string().max(1_000_000).nullable(),
+      isBinary: z.boolean(),
+      truncated: z.boolean(),
+    }),
+    experimental_retryable: true,
+    experimental_description:
+      "Read commit list or unified diff (NUL-safe, quotepath-off) for commits, working tree, or a single file.",
+  },
+  cloneFromBundle: {
+    input: z.strictObject({
+      jobId: JobIdSchema,
+      targetRepoPath: RepoPathSchema,
+      allowedCloneRoots: z.array(RepoPathSchema).min(1).max(32),
+      expectedBundleSha256: Sha256HexSchema,
+      initialBranch: z.string().max(256).optional(),
+      dietMode: z.boolean().optional(),
+    }),
+    output: z.strictObject({
+      jobId: JobIdSchema,
+      targetRepoPath: RepoPathSchema,
+      headSha: ShaSchema.nullable(),
+      currentBranch: z.string().max(256).nullable(),
+      dietMode: z.boolean(),
+    }),
+    experimental_retryable: false,
+    experimental_description:
+      "Clone a received verified bundle into a new directory strictly inside allowedCloneRoots.",
+  },
+  deleteRef: {
+    input: z.strictObject({
+      repoPath: RepoPathSchema,
+      refName: RefNameSchema,
+    }),
+    output: z.strictObject({
+      refName: RefNameSchema,
+      deleted: z.boolean(),
+    }),
+    experimental_retryable: false,
+    experimental_description:
+      "Delete a refs/gangway/* isolated reference safely.",
+  },
 } as const satisfies Readonly<Record<string, HostMethodContract>>;
 
 export type GangwayHostContract = typeof gangwayHostContract;

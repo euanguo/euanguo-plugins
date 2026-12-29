@@ -69,7 +69,7 @@ describe("M0 package & manifest invariants", () => {
 });
 
 describe("M0 frozen Zod contracts", () => {
-  it("defines all 17 host methods with strict retryability discipline", () => {
+  it("defines all 20 host methods with strict retryability discipline", () => {
     const expectedMethods = [
       "probeCapabilities",
       "scanRepos",
@@ -88,6 +88,9 @@ describe("M0 frozen Zod contracts", () => {
       "watchRepo",
       "unwatchRepo",
       "cleanupTransfers",
+      "readDiff",
+      "cloneFromBundle",
+      "deleteRef",
     ] as const;
 
     assert.deepEqual(Object.keys(gangwayHostContract).sort(), [...expectedMethods].sort());
@@ -99,6 +102,7 @@ describe("M0 frozen Zod contracts", () => {
       "bundleJobStatus",
       "collectFileManifest",
       "listManagedWorktrees",
+      "readDiff",
     ]);
 
     for (const [name, method] of Object.entries(gangwayHostContract)) {
