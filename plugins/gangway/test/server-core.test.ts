@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { describe, it } from "node:test";
+import {
+  ensureTransfersDir,
+  getSourceArtifactPath,
+  probeHttpRelay,
+  pullChunkHttp,
+  pushChunkHttp,
+} from "../src/host/transfer-store.ts";
 import {
   APPROVAL_SUMMARY_MAX_BYTES,
   DEFAULT_IGNORE_GLOBS,
@@ -36,6 +45,11 @@ import {
 } from "../src/server/storage.ts";
 import { matchPeerRepos } from "../src/server/topology/fingerprint.ts";
 import { TopologyRegistry } from "../src/server/topology/registry.ts";
+import {
+  BinaryRelayHub,
+  RELAY_CHUNK_PATH,
+  RELAY_PROBE_PATH,
+} from "../src/server/transfer/binary-relay.ts";
 import {
   AdaptiveCongestionController,
   computeCallTimeoutMs,
@@ -1449,10 +1463,7 @@ describe("PolicyGate, ApprovalBridge (<=16 KiB), ErrorClassifier & BudgetLimiter
       binaryRelayReady: false,
     });
     assert.equal(selected.transport.kind, "bb-host-rpc");
-    assert.ok(selected.fallbackReason?.includes("not enabled yet"));
-
-    const relay = new HttpBinaryRelayTransport("https://relay.example.test");
-    await assert.rejects(() => relay.probe(), /NOT_IMPLEMENTED_YET/);
+    assert.ok(selected.fallbackReason?.includes("falling back to BbHostRpcTransport"));
 
     const limiter = new ActiveInputBudgetLimiter(100);
     const releaseA = await limiter.acquire(60);
@@ -2139,5 +2150,532 @@ describe("Final Seal regressions (P0-1, P0-3, P1-1, P1-4, P1-5)", () => {
     assert.ok(store.getRepoInstance("host_beta", "/repos/acme-app"));
     assert.equal(store.getRepoInstance("host_beta", "/repos/acme-app")?.stale, true);
     db.close();
+  });
+});
+
+describe("Performance, Accuracy & Zero-Base64 HTTP Binary Relay (Phases 1-3)", () => {
+  it("keeps steady WAN links unthrottled with inFlight=2, subtracts elapsedMs from pacing, and recovers after 3 clean chunks", () => {
+    const ctrl = new AdaptiveCongestionController({ profile: "auto", doubleHop: false });
+    // Steady WAN probe (146 ms RTT) must NOT lock into artificial sleep throttling.
+    ctrl.recordProbe({ rttMs: 146, throughputBps: null });
+    const steadyPlan = ctrl.getPlan(1024 * 1024);
+    assert.equal(steadyPlan.unthrottled, true);
+    assert.equal(steadyPlan.interChunkDelayMs, 0);
+    assert.equal(steadyPlan.inFlight, 2);
+    assert.equal(steadyPlan.chunkSizeBytes, MAX_WAN_CHUNK_BYTES);
+
+    // Steady bulk chunk durations (without explicit rttMs) do NOT false-trigger RTT spikes.
+    ctrl.recordChunkSample({ rawBytes: 256 * 1024, wireBytes: 256 * 1024, durationMs: 320 });
+    ctrl.recordChunkSample({ rawBytes: 256 * 1024, wireBytes: 256 * 1024, durationMs: 360 });
+    assert.equal(ctrl.getPlan(1024 * 1024).unthrottled, true);
+    assert.equal(ctrl.getPlan(1024 * 1024).interChunkDelayMs, 0);
+
+    // Duration collapse (> max(1500ms, 2.5x baseline)) triggers AIMD backoff.
+    ctrl.recordChunkSample({ rawBytes: 256 * 1024, wireBytes: 256 * 1024, durationMs: 2200 });
+    const backedOff = ctrl.getPlan(1024 * 1024);
+    assert.equal(backedOff.unthrottled, false);
+    assert.equal(backedOff.inFlight, 1);
+    const rate = backedOff.effectiveRateBps!;
+    const expectedTargetMs = Math.ceil((256 * 1024 / rate) * 1000);
+    assert.equal(
+      ctrl.computeInterChunkDelayMs(256 * 1024, 1024 * 1024, 400),
+      Math.max(0, Math.min(10_000, expectedTargetMs - 400)),
+    );
+    assert.equal(ctrl.computeInterChunkDelayMs(256 * 1024, 1024 * 1024, expectedTargetMs + 500), 0);
+
+    // 3 consecutive clean fast chunks recover back to unthrottled + inFlight=2.
+    for (let i = 0; i < 3; i += 1) {
+      ctrl.recordChunkSample({ rawBytes: 256 * 1024, wireBytes: 256 * 1024, durationMs: 100 });
+    }
+    const recovered = ctrl.getPlan(1024 * 1024);
+    assert.equal(recovered.unthrottled, true);
+    assert.equal(recovered.inFlight, 2);
+  });
+
+  it("reuses 15s dryRun estimate cache, records honest git-zlib/uncompressed ledger, and immediately cleans completed jobs", async () => {
+    const { db, store } = createMemoryStore();
+    let nowMs = 1_700_000_000_000;
+    const bundleBytes = Buffer.alloc(160 * 1024, 0x42);
+    const bundleSha = sha256Hex(bundleBytes);
+    let probeCalls = 0;
+    let inspectCalls = 0;
+    const cleanupCalls: Array<{
+      hostId: string;
+      preserveJobIds: readonly string[];
+      removeJobIds?: readonly string[];
+    }> = [];
+
+    const client: HostRpcClient = {
+      async call(method, input, options) {
+        if (method === "probeCapabilities") {
+          probeCalls += 1;
+          return makeCaps() as never;
+        }
+        if (method === "inspectRepo") {
+          inspectCalls += 1;
+          const req = input as HostRpcInput<"inspectRepo">;
+          if (req.estimateWantRef) {
+            return {
+              repo: makeRepoInstance("host_alpha", "/repos/acme-app"),
+              refs: [],
+              haveShas: [],
+              estimatedCommitCount: 5,
+              estimatedCommitBytes: bundleBytes.length,
+              estimatedCommitApproximate: false,
+            } as never;
+          }
+          const isSrc = options.hostId === "host_alpha";
+          return {
+            repo: makeRepoInstance(options.hostId, "/repos/acme-app", {
+              headSha: isSrc ? "b".repeat(40) : "a".repeat(40),
+              currentBranch: "main",
+            }),
+            refs: [{ name: "refs/heads/main", sha: isSrc ? "b".repeat(40) : "a".repeat(40), isHead: true }],
+            haveShas: [isSrc ? "b".repeat(40) : "a".repeat(40)],
+          } as never;
+        }
+        if (method === "startBundleJob") {
+          return { jobId: (input as HostRpcInput<"startBundleJob">).jobId, accepted: true } as never;
+        }
+        if (method === "bundleJobStatus") {
+          return {
+            jobId: (input as HostRpcInput<"bundleJobStatus">).jobId,
+            phase: "completed",
+            rawBytes: bundleBytes.length,
+            uncompressedBytes: 900_000,
+            bundleSha256: bundleSha,
+            empty: false,
+            errorMessage: null,
+            updatedAtMs: nowMs,
+          } as never;
+        }
+        if (method === "readChunk") {
+          const req = input as HostRpcInput<"readChunk">;
+          const slice = bundleBytes.subarray(req.offsetBytes, req.offsetBytes + req.lengthBytes);
+          return {
+            jobId: req.jobId,
+            chunkIndex: req.chunkIndex,
+            byteLength: slice.length,
+            chunkSha256: sha256Hex(slice),
+            payloadBase64: slice.toString("base64"),
+            eof: req.offsetBytes + slice.length >= bundleBytes.length,
+          } as never;
+        }
+        if (method === "writeChunk") {
+          const req = input as HostRpcInput<"writeChunk">;
+          return {
+            jobId: req.jobId,
+            chunkIndex: req.chunkIndex,
+            accepted: true,
+            alreadyPresent: false,
+            completedChunks: req.chunkIndex + 1,
+          } as never;
+        }
+        if (method === "applyBundle") {
+          return {
+            targetRef: "refs/gangway/host_alpha/main",
+            oldSha: null,
+            newSha: "b".repeat(40),
+            commitCount: 5,
+            noop: false,
+          } as never;
+        }
+        if (method === "cleanupTransfers") {
+          const req = input as HostRpcInput<"cleanupTransfers">;
+          cleanupCalls.push({
+            hostId: options.hostId,
+            preserveJobIds: req.preserveJobIds,
+            removeJobIds: req.removeJobIds,
+          });
+          return { removedCount: req.removeJobIds?.length ?? 0, reclaimedBytes: 0 } as never;
+        }
+        throw new Error(`unexpected method ${method}`);
+      },
+    };
+
+    const { transport } = selectTransport({ rpcClient: client, now: () => nowMs });
+    const coordinator = new TransferCoordinator({
+      store,
+      transport,
+      hostClient: client,
+      policyGate: new PolicyGate(),
+      settingsProvider: () => defaultSettings(),
+      isDoubleHop: () => false,
+      now: () => nowMs,
+    });
+
+    const dryRes = await coordinator.executeSync({
+      direction: "pull",
+      mode: "commits",
+      destination: "isolated_ref",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/acme-app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/acme-app",
+      dryRun: true,
+      caller: "cli",
+    });
+    assert.equal(dryRes.status, "dry_run");
+    assert.equal(Boolean(dryRes.estimate?.approximate), false);
+    const probesAfterDry = probeCalls;
+    const inspectsAfterDry = inspectCalls;
+
+    // Immediate real sync within 15s TTL reuses cached probe + inspect without duplicating them.
+    nowMs += 2_000;
+    const liveRes = await coordinator.executeSync({
+      direction: "pull",
+      mode: "commits",
+      destination: "isolated_ref",
+      sourceHostId: "host_alpha",
+      sourceRepoPath: "/repos/acme-app",
+      targetHostId: "host_beta",
+      targetRepoPath: "/repos/acme-app",
+      dryRun: false,
+      caller: "cli",
+    });
+    assert.equal(liveRes.status, "completed");
+    assert.equal(probeCalls, probesAfterDry);
+    assert.equal(inspectCalls, inspectsAfterDry);
+    assert.equal(liveRes.job?.encoding, "git-zlib");
+    assert.equal(liveRes.job?.transportKind, "bb-host-rpc");
+
+    const ledger = store.getTrafficLedgerSummary(30, 10);
+    assert.equal(ledger.totalRawBytes, 900_000);
+    assert.equal(ledger.totalPayloadBytes, bundleBytes.length);
+    assert.ok((ledger.totalControlBytes ?? 0) > 0);
+    assert.ok(ledger.savedBytes > 0);
+    assert.equal(ledger.recentEntries[0]?.encoding, "git-zlib");
+
+    // Completed job is explicitly passed via removeJobIds on both hosts.
+    assert.ok(cleanupCalls.length >= 2);
+    for (const c of cleanupCalls) {
+      assert.deepEqual(c.removeJobIds, [liveRes.job!.jobId]);
+      assert.equal(c.preserveJobIds.includes(liveRes.job!.jobId), false);
+    }
+
+    db.close();
+  });
+
+  it("picks the shared intersection root commit for repoKey across asymmetric clones", () => {
+    const sharedRoot = "bbbb222233334444555566667777888899990000";
+    const localExtraRoot = "aaaa111122223333444455556666777788889999";
+    const groups = matchPeerRepos([
+      makeRepoInstance("host_alpha", "/repos/acme-app", {
+        roots: [localExtraRoot, sharedRoot],
+        remote: null,
+      }),
+      makeRepoInstance("host_beta", "/repos/acme-app", {
+        roots: [sharedRoot],
+        remote: null,
+      }),
+      makeRepoInstance("host_gamma", "/repos/acme-app", {
+        roots: [sharedRoot],
+        remote: null,
+      }),
+    ]);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0]?.repoKey, `repo:root-${sharedRoot.slice(0, 12)}`);
+  });
+
+  it("transfers raw binary chunks end-to-end via HttpBinaryRelayTransport with ticket auth, HTTP 413 auto-halving, alreadyPresent fast-path, and fallback", async () => {
+    const { db, store } = createMemoryStore();
+    const tmpRoot = mkdtempSync(path.join(tmpdir(), "gw-relay-e2e-"));
+    const srcDataDir = path.join(tmpRoot, "src-data");
+    const dstDataDir = path.join(tmpRoot, "dst-data");
+    const relayHub = new BinaryRelayHub({ maxChunkBytes: 512 * 1024 });
+
+    let simulatedProxyBodyLimitBytes = Number.POSITIVE_INFINITY;
+    let simulatedRejectAuth = false;
+    let downloadGetCount = 0;
+
+    const server = createServer(async (req, res) => {
+      try {
+        const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+        const pathname = reqUrl.pathname;
+        const headers = new Map<string, string>();
+        for (const [k, v] of Object.entries(req.headers)) {
+          if (typeof v === "string") headers.set(k.toLowerCase(), v);
+          else if (Array.isArray(v)) headers.set(k.toLowerCase(), v.join(", "));
+        }
+        const chunks: Buffer[] = [];
+        for await (const part of req) {
+          chunks.push(Buffer.isBuffer(part) ? part : Buffer.from(part));
+        }
+        const rawBody = Buffer.concat(chunks);
+
+        if (simulatedRejectAuth) {
+          res.writeHead(401, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: "proxy_auth_required" }));
+          return;
+        }
+        if (req.method === "PUT" && rawBody.byteLength > simulatedProxyBodyLimitBytes) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: false, error: "proxy_payload_too_large" }));
+          return;
+        }
+
+        const honoCtx = {
+          req: {
+            header: (name: string) => headers.get(name.toLowerCase()),
+            arrayBuffer: async () =>
+              rawBody.buffer.slice(rawBody.byteOffset, rawBody.byteOffset + rawBody.byteLength),
+          },
+        };
+
+        let response: Response;
+        if (req.method === "GET" && pathname === `/api/v1/plugins/gangway/http${RELAY_PROBE_PATH}`) {
+          response = relayHub.handleProbe(honoCtx);
+        } else if (
+          req.method === "PUT" &&
+          pathname === `/api/v1/plugins/gangway/http${RELAY_CHUNK_PATH}`
+        ) {
+          response = await relayHub.handleUploadChunk(honoCtx);
+        } else if (
+          req.method === "GET" &&
+          pathname === `/api/v1/plugins/gangway/http${RELAY_CHUNK_PATH}`
+        ) {
+          downloadGetCount += 1;
+          response = relayHub.handleDownloadChunk(honoCtx);
+        } else {
+          response = new Response("not found", { status: 404 });
+        }
+
+        const outBuf = Buffer.from(await response.arrayBuffer());
+        const outHeaders: Record<string, string> = {};
+        response.headers.forEach((value, key) => {
+          outHeaders[key] = value;
+        });
+        res.writeHead(response.status, outHeaders);
+        res.end(outBuf);
+      } catch (err) {
+        res.writeHead(500);
+        res.end(String(err));
+      }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Ticket security checks: missing auth (401), binding mismatch (403), bad digest (422).
+      const unauthProbe = await fetch(`${baseUrl}/api/v1/plugins/gangway/http${RELAY_PROBE_PATH}`);
+      assert.equal(unauthProbe.status, 401);
+
+      const uploadTicket = relayHub.mintUploadTicket({
+        hostId: "host_alpha",
+        jobId: "job_sec",
+        artifactKind: "bundle",
+        chunkIndex: 0,
+        maxBytes: 1024,
+      });
+      const wrongBinding = await fetch(`${baseUrl}/api/v1/plugins/gangway/http${RELAY_CHUNK_PATH}`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${uploadTicket.ticket}`,
+          "X-Gangway-Job": "job_other",
+          "X-Gangway-Kind": "bundle",
+          "X-Gangway-Chunk": "0",
+          "X-Gangway-Sha256": "0".repeat(64),
+        },
+        body: Buffer.from("hello"),
+      });
+      assert.equal(wrongBinding.status, 403);
+
+      const badDigest = await fetch(`${baseUrl}/api/v1/plugins/gangway/http${RELAY_CHUNK_PATH}`, {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${uploadTicket.ticket}`,
+          "X-Gangway-Job": "job_sec",
+          "X-Gangway-Kind": "bundle",
+          "X-Gangway-Chunk": "0",
+          "X-Gangway-Sha256": "f".repeat(64),
+        },
+        body: Buffer.from("hello"),
+      });
+      assert.equal(badDigest.status, 422);
+      relayHub.releaseJob("job_sec");
+
+      // Prepare 600 KiB source artifact on disk.
+      const payload = Buffer.alloc(600 * 1024);
+      for (let i = 0; i < payload.byteLength; i += 1) {
+        payload[i] = (i * 31) % 256;
+      }
+      let rpcFallbackChunkCalls = 0;
+
+      const makeRpcClient = (): HostRpcClient => ({
+        async call(method, input, options) {
+          if (method === "probeCapabilities") return makeCaps() as never;
+          if (method === "probeHttpRelay") {
+            return (await probeHttpRelay(input as HostRpcInput<"probeHttpRelay">, options.signal)) as never;
+          }
+          if (method === "pushChunkHttp") {
+            return (await pushChunkHttp(srcDataDir, input as HostRpcInput<"pushChunkHttp">, options.signal)) as never;
+          }
+          if (method === "pullChunkHttp") {
+            return (await pullChunkHttp(dstDataDir, input as HostRpcInput<"pullChunkHttp">, options.signal)) as never;
+          }
+          if (method === "readChunk") {
+            rpcFallbackChunkCalls += 1;
+            const req = input as HostRpcInput<"readChunk">;
+            const slice = payload.subarray(req.offsetBytes, req.offsetBytes + req.lengthBytes);
+            return {
+              jobId: req.jobId,
+              chunkIndex: req.chunkIndex,
+              byteLength: slice.length,
+              chunkSha256: sha256Hex(slice),
+              payloadBase64: slice.toString("base64"),
+              eof: req.offsetBytes + slice.length >= payload.length,
+            } as never;
+          }
+          if (method === "writeChunk") {
+            const req = input as HostRpcInput<"writeChunk">;
+            return {
+              jobId: req.jobId,
+              chunkIndex: req.chunkIndex,
+              accepted: true,
+              alreadyPresent: false,
+              completedChunks: req.chunkIndex + 1,
+            } as never;
+          }
+          throw new Error(`unexpected method ${method}`);
+        },
+      });
+
+      const writeSourceArtifact = (jobId: string) => {
+        ensureTransfersDir(srcDataDir, jobId);
+        writeFileSync(getSourceArtifactPath(srcDataDir, jobId, "bundle"), payload);
+        const now = Date.now();
+        store.createSyncJob({
+          jobId,
+          direction: "pull",
+          mode: "commits",
+          destination: "isolated_ref",
+          sourceHostId: "host_alpha",
+          sourceRepoPath: "/repos/acme-app",
+          targetHostId: "host_beta",
+          targetRepoPath: "/repos/acme-app",
+          sourceBranch: "main",
+          targetRef: null,
+          worktreePath: null,
+          phase: "transferring",
+          encoding: "git-zlib",
+          transportKind: "http-binary-relay",
+          chunkSizeBytes: 512 * 1024,
+          totalChunks: 0,
+          completedChunks: 0,
+          rawBytes: payload.length,
+          wireBytesTransferred: 0,
+          errorCategory: null,
+          errorMessage: null,
+          createdAtMs: now,
+          updatedAtMs: now,
+          completedAtMs: null,
+        });
+      };
+
+      // 2. Full zero-Base64 binary transfer (`wireBytes === rawBytes`, buffer returns to 0 B).
+      writeSourceArtifact("job_bin_1");
+      const transport = new HttpBinaryRelayTransport({
+        rpcClient: makeRpcClient(),
+        relayHub,
+        pluginId: "gangway",
+        resolveHostBaseUrl: async () => [baseUrl],
+      });
+      await transport.probe({ sourceHostId: "host_alpha", targetHostId: "host_beta" });
+      assert.equal(transport.isBinaryLikelyActive("host_alpha", "host_beta"), true);
+
+      const ctrl1 = new AdaptiveCongestionController({ profile: "lan-fast" });
+      const res1 = await transport.transferArtifact({
+        jobId: "job_bin_1",
+        artifactKind: "bundle",
+        sourceHostId: "host_alpha",
+        targetHostId: "host_beta",
+        totalBytes: payload.length,
+        doubleHop: false,
+        store,
+        congestion: ctrl1,
+      });
+      assert.equal(res1.transportKind, "http-binary-relay");
+      assert.equal(res1.rawBytesTransferred, payload.length);
+      assert.equal(res1.wireBytesTransferred, payload.length);
+      assert.equal(relayHub.getBufferedBytes(), 0);
+      assert.equal(rpcFallbackChunkCalls, 0);
+
+      // Verify assembled bytes on target disk match source payload byte-for-byte.
+      const chunkDir1 = path.join(dstDataDir, "transfers", "job_bin_1", "chunks-bundle");
+      const assembled1 = Buffer.concat(
+        Array.from({ length: res1.totalChunks }, (_, idx) =>
+          readFileSync(path.join(chunkDir1, `chunk-${idx}.bin`)),
+        ),
+      );
+      assert.deepEqual(assembled1, payload);
+
+      // 3. Resume `alreadyPresent` fast-path skips HTTP GET completely when chunk files exist on disk.
+      const getsBeforeResume = downloadGetCount;
+      db.prepare("UPDATE sync_job_chunks SET completed = 0 WHERE job_id = ?").run("job_bin_1");
+      const resResume = await transport.transferArtifact({
+        jobId: "job_bin_1",
+        artifactKind: "bundle",
+        sourceHostId: "host_alpha",
+        targetHostId: "host_beta",
+        totalBytes: payload.length,
+        doubleHop: false,
+        store,
+        congestion: new AdaptiveCongestionController({ profile: "lan-fast" }),
+      });
+      assert.equal(resResume.alreadyPresentChunks, 2);
+      assert.equal(downloadGetCount, getsBeforeResume);
+
+      // 4. HTTP 413 auto-halving (proxy cap 150 KiB halves 512K -> 256K -> 128K automatically).
+      simulatedProxyBodyLimitBytes = 150 * 1024;
+      writeSourceArtifact("job_bin_413");
+      const res413 = await transport.transferArtifact({
+        jobId: "job_bin_413",
+        artifactKind: "bundle",
+        sourceHostId: "host_alpha",
+        targetHostId: "host_beta",
+        totalBytes: payload.length,
+        doubleHop: false,
+        store,
+        congestion: new AdaptiveCongestionController({ profile: "lan-fast" }),
+      });
+      assert.equal(res413.transportKind, "http-binary-relay");
+      assert.equal(res413.chunkSizeBytes, 128 * 1024);
+      assert.equal(res413.rawBytesTransferred, payload.length);
+      assert.equal(res413.wireBytesTransferred, payload.length);
+      assert.equal(relayHub.getBufferedBytes(), 0);
+
+      // 5. Proxy 401 auth wall -> automatic fallback to BbHostRpcTransport + negative cache.
+      simulatedProxyBodyLimitBytes = Number.POSITIVE_INFINITY;
+      simulatedRejectAuth = true;
+      writeSourceArtifact("job_bin_fallback");
+      const fallbackTransport = new HttpBinaryRelayTransport({
+        rpcClient: makeRpcClient(),
+        relayHub,
+        pluginId: "gangway",
+        resolveHostBaseUrl: async () => [baseUrl],
+      });
+      const resFallback = await fallbackTransport.transferArtifact({
+        jobId: "job_bin_fallback",
+        artifactKind: "bundle",
+        sourceHostId: "host_alpha",
+        targetHostId: "host_beta",
+        totalBytes: payload.length,
+        doubleHop: false,
+        store,
+        congestion: new AdaptiveCongestionController({ profile: "lan-fast" }),
+      });
+      assert.equal(resFallback.transportKind, "bb-host-rpc");
+      assert.equal(fallbackTransport.isBinaryLikelyActive("host_alpha", "host_beta"), false);
+      assert.ok(rpcFallbackChunkCalls > 0);
+      assert.ok(resFallback.wireBytesTransferred > payload.length);
+    } finally {
+      relayHub.dispose();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(tmpRoot, { recursive: true, force: true });
+      db.close();
+    }
   });
 });

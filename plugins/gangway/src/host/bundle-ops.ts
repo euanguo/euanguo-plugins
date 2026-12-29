@@ -32,6 +32,7 @@ interface BundleJobRecord {
   jobId: string;
   phase: TransferJobPhase;
   rawBytes: number;
+  uncompressedBytes?: number;
   bundleSha256: string | null;
   empty: boolean;
   errorMessage: string | null;
@@ -362,10 +363,57 @@ export function createBundleJobManager() {
 
         const stat = await fs.stat(artifactPath);
         const digest = await sha256FileHex(artifactPath);
+        // Best-effort uncompressed object byte sum so traffic ledger reports true Git savings.
+        let uncompressedBytes = stat.size;
+        try {
+          const objArgs = ["rev-list", "--objects"];
+          if (input.shallowDepth !== undefined) objArgs.push(`--max-count=${input.shallowDepth}`);
+          objArgs.push("--stdin");
+          const objStdin = `${[...verifiedWantRefs, ...validHaveShas.map((sha) => `^${sha}`)].join("\n")}\n`;
+          const objRes = await runGit({
+            cwd: repoPath,
+            args: objArgs,
+            stdin: objStdin,
+            allowNonZeroExit: true,
+            timeoutMs: 5_000,
+            signal: controller.signal,
+          });
+          if (objRes.exitCode === 0 && objRes.stdout.trim()) {
+            const uniqueOids = [
+              ...new Set(
+                objRes.stdout
+                  .split(/\r?\n/)
+                  .map((line) => line.split(" ")[0]?.trim() ?? "")
+                  .filter((oid) => /^[0-9a-f]{40,64}$/i.test(oid)),
+              ),
+            ];
+            if (uniqueOids.length > 0) {
+              const szRes = await runGit({
+                cwd: repoPath,
+                args: ["cat-file", "--batch-check=%(objectsize)"],
+                stdin: `${uniqueOids.join("\n")}\n`,
+                allowNonZeroExit: true,
+                timeoutMs: 5_000,
+                signal: controller.signal,
+              });
+              if (szRes.exitCode === 0) {
+                let sum = 0;
+                for (const line of szRes.stdout.split(/\r?\n/)) {
+                  const n = Number.parseInt(line.trim(), 10);
+                  if (Number.isFinite(n) && n > 0) sum += n;
+                }
+                if (sum > 0) uncompressedBytes = sum;
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: fall back to bundle size.
+        }
         const doneRec: BundleJobRecord = {
           jobId,
           phase: "completed",
           rawBytes: stat.size,
+          uncompressedBytes,
           bundleSha256: digest,
           empty: false,
           errorMessage: null,

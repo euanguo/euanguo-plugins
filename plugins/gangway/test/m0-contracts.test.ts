@@ -73,7 +73,7 @@ describe("M0 package & manifest invariants", () => {
 });
 
 describe("M0 frozen Zod contracts", () => {
-  it("defines all 20 host methods with strict retryability discipline", () => {
+  it("defines all 23 host methods with strict retryability discipline", () => {
     const expectedMethods = [
       "probeCapabilities",
       "scanRepos",
@@ -82,6 +82,9 @@ describe("M0 frozen Zod contracts", () => {
       "bundleJobStatus",
       "readChunk",
       "writeChunk",
+      "probeHttpRelay",
+      "pushChunkHttp",
+      "pullChunkHttp",
       "applyBundle",
       "collectFileManifest",
       "packFileDelta",
@@ -104,6 +107,7 @@ describe("M0 frozen Zod contracts", () => {
       "scanRepos",
       "inspectRepo",
       "bundleJobStatus",
+      "probeHttpRelay",
       "collectFileManifest",
       "listManagedWorktrees",
       "readDiff",

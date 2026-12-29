@@ -42,15 +42,42 @@ function buildGroupKey(
   if (manualRepoKey && manualRepoKey.trim().length > 0) {
     return manualRepoKey.trim().slice(0, 256);
   }
-  const allRoots = new Set<string>();
-  for (const inst of instances) {
-    for (const r of getNormalizedRootSet(inst)) {
-      allRoots.add(r);
+  if (prefix !== "ambiguous") {
+    const rootCounts = new Map<string, number>();
+    for (const inst of instances) {
+      for (const r of getNormalizedRootSet(inst)) {
+        rootCounts.set(r, (rootCounts.get(r) ?? 0) + 1);
+      }
     }
-  }
-  if (allRoots.size > 0 && prefix !== "ambiguous") {
-    const firstRoot = [...allRoots].sort()[0]!;
-    return `${prefix}:root-${firstRoot.slice(0, 12)}`;
+    if (rootCounts.size > 0) {
+      // Prefer roots shared across all (or the largest subset >=2) instances so
+      // an orphan branch on one machine never overrides the common history root.
+      let maxCount = 0;
+      for (const count of rootCounts.values()) {
+        if (count > maxCount) maxCount = count;
+      }
+      if (instances.length >= 2 && maxCount >= 2) {
+        const sharedRoots = [...rootCounts.entries()]
+          .filter(([, count]) => count === maxCount)
+          .map(([root]) => root)
+          .sort();
+        if (sharedRoots.length > 0) {
+          return `${prefix}:root-${sharedRoots[0]!.slice(0, 12)}`;
+        }
+      }
+      const remotes = [
+        ...new Set(
+          instances
+            .map((i) => getNormalizedRemote(i))
+            .filter((u): u is string => u !== null),
+        ),
+      ].sort();
+      if (instances.length >= 2 && remotes.length === 1) {
+        return `${prefix}:remote-${shortHash(remotes[0]!)}`;
+      }
+      const firstRoot = [...rootCounts.keys()].sort()[0]!;
+      return `${prefix}:root-${firstRoot.slice(0, 12)}`;
+    }
   }
   const remotes = [
     ...new Set(

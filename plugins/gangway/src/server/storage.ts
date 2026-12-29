@@ -17,6 +17,7 @@ import type {
   HostCapabilities,
   MachineInfo,
   MachineRole,
+  PayloadEncoding,
   RepoFingerprint,
   RepoInstance,
   SupportedEncoding,
@@ -28,6 +29,7 @@ import type {
   TransferJobPhase,
   TransferJobRecord,
   TransferMode,
+  TransferTransportKind,
   WorktreeInfo,
 } from "../shared/types.ts";
 
@@ -158,6 +160,10 @@ export const GANGWAY_MIGRATIONS: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_approval_decisions_thread ON approval_decisions (thread_id, created_at_ms DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_approval_decisions_job ON approval_decisions (job_id)`,
+  `ALTER TABLE traffic_ledger ADD COLUMN payload_bytes INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE traffic_ledger ADD COLUMN control_bytes INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE traffic_ledger ADD COLUMN transport_kind TEXT NOT NULL DEFAULT 'bb-host-rpc'`,
+  `ALTER TABLE sync_jobs ADD COLUMN transport_kind TEXT NOT NULL DEFAULT 'bb-host-rpc'`,
 ];
 
 /**
@@ -216,6 +222,7 @@ export interface JobResumeState {
   readonly bundleTransferred?: boolean;
   readonly bundleApplied?: boolean;
   readonly bundleRawBytes?: number;
+  readonly bundleUncompressedBytes?: number;
   readonly bundleSha256?: string | null;
   readonly refUpdates?: readonly JobResumeRefUpdate[];
   readonly filePending?: boolean;
@@ -524,6 +531,7 @@ interface SyncJobRow {
   worktree_path: string | null;
   phase: string;
   encoding: string;
+  transport_kind?: string | null;
   chunk_size_bytes: number;
   total_chunks: number;
   completed_chunks: number;
@@ -567,9 +575,12 @@ interface TrafficRow {
   target_host_id: string;
   mode: string;
   encoding: string;
+  transport_kind?: string | null;
   double_hop: number;
   raw_bytes: number;
+  payload_bytes?: number | null;
   wire_bytes: number;
+  control_bytes?: number | null;
   duration_ms: number;
   recorded_at_ms: number;
 }
@@ -661,7 +672,10 @@ function rowToSyncJob(row: SyncJobRow): TransferJobRecord {
     targetRef: row.target_ref,
     worktreePath: row.worktree_path,
     phase: row.phase as TransferJobPhase,
-    encoding: row.encoding as SupportedEncoding,
+    encoding: row.encoding as PayloadEncoding,
+    ...(row.transport_kind
+      ? { transportKind: row.transport_kind as TransferTransportKind }
+      : {}),
     chunkSizeBytes: row.chunk_size_bytes,
     totalChunks: row.total_chunks,
     completedChunks: row.completed_chunks,
@@ -709,10 +723,19 @@ function rowToTraffic(row: TrafficRow): TrafficLedgerEntry {
     sourceHostId: row.source_host_id,
     targetHostId: row.target_host_id,
     mode: row.mode as TransferMode,
-    encoding: row.encoding as SupportedEncoding,
+    encoding: row.encoding as PayloadEncoding,
+    ...(row.transport_kind
+      ? { transportKind: row.transport_kind as TransferTransportKind }
+      : {}),
     doubleHop: row.double_hop === 1,
     rawBytes: row.raw_bytes,
+    ...(row.payload_bytes !== undefined && row.payload_bytes !== null
+      ? { payloadBytes: row.payload_bytes }
+      : {}),
     wireBytes: row.wire_bytes,
+    ...(row.control_bytes !== undefined && row.control_bytes !== null
+      ? { controlBytes: row.control_bytes }
+      : {}),
     durationMs: row.duration_ms,
     recordedAtMs: row.recorded_at_ms,
   };
@@ -1089,10 +1112,10 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
         `INSERT INTO sync_jobs (
           job_id, direction, mode, destination, source_host_id, source_repo_path,
           target_host_id, target_repo_path, source_branch, target_ref, worktree_path,
-          phase, encoding, chunk_size_bytes, total_chunks, completed_chunks,
+          phase, encoding, transport_kind, chunk_size_bytes, total_chunks, completed_chunks,
           raw_bytes, wire_bytes_transferred, error_category, error_message,
           resume_state_json, created_at_ms, updated_at_ms, completed_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         job.jobId,
@@ -1108,6 +1131,7 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
         job.worktreePath,
         job.phase,
         job.encoding,
+        job.transportKind ?? "bb-host-rpc",
         job.chunkSizeBytes,
         job.totalChunks,
         job.completedChunks,
@@ -1129,7 +1153,8 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
       targetRef: string | null;
       worktreePath: string | null;
       phase: TransferJobPhase;
-      encoding: SupportedEncoding;
+      encoding: PayloadEncoding;
+      transportKind: TransferTransportKind;
       chunkSizeBytes: number;
       totalChunks: number;
       completedChunks: number;
@@ -1154,6 +1179,7 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
           worktree_path = ?,
           phase = ?,
           encoding = ?,
+          transport_kind = ?,
           chunk_size_bytes = ?,
           total_chunks = ?,
           completed_chunks = ?,
@@ -1171,6 +1197,7 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
         patch.worktreePath !== undefined ? patch.worktreePath : existing.worktree_path,
         patch.phase ?? existing.phase,
         patch.encoding ?? existing.encoding,
+        patch.transportKind ?? existing.transport_kind ?? "bb-host-rpc",
         patch.chunkSizeBytes ?? existing.chunk_size_bytes,
         patch.totalChunks ?? existing.total_chunks,
         patch.completedChunks ?? existing.completed_chunks,
@@ -1434,6 +1461,10 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
       readonly recordedAtMs?: number;
     },
   ): TrafficLedgerEntry {
+    const rawBytes = Math.max(0, Math.floor(entry.rawBytes));
+    const payloadBytes = Math.max(0, Math.floor(entry.payloadBytes ?? rawBytes));
+    const controlBytes = Math.max(0, Math.floor(entry.controlBytes ?? 0));
+    const transportKind: TransferTransportKind = entry.transportKind ?? "bb-host-rpc";
     const record: TrafficLedgerEntry = {
       entryId: entry.entryId ?? `tx_${randomUUID().slice(0, 12)}`,
       jobId: entry.jobId,
@@ -1441,9 +1472,12 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
       targetHostId: entry.targetHostId,
       mode: entry.mode,
       encoding: entry.encoding,
+      transportKind,
       doubleHop: entry.doubleHop,
-      rawBytes: Math.max(0, Math.floor(entry.rawBytes)),
+      rawBytes,
+      payloadBytes,
       wireBytes: Math.max(0, Math.floor(entry.wireBytes)),
+      controlBytes,
       durationMs: Math.max(0, Math.floor(entry.durationMs)),
       recordedAtMs: entry.recordedAtMs ?? this.now(),
     };
@@ -1451,8 +1485,9 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
       .prepare(
         `INSERT INTO traffic_ledger (
           entry_id, job_id, source_host_id, target_host_id, mode, encoding,
-          double_hop, raw_bytes, wire_bytes, duration_ms, recorded_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          transport_kind, double_hop, raw_bytes, payload_bytes, wire_bytes,
+          control_bytes, duration_ms, recorded_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         record.entryId,
@@ -1461,9 +1496,12 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
         record.targetHostId,
         record.mode,
         record.encoding,
+        transportKind,
         record.doubleHop ? 1 : 0,
         record.rawBytes,
+        payloadBytes,
         record.wireBytes,
+        controlBytes,
         record.durationMs,
         record.recordedAtMs,
       );
@@ -1484,14 +1522,18 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
         `SELECT
           COUNT(*) AS total_jobs,
           COALESCE(SUM(raw_bytes), 0) AS total_raw_bytes,
-          COALESCE(SUM(wire_bytes), 0) AS total_wire_bytes
+          COALESCE(SUM(CASE WHEN payload_bytes > 0 THEN payload_bytes ELSE raw_bytes END), 0) AS total_payload_bytes,
+          COALESCE(SUM(wire_bytes), 0) AS total_wire_bytes,
+          COALESCE(SUM(control_bytes), 0) AS total_control_bytes
          FROM traffic_ledger
          WHERE recorded_at_ms >= ?`,
       )
       .get(cutoffMs) as {
         total_jobs: number;
         total_raw_bytes: number;
+        total_payload_bytes: number;
         total_wire_bytes: number;
+        total_control_bytes: number;
       };
 
     const pairs = this.db
@@ -1531,7 +1573,9 @@ export class GangwayStore<Db extends SqliteDatabase = SqliteDatabase> {
       windowDays: safeDays,
       totalJobs: totals.total_jobs,
       totalRawBytes,
+      totalPayloadBytes: totals.total_payload_bytes,
       totalWireBytes,
+      totalControlBytes: totals.total_control_bytes,
       savedBytes: totalRawBytes - totalWireBytes,
       byHostPair: pairs.map((p) => ({
         sourceHostId: p.source_host_id,

@@ -30,6 +30,7 @@ export interface PolicyEvaluationInput {
   readonly estimatedCompressedBytes?: number;
   readonly rawBytes?: number;
   readonly doubleHop?: boolean;
+  readonly wireOverheadMultiplier?: number;
   readonly profile?: ThrottleProfile;
   readonly settings: GangwaySettingsSnapshot;
   readonly machineAllowedCloneRoots?: readonly string[];
@@ -74,7 +75,12 @@ export class PolicyGate {
         ? input.estimatedCompressedBytes
         : (input.rawBytes ?? 0);
 
-    const estimatedWireBytes = estimateWireBytes(baseBytes, { doubleHop });
+    const estimatedWireBytes = estimateWireBytes(baseBytes, {
+      doubleHop,
+      ...(input.wireOverheadMultiplier !== undefined
+        ? { overheadMultiplier: input.wireOverheadMultiplier }
+        : {}),
+    });
 
     if (input.isReadOnly || input.action === "inspect" || input.action === "diff") {
       return {

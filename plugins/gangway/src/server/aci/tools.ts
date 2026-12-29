@@ -59,7 +59,7 @@ export const GangwayDiffInputSchema = z.strictObject({
   glob: z.string().trim().min(1).max(256).optional(),
   statOnly: z.boolean().default(false),
   offset: z.number().int().min(0).default(0),
-  limit: z.number().int().min(1).max(200).default(20),
+  limit: z.number().int().min(1).max(200).optional(),
   format: z.enum(["concise", "detailed"]).default("concise"),
 });
 
@@ -215,9 +215,10 @@ async function maybeSpillDetailed(
     readonly threadHostId: string | null;
     readonly detailed: boolean;
     readonly extension?: string;
+    readonly forceSpill?: boolean;
   },
 ): Promise<string> {
-  if (!input.detailed && !input.prefix.startsWith("diff")) {
+  if (!input.detailed && !input.prefix.startsWith("diff") && !input.forceSpill) {
     return input.text;
   }
   const primaryHostId = await resolvePrimaryHostId(deps.getSdk);
@@ -231,6 +232,7 @@ async function maybeSpillDetailed(
     primaryHostId,
     getStorageDir: deps.getStorageDir,
     filesApi: sdk?.files ?? null,
+    ...(input.forceSpill ? { forceSpill: true } : {}),
   });
   return outcome.text;
 }
@@ -416,6 +418,7 @@ export function registerGangwayTools(bb: BbPluginApi, deps: GangwayToolsDeps): v
 
       try {
         const settings = await deps.getSettings();
+        const effectiveLimit = params.limit ?? (detailed ? 100 : 20);
         const diff = await readDiffSummary({
           hostClient: deps.hostClient,
           ignoreGlobs: settings.defaultIgnoreGlobs,
@@ -430,15 +433,24 @@ export function registerGangwayTools(bb: BbPluginApi, deps: GangwayToolsDeps): v
           filePath: params.target === "file" ? params.paths![0]! : null,
           statOnly: params.statOnly,
           offset: params.offset,
-          limit: params.limit,
+          limit: effectiveLimit,
           maxPatchBytes: detailed ? 512_000 : 16_384,
           signal: ctx.signal,
         });
 
-        const formatted = formatDiffToon(diff, { detailed, limit: params.limit });
+        const formatted = formatDiffToon(diff, { detailed, limit: effectiveLimit });
+        const manyCommits = detailed && diff.target === "commits" && diff.commits.length > 25;
+        const previewCommitLines = manyCommits
+          ? diff.commits
+              .slice(0, 8)
+              .map((c) => `  ${c.sha.slice(0, 8)} | ${c.subject.replace(/\s+/g, " ").slice(0, 80)}`)
+          : [];
         const summaryLines = [
           `target: ${diff.target} | peer: ${diff.peerHostId} -> ${diff.localHostId}`,
           `summary: ahead=${diff.aheadCount} behind=${diff.behindCount} items=${diff.totalFiles}`,
+          ...(previewCommitLines.length > 0
+            ? [`recent_commits:\n${previewCommitLines.join("\n")}`]
+            : []),
         ];
         const text = await maybeSpillDetailed(deps, {
           prefix: `diff-${diff.target}`,
@@ -447,6 +459,7 @@ export function registerGangwayTools(bb: BbPluginApi, deps: GangwayToolsDeps): v
           threadHostId: threadCtx.hostId,
           detailed,
           extension: "diff",
+          forceSpill: manyCommits,
         });
         return okText(text);
       } catch (err) {

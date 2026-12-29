@@ -12,6 +12,7 @@ import type {
   GangwaySettingsSnapshot,
   JobDestination,
   MigrationStrategy,
+  PayloadEncoding,
   SupportedEncoding,
   ThrottleProfile,
   TransferDestination,
@@ -19,6 +20,7 @@ import type {
   TransferEstimate,
   TransferJobRecord,
   TransferMode,
+  TransferTransportKind,
   WorkingFileEntry,
 } from "../../shared/types.ts";
 import {
@@ -43,7 +45,12 @@ import {
   MIN_AIMD_RATE_BPS,
   negotiateEncoding,
 } from "./congestion.ts";
-import type { HostRpcClient, TransferTransport } from "./transport.ts";
+import type {
+  HostRpcClient,
+  HostRpcOutput,
+  TransferTransport,
+  TransportProbeResult,
+} from "./transport.ts";
 
 export interface ProjectsSourceAdapter {
   listSources?(projectId: string, signal?: AbortSignal): Promise<
@@ -154,6 +161,28 @@ const DEFAULT_MAX_BUNDLE_POLL_MS = 10 * 60 * 1000;
 const DEFAULT_TRANSFER_GC_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TRANSFER_GC_MAX_BYTES = 512 * MIB;
 const MAX_INSPECT_REFS = 500;
+const ESTIMATE_CACHE_TTL_MS = 15_000;
+const ESTIMATE_CACHE_MAX_ENTRIES = 32;
+const BINARY_WIRE_OVERHEAD_ESTIMATE = 1.02;
+
+function approxJsonBytes(value: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(value), "utf8");
+  } catch {
+    return 0;
+  }
+}
+
+interface CachedSyncEstimate {
+  readonly estimate: TransferEstimate;
+  readonly probe: TransportProbeResult;
+  readonly deltaEncoding: SupportedEncoding;
+  readonly srcHeadInfo: HostRpcOutput<"inspectRepo"> | null;
+  readonly dstInfo: HostRpcOutput<"inspectRepo"> | null;
+  readonly srcManifest: HostRpcOutput<"collectFileManifest"> | null;
+  readonly controlBytes: number;
+  readonly expiresAtMs: number;
+}
 
 function resolveWantRef(
   branch: string | null | undefined,
@@ -339,35 +368,81 @@ export class TransferCoordinator {
   private readonly generateId: (prefix: string) => string;
 
   private readonly activeControllers = new Map<string, AbortController>();
+  private readonly estimateCache = new Map<string, CachedSyncEstimate>();
 
-  constructor(deps: TransferCoordinatorDeps) {
-    this.store = deps.store;
-    this.transport = deps.transport;
-    this.hostClient = deps.hostClient;
-    this.policyGate = deps.policyGate;
-    this.approvalBridge = deps.approvalBridge ?? null;
-    this.projectsAdapter = deps.projectsAdapter ?? null;
-    this.settingsProvider = deps.settingsProvider;
-    this.isDoubleHop = deps.isDoubleHop ?? ((src, dst) => src !== dst);
-    this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-    this.maxPollIntervalMs =
-      deps.maxPollIntervalMs ?? Math.max(this.pollIntervalMs, DEFAULT_MAX_POLL_INTERVAL_MS);
-    this.maxBundlePollMs = deps.maxBundlePollMs ?? DEFAULT_MAX_BUNDLE_POLL_MS;
-    this.maxBundlePollAttempts = deps.maxBundlePollAttempts ?? null;
-    this.now = deps.now ?? (() => Date.now());
-    this.generateId = deps.generateId ?? ((prefix) => `${prefix}_${randomUUID().slice(0, 12)}`);
+  private buildEstimateCacheKey(req: EstimateTransferRequest): string {
+    const pathsKey = req.paths ? [...req.paths].sort().join("\0") : "";
+    return [
+      req.sourceHostId,
+      normalizeComparePath(req.sourceRepoPath),
+      req.targetHostId,
+      normalizeComparePath(req.targetRepoPath),
+      req.mode,
+      req.sourceBranch ?? "",
+      req.profile ?? "",
+      pathsKey,
+    ].join("|");
   }
 
-  async estimateTransfer(req: EstimateTransferRequest): Promise<TransferEstimate> {
+  private getWireOverheadMultiplier(sourceHostId: string, targetHostId: string): number | undefined {
+    if (this.transport.kind !== "http-binary-relay") return undefined;
+    if (
+      this.transport.isBinaryLikelyActive &&
+      !this.transport.isBinaryLikelyActive(sourceHostId, targetHostId)
+    ) {
+      return undefined;
+    }
+    return BINARY_WIRE_OVERHEAD_ESTIMATE;
+  }
+
+  private getEstimatedTransportKind(
+    sourceHostId: string,
+    targetHostId: string,
+  ): TransferTransportKind {
+    if (
+      this.transport.kind === "http-binary-relay" &&
+      (!this.transport.isBinaryLikelyActive ||
+        this.transport.isBinaryLikelyActive(sourceHostId, targetHostId))
+    ) {
+      return "http-binary-relay";
+    }
+    return "bb-host-rpc";
+  }
+
+  private async estimateTransferInternal(
+    req: EstimateTransferRequest,
+    options: { readonly useCache?: boolean } = {},
+  ): Promise<CachedSyncEstimate> {
+    const cacheKey = this.buildEstimateCacheKey(req);
+    const nowMs = this.now();
+    if (options.useCache) {
+      const hit = this.estimateCache.get(cacheKey);
+      if (hit && hit.expiresAtMs > nowMs) {
+        return hit;
+      }
+      if (hit) {
+        this.estimateCache.delete(cacheKey);
+      }
+    }
+
     const settings = await this.settingsProvider();
+    let controlBytes = 0;
     const probe = await this.transport.probe({
       sourceHostId: req.sourceHostId,
       targetHostId: req.targetHostId,
       signal: req.signal,
     });
-    const encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
+    controlBytes += approxJsonBytes(probe.sourceCaps) + approxJsonBytes(probe.targetCaps) + 128;
+
+    const deltaEncoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
+    const estimateEncoding: PayloadEncoding =
+      req.mode === "commits" ? "git-zlib" : deltaEncoding;
     const doubleHop = this.isDoubleHop(req.sourceHostId, req.targetHostId);
     const targetMachine = this.store.getMachine(req.targetHostId);
+    const wireOverheadMultiplier = this.getWireOverheadMultiplier(
+      req.sourceHostId,
+      req.targetHostId,
+    );
 
     const previewDecision = this.policyGate.evaluate({
       action: "pull",
@@ -375,6 +450,7 @@ export class TransferCoordinator {
       sourceHostId: req.sourceHostId,
       targetHostId: req.targetHostId,
       doubleHop,
+      wireOverheadMultiplier,
       profile: req.profile,
       settings,
       targetMetered: targetMachine?.metered,
@@ -383,37 +459,52 @@ export class TransferCoordinator {
 
     let commitRawBytes = 0;
     let commitCount = 0;
+    let approximate = false;
+    let srcHeadInfo: HostRpcOutput<"inspectRepo"> | null = null;
+    let dstInfo: HostRpcOutput<"inspectRepo"> | null = null;
+
     if (req.mode === "commits" || req.mode === "both") {
       const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
-      const [srcHeadInfo, dstInfo] = await Promise.all([
+      const srcReq = { repoPath: req.sourceRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS };
+      const dstReq = { repoPath: req.targetRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS };
+      [srcHeadInfo, dstInfo] = await Promise.all([
         this.hostClient.call(
           "inspectRepo",
-          { repoPath: req.sourceRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
+          srcReq,
           { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeout },
         ),
         this.hostClient.call(
           "inspectRepo",
-          { repoPath: req.targetRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
+          dstReq,
           { hostId: req.targetHostId, signal: req.signal, timeoutMs: rpcTimeout },
         ),
       ]);
+      controlBytes +=
+        approxJsonBytes(srcReq) +
+        approxJsonBytes(dstReq) +
+        approxJsonBytes(srcHeadInfo) +
+        approxJsonBytes(dstInfo);
+
       const srcBranch = req.sourceBranch ?? srcHeadInfo.repo.fingerprint.currentBranch ?? null;
       const wantRef = resolveWantRef(srcBranch, srcHeadInfo.repo.fingerprint.headSha);
       if (wantRef) {
+        const estReq = {
+          repoPath: req.sourceRepoPath,
+          includeRefs: false,
+          maxRefs: MAX_INSPECT_REFS,
+          estimateWantRef: wantRef,
+          estimateHaveShas: dstInfo.haveShas,
+        };
         const estimated = await this.hostClient.call(
           "inspectRepo",
-          {
-            repoPath: req.sourceRepoPath,
-            includeRefs: false,
-            maxRefs: MAX_INSPECT_REFS,
-            estimateWantRef: wantRef,
-            estimateHaveShas: dstInfo.haveShas,
-          },
+          estReq,
           { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeout },
         );
+        controlBytes += approxJsonBytes(estReq) + approxJsonBytes(estimated);
         if (estimated.estimatedCommitBytes !== undefined) {
           commitRawBytes = estimated.estimatedCommitBytes;
           commitCount = estimated.estimatedCommitCount ?? (commitRawBytes > 0 ? 1 : 0);
+          approximate = Boolean(estimated.estimatedCommitApproximate);
         } else {
           const srcRefEntry =
             wantRef === "HEAD"
@@ -424,6 +515,7 @@ export class TransferCoordinator {
           if (srcRefEntry && !dstHasRef) {
             commitCount = 1;
             commitRawBytes = 4096;
+            approximate = true;
           }
         }
       }
@@ -433,20 +525,23 @@ export class TransferCoordinator {
     let fileCount = 0;
     let skippedSecretCount = 0;
     let skippedIgnoredCount = 0;
+    let srcManifest: HostRpcOutput<"collectFileManifest"> | null = null;
 
     if (req.mode === "files" || req.mode === "both") {
       const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
       const extraIgnoreGlobs = splitIgnoreGlobs(settings);
-      const srcManifest = await this.hostClient.call(
+      const srcManifestReq = {
+        repoPath: req.sourceRepoPath,
+        ...(req.paths ? { paths: [...req.paths] } : {}),
+        extraIgnoreGlobs,
+        includeUntracked: true,
+      };
+      srcManifest = await this.hostClient.call(
         "collectFileManifest",
-        {
-          repoPath: req.sourceRepoPath,
-          ...(req.paths ? { paths: [...req.paths] } : {}),
-          extraIgnoreGlobs,
-          includeUntracked: true,
-        },
+        srcManifestReq,
         { hostId: req.sourceHostId, signal: req.signal, timeoutMs: rpcTimeout },
       );
+      controlBytes += approxJsonBytes(srcManifestReq) + approxJsonBytes(srcManifest);
       const probePaths = collectProbePathsFromManifest(srcManifest.entries);
       const dstManifest =
         probePaths.length > 0
@@ -470,6 +565,9 @@ export class TransferCoordinator {
               skippedSubmoduleCount: 0,
               truncated: false,
             };
+      if (probePaths.length > 0) {
+        controlBytes += approxJsonBytes(probePaths) + approxJsonBytes(dstManifest);
+      }
       const diff = diffFileManifests(srcManifest.entries, dstManifest.entries, {
         authoritativeTarget: true,
       });
@@ -481,8 +579,8 @@ export class TransferCoordinator {
 
     const rawBytes = commitRawBytes + fileRawBytes;
     const estCompressed =
-      Math.ceil(commitRawBytes * estimateCompressedRatio(encoding, true)) +
-      Math.ceil(fileRawBytes * estimateCompressedRatio(encoding, false));
+      Math.ceil(commitRawBytes * estimateCompressedRatio(deltaEncoding, true)) +
+      Math.ceil(fileRawBytes * estimateCompressedRatio(deltaEncoding, false));
 
     const wireDecision = this.policyGate.evaluate({
       action: "pull",
@@ -490,17 +588,18 @@ export class TransferCoordinator {
       sourceHostId: req.sourceHostId,
       targetHostId: req.targetHostId,
       doubleHop,
+      wireOverheadMultiplier,
       profile: req.profile,
       settings,
       targetMetered: targetMachine?.metered,
       estimatedCompressedBytes: estCompressed,
     });
 
-    return {
+    const estimate: TransferEstimate = {
       rawBytes,
       estimatedCompressedBytes: estCompressed,
       estimatedWireBytes: wireDecision.estimatedWireBytes,
-      encoding,
+      encoding: estimateEncoding,
       doubleHop,
       commitCount,
       fileCount,
@@ -509,7 +608,49 @@ export class TransferCoordinator {
       fastLane: rawBytes < FAST_LANE_BYTES,
       exceedsWireGuard: wireDecision.estimatedWireBytes > previewDecision.wireGuardBytes,
       wireGuardBytes: previewDecision.wireGuardBytes,
+      ...(approximate ? { approximate: true } : {}),
+      transportKind: this.getEstimatedTransportKind(req.sourceHostId, req.targetHostId),
     };
+
+    const cached: CachedSyncEstimate = {
+      estimate,
+      probe,
+      deltaEncoding,
+      srcHeadInfo,
+      dstInfo,
+      srcManifest,
+      controlBytes,
+      expiresAtMs: this.now() + ESTIMATE_CACHE_TTL_MS,
+    };
+    if (this.estimateCache.size >= ESTIMATE_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.estimateCache.keys().next().value;
+      if (oldestKey !== undefined) this.estimateCache.delete(oldestKey);
+    }
+    this.estimateCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  constructor(deps: TransferCoordinatorDeps) {
+    this.store = deps.store;
+    this.transport = deps.transport;
+    this.hostClient = deps.hostClient;
+    this.policyGate = deps.policyGate;
+    this.approvalBridge = deps.approvalBridge ?? null;
+    this.projectsAdapter = deps.projectsAdapter ?? null;
+    this.settingsProvider = deps.settingsProvider;
+    this.isDoubleHop = deps.isDoubleHop ?? ((src, dst) => src !== dst);
+    this.pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    this.maxPollIntervalMs =
+      deps.maxPollIntervalMs ?? Math.max(this.pollIntervalMs, DEFAULT_MAX_POLL_INTERVAL_MS);
+    this.maxBundlePollMs = deps.maxBundlePollMs ?? DEFAULT_MAX_BUNDLE_POLL_MS;
+    this.maxBundlePollAttempts = deps.maxBundlePollAttempts ?? null;
+    this.now = deps.now ?? (() => Date.now());
+    this.generateId = deps.generateId ?? ((prefix) => `${prefix}_${randomUUID().slice(0, 12)}`);
+  }
+
+  async estimateTransfer(req: EstimateTransferRequest): Promise<TransferEstimate> {
+    const cached = await this.estimateTransferInternal(req, { useCache: false });
+    return cached.estimate;
   }
 
   async executeSync(req: ExecuteSyncRequest): Promise<TransferExecutionResult> {
@@ -549,18 +690,22 @@ export class TransferCoordinator {
       };
     }
 
-    let estimate: TransferEstimate;
+    const estimateReq: EstimateTransferRequest = {
+      sourceHostId: req.sourceHostId,
+      sourceRepoPath: req.sourceRepoPath,
+      targetHostId: req.targetHostId,
+      targetRepoPath: req.targetRepoPath,
+      mode: req.mode,
+      sourceBranch: req.sourceBranch,
+      paths: req.paths,
+      profile: req.profile,
+      signal: req.signal,
+    };
+    let cachedEst: CachedSyncEstimate;
     try {
-      estimate = await this.estimateTransfer({
-        sourceHostId: req.sourceHostId,
-        sourceRepoPath: req.sourceRepoPath,
-        targetHostId: req.targetHostId,
-        targetRepoPath: req.targetRepoPath,
-        mode: req.mode,
-        sourceBranch: req.sourceBranch,
-        paths: req.paths,
-        profile: req.profile,
-        signal: req.signal,
+      // Reuse a fresh dryRun estimate (<=15s TTL) on non-dryRun syncs to avoid duplicate RPCs.
+      cachedEst = await this.estimateTransferInternal(estimateReq, {
+        useCache: !req.dryRun,
       });
     } catch (err) {
       const classified = classifyError(err);
@@ -575,6 +720,11 @@ export class TransferCoordinator {
         message: formatErrorMessage(classified),
       };
     }
+    const estimate = cachedEst.estimate;
+    const wireOverheadMultiplier = this.getWireOverheadMultiplier(
+      req.sourceHostId,
+      req.targetHostId,
+    );
 
     let effectiveDestination: JobDestination = req.directOverwrite
       ? "direct_worktree"
@@ -593,6 +743,7 @@ export class TransferCoordinator {
       includeSecrets: req.includeSecrets,
       paths: req.paths,
       doubleHop,
+      wireOverheadMultiplier,
       profile: req.profile,
       settings,
       targetMetered: targetMachine?.metered,
@@ -704,30 +855,15 @@ export class TransferCoordinator {
       }
     }
 
-    // Begin actual sync job.
+    // Begin actual sync job (consume/invalidate cached estimate so subsequent syncs re-probe).
+    this.estimateCache.delete(this.buildEstimateCacheKey(estimateReq));
     const jobId = this.generateId("job");
     const startedAtMs = this.now();
-    let probe;
-    try {
-      probe = await this.transport.probe({
-        sourceHostId: req.sourceHostId,
-        targetHostId: req.targetHostId,
-        signal: req.signal,
-      });
-    } catch (err) {
-      const classified = classifyError(err);
-      return {
-        status: "failed",
-        job: null,
-        estimate,
-        decision: wireDecision,
-        approval: null,
-        error: classified,
-        sourceRegistered: false,
-        message: formatErrorMessage(classified),
-      };
-    }
-    const encoding = negotiateEncoding(probe.sourceCaps, probe.targetCaps);
+    const probe = cachedEst.probe;
+    const deltaEncoding = cachedEst.deltaEncoding;
+    let jobEncoding: PayloadEncoding = req.mode === "commits" ? "git-zlib" : deltaEncoding;
+    let usedTransportKind: TransferTransportKind = this.transport.kind;
+    let controlBytesAcc = cachedEst.controlBytes;
     const congestion = new AdaptiveCongestionController({
       profile: wireDecision.effectiveProfile,
       doubleHop,
@@ -742,7 +878,7 @@ export class TransferCoordinator {
       doubleHop,
       commitPending: req.mode === "commits" || req.mode === "both",
       filePending: req.mode === "files" || req.mode === "both",
-      deltaEncoding: encoding,
+      deltaEncoding,
       ledgerRecorded: false,
     };
 
@@ -760,7 +896,8 @@ export class TransferCoordinator {
         targetRef: null,
         worktreePath: null,
         phase: "probing",
-        encoding,
+        encoding: jobEncoding,
+        transportKind: usedTransportKind,
         chunkSizeBytes: congestion.getPlan(estimate.rawBytes).chunkSizeBytes,
         totalChunks: 0,
         completedChunks: 0,
@@ -784,6 +921,7 @@ export class TransferCoordinator {
     this.activeControllers.set(jobId, controller);
 
     let accumulatedRawBytes = 0;
+    let accumulatedPayloadBytes = 0;
     let accumulatedWireBytes = 0;
     let inflightRawBytes = 0;
     let inflightWireBytes = 0;
@@ -795,24 +933,30 @@ export class TransferCoordinator {
     let worktreePathFinal: string | null = null;
     let commitNoop = true;
     let fileNoop = true;
+    let terminalJobCleanup = false;
 
     try {
       // ---- Commit Layer ----
       if (req.mode === "commits" || req.mode === "both") {
         this.store.updateSyncJob(jobId, { phase: "packing" });
         const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
-        const [targetInfo, sourceInfo] = await Promise.all([
-          this.hostClient.call(
-            "inspectRepo",
-            { repoPath: req.targetRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
-            { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
-          ),
-          this.hostClient.call(
-            "inspectRepo",
-            { repoPath: req.sourceRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
-            { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
-          ),
-        ]);
+        let targetInfo = cachedEst.dstInfo;
+        let sourceInfo = cachedEst.srcHeadInfo;
+        if (!targetInfo || !sourceInfo) {
+          [targetInfo, sourceInfo] = await Promise.all([
+            this.hostClient.call(
+              "inspectRepo",
+              { repoPath: req.targetRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
+              { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+            ),
+            this.hostClient.call(
+              "inspectRepo",
+              { repoPath: req.sourceRepoPath, includeRefs: true, maxRefs: MAX_INSPECT_REFS },
+              { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+            ),
+          ]);
+          controlBytesAcc += approxJsonBytes(targetInfo) + approxJsonBytes(sourceInfo) + 256;
+        }
 
         const sourceBranch =
           req.sourceBranch ?? sourceInfo.repo.fingerprint.currentBranch ?? null;
@@ -821,22 +965,26 @@ export class TransferCoordinator {
         const wantRef = resolveWantRef(sourceBranch, sourceInfo.repo.fingerprint.headSha);
 
         let bundleRawBytes = 0;
+        let bundleUncompressedBytes = 0;
         let bundleEmpty = wantRef === null;
         let bundleSha256: string | null = null;
 
         if (wantRef !== null) {
+          const startBundleReq = {
+            jobId,
+            repoPath: req.sourceRepoPath,
+            wantRefs: [wantRef],
+            haveShas: targetInfo.haveShas,
+          };
           const startBundle = await this.hostClient.call(
             "startBundleJob",
-            {
-              jobId,
-              repoPath: req.sourceRepoPath,
-              wantRefs: [wantRef],
-              haveShas: targetInfo.haveShas,
-            },
+            startBundleReq,
             { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
           );
+          controlBytesAcc += approxJsonBytes(startBundleReq) + approxJsonBytes(startBundle);
 
           bundleRawBytes = startBundle.rawBytes;
+          bundleUncompressedBytes = startBundle.rawBytes;
           bundleEmpty = startBundle.empty;
 
           if (!bundleEmpty) {
@@ -846,6 +994,7 @@ export class TransferCoordinator {
               controller.signal,
             );
             bundleRawBytes = finalStatus.rawBytes;
+            bundleUncompressedBytes = finalStatus.uncompressedBytes ?? finalStatus.rawBytes;
             bundleEmpty = finalStatus.empty || bundleRawBytes === 0;
             bundleSha256 = finalStatus.bundleSha256;
           }
@@ -858,6 +1007,7 @@ export class TransferCoordinator {
             bundleTransferred: true,
             bundleApplied: true,
             bundleRawBytes: 0,
+            bundleUncompressedBytes: 0,
             bundleSha256: null,
           };
           this.store.setJobResumeState(jobId, state);
@@ -885,14 +1035,17 @@ export class TransferCoordinator {
             bundleTransferred: false,
             bundleApplied: false,
             bundleRawBytes,
+            bundleUncompressedBytes,
             bundleSha256,
             refUpdates,
           };
           this.store.updateSyncJob(jobId, {
             phase: "transferring",
             targetRef,
+            encoding: "git-zlib",
             resumeState: state,
           });
+          jobEncoding = "git-zlib";
 
           const xfer = await this.transport.transferArtifact({
             jobId,
@@ -911,14 +1064,19 @@ export class TransferCoordinator {
                 phase: "transferring",
                 totalChunks: totalChunksAcc + p.totalChunks,
                 completedChunks: completedChunksAcc + p.completedChunks,
-                rawBytes: accumulatedRawBytes + p.rawBytesTransferred,
+                rawBytes: accumulatedPayloadBytes + p.rawBytesTransferred,
                 wireBytesTransferred: accumulatedWireBytes + p.wireBytesTransferred,
                 chunkSizeBytes: p.chunkSizeBytes,
               });
             },
           });
 
-          accumulatedRawBytes += xfer.rawBytesTransferred;
+          usedTransportKind = xfer.transportKind ?? this.transport.kind;
+          accumulatedPayloadBytes += xfer.rawBytesTransferred;
+          accumulatedRawBytes +=
+            xfer.rawBytesTransferred > 0
+              ? Math.max(bundleUncompressedBytes, xfer.rawBytesTransferred)
+              : 0;
           accumulatedWireBytes += xfer.wireBytesTransferred;
           inflightRawBytes = 0;
           inflightWireBytes = 0;
@@ -928,24 +1086,28 @@ export class TransferCoordinator {
           state = { ...state, bundleTransferred: true };
           this.store.updateSyncJob(jobId, {
             phase: "applying",
-            rawBytes: accumulatedRawBytes,
+            transportKind: usedTransportKind,
+            rawBytes: accumulatedPayloadBytes,
             wireBytesTransferred: accumulatedWireBytes,
             totalChunks: totalChunksAcc,
             completedChunks: completedChunksAcc,
+            chunkSizeBytes: xfer.chunkSizeBytes,
             resumeState: state,
           });
 
           const applyTimeout = computeCallTimeoutMs(bundleRawBytes, MIN_AIMD_RATE_BPS);
-          await this.hostClient.call(
+          const applyReq = {
+            jobId,
+            repoPath: req.targetRepoPath,
+            expectedBundleSha256: bundleSha256,
+            refUpdates: [...refUpdates],
+          };
+          const applyRes = await this.hostClient.call(
             "applyBundle",
-            {
-              jobId,
-              repoPath: req.targetRepoPath,
-              expectedBundleSha256: bundleSha256,
-              refUpdates: [...refUpdates],
-            },
+            applyReq,
             { hostId: req.targetHostId, signal: controller.signal, timeoutMs: applyTimeout },
           );
+          controlBytesAcc += approxJsonBytes(applyReq) + approxJsonBytes(applyRes);
 
           state = { ...state, bundleApplied: true };
           this.store.setJobResumeState(jobId, state);
@@ -958,16 +1120,18 @@ export class TransferCoordinator {
         const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
         const extraIgnoreGlobs = splitIgnoreGlobs(settings);
 
-        const srcManifest = await this.hostClient.call(
-          "collectFileManifest",
-          {
-            repoPath: req.sourceRepoPath,
-            ...(req.paths ? { paths: [...req.paths] } : {}),
-            extraIgnoreGlobs,
-            includeUntracked: true,
-          },
-          { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
-        );
+        const srcManifest =
+          cachedEst.srcManifest ??
+          (await this.hostClient.call(
+            "collectFileManifest",
+            {
+              repoPath: req.sourceRepoPath,
+              ...(req.paths ? { paths: [...req.paths] } : {}),
+              extraIgnoreGlobs,
+              includeUntracked: true,
+            },
+            { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
+          ));
         const probePaths = collectProbePathsFromManifest(srcManifest.entries);
         const targetBaseRef =
           effectiveDestination === "isolated_worktree" ? (targetRefFinal ?? "HEAD") : undefined;
@@ -993,6 +1157,9 @@ export class TransferCoordinator {
                 skippedSubmoduleCount: 0,
                 truncated: false,
               };
+        if (probePaths.length > 0) {
+          controlBytesAcc += approxJsonBytes(probePaths) + approxJsonBytes(dstManifest);
+        }
 
         const diff = diffFileManifests(srcManifest.entries, dstManifest.entries, {
           authoritativeTarget: true,
@@ -1007,18 +1174,21 @@ export class TransferCoordinator {
           this.store.setJobResumeState(jobId, state);
         } else {
           fileNoop = false;
+          const packReq = {
+            jobId,
+            repoPath: req.sourceRepoPath,
+            paths: diff.changedPaths,
+            knownTargetBaseOids: diff.knownTargetBaseOids,
+            preferredEncoding: deltaEncoding,
+            maxFileBytes: Math.floor((settings.maxFileMb || DEFAULT_MAX_FILE_MB) * MIB),
+          };
           const packed = await this.hostClient.call(
             "packFileDelta",
-            {
-              jobId,
-              repoPath: req.sourceRepoPath,
-              paths: diff.changedPaths,
-              knownTargetBaseOids: diff.knownTargetBaseOids,
-              preferredEncoding: encoding,
-              maxFileBytes: Math.floor((settings.maxFileMb || DEFAULT_MAX_FILE_MB) * MIB),
-            },
+            packReq,
             { hostId: req.sourceHostId, signal: controller.signal, timeoutMs: rpcTimeout },
           );
+          controlBytesAcc += approxJsonBytes(packReq) + approxJsonBytes(packed);
+          jobEncoding = packed.encoding;
 
           state = {
             ...state,
@@ -1054,14 +1224,17 @@ export class TransferCoordinator {
                 phase: "transferring",
                 totalChunks: totalChunksAcc + p.totalChunks,
                 completedChunks: completedChunksAcc + p.completedChunks,
-                rawBytes: accumulatedRawBytes + p.rawBytesTransferred,
+                rawBytes: accumulatedPayloadBytes + p.rawBytesTransferred,
                 wireBytesTransferred: accumulatedWireBytes + p.wireBytesTransferred,
                 chunkSizeBytes: p.chunkSizeBytes,
               });
             },
           });
 
-          accumulatedRawBytes += xfer.rawBytesTransferred;
+          usedTransportKind = xfer.transportKind ?? this.transport.kind;
+          accumulatedPayloadBytes += xfer.rawBytesTransferred;
+          accumulatedRawBytes +=
+            xfer.rawBytesTransferred > 0 ? packed.rawBytes : 0;
           accumulatedWireBytes += xfer.wireBytesTransferred;
           inflightRawBytes = 0;
           inflightWireBytes = 0;
@@ -1071,10 +1244,12 @@ export class TransferCoordinator {
           state = { ...state, deltaTransferred: true };
           this.store.updateSyncJob(jobId, {
             phase: "applying",
-            rawBytes: accumulatedRawBytes,
+            transportKind: usedTransportKind,
+            rawBytes: accumulatedPayloadBytes,
             wireBytesTransferred: accumulatedWireBytes,
             totalChunks: totalChunksAcc,
             completedChunks: completedChunksAcc,
+            chunkSizeBytes: xfer.chunkSizeBytes,
             resumeState: state,
           });
 
@@ -1129,6 +1304,7 @@ export class TransferCoordinator {
             },
             { hostId: req.targetHostId, signal: controller.signal, timeoutMs: rpcTimeout },
           );
+          controlBytesAcc += approxJsonBytes(applyResult) + 256;
           assertNoApplyConflicts(applyResult.conflicts);
 
           state = { ...state, deltaApplied: true };
@@ -1137,12 +1313,15 @@ export class TransferCoordinator {
       }
 
       // Completed!
+      terminalJobCleanup = true;
       const finishedMs = this.now();
       const updatedJob = this.store.updateSyncJob(jobId, {
         phase: "completed",
+        encoding: jobEncoding,
+        transportKind: usedTransportKind,
         targetRef: targetRefFinal,
         worktreePath: worktreePathFinal,
-        rawBytes: accumulatedRawBytes,
+        rawBytes: accumulatedPayloadBytes,
         wireBytesTransferred: accumulatedWireBytes,
         totalChunks: totalChunksAcc,
         completedChunks: completedChunksAcc,
@@ -1158,9 +1337,12 @@ export class TransferCoordinator {
         targetHostId: req.targetHostId,
         mode: req.mode,
         encoding: updatedJob.encoding,
+        transportKind: usedTransportKind,
         doubleHop,
         rawBytes: accumulatedRawBytes,
+        payloadBytes: accumulatedPayloadBytes,
         wireBytes: accumulatedWireBytes,
+        controlBytes: controlBytesAcc,
         durationMs: Math.max(0, finishedMs - startedAtMs),
       });
       ledgerRecorded = true;
@@ -1176,7 +1358,7 @@ export class TransferCoordinator {
         sourceRegistered: false,
         message: isNoop
           ? "Already up to date (0 B transferred)."
-          : `Sync completed (${accumulatedRawBytes} raw B / ${accumulatedWireBytes} wire B).`,
+          : `Sync completed (${accumulatedPayloadBytes} payload B / ${accumulatedWireBytes} wire B, ${usedTransportKind}).`,
       };
     } catch (err) {
       const classified = classifyError(err);
@@ -1187,9 +1369,16 @@ export class TransferCoordinator {
         : isResumableCategory(classified.category) && hasResumeArtifact
           ? "paused"
           : "failed";
+      if (nextPhase === "cancelled") {
+        terminalJobCleanup = true;
+      }
 
       const currentJob = this.store.getSyncJob(jobId);
-      const loggedRaw = Math.max(accumulatedRawBytes + inflightRawBytes, currentJob?.rawBytes ?? 0);
+      const loggedPayload = Math.max(
+        accumulatedPayloadBytes + inflightRawBytes,
+        currentJob?.rawBytes ?? 0,
+      );
+      const loggedRaw = Math.max(accumulatedRawBytes + inflightRawBytes, loggedPayload);
       const loggedWire = Math.max(
         accumulatedWireBytes + inflightWireBytes,
         currentJob?.wireBytesTransferred ?? 0,
@@ -1198,7 +1387,8 @@ export class TransferCoordinator {
 
       const updatedJob = this.store.updateSyncJob(jobId, {
         phase: nextPhase,
-        rawBytes: loggedRaw,
+        transportKind: usedTransportKind,
+        rawBytes: loggedPayload,
         wireBytesTransferred: loggedWire,
         errorCategory: isCancelled ? "cancelled" : classified.category,
         errorMessage,
@@ -1212,9 +1402,12 @@ export class TransferCoordinator {
           targetHostId: req.targetHostId,
           mode: req.mode,
           encoding: updatedJob?.encoding ?? job.encoding,
+          transportKind: usedTransportKind,
           doubleHop,
           rawBytes: loggedRaw,
+          payloadBytes: loggedPayload,
           wireBytes: loggedWire,
+          controlBytes: controlBytesAcc,
           durationMs: Math.max(0, this.now() - startedAtMs),
         });
       }
@@ -1232,7 +1425,10 @@ export class TransferCoordinator {
     } finally {
       req.signal?.removeEventListener("abort", onParentAbort);
       this.activeControllers.delete(jobId);
-      await this.runGarbageCollection([req.sourceHostId, req.targetHostId]);
+      await this.runGarbageCollection(
+        [req.sourceHostId, req.targetHostId],
+        terminalJobCleanup ? [jobId] : [],
+      );
     }
   }
 
@@ -1359,6 +1555,11 @@ export class TransferCoordinator {
       };
     }
 
+    const wireOverheadMultiplier = this.getWireOverheadMultiplier(
+      req.sourceHostId,
+      req.targetHostId,
+    );
+
     const decision = this.policyGate.evaluate({
       action: "migrate",
       caller: req.caller,
@@ -1367,6 +1568,7 @@ export class TransferCoordinator {
       targetRepoPath: req.targetRepoPath,
       destination: "isolated_worktree",
       doubleHop,
+      wireOverheadMultiplier,
       profile: req.profile,
       settings,
       machineAllowedCloneRoots: effectiveRoots,
@@ -1381,7 +1583,7 @@ export class TransferCoordinator {
       rawBytes: estRawBytes,
       estimatedCompressedBytes: estCompressedBytes ?? estRawBytes,
       estimatedWireBytes: decision.estimatedWireBytes,
-      encoding,
+      encoding: req.strategy === "code_only" ? encoding : "git-zlib",
       doubleHop,
       commitCount: estCommitCount,
       fileCount: estFileCount,
@@ -1390,6 +1592,7 @@ export class TransferCoordinator {
       fastLane: estRawBytes < FAST_LANE_BYTES,
       exceedsWireGuard: decision.estimatedWireBytes > decision.wireGuardBytes,
       wireGuardBytes: decision.wireGuardBytes,
+      transportKind: this.getEstimatedTransportKind(req.sourceHostId, req.targetHostId),
     };
 
     // Short-circuit strictly before approval, job creation, packing, writing, or source registration.
@@ -1492,6 +1695,8 @@ export class TransferCoordinator {
     congestion.recordProbe({ rttMs: probe.rttMs, throughputBps: probe.throughputBps });
 
     const mode: TransferMode = req.strategy === "code_only" ? "files" : "commits";
+    const migrationEncoding: PayloadEncoding =
+      req.strategy === "code_only" ? encoding : "git-zlib";
     const initialBranchForClone =
       prefetchedBranch && prefetchedBranch !== "HEAD" ? prefetchedBranch : undefined;
     const initialState: JobResumeState = {
@@ -1521,7 +1726,8 @@ export class TransferCoordinator {
         targetRef: null,
         worktreePath: req.targetRepoPath,
         phase: "probing",
-        encoding,
+        encoding: migrationEncoding,
+        transportKind: this.transport.kind,
         chunkSizeBytes: congestion.getPlan(MIB).chunkSizeBytes,
         totalChunks: 0,
         completedChunks: 0,
@@ -1543,10 +1749,13 @@ export class TransferCoordinator {
     this.activeControllers.set(jobId, controller);
 
     let accumulatedRawBytes = 0;
+    let accumulatedPayloadBytes = 0;
     let accumulatedWireBytes = 0;
+    let usedTransportKind: TransferTransportKind = this.transport.kind;
     let totalChunksAcc = 0;
     let completedChunksAcc = 0;
     let state = initialState;
+    let terminalJobCleanup = false;
 
     try {
       const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
@@ -1603,13 +1812,20 @@ export class TransferCoordinator {
               });
             },
           });
-          accumulatedRawBytes = xfer.rawBytesTransferred;
+          accumulatedPayloadBytes = xfer.rawBytesTransferred;
+          accumulatedRawBytes = xfer.rawBytesTransferred > 0 ? packed.rawBytes : 0;
           accumulatedWireBytes = xfer.wireBytesTransferred;
+          usedTransportKind = xfer.transportKind ?? this.transport.kind;
           totalChunksAcc = xfer.totalChunks;
           completedChunksAcc = xfer.completedChunks;
 
           state = { ...state, deltaTransferred: true };
-          this.store.updateSyncJob(jobId, { phase: "applying", resumeState: state });
+          this.store.updateSyncJob(jobId, {
+            phase: "applying",
+            transportKind: usedTransportKind,
+            chunkSizeBytes: xfer.chunkSizeBytes,
+            resumeState: state,
+          });
 
           const applyResult = await this.hostClient.call(
             "applyFileDelta",
@@ -1646,6 +1862,7 @@ export class TransferCoordinator {
           const status = startBundle.empty
             ? {
                 rawBytes: 0,
+                uncompressedBytes: 0,
                 empty: true,
                 bundleSha256: null as string | null,
               }
@@ -1660,6 +1877,7 @@ export class TransferCoordinator {
               bundleTransferred: false,
               bundleApplied: false,
               bundleRawBytes: status.rawBytes,
+              bundleUncompressedBytes: status.uncompressedBytes ?? status.rawBytes,
               bundleSha256: status.bundleSha256,
             };
             this.store.updateSyncJob(jobId, { phase: "transferring", resumeState: state });
@@ -1685,13 +1903,23 @@ export class TransferCoordinator {
                 });
               },
             });
-            accumulatedRawBytes = xfer.rawBytesTransferred;
+            accumulatedPayloadBytes = xfer.rawBytesTransferred;
+            accumulatedRawBytes =
+              xfer.rawBytesTransferred > 0
+                ? Math.max(status.uncompressedBytes ?? status.rawBytes, xfer.rawBytesTransferred)
+                : 0;
             accumulatedWireBytes = xfer.wireBytesTransferred;
+            usedTransportKind = xfer.transportKind ?? this.transport.kind;
             totalChunksAcc = xfer.totalChunks;
             completedChunksAcc = xfer.completedChunks;
 
             state = { ...state, bundleTransferred: true };
-            this.store.updateSyncJob(jobId, { phase: "applying", resumeState: state });
+            this.store.updateSyncJob(jobId, {
+              phase: "applying",
+              transportKind: usedTransportKind,
+              chunkSizeBytes: xfer.chunkSizeBytes,
+              resumeState: state,
+            });
 
             const cloneTimeout = computeCallTimeoutMs(status.rawBytes, MIN_AIMD_RATE_BPS);
             await this.hostClient.call(
@@ -1718,10 +1946,12 @@ export class TransferCoordinator {
         controller.signal,
       );
 
+      terminalJobCleanup = true;
       const finishedMs = this.now();
       const updatedJob = this.store.updateSyncJob(jobId, {
         phase: "completed",
-        rawBytes: accumulatedRawBytes,
+        transportKind: usedTransportKind,
+        rawBytes: accumulatedPayloadBytes,
         wireBytesTransferred: accumulatedWireBytes,
         totalChunks: totalChunksAcc,
         completedChunks: completedChunksAcc,
@@ -1737,8 +1967,10 @@ export class TransferCoordinator {
         targetHostId: req.targetHostId,
         mode,
         encoding: updatedJob.encoding,
+        transportKind: usedTransportKind,
         doubleHop,
         rawBytes: accumulatedRawBytes,
+        payloadBytes: accumulatedPayloadBytes,
         wireBytes: accumulatedWireBytes,
         durationMs: Math.max(0, finishedMs - startedAtMs),
       });
@@ -1764,12 +1996,17 @@ export class TransferCoordinator {
         : isResumableCategory(classified.category) && hasResumeArtifact
           ? "paused"
           : "failed";
+      if (nextPhase === "cancelled") {
+        terminalJobCleanup = true;
+      }
       const currentJob = this.store.getSyncJob(jobId);
-      const loggedRaw = Math.max(accumulatedRawBytes, currentJob?.rawBytes ?? 0);
+      const loggedPayload = Math.max(accumulatedPayloadBytes, currentJob?.rawBytes ?? 0);
+      const loggedRaw = Math.max(accumulatedRawBytes, loggedPayload);
       const loggedWire = Math.max(accumulatedWireBytes, currentJob?.wireBytesTransferred ?? 0);
 
       const updatedJob = this.store.updateSyncJob(jobId, {
         phase: nextPhase,
+        transportKind: usedTransportKind,
         errorCategory: isCancelled ? "cancelled" : classified.category,
         errorMessage: classified.plainCause,
         resumeState: { ...state, ledgerRecorded: true },
@@ -1781,8 +2018,10 @@ export class TransferCoordinator {
         targetHostId: req.targetHostId,
         mode,
         encoding: updatedJob?.encoding ?? job.encoding,
+        transportKind: usedTransportKind,
         doubleHop,
         rawBytes: loggedRaw,
+        payloadBytes: loggedPayload,
         wireBytes: loggedWire,
         durationMs: Math.max(0, this.now() - startedAtMs),
       });
@@ -1800,7 +2039,10 @@ export class TransferCoordinator {
     } finally {
       req.signal?.removeEventListener("abort", onParentAbort);
       this.activeControllers.delete(jobId);
-      await this.runGarbageCollection([req.sourceHostId, req.targetHostId]);
+      await this.runGarbageCollection(
+        [req.sourceHostId, req.targetHostId],
+        terminalJobCleanup ? [jobId] : [],
+      );
     }
   }
 
@@ -1963,6 +2205,7 @@ export class TransferCoordinator {
       ? this.store.getJobChunks(jobId, "bundle")
       : [];
 
+    let terminalJobCleanup = false;
     try {
       const rpcTimeout = computeCallTimeoutMs(64 * 1024, MIN_AIMD_RATE_BPS);
 
@@ -2118,7 +2361,9 @@ export class TransferCoordinator {
               repoPath: job.targetRepoPath,
               ...(state.kind !== "migrate" && worktreePath ? { targetWorktreePath: worktreePath } : {}),
               expectedArtifactSha256: deltaSha256,
-              encoding: state.deltaEncoding ?? job.encoding,
+              encoding:
+                state.deltaEncoding ??
+                (job.encoding === "git-zlib" ? "identity" : job.encoding),
               destination:
                 state.kind === "migrate" || job.destination === "direct_worktree"
                   ? "direct_worktree"
@@ -2152,11 +2397,13 @@ export class TransferCoordinator {
         );
       }
 
+      terminalJobCleanup = true;
       const runRaw = committedDeltaRaw + inflightDeltaRaw;
       const runWire = committedDeltaWire + inflightDeltaWire;
       const finishedMs = this.now();
       const updatedJob = this.store.updateSyncJob(jobId, {
         phase: "completed",
+        transportKind: this.transport.kind,
         ...(totalChunksAcc > 0
           ? { totalChunks: totalChunksAcc, completedChunks: completedChunksAcc }
           : {}),
@@ -2175,8 +2422,10 @@ export class TransferCoordinator {
         targetHostId: job.targetHostId,
         mode: job.mode,
         encoding: updatedJob.encoding,
+        transportKind: this.transport.kind,
         doubleHop: state.doubleHop,
         rawBytes: runRaw,
+        payloadBytes: runRaw,
         wireBytes: runWire,
         durationMs: Math.max(0, finishedMs - startedAtMs),
       });
@@ -2200,6 +2449,9 @@ export class TransferCoordinator {
         : isResumableCategory(classified.category) && hasResumeArtifact
           ? "paused"
           : "failed";
+      if (nextPhase === "cancelled") {
+        terminalJobCleanup = true;
+      }
       const runRaw = committedDeltaRaw + inflightDeltaRaw;
       const runWire = committedDeltaWire + inflightDeltaWire;
       const errorMessage = formatErrorMessage(classified);
@@ -2219,8 +2471,10 @@ export class TransferCoordinator {
         targetHostId: job.targetHostId,
         mode: job.mode,
         encoding: updatedJob?.encoding ?? job.encoding,
+        transportKind: this.transport.kind,
         doubleHop: state.doubleHop,
         rawBytes: runRaw,
+        payloadBytes: runRaw,
         wireBytes: runWire,
         durationMs: Math.max(0, this.now() - startedAtMs),
       });
@@ -2238,7 +2492,10 @@ export class TransferCoordinator {
     } finally {
       options.signal?.removeEventListener("abort", onParentAbort);
       this.activeControllers.delete(jobId);
-      await this.runGarbageCollection([job.sourceHostId, job.targetHostId]);
+      await this.runGarbageCollection(
+        [job.sourceHostId, job.targetHostId],
+        terminalJobCleanup ? [jobId] : [],
+      );
     }
   }
 
@@ -2316,7 +2573,12 @@ export class TransferCoordinator {
     hostId: string,
     jobId: string,
     signal: AbortSignal,
-  ): Promise<{ rawBytes: number; bundleSha256: string | null; empty: boolean }> {
+  ): Promise<{
+    rawBytes: number;
+    uncompressedBytes?: number;
+    bundleSha256: string | null;
+    empty: boolean;
+  }> {
     const rpcTimeout = computeCallTimeoutMs(16 * 1024, MIN_AIMD_RATE_BPS);
     const deadlineMs = this.now() + this.maxBundlePollMs;
     let currentIntervalMs = Math.max(0, this.pollIntervalMs);
@@ -2331,6 +2593,7 @@ export class TransferCoordinator {
       if (status.phase === "completed" || status.empty) {
         return {
           rawBytes: status.rawBytes,
+          uncompressedBytes: status.uncompressedBytes,
           bundleSha256: status.bundleSha256,
           empty: status.empty,
         };
@@ -2386,8 +2649,13 @@ export class TransferCoordinator {
     return added.added;
   }
 
-  private async runGarbageCollection(hostIds: readonly string[]): Promise<void> {
+  private async runGarbageCollection(
+    hostIds: readonly string[],
+    removeJobIds: readonly string[] = [],
+  ): Promise<void> {
     const preserveJobIds = this.store.listActiveOrPausedJobIds();
+    const preserveSet = new Set(preserveJobIds);
+    const safeRemoveIds = removeJobIds.filter((id) => !preserveSet.has(id));
     const uniqueHosts = [...new Set(hostIds)];
     await Promise.all(
       uniqueHosts.map(async (hostId) => {
@@ -2396,6 +2664,7 @@ export class TransferCoordinator {
             "cleanupTransfers",
             {
               preserveJobIds,
+              ...(safeRemoveIds.length > 0 ? { removeJobIds: safeRemoveIds } : {}),
               maxAgeMs: DEFAULT_TRANSFER_GC_MAX_AGE_MS,
               maxTotalBytes: DEFAULT_TRANSFER_GC_MAX_BYTES,
             },

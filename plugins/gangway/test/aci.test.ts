@@ -1631,4 +1631,171 @@ describe("Full server.ts integration via createFakePluginHost", () => {
 
     await harness.lifecycle.dispose();
   });
+
+  it("Phases 1-2: readDiffSummary(commits) passes includeHaveShas, formatCurrentRepoToon warns on peer dirty files, and gangway_diff(commits, detailed) spills >25 commits", async () => {
+    const inspectInputs: Array<{ hostId: string; includeHaveShas?: boolean }> = [];
+    const diffHostClient: HostRpcClient = {
+      async call(method, input, options) {
+        if (method === "inspectRepo") {
+          const req = input as { includeHaveShas?: boolean };
+          inspectInputs.push({ hostId: options.hostId, includeHaveShas: req.includeHaveShas });
+          return {
+            repo: makeRepo(options.hostId, "/repos/acme-app"),
+            refs: [],
+            haveShas: ["a".repeat(40)],
+          } as never;
+        }
+        if (method === "readDiff") {
+          return {
+            target: "commits",
+            aheadCount: 30,
+            behindCount: 0,
+            commits: Array.from({ length: 30 }, (_, idx) => ({
+              sha: `${String(idx).padStart(8, "0")}${"a".repeat(32)}`,
+              subject: `feat: commit #${idx}`,
+              authorName: "Dev",
+              authoredAtIso: "2026-01-01T00:00:00Z",
+            })),
+            files: [],
+            isBinary: false,
+            truncated: false,
+          } as never;
+        }
+        throw new Error(`unexpected ${method}`);
+      },
+    };
+
+    const diffSummary = await readDiffSummary({
+      hostClient: diffHostClient,
+      ignoreGlobs: [],
+      localHostId: "host_alpha",
+      localRepoPath: "/repos/acme-app",
+      peerHostId: "host_beta",
+      peerRepoPath: "/repos/acme-app",
+      target: "commits",
+      limit: 50,
+    });
+    assert.equal(diffSummary.commits.length, 30);
+    assert.equal(
+      inspectInputs.find((i) => i.hostId === "host_alpha")?.includeHaveShas,
+      true,
+    );
+
+    const repoToon = formatCurrentRepoToon({
+      repoKey: "repo:root-aaaa",
+      localInstance: makeRepo("host_alpha", "/repos/acme-app", { dirtyCount: 0, untrackedCount: 0 }),
+      peers: [makeRepo("host_beta", "/repos/acme-app", { dirtyCount: 2, untrackedCount: 1 })],
+      binding: null,
+      stale: false,
+    });
+    assert.ok(repoToon.includes('mode="both"'), `expected dirty peer guidance, got: ${repoToon}`);
+
+    // Verify gangway_diff(commits, detailed) spills when commits > 25 with 8-commit preview.
+    const storageDir = makeTempDir("gw-diff-spill-");
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "gangway",
+      dataDir: storageDir,
+      agentSkillIds: ["gangway"],
+      settings: {
+        throttleProfile: "auto",
+        allowedCloneRoots: "/repos",
+      },
+      sdk: {
+        system: {
+          config: async () => ({ primaryHostId: "host_alpha" }),
+        },
+        hosts: {
+          list: async () => [
+            { id: "host_alpha", name: "Laptop", status: "connected" },
+            { id: "host_beta", name: "Desktop", status: "connected" },
+          ],
+          experimental_discoverRepos: async () => ({
+            repos: [],
+            truncated: false,
+            unreadableCount: 0,
+          }),
+        },
+        projects: {
+          list: async () => [
+            {
+              id: "proj_sample0001",
+              name: "acme-app",
+              gitRemoteUrl: "https://github.com/example-org/acme-app.git",
+              sources: [
+                { id: "src_1", hostId: "host_alpha", path: "/repos/acme-app", type: "local_path" },
+                { id: "src_2", hostId: "host_beta", path: "/repos/acme-app", type: "local_path" },
+              ],
+            },
+          ],
+        },
+        threads: {
+          get: async () => ({
+            id: "thr_sample0001",
+            projectId: "proj_sample0001",
+            environmentId: "env_primary",
+          }),
+        },
+        environments: {
+          get: async () => ({
+            id: "env_primary",
+            hostId: "host_alpha",
+            path: "/repos/acme-app",
+          }),
+        },
+      },
+      experimental_callHostRpc: async (call) => {
+        if (call.method === "probeCapabilities") return makeCaps();
+        if (call.method === "scanRepos") return { repos: [], truncated: false };
+        if (call.method === "inspectRepo") {
+          const r = makeRepo(call.hostId, "/repos/acme-app");
+          return {
+            repo: {
+              repoPath: r.repoPath,
+              displayName: r.displayName,
+              fingerprint: r.fingerprint,
+              dirtyCount: r.dirtyCount,
+              untrackedCount: r.untrackedCount,
+              scannedAtMs: Date.now(),
+            },
+            refs: [{ name: "refs/heads/main", sha: "a".repeat(40), isHead: true }],
+            haveShas: ["a".repeat(40)],
+          };
+        }
+        if (call.method === "readDiff") {
+          return {
+            target: "commits",
+            aheadCount: 30,
+            behindCount: 0,
+            commits: Array.from({ length: 30 }, (_, idx) => ({
+              sha: `${String(idx).padStart(8, "0")}${"b".repeat(32)}`,
+              subject: `feat: commit #${idx}`,
+              authorDateIso: "2026-01-01T00:00:00Z",
+            })),
+            patch: null,
+            isBinary: false,
+            truncated: false,
+          };
+        }
+        throw new Error(`unexpected host rpc ${call.method}`);
+      },
+    });
+
+    await plugin(bb);
+    await harness.callRpc("topologyGet", { forceRefresh: true });
+    const toolRes = await harness.callAgentTool(
+      "gangway_diff",
+      { peerHost: "host_beta", target: "commits", format: "detailed" },
+      { threadId: "thr_sample0001", projectId: "proj_sample0001" },
+    );
+    assert.ok(typeof toolRes !== "string");
+    const outText = toolRes.content[0]!.type === "text" ? toolRes.content[0]!.text : "";
+    assert.ok(outText.includes("full_payload:"), `expected spill path, got: ${outText}`);
+    assert.ok(outText.includes("recent_commits:"), `expected 8-commit preview, got: ${outText}`);
+    const match = /full_payload:\s+(\S+)/.exec(outText);
+    assert.ok(match?.[1], `expected spill file path in: ${outText}`);
+    const spilledContent = readFileSync(match[1], "utf8");
+    assert.ok(spilledContent.includes("feat: commit #29"));
+
+    await harness.lifecycle.dispose();
+  });
 });

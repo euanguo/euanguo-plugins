@@ -380,6 +380,198 @@ export async function runGit(options: GitRunOptions): Promise<GitTextResult> {
 }
 
 /**
+ * Run a git command and count total stdout bytes by streaming chunks without
+ * retaining stdout in RAM or writing temporary files to disk.
+ */
+export function runGitCountStdoutBytes(
+  options: Omit<GitRunOptions, "maxBufferBytes" | "stopCaptureAtBytes" | "retryIndexLock">,
+): Promise<{
+  readonly exitCode: number;
+  readonly stdoutBytes: number;
+  readonly stderr: string;
+}> {
+  if (options.signal?.aborted) {
+    return Promise.reject(new GitExecError("GIT_ABORTED", "Git operation aborted."));
+  }
+
+  const argv = buildGitArgv(options);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
+  const env = buildScrubbedEnv(options.extraEnv);
+
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", argv, {
+      cwd: path.resolve(options.cwd),
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    let killTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const killChild = () => {
+      if (child.killed || child.exitCode !== null) return;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        /* ignore */
+      }
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 250);
+    };
+
+    const cleanup = () => {
+      clearTimeout(timeoutTimer);
+      if (killTimer !== null) clearTimeout(killTimer);
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      aborted = true;
+      killChild();
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      killChild();
+    }, timeoutMs);
+
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (stderrBytes >= 256 * 1024) return;
+      const keep = chunk.subarray(0, 256 * 1024 - stderrBytes);
+      stderrChunks.push(keep);
+      stderrBytes += keep.length;
+    });
+
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new GitExecError("GIT_FAILED", `Failed to spawn git: ${err.message}`));
+    });
+
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (aborted) {
+        reject(new GitExecError("GIT_ABORTED", "Git operation aborted.", code, stderr));
+        return;
+      }
+      if (timedOut) {
+        reject(
+          new GitExecError(
+            "GIT_TIMEOUT",
+            `git ${options.args[0] ?? ""} timed out after ${timeoutMs}ms`,
+            code,
+            stderr,
+          ),
+        );
+        return;
+      }
+      const exitCode = code ?? 1;
+      if (exitCode !== 0 && !options.allowNonZeroExit) {
+        reject(
+          new GitExecError(
+            "GIT_FAILED",
+            `git ${options.args[0] ?? ""} failed (exit ${exitCode}): ${stderr.trim()}`,
+            exitCode,
+            stderr,
+          ),
+        );
+        return;
+      }
+      resolve({ exitCode, stdoutBytes, stderr });
+    });
+
+    child.stdin.on("error", () => {
+      /* Child may exit early before consuming stdin. */
+    });
+    if (options.stdin !== undefined) {
+      child.stdin.end(options.stdin);
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+/**
+ * Batch-read git blob contents via a single `git cat-file --batch` subprocess
+ * instead of spawning one `git cat-file blob` process per file.
+ */
+export async function runGitBatchBlobs(
+  repoPath: string,
+  oids: readonly string[],
+  options: { readonly maxBufferBytes?: number; readonly signal?: AbortSignal } = {},
+): Promise<Map<string, Buffer>> {
+  const unique = [
+    ...new Set(oids.map((s) => s.trim().toLowerCase()).filter((s) => /^[0-9a-f]{40,64}$/i.test(s))),
+  ];
+  const result = new Map<string, Buffer>();
+  if (unique.length === 0) return result;
+
+  const res = await runGitBuffer({
+    cwd: repoPath,
+    args: ["cat-file", "--batch"],
+    stdin: `${unique.join("\n")}\n`,
+    maxBufferBytes: options.maxBufferBytes ?? 64 * 1024 * 1024,
+    allowNonZeroExit: true,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  if (res.exitCode !== 0 || res.stdout.length === 0) return result;
+
+  const buf = res.stdout;
+  let offset = 0;
+  while (offset < buf.length) {
+    const nl = buf.indexOf(0x0a, offset);
+    if (nl < 0) break;
+    const header = buf.subarray(offset, nl).toString("utf8").trim();
+    offset = nl + 1;
+    if (!header) continue;
+    if (header.endsWith(" missing") || header.endsWith(" ambiguous")) {
+      continue;
+    }
+    const parts = header.split(" ");
+    const oid = parts[0]?.toLowerCase() ?? "";
+    const kind = parts[1] ?? "";
+    const size = Number.parseInt(parts[2] ?? "", 10);
+    if (!Number.isFinite(size) || size < 0 || offset + size > buf.length) {
+      break;
+    }
+    if (kind === "blob" && oid) {
+      result.set(oid, buf.subarray(offset, offset + size));
+    }
+    offset += size;
+    if (offset < buf.length && buf[offset] === 0x0a) {
+      offset += 1;
+    }
+  }
+  return result;
+}
+
+/**
  * Per-repo in-process FIFO async mutex keyed by canonicalized path.
  * Serializes mutating git operations across concurrent RPCs in the worker.
  */

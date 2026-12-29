@@ -21,6 +21,8 @@ export const ShaSchema = z.string().trim().regex(/^[0-9a-f]{7,64}$/i);
 export const Sha256HexSchema = z.string().trim().regex(/^[0-9a-f]{64}$/i);
 export const EpochMsSchema = z.number().int().nonnegative();
 export const SupportedEncodingSchema = z.enum(["zstd", "gzip", "identity"]);
+export const PayloadEncodingSchema = z.enum(["git-zlib", "zstd", "gzip", "identity"]);
+export const TransferTransportKindSchema = z.enum(["bb-host-rpc", "http-binary-relay"]);
 export const WorkingFileStatusSchema = z.enum(["M", "A", "D", "R"]);
 export const JobPhaseSchema = z.enum([
   "queued",
@@ -144,6 +146,7 @@ export const gangwayHostContract = {
     input: z.strictObject({
       repoPath: RepoPathSchema,
       includeRefs: z.boolean().optional(),
+      includeHaveShas: z.boolean().optional(),
       maxRefs: z.number().int().min(1).max(500).optional(),
       estimateWantRef: RefNameSchema.optional(),
       estimateHaveShas: z.array(ShaSchema).max(2048).optional(),
@@ -159,8 +162,10 @@ export const gangwayHostContract = {
         }),
       ).max(500),
       haveShas: z.array(ShaSchema).max(500),
+      haveShasTruncated: z.boolean().optional(),
       estimatedCommitCount: z.number().int().nonnegative().optional(),
       estimatedCommitBytes: z.number().int().nonnegative().optional(),
+      estimatedCommitApproximate: z.boolean().optional(),
     }),
     experimental_retryable: true,
     experimental_description:
@@ -193,6 +198,7 @@ export const gangwayHostContract = {
       jobId: JobIdSchema,
       phase: JobPhaseSchema,
       rawBytes: z.number().int().nonnegative(),
+      uncompressedBytes: z.number().int().nonnegative().optional(),
       bundleSha256: Sha256HexSchema.nullable(),
       empty: z.boolean(),
       errorMessage: z.string().max(1024).nullable(),
@@ -408,6 +414,7 @@ export const gangwayHostContract = {
   cleanupTransfers: {
     input: z.strictObject({
       preserveJobIds: z.array(JobIdSchema).max(500),
+      removeJobIds: z.array(JobIdSchema).max(500).optional(),
       maxAgeMs: z.number().int().nonnegative().optional(),
       maxTotalBytes: z.number().int().nonnegative().optional(),
     }),
@@ -417,7 +424,7 @@ export const gangwayHostContract = {
     }),
     experimental_retryable: false,
     experimental_description:
-      "Garbage-collect expired transfer artifacts while preserving active/paused jobs.",
+      "Garbage-collect expired or completed transfer artifacts while preserving active/paused jobs.",
   },
   readDiff: {
     input: z.strictObject({
@@ -481,6 +488,72 @@ export const gangwayHostContract = {
     experimental_retryable: false,
     experimental_description:
       "Delete a refs/gangway/* isolated reference safely.",
+  },
+  probeHttpRelay: {
+    input: z.strictObject({
+      url: z.string().trim().min(8).max(2048),
+      ticket: z.string().trim().min(16).max(512),
+      timeoutMs: z.number().int().min(500).max(30_000).optional(),
+    }),
+    output: z.strictObject({
+      reachable: z.boolean(),
+      statusCode: z.number().int().nonnegative(),
+      rttMs: z.number().nonnegative(),
+      maxChunkBytes: z.number().int().positive().optional(),
+      error: z.string().max(512).optional(),
+    }),
+    experimental_retryable: true,
+    experimental_description:
+      "Probe whether this host can reach Gangway's authenticated HTTP binary relay endpoint.",
+  },
+  pushChunkHttp: {
+    input: z.strictObject({
+      jobId: JobIdSchema,
+      artifactKind: z.enum(["bundle", "delta"]),
+      chunkIndex: z.number().int().nonnegative(),
+      offsetBytes: z.number().int().nonnegative(),
+      lengthBytes: z.number().int().positive().max(MAX_LAN_CHUNK_BYTES),
+      url: z.string().trim().min(8).max(2048),
+      ticket: z.string().trim().min(16).max(512),
+      timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+    }),
+    output: z.strictObject({
+      jobId: JobIdSchema,
+      chunkIndex: z.number().int().nonnegative(),
+      byteLength: z.number().int().nonnegative(),
+      chunkSha256: Sha256HexSchema,
+      eof: z.boolean(),
+      statusCode: z.number().int().nonnegative(),
+      accepted: z.boolean(),
+    }),
+    experimental_retryable: false,
+    experimental_description:
+      "Stream one raw binary chunk slice directly to Gangway's authenticated HTTP relay endpoint without Base64 encoding.",
+  },
+  pullChunkHttp: {
+    input: z.strictObject({
+      jobId: JobIdSchema,
+      artifactKind: z.enum(["bundle", "delta"]),
+      chunkIndex: z.number().int().nonnegative(),
+      totalChunks: z.number().int().positive(),
+      chunkSha256: Sha256HexSchema,
+      url: z.string().trim().min(8).max(2048),
+      ticket: z.string().trim().min(16).max(512),
+      timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+      allowTailResize: z.boolean().optional(),
+    }),
+    output: z.strictObject({
+      jobId: JobIdSchema,
+      chunkIndex: z.number().int().nonnegative(),
+      accepted: z.boolean(),
+      alreadyPresent: z.boolean(),
+      completedChunks: z.number().int().nonnegative(),
+      byteLength: z.number().int().nonnegative(),
+      statusCode: z.number().int().nonnegative(),
+    }),
+    experimental_retryable: false,
+    experimental_description:
+      "Download one raw binary chunk directly from Gangway's authenticated HTTP relay endpoint without Base64 encoding, skipping download when already verified on disk.",
   },
 } as const satisfies Readonly<Record<string, HostMethodContract>>;
 

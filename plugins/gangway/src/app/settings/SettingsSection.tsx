@@ -263,8 +263,14 @@ export function SettingsSection() {
               title={`总任务 ${ledger.data.totalJobs} 次`}
               meta={[
                 `原始 ${formatBytes(ledger.data.totalRawBytes)}`,
+                ...(ledger.data.totalPayloadBytes && ledger.data.totalPayloadBytes > 0
+                  ? [`包体 ${formatBytes(ledger.data.totalPayloadBytes)}`]
+                  : []),
                 `线上 ${formatBytes(ledger.data.totalWireBytes)}`,
-                `节省 ${formatBytes(Math.max(0, ledger.data.savedBytes))}`,
+                ...(ledger.data.totalControlBytes && ledger.data.totalControlBytes > 0
+                  ? [`控制面 ${formatBytes(ledger.data.totalControlBytes)}`]
+                  : []),
+                `压缩节省 ${formatBytes(Math.max(0, ledger.data.savedBytes))}`,
               ]}
               control={
                 <Button

@@ -4,6 +4,8 @@
  */
 
 export type SupportedEncoding = "zstd" | "gzip" | "identity";
+export type PayloadEncoding = SupportedEncoding | "git-zlib";
+export type TransferTransportKind = "bb-host-rpc" | "http-binary-relay";
 
 export interface HostCapabilities {
   readonly nodeVersion: string;
@@ -138,7 +140,7 @@ export interface TransferEstimate {
   readonly rawBytes: number;
   readonly estimatedCompressedBytes: number;
   readonly estimatedWireBytes: number;
-  readonly encoding: SupportedEncoding;
+  readonly encoding: PayloadEncoding;
   readonly doubleHop: boolean;
   readonly commitCount: number;
   readonly fileCount: number;
@@ -147,6 +149,8 @@ export interface TransferEstimate {
   readonly fastLane: boolean;
   readonly exceedsWireGuard: boolean;
   readonly wireGuardBytes: number;
+  readonly approximate?: boolean;
+  readonly transportKind?: TransferTransportKind;
 }
 
 export interface TransferJobRecord {
@@ -162,7 +166,8 @@ export interface TransferJobRecord {
   readonly targetRef: string | null;
   readonly worktreePath: string | null;
   readonly phase: TransferJobPhase;
-  readonly encoding: SupportedEncoding;
+  readonly encoding: PayloadEncoding;
+  readonly transportKind?: TransferTransportKind;
   readonly chunkSizeBytes: number;
   readonly totalChunks: number;
   readonly completedChunks: number;
@@ -181,10 +186,13 @@ export interface TrafficLedgerEntry {
   readonly sourceHostId: string;
   readonly targetHostId: string;
   readonly mode: TransferMode;
-  readonly encoding: SupportedEncoding;
+  readonly encoding: PayloadEncoding;
+  readonly transportKind?: TransferTransportKind;
   readonly doubleHop: boolean;
   readonly rawBytes: number;
+  readonly payloadBytes?: number;
   readonly wireBytes: number;
+  readonly controlBytes?: number;
   readonly durationMs: number;
   readonly recordedAtMs: number;
 }
@@ -193,7 +201,9 @@ export interface TrafficLedgerSummary {
   readonly windowDays: number;
   readonly totalJobs: number;
   readonly totalRawBytes: number;
+  readonly totalPayloadBytes?: number;
   readonly totalWireBytes: number;
+  readonly totalControlBytes?: number;
   readonly savedBytes: number;
   readonly byHostPair: readonly {
     readonly sourceHostId: string;

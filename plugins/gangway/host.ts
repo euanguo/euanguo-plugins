@@ -16,7 +16,14 @@ import {
   packFileDelta,
 } from "./src/host/file-delta.ts";
 import { inspectRepo, readDiff, scanRepos } from "./src/host/git-probe.ts";
-import { cleanupTransfers, readChunk, writeChunk } from "./src/host/transfer-store.ts";
+import {
+  cleanupTransfers,
+  probeHttpRelay,
+  pullChunkHttp,
+  pushChunkHttp,
+  readChunk,
+  writeChunk,
+} from "./src/host/transfer-store.ts";
 import { createRepoWatcherManager } from "./src/host/watcher.ts";
 import {
   createIsolatedWorktree,
@@ -40,16 +47,26 @@ function detectGitVersion(): string | null {
   }
 }
 
-function probeHostCapabilities(): Omit<HostCapabilities, "supportedEncodings"> & {
+type MutableHostCapabilities = Omit<HostCapabilities, "supportedEncodings"> & {
   supportedEncodings: SupportedEncoding[];
-} {
+};
+
+let cachedCapabilities: MutableHostCapabilities | null = null;
+
+function probeHostCapabilities(): MutableHostCapabilities {
+  if (!cachedCapabilities) {
+    cachedCapabilities = {
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      supportedEncodings: detectSupportedEncodings(),
+      gitVersion: detectGitVersion(),
+      maxChunkBytes: DEFAULT_LAN_CHUNK_BYTES,
+    };
+  }
   return {
-    nodeVersion: process.version,
-    platform: process.platform,
-    arch: process.arch,
-    supportedEncodings: detectSupportedEncodings(),
-    gitVersion: detectGitVersion(),
-    maxChunkBytes: DEFAULT_LAN_CHUNK_BYTES,
+    ...cachedCapabilities,
+    supportedEncodings: [...cachedCapabilities.supportedEncodings],
   };
 }
 
@@ -99,6 +116,11 @@ export default experimental_defineHostEntry({
     cloneFromBundle: (input, context) =>
       cloneFromBundle(context.experimental_paths.dataDir, input, context.signal),
     deleteRef: (input, context) => deleteRef(input, context.signal),
+    probeHttpRelay: (input, context) => probeHttpRelay(input, context.signal),
+    pushChunkHttp: (input, context) =>
+      pushChunkHttp(context.experimental_paths.dataDir, input, context.signal),
+    pullChunkHttp: (input, context) =>
+      pullChunkHttp(context.experimental_paths.dataDir, input, context.signal),
   },
   dispose: async () => {
     await watchers.disposeAll();

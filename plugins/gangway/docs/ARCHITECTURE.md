@@ -1,9 +1,9 @@
 # Gangway — Multi-Machine Repo Topology, Incremental Sync & Zero-GitHub Migration for BB
 
-> Status: **v3.0 Implemented & Active (`plugins/gangway/`)**  
+> Status: **v3.1 Implemented & Active (`plugins/gangway/`)**  
 > Package path: `plugins/gangway/` (graduated from `labs/gangway/`, indexed in `.bb/plugins.json`).  
-> Implemented surfaces: **15 UI RPC**, **20 Host RPC**, **5 ACI tools**, **10 CLI subcommands** (`status`, `topology`, `diff`, `pull`, `push`, `migrate`, `offload`, `jobs`, `cleanup`, `traffic`), Mention Provider (`gangway-peer`), `ApprovalCard` (`gangway-approval`), non-thread `ApprovalConfirmDialog` (`approvalResolve`), and `OffloadManager` (`experimental_thread.settled` auto-cleanup).  
-> Note: `HttpBinaryRelayTransport` remains an optional future transport behind `TransferTransport` and automatically falls back to `BbHostRpcTransport` until enabled.
+> Implemented surfaces: **15 UI RPC**, **23 Host RPC**, **3 authenticated binary relay HTTP routes** (`/transfers/probe`, `/transfers/chunk`), **5 ACI tools**, **10 CLI subcommands** (`status`, `topology`, `diff`, `pull`, `push`, `migrate`, `offload`, `jobs`, `cleanup`, `traffic`), Mention Provider (`gangway-peer`), `ApprovalCard` (`gangway-approval`), non-thread `ApprovalConfirmDialog` (`approvalResolve`), and `OffloadManager` (`experimental_thread.settled` auto-cleanup).  
+> Transport: **`HttpBinaryRelayTransport` is active by default** (zero Base64 framing, per-chunk 256-bit Bearer tickets, HTTP `413` auto-halving, automatic fallback to `BbHostRpcTransport` when unreachable).
 
 ---
 
@@ -15,7 +15,7 @@
 | 2 | **Per-Thread Peer Context (Default OFF)** | **Composer `+` Menu (`plusMenu`) + `Mod+Shift+G` Shortcut + `bb.ui.registerMentionProvider` Mention Chip** (works identically on `new-thread`, existing threads, and active sessions, without occupying an inline composer toolbar slot!) | Solves two hard BB SDK constraints cleanly: `composer.customize` cannot intercept native Enter/Send, and `bb.agents.configure` never hot-mutates a running provider session. Inserting a Mention Chip via the `+` menu, shortcut, or `@` picker fires `resolve(itemId)` **at send time on that exact turn** (0 tokens when omitted, instant live context when attached, zero `message.dispatch` global lock, survives draft reload and queue retries). |
 | 3 | **Tool Exposure Model** | **Static 5-tool compact set (~600 tokens total)** registered on Git project threads (`gangway_inspect` marked `experimental_alwaysListed: true` for Antigravity) | Because BB never hot-adds tools mid-session, toggling tools dynamically in `configure()` silently fails on warm/running sessions. Instead, all 5 compact tools stay statically mounted while **0 bytes of peer context** are injected until the user clicks the Composer button; calling write tools without an active peer binding or explicit `peerHost` returns a 1-line self-correcting hint. |
 | 4 | **Bidirectional Push + Pull** | Unified directed `SourceHost → TargetHost` pipeline with **asymmetric safety** | Commits always land in `refs/gangway/<hostId>/<safeBranchOrDetached>` via CAS (`git update-ref` with `expectedOldSha`). Working-tree deltas always default to an isolated worktree under `dataDir/worktrees/<jobId>` or a staging patch—never overwriting an active peer branch or dirty working tree. |
-| 5 | **Adaptive Congestion Control & Speed** | **`auto` (zero-config adaptive)** default, with explicit **`lan-fast`** (unthrottled) and **`metered-cellular`** (`5 MiB` soft wire guard) presets in `bb.settings.define` | Fast Lane (`< 128 KiB`) is always unthrottled. On true LAN (`RTT < 15 ms`, high throughput), `auto` runs full speed (`512 KiB–1 MiB` chunks). On relayed/WAN links (`RTT >= 15 ms` or `> 1.8×` RTT spike), `auto` steps down to **`128–256 KiB` raw chunks**, `inFlight = 1`, smooth pacing, and dynamic `timeoutMs` (`120s–300s`), preventing 5 Mbps bufferbloat, 30s RPC timeouts, and cellular retry waste. |
+| 5 | **Adaptive Congestion Control & Speed** | **`auto` (zero-config adaptive)** default, with explicit **`lan-fast`** (unthrottled), **`relay-safe`**, and **`metered-cellular`** (`5 MiB` soft wire guard) presets in `bb.settings.define` | Fast Lane (`< 128 KiB`) is always unthrottled. On fast LAN (`RTT < 15 ms`), `auto` runs full speed (`512 KiB–1 MiB` chunks, `inFlight = 2`). On steady WAN/relayed links (`15 ms <= RTT < 250 ms`), `auto` stays unthrottled with `256 KiB` chunks and read-ahead pipelining (`inFlight = 2`), engaging AIMD backoff (`128 KiB` chunks, `inFlight = 1`, `elapsedMs`-compensated pacing) only on true link-RTT spikes (`> 1.8×`), chunk duration collapse (`> max(1500ms, 2.5× baseline)`), or errors—recovering to unthrottled after 3 consecutive clean chunks. |
 | 6 | **Poka-Yoke Security Boundary** | SQLite `thread_peer_bindings` as authority (never `pluginMetadata`); **no `includeSecrets`, no direct-overwrite, no unapproved `verifyCommand` in agent tool schemas** | `thread.pluginMetadata` is writable by the thread's own agent and `bb.rpc` reports `{ kind: "client" }` for UI/CLI/agent alike. High-risk operations stay UI/CLI-only or gated behind server-enforced `bb.ui.requestInput` (`<= 16 KiB` summary payload) plus strict `allowedCloneRoots` path confinement. |
 
 ---
@@ -48,7 +48,7 @@ flowchart TB
   ACI --> TOPO
   ACI --> POLICY
   POLICY --> XFER
-  XFER -->|"BbHostRpcTransport (MVP) / HttpBinaryRelay or DirectTransport (Later)"| GIT
+  XFER -->|"HttpBinaryRelayTransport (Default, 0-Base64) / BbHostRpcTransport (Auto-Fallback)"| GIT
   GIT -.->|"Host Signals (whileWatched-scoped repoChanged & jobProgress)"| TOPO
 ```
 
@@ -57,7 +57,7 @@ flowchart TB
 #### Layer 1 · Topology & Identity Registry (`src/server/topology/`)
 - **Discovery reuse**: Combines `bb.sdk.projects.list({ includePersonal: true })`, `bb.sdk.hosts.experimental_discoverRepos`, and `bb--git` RPC (`status`/`files`/`branches` for managed environments) before falling back to Host Entry `git-probe.ts` for unmanaged paths and root-commit fingerprinting.
 - **Composite Repo Fingerprinting (Zero-GitHub safe)**:
-  - Runs `git rev-list --max-parents=0 --branches --tags` → deduplicated sorted set `rootCommitShas: string[]` (gracefully returns `[]` on unborn `HEAD` instead of exiting `128`).
+  - Runs `git rev-list --max-parents=0 --branches --tags` → deduplicated sorted set `rootCommitShas: string[]` (gracefully returns `[]` on unborn `HEAD` instead of exiting `128`). When deriving `repoKey` across multiple instances, prefers root commits shared by the maximum subset (`>= 2`) before falling back to remote URL or union.
   - Computes `normalizedRemoteUrl` (lowercase host, strip `.git`, unify SSH/HTTPS).
   - **Anti-collision mutex rule**: If both repos have non-empty `normalizedRemoteUrl` values that **disagree**, automatic pairing is **refused** even if `rootCommitShas` overlap (prevents pairing two distinct repos bootstrapped from the same starter template!). Such pairs surface as `ambiguous` until explicitly linked by the user in SQLite `manual_repo_links`.
   - Records `isShallow` and `gangway.diet` flags on cropped migrations so shallow repos are never blindly used as full-history seeds.
@@ -65,29 +65,34 @@ flowchart TB
 
 #### Layer 2 · Git & Delta Engine (`src/host/`)
 - **Async long-running pack/apply jobs**: Large `git bundle create` or `git clone` runs asynchronously via `startBundleJob` + `context.experimental_retainWorker()` (preventing 30s RPC timeouts and premature 5-min idle eviction; lease disposed in `finally`), emitting progress via `hostSignals`.
-- **Safe `have`/`want` negotiation**:
-  - Prioritizes current branch, default branch, and `refs/gangway/*` (`<= 2 KiB` initial summary) before expanding to older refs.
+- **Safe `have`/`want` negotiation & exact zero-disk estimation**:
+  - Prioritizes current branch, default branch, `refs/gangway/*`, `refs/heads/*`, `refs/remotes/*`, and tags (`includeHaveShas` decoupled from `includeRefs`; surfaces `haveShasTruncated` when capped).
   - Source filters incoming `have` SHAs through `git cat-file --batch-check` (drops any unknown OIDs so `git bundle create` never fatals with `bad object`), passes exclusions via **`--stdin`** (avoiding `ARG_MAX`/`E2BIG`), and recognizes empty-bundle exit as a clean `0 commits / 0 B` no-op.
+  - Dry-run estimation (`estimateRefObjects`) streams `git bundle create - --stdin` through a zero-disk byte counter (`5s` cap) for `<= 500` commits to report exact bundle bytes (`approximate: false`), falling back to `cat-file --batch-check=%(objectsize:disk)` (`approximate: true`) for `> 500` commits or timeout. `TransferCoordinator` caches `dryRun` probe/inspect/manifest results for `15s` so an immediate `dryRun: false` skips duplicate preflight RPCs.
+  - `probeCapabilities` caches local Git/Node/encoding capability detection per worker process, and `bundleJobStatus` records best-effort uncompressed object bytes (`uncompressedBytes`) alongside the packed bundle size.
   - All git invocations pass `-c core.quotepath=false -c core.autocrlf=false` and `-z` NUL-delimited output for CJK/special paths.
 - **Safe `refs/gangway/*` & Isolated Worktrees**:
   - Namespace: `refs/gangway/<sanitizedHostId>/<safeBranchOrDetachedShortSha>`, verified with `git check-ref-format`, updated atomically via `git update-ref <ref> <newSha> <expectedOldSha>` (with bounded retry on transient `index.lock`).
   - Isolated worktrees live under `context.experimental_paths.dataDir/worktrees/<jobId>` (outside user repo directories). Removal always runs `experimental_killProcessesWithCwdUnder` → `git worktree remove --force` → `git worktree prune`.
 - **Hardened Working-Tree Delta (`file-delta.ts`)**:
   - Manifest records `(relativePathNfc, status: M|A|D|R, mode, sizeBytes, baseBlobOid?, sha256, isBinary, isUntracked, isSubmodule, isLfs)`.
-  - **Patch-over-file** only activates when target confirms exact `baseBlobOid` via `git cat-file -e` AND `compressedPatchBytes < 0.65 * compressedFullBytes`; otherwise ships full compressed file and verifies `targetSha256`.
+  - **Patch-over-file** only activates when target confirms exact `baseBlobOid` via single-subprocess `git cat-file --batch` (`probeTargetTreeEntries`) AND `compressedPatchBytes < 0.65 * compressedFullBytes`; otherwise ships full compressed file and verifies `targetSha256`.
   - **Multi-file batch compression**: Bundles small changed text/patch files into one length-prefixed frame before a single `zstd` (or negotiated `gzip`/`identity` for older Node 22 daemons) pass—achieving 3×–5× cross-file compression that more than cancels Base64 +33% RPC tax. Never double-compresses `.bundle` packfiles or compressed binaries.
   - **Filesystem edge cases**: Walks every parent directory with `fs.realpathSync` anchored to `repoRoot` (blocking parent-dir symlink traversal); explicitly skips `mode === "160000"` submodules (reporting a notice); detects `.gitattributes` `filter=lfs` & NUL bytes; normalizes macOS NFD ↔ Linux NFC paths; preflights case-insensitive FS collisions (`Foo.ts` vs `foo.ts`); applies executable bit (`chmod`) directly inside Host Entry (because `bb.sdk.files.write` preserves existing mode on overwrite); enforces `expectedSha256` CAS on both writes and deletions (`D`).
 - **Idle-safe watching (`watcher.ts`)**: `context.experimental_watch` is **only** active while a frontend consumer holds a `bb.rpc.experimental_whileWatched` subscription (coupled with `experimental_useTabVisible()` + server heartbeat TTL auto-`dispose()`), handles `rescan-required` via full rescan, and never blocks 5-minute idle worker exit when no UI is viewing.
 
 #### Layer 3 · Transfer & Adaptive Congestion Coordinator (`src/server/transfer/`)
-- **Streaming atomic chunks**: Source reads positional file slices (`fs.open` + `read(offset, len)`) into persistent `dataDir/transfers/<jobId>/` (survives worker idle eviction!). Target writes `chunk-<n>.part` → `fsync` → atomic `rename` + bitmap manifest (`manifest.json`), with per-chunk SHA-256 verification and strict **`experimental_retryable: false`** on write RPCs. GC preserves active/paused resumable jobs and enforces an LRU disk cap on `startup`/`dispose`/new-job.
-- **Adaptive Chunking + Dual-Lane Congestion Control (`auto` default)**:
+- **Streaming atomic chunks & immediate terminal GC**: Source reads positional file slices (`fs.open` + `read(offset, len)`) into persistent `dataDir/transfers/<jobId>/` (survives worker idle eviction!). Target writes `chunk-<n>.part` → atomic `rename` + bitmap manifest (`manifest.json`) without per-chunk `fsync`, performing durable `fsync` once at `assembleVerifiedArtifact`, with per-chunk SHA-256 verification and strict **`experimental_retryable: false`** on write/chunk RPCs. Completed and cancelled jobs pass `removeJobIds: [jobId]` to `cleanupTransfers` for immediate transfer-directory reclamation, while paused resumable jobs remain protected in `preserveJobIds` under an LRU disk cap.
+- **Zero-Base64 HTTP Binary Relay (`HttpBinaryRelayTransport` + `BinaryRelayHub`)**:
+  - Active by default via three plugin HTTP routes registered with `bb.http.route(..., { auth: "none" })`: `GET /transfers/probe`, `PUT /transfers/chunk`, and `GET /transfers/chunk`.
+  - **Security & RAM invariants**: Every operation requires a fresh 256-bit random Bearer ticket verified via `timingSafeEqual` against its SHA-256 hash and strictly bound to `(hostId, jobId, artifactKind, chunkIndex, maxBytes)`. Upload & probe tickets are single-use; Host Entry enforces an SSRF URL path allowlist (`^/api/v1/plugins/[a-z0-9._-]+/http/transfers/(?:probe|chunk)$`). In-memory relay buffers are capped at `16 MiB` and released immediately after each chunk download (and on job exit).
+  - **Route ranking & resilience**: Uses `bb.server.loopbackBaseUrl` on `primaryHostId` and tries ranked non-relay routes (`matchedHost.route` → `local-network` → `private-overlay` → `custom` → `serverAccess.effectiveUrl` → `experimental_appUrl`) on remote hosts, caching probe results for 5 minutes. Caps default binary chunks at `512 KiB` (safely below nginx's `1 MiB` default `client_max_body_size`), auto-halves down to `64 KiB` on HTTP `413`, short-circuits HTTP download on local-disk SHA-256 resume hits (`alreadyPresent`), and falls back transparently to `BbHostRpcTransport` whenever either host cannot reach the endpoint or fails on chunk 0.
+- **Adaptive Chunking, Pipelining & Dual-Lane Congestion Control (`auto` default)**:
   - **Fast Lane (`< 128 KiB`)**: Always unthrottled for instant metadata, diff, and tiny edits.
-  - **Initial probe (`< 16 KiB`)**: Measures baseline RTT & throughput.
-  - **LAN / Fast (`RTT < 15 ms`, high throughput)**: `512 KiB–1 MiB` raw chunks, unthrottled.
-  - **Relayed / WAN (`RTT >= 15 ms` or RTT `> 1.8×` baseline)**: Automatically switches to **`128–256 KiB` raw chunks**, `inFlight = 1`, inter-chunk pacing (halving budget for double-hop `Source → Server → Target` over shared relays), and dynamic `ExperimentalHostCallOptions.timeoutMs` (`120_000–300_000 ms`, up to BB's 30-min cap)—eliminating 30s timeouts and chat bufferbloat.
-  - **Optional binary relay fast-path (`HttpBinaryRelayTransport`)**: Prepared behind `TransferTransport` using `bb.http.route("GET", "/transfers/chunk", ..., { auth: "token" })` or `bb.http.experimental_websocket` (`Uint8Array`) when `experimental_appUrl` is reachable from the peer, eliminating Base64 +33% tax with zero new ports and instant fallback to `BbHostRpcTransport`.
-- **Transparent wire-cost accounting**: All soft confirmation thresholds (`20 MiB` default, `5 MiB` in `metered-cellular`) measure **estimated total wire bytes** (including Base64 ×1.34 and double-hop VPS indicator), logged to SQLite `traffic_ledger`.
+  - **Fast LAN (`RTT < 15 ms`)**: `512 KiB–1 MiB` raw chunks (capped at `512 KiB` on HTTP relay), `inFlight = 2` read-ahead pipelining (`pushChunkHttp(i+1)` / `readChunk(i+1)` overlapped with chunk `i` delivery), unthrottled.
+  - **Steady WAN / Relayed (`15 ms <= RTT < 250 ms`)**: Stays unthrottled (`0 ms` artificial sleep) with `256 KiB` chunks and `inFlight = 2` pipelining. Bulk chunk wall-clock duration is never confused with link RTT.
+  - **Congestion Backoff & Recovery**: Real link-RTT spikes (`> 1.8×`), chunk duration collapse (`> max(1500ms, 2.5× baseline)`), or chunk errors engage AIMD (`128 KiB`, `inFlight = 1`, `elapsedMs`-compensated inter-chunk pacing, floored at `128 KB/s`, halved on double-hop), and 3 consecutive clean chunks recover back to unthrottled `inFlight = 2`. Dynamic `ExperimentalHostCallOptions.timeoutMs` stays clamped to `120_000–300_000 ms`.
+- **Honest wire & control-plane accounting**: Soft confirmation thresholds (`20 MiB` default, `5 MiB` in `metered-cellular`) scale by active transport overhead (`1.02×` binary relay vs `1.34×` Base64 RPC, ×2 on double-hop). SQLite `traffic_ledger` records true uncompressed `raw_bytes`, compressed `payload_bytes`, `wire_bytes`, `control_bytes`, honest `encoding` (`git-zlib` for commit bundles vs `zstd`/`gzip`/`identity` for file deltas), and `transport_kind` (`http-binary-relay` vs `bb-host-rpc`).
 
 #### Layer 4 · Policy & Safety Gate (`src/server/policy/`)
 - **Three authority tiers**:
@@ -136,8 +141,8 @@ plugins/gangway/
 ├── bb-ui.json                        # Synced via: npm run sync:bb-ui
 ├── tsconfig.json                     # Maps "@bb-ui/*" -> "./bb-ui/components/ui/*"
 ├── styles.d.ts                       # CSS import typing
-├── server.ts                         # Server entry: 15 UI RPC, mention provider, 5 ACI tools, 10 CLI commands, signals
-├── host.ts                           # Host entry: 20 Host RPC handlers + watcher/bundle lifecycle disposal
+├── server.ts                         # Server entry: 15 UI RPC, 3 binary relay HTTP routes, mention provider, 5 ACI tools, 10 CLI commands, signals
+├── host.ts                           # Host entry: 23 Host RPC handlers (cached capabilities + HTTP relay chunk I/O) + watcher/bundle lifecycle disposal
 ├── app.tsx                           # App entry (experimental_lazy): composer, thread tab, mesh panel, approval card, settings
 ├── assets/icon.svg                   # Plugin branding glyph
 ├── docs/
@@ -146,12 +151,12 @@ plugins/gangway/
 │   └── SKILL.md                      # <= 60 lines operator routing + safety boundaries
 ├── bb-ui/                            # Generated mirror (never hand-edited)
 ├── src/
-│   ├── shared/                       # contract.ts (20 Host RPC), rpc-contract.ts (15 UI RPC), policy-rules.ts, runtime-utils.ts, types.ts
+│   ├── shared/                       # contract.ts (23 Host RPC), rpc-contract.ts (15 UI RPC), policy-rules.ts, runtime-utils.ts, types.ts
 │   ├── host/                         # git-exec.ts, git-probe.ts, bundle-ops.ts, file-delta.ts, transfer-store.ts, worktree-ops.ts, watcher.ts
 │   ├── server/
 │   │   ├── storage.ts                # SQLite schema, append-only migrations, traffic ledger, LRU GC
 │   │   ├── topology/                 # fingerprint.ts, registry.ts (SWR cache, single-flight + 3s timeout)
-│   │   ├── transfer/                 # transport.ts, congestion.ts (auto/AIMD), coordinator.ts
+│   │   ├── transfer/                 # binary-relay.ts, transport.ts, congestion.ts (auto/AIMD), coordinator.ts
 │   │   ├── policy/                   # gate.ts (3-tier + CAS + allowedCloneRoots), error-classifier.ts, approval.ts
 │   │   └── aci/                      # context.ts, mentions.ts, formatter.ts (TOON + remote-aware spill), offload.ts, tools.ts, cli.ts
 │   └── app/                          # constants.ts, format.ts, hooks/, components/, composer/, thread-tab/, mesh-panel/, interaction/, settings/

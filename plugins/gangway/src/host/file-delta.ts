@@ -29,6 +29,7 @@ import {
   makeTempSuffix,
   resolveContainedRealPath,
   runGit,
+  runGitBatchBlobs,
   runGitBuffer,
   withRepoMutex,
 } from "./git-exec.ts";
@@ -359,6 +360,19 @@ async function probeTargetTreeEntries(input: {
     input.signal,
   );
 
+  const blobItems = matched.filter(
+    (item) => item.mode !== "160000" && item.type === "blob" && item.mode !== "120000" && item.oid,
+  );
+  const totalBlobBytes = blobItems.reduce((sum, item) => sum + item.sizeBytes + 128, 0);
+  const blobMap = await runGitBatchBlobs(
+    input.repoPath,
+    blobItems.map((item) => item.oid),
+    {
+      maxBufferBytes: Math.max(32 * 1024 * 1024, Math.min(256 * 1024 * 1024, totalBlobBytes + 1024 * 1024)),
+      signal: input.signal,
+    },
+  );
+
   const entries: ManifestEntryOutput[] = [];
   for (const item of matched) {
     if (item.mode === "160000") {
@@ -379,22 +393,16 @@ async function probeTargetTreeEntries(input: {
     if (item.type !== "blob" || item.mode === "120000" || !item.oid) {
       continue;
     }
-    const blobRes = await runGitBuffer({
-      cwd: input.repoPath,
-      args: ["cat-file", "blob", item.oid],
-      maxBufferBytes: Math.max(32 * 1024 * 1024, item.sizeBytes + 1024),
-      allowNonZeroExit: true,
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
-    if (blobRes.exitCode !== 0) continue;
+    const blobBuf = blobMap.get(item.oid.toLowerCase());
+    if (!blobBuf) continue;
     entries.push({
       relativePathNfc: item.relNfc,
       status: "M",
       mode: item.mode === "100755" ? "100755" : "100644",
-      sizeBytes: blobRes.stdout.byteLength,
+      sizeBytes: blobBuf.byteLength,
       baseBlobOid: item.oid,
-      sha256: sha256Hex(blobRes.stdout),
-      isBinary: blobRes.stdout.subarray(0, BINARY_PROBE_BYTES).includes(0),
+      sha256: sha256Hex(blobBuf),
+      isBinary: blobBuf.subarray(0, BINARY_PROBE_BYTES).includes(0),
       isUntracked: false,
       isSubmodule: false,
       isLfs: lfsSet.has(item.relNfc),

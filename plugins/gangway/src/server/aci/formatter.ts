@@ -53,6 +53,7 @@ export interface SpillOptions {
   readonly filesApi?: RemoteFileWriter | null;
   readonly maxFiles?: number;
   readonly nowMs?: number;
+  readonly forceSpill?: boolean;
 }
 
 export interface SpillOutcome {
@@ -224,6 +225,13 @@ export function formatCurrentRepoToon(
           : `${base} | ${p.stale ? "yes" : "no"}`,
       );
     }
+    const peerDirtyTotal = peers.reduce((sum, p) => sum + p.dirtyCount, 0);
+    const peerUntrackedTotal = peers.reduce((sum, p) => sum + p.untrackedCount, 0);
+    if (peerDirtyTotal > 0 || peerUntrackedTotal > 0) {
+      lines.push(
+        `note: Peer has ${peerDirtyTotal} uncommitted / ${peerUntrackedTotal} untracked file(s); mode="commits" will not pull them (use mode="both" or "files" if needed).`,
+      );
+    }
     lines.push(`next: Call gangway_diff({ target: "working_tree" }) or gangway_sync({ direction: "pull" }).`);
   }
 
@@ -300,8 +308,16 @@ export function formatTrafficToon(
   summary: TrafficLedgerSummary,
   opts: FormatOptions = {},
 ): string {
+  const payloadSegment =
+    summary.totalPayloadBytes !== undefined && summary.totalPayloadBytes > 0
+      ? ` | payload: ${formatBytesCompact(summary.totalPayloadBytes)}`
+      : "";
+  const controlSegment =
+    summary.totalControlBytes !== undefined && summary.totalControlBytes > 0
+      ? ` | ctrl: ${formatBytesCompact(summary.totalControlBytes)}`
+      : "";
   const lines: string[] = [
-    `window: ${summary.windowDays}d | jobs: ${summary.totalJobs} | raw: ${formatBytesCompact(summary.totalRawBytes)} | wire: ${formatBytesCompact(summary.totalWireBytes)}`,
+    `window: ${summary.windowDays}d | jobs: ${summary.totalJobs} | raw: ${formatBytesCompact(summary.totalRawBytes)}${payloadSegment} | wire: ${formatBytesCompact(summary.totalWireBytes)}${controlSegment}`,
   ];
   const limit = Math.min(opts.detailed ? 100 : 10, Math.max(1, opts.limit ?? 20));
   const pairs = summary.byHostPair.slice(0, limit);
@@ -315,10 +331,11 @@ export function formatTrafficToon(
   }
   if (opts.detailed && summary.recentEntries.length > 0) {
     const entries = summary.recentEntries.slice(0, limit);
-    lines.push(`recent[${summary.recentEntries.length}]{jobId,mode,enc,hop,raw,wire}:`);
+    lines.push(`recent[${summary.recentEntries.length}]{jobId,mode,enc,transport,hop,raw,wire}:`);
     for (const e of entries) {
+      const transportLabel = e.transportKind === "http-binary-relay" ? "http-bin" : "rpc-b64";
       lines.push(
-        `  ${cell(e.jobId)} | ${cell(e.mode)} | ${cell(e.encoding)} | ${e.doubleHop ? "2x" : "1x"} | ${formatBytesCompact(e.rawBytes)} | ${formatBytesCompact(e.wireBytes)}`,
+        `  ${cell(e.jobId)} | ${cell(e.mode)} | ${cell(e.encoding)} | ${transportLabel} | ${e.doubleHop ? "2x" : "1x"} | ${formatBytesCompact(e.rawBytes)} | ${formatBytesCompact(e.wireBytes)}`,
       );
     }
   }
@@ -385,14 +402,22 @@ export function formatSyncResultToon(
     `message: ${truncateLine(result.message, 180)}`,
   ];
   if (result.job) {
+    const transportTag =
+      opts.detailed && result.job.transportKind
+        ? ` | transport: ${cell(result.job.transportKind)}`
+        : "";
     lines.push(
-      `job: ${cell(result.job.jobId)} | phase: ${result.job.phase} | wire: ${formatBytesCompact(result.job.wireBytesTransferred)}`,
+      `job: ${cell(result.job.jobId)} | phase: ${result.job.phase} | wire: ${formatBytesCompact(result.job.wireBytesTransferred)} | enc: ${cell(result.job.encoding)}${transportTag}`,
     );
     if (result.job.targetRef) lines.push(`targetRef: ${cell(result.job.targetRef)}`);
     if (result.job.worktreePath) lines.push(`worktree: ${cell(result.job.worktreePath)}`);
   } else if (result.estimate) {
+    const approxTag = result.estimate.approximate ? " (approx)" : "";
+    const transportTag = result.estimate.transportKind
+      ? ` transport=${cell(result.estimate.transportKind)}`
+      : "";
     lines.push(
-      `estimate: commits=${result.estimate.commitCount} files=${result.estimate.fileCount} wire=${formatBytesCompact(result.estimate.estimatedWireBytes)} enc=${result.estimate.encoding}`,
+      `estimate: commits=${result.estimate.commitCount} files=${result.estimate.fileCount} wire=${formatBytesCompact(result.estimate.estimatedWireBytes)}${approxTag} enc=${result.estimate.encoding}${transportTag}`,
     );
   }
   if (opts.detailed && result.error) {
@@ -477,7 +502,7 @@ export function formatOffloadToon(
  */
 export async function spillOversizedOutput(options: SpillOptions): Promise<SpillOutcome> {
   const byteLength = Buffer.byteLength(options.content, "utf8");
-  if (byteLength <= SPILL_THRESHOLD_BYTES) {
+  if (!options.forceSpill && byteLength <= SPILL_THRESHOLD_BYTES) {
     return {
       spilled: false,
       text: options.content,

@@ -5,11 +5,12 @@ import {
   HostIdSchema,
   JobIdSchema,
   JobPhaseSchema,
+  PayloadEncodingSchema,
   RefNameSchema,
   RelativePathSchema,
   RepoFingerprintSchema,
   RepoPathSchema,
-  SupportedEncodingSchema,
+  TransferTransportKindSchema,
   WorkingFileEntrySchema,
 } from "./contract.ts";
 
@@ -143,7 +144,8 @@ export const TransferJobRecordSchema = z.strictObject({
   targetRef: RefNameSchema.nullable(),
   worktreePath: RepoPathSchema.nullable(),
   phase: JobPhaseSchema,
-  encoding: SupportedEncodingSchema,
+  encoding: PayloadEncodingSchema,
+  transportKind: TransferTransportKindSchema.optional(),
   chunkSizeBytes: z.number().int().positive(),
   totalChunks: z.number().int().nonnegative(),
   completedChunks: z.number().int().nonnegative(),
@@ -162,10 +164,13 @@ export const TrafficLedgerEntrySchema = z.strictObject({
   sourceHostId: HostIdSchema,
   targetHostId: HostIdSchema,
   mode: TransferModeSchema,
-  encoding: SupportedEncodingSchema,
+  encoding: PayloadEncodingSchema,
+  transportKind: TransferTransportKindSchema.optional(),
   doubleHop: z.boolean(),
   rawBytes: z.number().int().nonnegative(),
+  payloadBytes: z.number().int().nonnegative().optional(),
   wireBytes: z.number().int().nonnegative(),
+  controlBytes: z.number().int().nonnegative().optional(),
   durationMs: z.number().int().nonnegative(),
   recordedAtMs: EpochMsSchema,
 });
@@ -174,7 +179,9 @@ export const TrafficLedgerSummarySchema = z.strictObject({
   windowDays: z.number().int().positive(),
   totalJobs: z.number().int().nonnegative(),
   totalRawBytes: z.number().int().nonnegative(),
+  totalPayloadBytes: z.number().int().nonnegative().optional(),
   totalWireBytes: z.number().int().nonnegative(),
+  totalControlBytes: z.number().int().nonnegative().optional(),
   savedBytes: z.number().int(),
   byHostPair: z.array(
     z.strictObject({

@@ -20,8 +20,12 @@ export const MAX_CALL_TIMEOUT_MS = 300_000;
 export const MIN_AIMD_RATE_BPS = 128 * 1024;
 export const RELAY_SAFE_INITIAL_RATE_BPS = 256 * 1024;
 export const LAN_FAST_THROUGHPUT_BPS = 2 * 1024 * 1024;
-const AIMD_ADDITIVE_STEP_BPS = 32 * 1024;
+const AIMD_ADDITIVE_STEP_BPS = 64 * 1024;
 const MAX_INTER_CHUNK_DELAY_MS = 10_000;
+const WAN_HIGH_RTT_THRESHOLD_MS = 250;
+const DURATION_SPIKE_MULTIPLIER = 2.5;
+const DURATION_SPIKE_FLOOR_MS = 1500;
+const CLEAN_RECOVERY_STREAK = 3;
 const ENCODING_PRIORITY: readonly SupportedEncoding[] = ["zstd", "gzip", "identity"];
 
 /**
@@ -83,7 +87,8 @@ export interface ProbeSample {
 export interface ChunkSample {
   readonly rawBytes: number;
   readonly wireBytes: number;
-  readonly rttMs: number;
+  /** Optional explicit link-RTT sample (do NOT pass full bulk chunk transfer wall-clock time). */
+  readonly rttMs?: number;
   readonly durationMs: number;
   readonly failed?: boolean;
 }
@@ -118,6 +123,8 @@ export class AdaptiveCongestionController {
   private readonly meteredSoftConfirmBytes: number | null;
 
   private baselineRttMs: number | null = null;
+  private baselineChunkDurationMs: number | null = null;
+  private cleanStreak = 0;
   private latestThroughputBps: number | null = null;
   private pipeBudgetBps: number | null = null;
   private chunkSizeBytes: number;
@@ -227,55 +234,58 @@ export class AdaptiveCongestionController {
       return;
     }
 
-    // `auto` mode
+    // `auto` mode: calibrate initial chunk sizing from link RTT without locking
+    // steady WAN links into artificial sleep throttling. Backoff only engages on
+    // real RTT spikes relative to baseline, duration collapse, or transfer errors.
     const spike =
       this.baselineRttMs !== null &&
-      rttMs >= 5 &&
+      rttMs >= LAN_RTT_THRESHOLD_MS &&
       rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
     const throughput = this.latestThroughputBps;
     const fastLan =
       rttMs < LAN_RTT_THRESHOLD_MS &&
       !spike &&
-      throughput !== null &&
-      throughput > LAN_FAST_THROUGHPUT_BPS;
+      (throughput === null || throughput > LAN_FAST_THROUGHPUT_BPS);
 
     if (fastLan) {
       this.congested = false;
       this.pipeBudgetBps = null;
       this.inFlight = 2;
       this.chunkSizeBytes = this.clampChunk(
-        throughput > LAN_FAST_THROUGHPUT_BPS * 4
+        (throughput ?? 0) > LAN_FAST_THROUGHPUT_BPS * 4
           ? MAX_LAN_CHUNK_BYTES
           : DEFAULT_LAN_CHUNK_BYTES,
       );
       return;
     }
 
-    if (rttMs >= LAN_RTT_THRESHOLD_MS || spike) {
+    if (spike) {
       this.congested = true;
       this.inFlight = 1;
-      this.chunkSizeBytes = this.clampChunk(
-        spike || rttMs >= LAN_RTT_THRESHOLD_MS * 3
-          ? DEFAULT_WAN_CHUNK_BYTES
-          : MAX_WAN_CHUNK_BYTES,
-      );
+      this.chunkSizeBytes = this.clampChunk(DEFAULT_WAN_CHUNK_BYTES);
       const seedRate =
         this.pipeBudgetBps ??
-        (throughput !== null ? Math.max(MIN_AIMD_RATE_BPS, throughput) : RELAY_SAFE_INITIAL_RATE_BPS);
+        (throughput !== null
+          ? Math.max(MIN_AIMD_RATE_BPS, throughput)
+          : RELAY_SAFE_INITIAL_RATE_BPS);
       this.pipeBudgetBps = Math.max(MIN_AIMD_RATE_BPS, Math.floor(seedRate));
       return;
     }
 
-    // Moderate low-RTT link without >2 MB/s proof yet: stay safe without aggressive backoff.
+    // Steady WAN / relayed link: stay unthrottled (no artificial inter-chunk sleep)
+    // with balanced 256 KiB chunks (or 128 KiB on very high RTT >= 250ms) and
+    // read-ahead pipelining (`inFlight = 2`) when RTT is moderate.
     this.congested = false;
-    this.inFlight = 1;
-    this.chunkSizeBytes = this.clampChunk(DEFAULT_LAN_CHUNK_BYTES);
     this.pipeBudgetBps = null;
+    this.inFlight = rttMs < WAN_HIGH_RTT_THRESHOLD_MS ? 2 : 1;
+    this.chunkSizeBytes = this.clampChunk(
+      rttMs >= WAN_HIGH_RTT_THRESHOLD_MS ? DEFAULT_WAN_CHUNK_BYTES : MAX_WAN_CHUNK_BYTES,
+    );
   }
 
   recordChunkSample(sample: ChunkSample): void {
-    const rttMs = Math.max(0, sample.rttMs);
-    const durationSec = Math.max(sample.durationMs / 1000, 0.001);
+    const durationMs = Math.max(1, sample.durationMs);
+    const durationSec = Math.max(durationMs / 1000, 0.001);
     const throughputBps =
       sample.wireBytes > 0 ? sample.wireBytes / durationSec : this.latestThroughputBps;
 
@@ -283,10 +293,17 @@ export class AdaptiveCongestionController {
       this.latestThroughputBps = throughputBps;
     }
 
-    if (this.baselineRttMs === null) {
-      this.baselineRttMs = Math.max(0.5, rttMs);
-    } else if (!sample.failed && rttMs < this.baselineRttMs) {
-      this.baselineRttMs = Math.max(0.5, rttMs);
+    const explicitRttMs =
+      sample.rttMs !== undefined && Number.isFinite(sample.rttMs)
+        ? Math.max(0, sample.rttMs)
+        : null;
+
+    if (explicitRttMs !== null) {
+      if (this.baselineRttMs === null) {
+        this.baselineRttMs = Math.max(0.5, explicitRttMs);
+      } else if (!sample.failed && explicitRttMs < this.baselineRttMs) {
+        this.baselineRttMs = Math.max(0.5, explicitRttMs);
+      }
     }
 
     if (this.profile === "lan-fast") {
@@ -302,13 +319,33 @@ export class AdaptiveCongestionController {
     }
 
     const rttSpike =
+      explicitRttMs !== null &&
       this.baselineRttMs !== null &&
-      rttMs >= 5 &&
-      rttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
-    const isCongestedEvent =
-      Boolean(sample.failed) || rttMs >= LAN_RTT_THRESHOLD_MS || rttSpike;
+      explicitRttMs >= LAN_RTT_THRESHOLD_MS &&
+      explicitRttMs > this.baselineRttMs * RTT_SPIKE_MULTIPLIER;
+
+    const durationSpike =
+      !sample.failed &&
+      this.baselineChunkDurationMs !== null &&
+      durationMs > Math.max(DURATION_SPIKE_FLOOR_MS, this.baselineChunkDurationMs * DURATION_SPIKE_MULTIPLIER);
+
+    if (!sample.failed && sample.wireBytes > 0) {
+      if (this.baselineChunkDurationMs === null) {
+        this.baselineChunkDurationMs = durationMs;
+      } else if (durationMs < this.baselineChunkDurationMs) {
+        this.baselineChunkDurationMs = durationMs;
+      } else if (!durationSpike) {
+        // Gentle EWMA upward drift so larger chunks do not false-trigger spikes.
+        this.baselineChunkDurationMs = Math.round(
+          this.baselineChunkDurationMs * 0.85 + durationMs * 0.15,
+        );
+      }
+    }
+
+    const isCongestedEvent = Boolean(sample.failed) || rttSpike || durationSpike;
 
     if (isCongestedEvent) {
+      this.cleanStreak = 0;
       this.congested = true;
       this.inFlight = 1;
       const baseRate =
@@ -324,7 +361,8 @@ export class AdaptiveCongestionController {
       return;
     }
 
-    // Clean sample — linear AIMD additive increase or return to LAN fast lane.
+    // Clean sample — linear AIMD additive increase or unthrottled recovery.
+    this.cleanStreak += 1;
     if (this.profile === "relay-safe" || this.profile === "metered-cellular") {
       this.inFlight = 1;
       const current = this.pipeBudgetBps ?? RELAY_SAFE_INITIAL_RATE_BPS;
@@ -334,21 +372,41 @@ export class AdaptiveCongestionController {
       return;
     }
 
-    // `auto` clean recovery
-    if ((throughputBps ?? 0) > LAN_FAST_THROUGHPUT_BPS && rttMs < LAN_RTT_THRESHOLD_MS) {
-      this.congested = false;
-      this.pipeBudgetBps = null;
-      this.inFlight = 2;
-      this.chunkSizeBytes = this.clampChunk(
-        (throughputBps ?? 0) > LAN_FAST_THROUGHPUT_BPS * 4
-          ? MAX_LAN_CHUNK_BYTES
-          : DEFAULT_LAN_CHUNK_BYTES,
+    // `auto` clean progression & recovery
+    if (this.pipeBudgetBps !== null) {
+      const step = Math.max(
+        AIMD_ADDITIVE_STEP_BPS,
+        Math.floor((throughputBps ?? 0) * 0.25),
       );
-    } else if (this.pipeBudgetBps !== null) {
-      this.pipeBudgetBps += AIMD_ADDITIVE_STEP_BPS;
-      this.chunkSizeBytes = this.clampChunk(
-        this.pipeBudgetBps >= 512 * 1024 ? MAX_WAN_CHUNK_BYTES : DEFAULT_WAN_CHUNK_BYTES,
-      );
+      this.pipeBudgetBps += step;
+      if (
+        this.cleanStreak >= CLEAN_RECOVERY_STREAK &&
+        ((throughputBps ?? 0) > LAN_FAST_THROUGHPUT_BPS ||
+          this.pipeBudgetBps >= Math.max(512 * 1024, (throughputBps ?? 0) * 1.2))
+      ) {
+        this.congested = false;
+        this.pipeBudgetBps = null;
+        this.inFlight = 2;
+        this.chunkSizeBytes = this.clampChunk(
+          (throughputBps ?? 0) > LAN_FAST_THROUGHPUT_BPS
+            ? DEFAULT_LAN_CHUNK_BYTES
+            : MAX_WAN_CHUNK_BYTES,
+        );
+      } else {
+        this.chunkSizeBytes = this.clampChunk(
+          this.pipeBudgetBps >= 512 * 1024 ? MAX_WAN_CHUNK_BYTES : DEFAULT_WAN_CHUNK_BYTES,
+        );
+      }
+      return;
+    }
+
+    // Unthrottled healthy `auto` link: step chunk size up to 512 KiB–1 MiB as throughput proves out.
+    this.congested = false;
+    this.inFlight = 2;
+    if ((throughputBps ?? 0) > LAN_FAST_THROUGHPUT_BPS * 4) {
+      this.chunkSizeBytes = this.clampChunk(MAX_LAN_CHUNK_BYTES);
+    } else if ((throughputBps ?? 0) > 512 * 1024) {
+      this.chunkSizeBytes = this.clampChunk(DEFAULT_LAN_CHUNK_BYTES);
     }
   }
 
@@ -359,14 +417,19 @@ export class AdaptiveCongestionController {
       : this.pipeBudgetBps;
   }
 
-  computeInterChunkDelayMs(wireBytes: number, totalRawBytes?: number): number {
+  computeInterChunkDelayMs(
+    wireBytes: number,
+    totalRawBytes?: number,
+    elapsedMs = 0,
+  ): number {
     if (totalRawBytes !== undefined && totalRawBytes < FAST_LANE_BYTES) {
       return 0;
     }
     const rate = this.getEffectiveRateBps();
     if (rate === null || wireBytes <= 0) return 0;
-    const ms = Math.ceil((wireBytes / rate) * 1000);
-    return Math.max(0, Math.min(MAX_INTER_CHUNK_DELAY_MS, ms));
+    const targetMs = Math.ceil((wireBytes / rate) * 1000);
+    const remainingMs = targetMs - Math.max(0, Math.floor(elapsedMs));
+    return Math.max(0, Math.min(MAX_INTER_CHUNK_DELAY_MS, remainingMs));
   }
 
   getPlan(totalRawBytes: number): CongestionPlan {

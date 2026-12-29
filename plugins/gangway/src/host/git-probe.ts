@@ -17,6 +17,7 @@ import {
   resolveContainedRealPath,
   runGit,
   runGitBuffer,
+  runGitCountStdoutBytes,
   sliceUtf8Buffer,
 } from "./git-exec.ts";
 
@@ -322,13 +323,16 @@ export async function scanRepos(
   return { repos, truncated };
 }
 
+const EXACT_ESTIMATE_MAX_COMMITS = 500;
+const EXACT_ESTIMATE_TIMEOUT_MS = 5_000;
+
 async function estimateRefObjects(
   repoPath: string,
   wantRef: string,
   haveShas: readonly string[],
   shallowDepth: number | undefined,
   signal?: AbortSignal,
-): Promise<{ commitCount: number; rawBytes: number }> {
+): Promise<{ commitCount: number; rawBytes: number; approximate: boolean }> {
   const safeWant = assertSafeRefArg(wantRef, "wantRef");
   const wantCheck = await runGit({
     cwd: repoPath,
@@ -337,7 +341,7 @@ async function estimateRefObjects(
     ...(signal ? { signal } : {}),
   });
   if (wantCheck.exitCode !== 0) {
-    return { commitCount: 0, rawBytes: 0 };
+    return { commitCount: 0, rawBytes: 0, approximate: false };
   }
 
   const validHaves = await filterExistingCommitShas(repoPath, haveShas, signal);
@@ -356,7 +360,39 @@ async function estimateRefObjects(
   const commitCount =
     countRes.exitCode === 0 ? Number.parseInt(countRes.stdout.trim(), 10) || 0 : 0;
   if (commitCount === 0) {
-    return { commitCount: 0, rawBytes: 0 };
+    return { commitCount: 0, rawBytes: 0, approximate: false };
+  }
+
+  // Exact zero-disk streaming bundle/pack size for routine incremental ranges (<=500 commits).
+  // Avoids loose-object `%(objectsize:disk)` 5x-6x overestimates and is faster than cat-file.
+  if (commitCount <= EXACT_ESTIMATE_MAX_COMMITS) {
+    try {
+      const exactArgs =
+        shallowDepth === undefined
+          ? ["bundle", "create", "-", "--stdin"]
+          : validHaves.length > 0
+            ? ["bundle", "create", "-", `--max-count=${shallowDepth}`, "--stdin"]
+            : ["pack-objects", "--revs", "--stdout", "--delta-base-offset", "--quiet", `--max-count=${shallowDepth}`];
+      const exactRes = await runGitCountStdoutBytes({
+        cwd: repoPath,
+        args: exactArgs,
+        stdin,
+        allowNonZeroExit: true,
+        timeoutMs: EXACT_ESTIMATE_TIMEOUT_MS,
+        ...(signal ? { signal } : {}),
+      });
+      if (exactRes.exitCode === 0 && exactRes.stdoutBytes > 0) {
+        return { commitCount, rawBytes: exactRes.stdoutBytes, approximate: false };
+      }
+      if (
+        /empty bundle/i.test(exactRes.stderr) ||
+        /refusing to create empty/i.test(exactRes.stderr)
+      ) {
+        return { commitCount: 0, rawBytes: 0, approximate: false };
+      }
+    } catch {
+      // Timed out or unsupported; fall through to conservative object-size estimate below.
+    }
   }
 
   const objArgs = ["rev-list", "--objects"];
@@ -370,7 +406,7 @@ async function estimateRefObjects(
     ...(signal ? { signal } : {}),
   });
   if (objRes.exitCode !== 0 || !objRes.stdout.trim()) {
-    return { commitCount, rawBytes: 0 };
+    return { commitCount, rawBytes: 0, approximate: true };
   }
 
   const uniqueOids = [
@@ -382,7 +418,7 @@ async function estimateRefObjects(
     ),
   ];
   if (uniqueOids.length === 0) {
-    return { commitCount, rawBytes: 0 };
+    return { commitCount, rawBytes: 0, approximate: true };
   }
 
   const sizeRes = await runGit({
@@ -401,13 +437,14 @@ async function estimateRefObjects(
       }
     }
   }
-  return { commitCount, rawBytes };
+  return { commitCount, rawBytes, approximate: true };
 }
 
 export async function inspectRepo(
   input: {
     readonly repoPath: string;
     readonly includeRefs?: boolean;
+    readonly includeHaveShas?: boolean;
     readonly maxRefs?: number;
     readonly estimateWantRef?: string;
     readonly estimateHaveShas?: readonly string[];
@@ -418,8 +455,10 @@ export async function inspectRepo(
   repo: ScannedRepoOutput;
   refs: Array<{ name: string; sha: string; isHead: boolean }>;
   haveShas: string[];
+  haveShasTruncated?: boolean;
   estimatedCommitCount?: number;
   estimatedCommitBytes?: number;
+  estimatedCommitApproximate?: boolean;
 }> {
   const resolvedInput = path.resolve(input.repoPath);
   const topRes = await runGit({
@@ -439,15 +478,17 @@ export async function inspectRepo(
 
   const repo = await probeSingleRepo(repoPath, signal);
   const includeRefs = input.includeRefs ?? true;
+  const collectHaveShas = input.includeHaveShas ?? includeRefs;
   const maxRefs = input.maxRefs ?? 100;
 
   const refs: Array<{ name: string; sha: string; isHead: boolean }> = [];
   const haveSet = new Set<string>();
+  let haveShasTruncated = false;
   if (repo.fingerprint.headSha) {
     haveSet.add(repo.fingerprint.headSha);
   }
 
-  if (includeRefs) {
+  if (includeRefs || collectHaveShas) {
     const refRes = await runGit({
       cwd: repoPath,
       args: [
@@ -456,6 +497,7 @@ export async function inspectRepo(
         "--format=%(refname)%00%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)",
         "refs/heads",
         "refs/gangway",
+        "refs/remotes",
         "refs/tags",
       ],
       allowNonZeroExit: true,
@@ -482,17 +524,28 @@ export async function inspectRepo(
           currentFullRef !== null
             ? name === currentFullRef
             : repo.fingerprint.headSha !== null && sha === repo.fingerprint.headSha;
-        let priority = 3;
+        let priority = 5;
         if (name === currentFullRef) priority = 0;
         else if (name === defaultFullRef) priority = 1;
         else if (name.startsWith("refs/gangway/")) priority = 2;
+        else if (name.startsWith("refs/heads/")) priority = 3;
+        else if (name.startsWith("refs/remotes/")) priority = 4;
         parsed.push({ name, sha, isHead, priority });
       }
 
       parsed.sort((a, b) => a.priority - b.priority);
-      for (const item of parsed.slice(0, maxRefs)) {
-        refs.push({ name: item.name, sha: item.sha, isHead: item.isHead });
-        if (haveSet.size < maxRefs) {
+      if (includeRefs) {
+        for (const item of parsed.slice(0, maxRefs)) {
+          refs.push({ name: item.name, sha: item.sha, isHead: item.isHead });
+        }
+      }
+      if (collectHaveShas) {
+        for (const item of parsed) {
+          if (haveSet.has(item.sha)) continue;
+          if (haveSet.size >= maxRefs) {
+            haveShasTruncated = true;
+            break;
+          }
           haveSet.add(item.sha);
         }
       }
@@ -501,6 +554,7 @@ export async function inspectRepo(
 
   let estimatedCommitCount: number | undefined;
   let estimatedCommitBytes: number | undefined;
+  let estimatedCommitApproximate: boolean | undefined;
   if (input.estimateWantRef) {
     const est = await estimateRefObjects(
       repoPath,
@@ -511,14 +565,17 @@ export async function inspectRepo(
     );
     estimatedCommitCount = est.commitCount;
     estimatedCommitBytes = est.rawBytes;
+    estimatedCommitApproximate = est.approximate;
   }
 
   return {
     repo,
     refs,
     haveShas: [...haveSet].slice(0, maxRefs),
+    ...(haveShasTruncated ? { haveShasTruncated: true } : {}),
     ...(estimatedCommitCount !== undefined ? { estimatedCommitCount } : {}),
     ...(estimatedCommitBytes !== undefined ? { estimatedCommitBytes } : {}),
+    ...(estimatedCommitApproximate !== undefined ? { estimatedCommitApproximate } : {}),
   };
 }
 

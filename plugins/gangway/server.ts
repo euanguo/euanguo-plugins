@@ -39,6 +39,11 @@ import {
   TransferCoordinator,
 } from "./src/server/transfer/coordinator.ts";
 import {
+  BinaryRelayHub,
+  RELAY_CHUNK_PATH,
+  RELAY_PROBE_PATH,
+} from "./src/server/transfer/binary-relay.ts";
+import {
   selectTransport,
   type HostRpcClient,
 } from "./src/server/transfer/transport.ts";
@@ -227,7 +232,106 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
       hostClient.call(method as never, input as never, options as never) as Promise<never>,
   };
 
-  const { transport } = selectTransport({ rpcClient });
+  // Register authenticated zero-Base64 binary relay routes (`auth: "none"` with
+  // strict per-chunk 256-bit Bearer tickets verified via `timingSafeEqual`).
+  const relayHub = new BinaryRelayHub();
+  bb.http.route("GET", RELAY_PROBE_PATH, (c) => relayHub.handleProbe(c), { auth: "none" });
+  bb.http.route("PUT", RELAY_CHUNK_PATH, (c) => relayHub.handleUploadChunk(c), { auth: "none" });
+  bb.http.route("GET", RELAY_CHUNK_PATH, (c) => relayHub.handleDownloadChunk(c), { auth: "none" });
+
+  let cachedRelayRoutes: {
+    readonly routes: readonly { readonly providerId: string; readonly kind: string; readonly url: string }[];
+    readonly effectiveUrl: string | null;
+    readonly expiresAtMs: number;
+  } | null = null;
+
+  const ROUTE_KIND_RANK: Readonly<Record<string, number>> = {
+    "local-network": 0,
+    "private-overlay": 1,
+    custom: 2,
+    relay: 9,
+  };
+
+  const resolveHostBaseUrl = async (
+    hostId: string,
+    signal?: AbortSignal,
+  ): Promise<readonly string[]> => {
+    const primaryId = await getPrimaryHostId();
+    if (primaryId && hostId === primaryId) {
+      try {
+        if (bb.server.loopbackBaseUrl) {
+          return [bb.server.loopbackBaseUrl];
+        }
+      } catch {
+        // Bind-gated before server is listening; fall through to public routes.
+      }
+    }
+
+    const sdk = safeGetSdk(bb);
+    const nowMs = Date.now();
+    if (sdk && (!cachedRelayRoutes || cachedRelayRoutes.expiresAtMs <= nowMs)) {
+      try {
+        const cfg = await sdk.system.config({ signal });
+        cachedRelayRoutes = {
+          routes: (cfg.routes ?? []).map((r) => ({
+            providerId: r.providerId,
+            kind: r.kind,
+            url: r.url,
+          })),
+          effectiveUrl: cfg.serverAccess?.effectiveUrl ?? null,
+          expiresAtMs: nowMs + PRIMARY_HOST_CACHE_TTL_MS,
+        };
+      } catch {
+        // Fall through to experimental_appUrl if config fetch fails transiently.
+      }
+    }
+
+    let preferredProviderId: string | null = null;
+    if (sdk) {
+      try {
+        const hosts = await sdk.hosts.list({ signal });
+        const matchedHost = hosts.find((h) => h.id === hostId);
+        if (matchedHost?.route && matchedHost.route.kind !== "relay") {
+          preferredProviderId = matchedHost.route.providerId;
+        }
+      } catch {
+        // Non-fatal; rank available server routes below.
+      }
+    }
+
+    const candidates: string[] = [];
+    const routes = cachedRelayRoutes?.routes ?? [];
+    if (preferredProviderId) {
+      const exact = routes.find(
+        (r) => r.providerId === preferredProviderId && r.kind !== "relay" && r.url.trim().length > 0,
+      );
+      if (exact) candidates.push(exact.url.trim());
+    }
+
+    const directCandidates = routes
+      .filter((r) => r.kind !== "relay" && r.url.trim().length > 0)
+      .sort((a, b) => (ROUTE_KIND_RANK[a.kind] ?? 5) - (ROUTE_KIND_RANK[b.kind] ?? 5));
+    for (const r of directCandidates) {
+      candidates.push(r.url.trim());
+    }
+
+    if (cachedRelayRoutes?.effectiveUrl && cachedRelayRoutes.effectiveUrl.trim().length > 0) {
+      candidates.push(cachedRelayRoutes.effectiveUrl.trim());
+    }
+    if (bb.server.experimental_appUrl && bb.server.experimental_appUrl.trim().length > 0) {
+      candidates.push(bb.server.experimental_appUrl.trim());
+    }
+    return candidates;
+  };
+
+  const { transport } = selectTransport({
+    rpcClient,
+    relayHub,
+    pluginId: bb.pluginId,
+    resolveHostBaseUrl,
+    preferBinaryRelay: true,
+    binaryRelayReady: true,
+  });
   const policyGate = new PolicyGate();
   const approvalBridge = new ApprovalBridge({
     store,
@@ -887,6 +991,7 @@ export default async function plugin(bb: BbPluginApi): Promise<void> {
     disposeRepoChanged();
     disposeJobProgress();
     disposeWorkerExit();
+    relayHub.dispose();
     const pendingReleases = [...activeWatches.values()].map((entry) => entry.release());
     await Promise.allSettled(pendingReleases);
     activeWatches.clear();

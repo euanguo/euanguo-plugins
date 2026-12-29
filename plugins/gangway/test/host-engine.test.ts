@@ -1232,4 +1232,114 @@ describe("host-engine: file manifest, delta patch/full, worktrees & mutex/retry"
       await harness.experimental_dispose();
     }
   });
+
+  it("Phases 1-3: includes refs/remotes in haveShas, estimates exact bundle size without disk writes, batches target blob reads, removes completed jobs immediately, and enforces relay URL SSRF guard", async () => {
+    const tmp = makeTempDir("gw-p13-host-");
+    const dataDir = path.join(tmp, "data");
+    const srcRepo = path.join(tmp, "src");
+    const dstRepo = path.join(tmp, "dst");
+    mkdirSync(dataDir, { recursive: true });
+    initRepo(srcRepo);
+    const c1 = commitFile(srcRepo, "a.ts", "export const a = 1;\n".repeat(40), "c1");
+    const c2 = commitFile(srcRepo, "b.ts", "export const b = 2;\n".repeat(40), "c2");
+    git(srcRepo, ["clone", srcRepo, dstRepo]);
+    // Keep dst HEAD at c1, while c2 is only reachable via refs/remotes/origin/main.
+    git(dstRepo, ["reset", "--hard", c1]);
+    git(dstRepo, ["update-ref", "refs/remotes/origin/feature", c2]);
+
+    // Add 4 loose commits on src on top of c2.
+    for (let i = 0; i < 4; i += 1) {
+      commitFile(srcRepo, `mod-${i}.ts`, `export const m${i} = "${"x".repeat(400)}";\n`, `loose ${i}`);
+    }
+
+    const harness = experimental_createHostEntryHarness(hostEntry, {
+      experimental_paths: { dataDir, tempDir: path.join(tmp, "tmp") },
+    });
+
+    try {
+      // 1. inspectRepo includes refs/remotes/* in haveShas when includeHaveShas: true.
+      const dstInfo = await harness.experimental_call("inspectRepo", {
+        repoPath: dstRepo,
+        includeRefs: false,
+        includeHaveShas: true,
+      });
+      assert.ok(dstInfo.haveShas.includes(c2), "expected refs/remotes/origin/feature SHA in haveShas");
+
+      // 2. Zero-disk exact bundle estimate matches real bundle size closely (approximate === false).
+      const est = await harness.experimental_call("inspectRepo", {
+        repoPath: srcRepo,
+        includeRefs: false,
+        estimateWantRef: "HEAD",
+        estimateHaveShas: dstInfo.haveShas,
+      });
+      assert.equal(est.estimatedCommitCount, 4);
+      assert.equal(est.estimatedCommitApproximate, false);
+      assert.ok((est.estimatedCommitBytes ?? 0) > 100);
+
+      await harness.experimental_call("startBundleJob", {
+        jobId: "job-exact-cmp",
+        repoPath: srcRepo,
+        wantRefs: ["HEAD"],
+        haveShas: dstInfo.haveShas,
+      });
+      let status = await harness.experimental_call("bundleJobStatus", { jobId: "job-exact-cmp" });
+      for (let i = 0; i < 40 && (status.phase === "queued" || status.phase === "packing"); i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        status = await harness.experimental_call("bundleJobStatus", { jobId: "job-exact-cmp" });
+      }
+      assert.equal(status.phase, "completed");
+      assert.ok((status.uncompressedBytes ?? 0) >= status.rawBytes);
+      const diffRatio =
+        Math.abs((est.estimatedCommitBytes ?? 0) - status.rawBytes) /
+        Math.max(1, status.rawBytes);
+      assert.ok(diffRatio < 0.05, `expected exact bundle estimate within 5%, got ratio ${diffRatio}`);
+
+      // 3. Batch blob probing via collectFileManifest(probePaths) returns exact SHA-256 & OIDs.
+      const probed = await harness.experimental_call("collectFileManifest", {
+        repoPath: srcRepo,
+        probePaths: ["a.ts", "b.ts", "mod-0.ts", "missing.ts"],
+      });
+      assert.equal(probed.entries.length, 3);
+      const aEntry = probed.entries.find((e) => e.relativePathNfc === "a.ts");
+      assert.ok(aEntry?.baseBlobOid);
+      assert.equal(aEntry?.sha256, sha256("export const a = 1;\n".repeat(40)));
+
+      // 4. cleanupTransfers({ removeJobIds }) immediately deletes completed jobs while preserving active ones.
+      await harness.experimental_call("writeChunk", {
+        jobId: "job-keep",
+        artifactKind: "delta",
+        chunkIndex: 0,
+        totalChunks: 1,
+        chunkSha256: sha256("keep"),
+        payloadBase64: Buffer.from("keep").toString("base64"),
+      });
+      const gc = await harness.experimental_call("cleanupTransfers", {
+        preserveJobIds: ["job-keep"],
+        removeJobIds: ["job-exact-cmp", "job-keep"],
+      });
+      assert.equal(gc.removedCount, 1);
+      assert.equal(existsSync(path.join(dataDir, "transfers", "job-exact-cmp")), false);
+      assert.equal(existsSync(path.join(dataDir, "transfers", "job-keep")), true);
+
+      // 5. SSRF URL guard rejects non-Gangway relay paths.
+      await assert.rejects(
+        () =>
+          harness.experimental_call("probeHttpRelay", {
+            url: "http://169.254.169.254/latest/meta-data",
+            ticket: "0123456789abcdef0123456789abcdef",
+          }),
+        /outside allowed Gangway transfer routes/,
+      );
+      await assert.rejects(
+        () =>
+          harness.experimental_call("probeHttpRelay", {
+            url: "file:///etc/passwd",
+            ticket: "0123456789abcdef0123456789abcdef",
+          }),
+        /http or https/,
+      );
+    } finally {
+      await harness.experimental_dispose();
+    }
+  });
 });

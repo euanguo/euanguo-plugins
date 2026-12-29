@@ -474,7 +474,7 @@ export async function readDiffSummary(deps: {
   if (deps.target === "commits") {
     const localInfo = await deps.hostClient.call(
       "inspectRepo",
-      { repoPath: deps.localRepoPath, includeRefs: false, maxRefs: 500 },
+      { repoPath: deps.localRepoPath, includeRefs: false, includeHaveShas: true, maxRefs: 500 },
       { hostId: deps.localHostId, signal: deps.signal, timeoutMs },
     );
     const sourceRef = deps.sourceBranch?.trim()

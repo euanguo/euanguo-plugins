@@ -20,7 +20,7 @@ Use Gangway when work spans multiple enrolled BB machines (syncing commits or di
 ## Recipes
 
 1. **Check divergence**: Call `gangway_inspect` (`scope: "current_repo"` — no opaque IDs needed in a Git project thread).
-2. **Pull peer changes safely**: Call `gangway_diff` (`target: "commits"` or `"working_tree"`), then `gangway_sync` (`direction: "pull"`, `dryRun: true` first when large).
+2. **Pull peer changes safely**: Call `gangway_diff` (`target: "commits"` or `"working_tree"`), then `gangway_sync` (`direction: "pull"`, `dryRun: true` first when large). Note that `mode: "commits"` excludes peer uncommitted/untracked files—ask or use `mode: "both"` when peer has dirty/untracked files the user needs.
 3. **Push WIP for peer verification**: Call `gangway_sync` (`direction: "push"`, `mode: "files"`, `destination: "isolated_worktree"`), or `gangway_offload` (`action: "offload_verify"`).
 
 ## Safety Boundaries
