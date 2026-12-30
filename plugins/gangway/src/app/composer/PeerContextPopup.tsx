@@ -9,6 +9,7 @@ import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Checkbox } from "@bb-ui/checkbox";
 import { EmptyState } from "@bb-ui/empty-state";
+import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
@@ -22,6 +23,7 @@ import {
   GANGWAY_ICON_NAME,
   GANGWAY_MENTION_PROVIDER_ID,
   GANGWAY_MESH_PANEL_PATH,
+  GANGWAY_REFRESH_ICON,
 } from "../constants.ts";
 import {
   encodePeerMentionItemId,
@@ -50,6 +52,7 @@ export function PeerContextPopup() {
   const composer = useComposer();
   const rpc = useGangwayRpc();
   const navigate = useBbNavigate();
+  const isCompact = useIsCompactViewport();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -79,8 +82,11 @@ export function PeerContextPopup() {
   }, [threadSummary.binding?.sticky]);
 
   useEffect(() => {
-    searchInputRef.current?.focus({ preventScroll: true });
-  }, []);
+    // Avoid popping the mobile virtual keyboard on open so candidate rows stay visible.
+    if (!isCompact) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [isCompact]);
 
   const machineMap = useMemo(() => {
     const map = new Map<string, MachineInfo>();
@@ -305,7 +311,7 @@ export function PeerContextPopup() {
             onClick={handleRefresh}
           >
             <Icon
-              name="RefreshCw"
+              name={GANGWAY_REFRESH_ICON}
               className={cn("size-3.5", isRefreshing && "animate-spin")}
               aria-hidden="true"
             />
@@ -374,7 +380,7 @@ export function PeerContextPopup() {
         ) : candidates.length === 0 ? (
           <div className="flex flex-col items-start gap-3 p-4">
             <EmptyState
-              icon="FolderGit2"
+              icon="FolderGit"
               message={
                 query.trim()
                   ? `未找到匹配「${query.trim()}」的对端仓库或分支。`
@@ -487,7 +493,7 @@ export function PeerContextPopup() {
             选择后将在草稿中插入引用，仅在本轮发送时生效
           </span>
         )}
-        <span className="text-xs text-muted-foreground">
+        <span className="hidden text-xs text-muted-foreground sm:inline">
           Enter 插入 · Esc 关闭
         </span>
       </div>

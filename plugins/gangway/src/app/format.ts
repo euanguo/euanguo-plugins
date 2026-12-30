@@ -811,6 +811,14 @@ export function normalizeComparePath(raw: string): string {
   return raw.normalize("NFC").replace(/\\/g, "/").replace(/\/+$/, "") || "/";
 }
 
+export function extractRepoDisplayName(repoPath: string | null | undefined): string {
+  if (!repoPath) return "未知仓库";
+  const normalized = normalizeComparePath(repoPath);
+  if (normalized === "/") return "/";
+  const segments = normalized.split("/").filter(Boolean);
+  return segments[segments.length - 1] ?? normalized;
+}
+
 export function getDefaultWireGuardSummary(metered: boolean): string {
   return metered
     ? `${METERED_WIRE_GUARD_MB} MiB`

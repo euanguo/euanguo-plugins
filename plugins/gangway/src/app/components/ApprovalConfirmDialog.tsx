@@ -11,6 +11,7 @@ import {
 } from "@bb-ui/dialog";
 import { Icon } from "@bb-ui/icon";
 import type { ApprovalPayloadDto } from "../../shared/rpc-contract.ts";
+import { GANGWAY_SHIELD_ICON } from "../constants.ts";
 import { ErrorRecoveryCard } from "./ErrorRecoveryCard.tsx";
 import {
   formatApprovalActionLabel,
@@ -61,7 +62,7 @@ export function ApprovalConfirmDialog({
       }}
     >
       <DialogContent
-        className="max-w-lg"
+        className="flex max-h-[85dvh] max-w-lg flex-col overflow-hidden"
         hideCloseButton
         onKeyDown={handleKeyDown}
         onEscapeKeyDown={(event) => {
@@ -73,10 +74,10 @@ export function ApprovalConfirmDialog({
       >
         {payload ? (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0">
               <div className="flex flex-wrap items-center gap-2">
                 <Icon
-                  name="ShieldAlert"
+                  name={GANGWAY_SHIELD_ICON}
                   className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
                   aria-hidden="true"
                 />
@@ -88,7 +89,7 @@ export function ApprovalConfirmDialog({
               <DialogDescription>{payload.summary}</DialogDescription>
             </DialogHeader>
 
-            <div className="space-y-3">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-0.5">
               <div className="grid grid-cols-1 gap-2 rounded-md border border-border bg-muted/30 p-3 text-xs sm:grid-cols-2">
                 <div>
                   <span className="text-muted-foreground">流向：</span>
@@ -158,7 +159,7 @@ export function ApprovalConfirmDialog({
               {error ? <ErrorRecoveryCard error={error} compact /> : null}
             </div>
 
-            <DialogFooter className="flex-wrap gap-2">
+            <DialogFooter className="shrink-0 flex-wrap gap-2 border-t border-border pt-3">
               <span className="mr-auto self-center text-xs text-muted-foreground">
                 按 Esc 仅收起焦点，不会误批或误拒。
               </span>

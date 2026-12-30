@@ -2,6 +2,12 @@
  * Shared UI identifiers aligned with Wave 3A server contracts.
  */
 export const GANGWAY_ICON_NAME = "gangway-mark";
+export const GANGWAY_REFRESH_ICON = "gangway-refresh";
+export const GANGWAY_HOST_ICON = "gangway-host";
+export const GANGWAY_OFFLINE_ICON = "gangway-offline";
+export const GANGWAY_SWAP_ICON = "gangway-swap";
+export const GANGWAY_SHIELD_ICON = "gangway-shield";
+export const GANGWAY_BINARY_ICON = "gangway-binary";
 export const GANGWAY_MENTION_PROVIDER_ID = "gangway-peer";
 export const GANGWAY_COMPOSER_ID = "gangway-composer";
 export const GANGWAY_ACTION_ID = "gangway-peer-action";

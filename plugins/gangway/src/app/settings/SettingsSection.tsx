@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { experimental_showErrorToast } from "@get-bb/plugin-sdk/app";
 import { Button } from "@bb-ui/button";
+import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Input } from "@bb-ui/input";
 import { Label } from "@bb-ui/label";
 import {
@@ -57,6 +58,7 @@ function parseRootsInput(raw: string): string[] {
  */
 export function SettingsSection() {
   const rpc = useGangwayRpc();
+  const isCompact = useIsCompactViewport();
   const ledger = useGangwayTrafficLedger(30);
   const machineConfig = useGangwayMachineConfig({ enabled: true });
 
@@ -200,13 +202,13 @@ export function SettingsSection() {
                         }
                       />
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-2">
                       <Input
                         value={draftRoots}
                         disabled={saving}
                         aria-label={`${machine.label} 允许克隆根目录`}
                         placeholder="允许克隆根目录，逗号或换行分隔（如 /repos）"
-                        className="min-w-[220px] flex-1 font-mono"
+                        className="min-w-0 flex-1 font-mono"
                         onChange={(event) => {
                           const val = event.target.value;
                           setRootsDraft((prev) => ({
@@ -220,6 +222,7 @@ export function SettingsSection() {
                         type="button"
                         variant="outline"
                         size="sm"
+                        className="shrink-0"
                         disabled={saving}
                         onClick={() =>
                           void updateMachine(machine.hostId, {
@@ -285,39 +288,64 @@ export function SettingsSection() {
             />
 
             {ledger.data.byHostPair.length > 0 ? (
-              <div className="rounded-md border border-border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>主机对</TableHead>
-                      <TableHead className="text-right">任务数</TableHead>
-                      <TableHead className="text-right">原始字节</TableHead>
-                      <TableHead className="text-right">线上字节</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {ledger.data.byHostPair.map((pair) => (
-                      <TableRow
-                        key={`${pair.sourceHostId}:${pair.targetHostId}`}
-                      >
-                        <TableCell className="text-xs">
+              isCompact ? (
+                <div className="space-y-2">
+                  {ledger.data.byHostPair.map((pair) => (
+                    <div
+                      key={`${pair.sourceHostId}:${pair.targetHostId}`}
+                      className="rounded-md border border-border px-3 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium text-foreground">
                           {hostLabel(pair.sourceHostId)} →{" "}
                           {hostLabel(pair.targetHostId)}
-                        </TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">
-                          {pair.jobCount}
-                        </TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">
-                          {formatBytes(pair.rawBytes)}
-                        </TableCell>
-                        <TableCell className="text-right text-xs tabular-nums">
-                          {formatBytes(pair.wireBytes)}
-                        </TableCell>
+                        </span>
+                        <span className="shrink-0 tabular-nums text-muted-foreground">
+                          {pair.jobCount} 次
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between gap-2 tabular-nums text-muted-foreground">
+                        <span>原始 {formatBytes(pair.rawBytes)}</span>
+                        <span>线上 {formatBytes(pair.wireBytes)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="rounded-md border border-border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>主机对</TableHead>
+                        <TableHead className="text-right">任务数</TableHead>
+                        <TableHead className="text-right">原始字节</TableHead>
+                        <TableHead className="text-right">线上字节</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
+                    </TableHeader>
+                    <TableBody>
+                      {ledger.data.byHostPair.map((pair) => (
+                        <TableRow
+                          key={`${pair.sourceHostId}:${pair.targetHostId}`}
+                        >
+                          <TableCell className="text-xs">
+                            {hostLabel(pair.sourceHostId)} →{" "}
+                            {hostLabel(pair.targetHostId)}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {pair.jobCount}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {formatBytes(pair.rawBytes)}
+                          </TableCell>
+                          <TableCell className="text-right text-xs tabular-nums">
+                            {formatBytes(pair.wireBytes)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )
             ) : null}
           </div>
         )}

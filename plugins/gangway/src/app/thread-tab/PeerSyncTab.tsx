@@ -12,7 +12,14 @@ import { Alert, AlertDescription } from "@bb-ui/alert";
 import { Badge } from "@bb-ui/badge";
 import { Button } from "@bb-ui/button";
 import { Checkbox } from "@bb-ui/checkbox";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@bb-ui/dropdown-menu";
 import { EmptyState } from "@bb-ui/empty-state";
+import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
 import { Progress } from "@bb-ui/progress";
@@ -24,7 +31,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@bb-ui/select";
-import { Separator } from "@bb-ui/separator";
 import { Skeleton } from "@bb-ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@bb-ui/tabs";
 import { cn } from "../../../bb-ui/lib/utils.ts";
@@ -38,7 +44,12 @@ import type {
 import type { ApprovalPayloadDto } from "../../shared/rpc-contract.ts";
 import { ApprovalConfirmDialog } from "../components/ApprovalConfirmDialog.tsx";
 import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
-import { GANGWAY_MESH_PANEL_PATH } from "../constants.ts";
+import {
+  GANGWAY_BINARY_ICON,
+  GANGWAY_MESH_PANEL_PATH,
+  GANGWAY_OFFLINE_ICON,
+  GANGWAY_REFRESH_ICON,
+} from "../constants.ts";
 import {
   estimateSelectionBytes,
   formatBytes,
@@ -86,6 +97,7 @@ export function PeerSyncTab({
   const bbContext = useBbContext();
   const navigate = useBbNavigate();
   const tabVisible = experimental_useTabVisible();
+  const isCompact = useIsCompactViewport();
 
   const summary = useGangwayThreadSummary(threadId, { enabled: tabVisible });
   const topology = useGangwayTopology({ enabled: tabVisible });
@@ -104,6 +116,7 @@ export function PeerSyncTab({
   const [commitTruncated, setCommitTruncated] = useState(false);
   const [selectedCommitSha, setSelectedCommitSha] = useState<string | null>(null);
   const [activeCommitFile, setActiveCommitFile] = useState<SingleFilePatch | null>(null);
+  const [mobileCommitDetailOpen, setMobileCommitDetailOpen] = useState(false);
 
   const [pendingApproval, setPendingApproval] = useState<{
     readonly payload: ApprovalPayloadDto;
@@ -117,6 +130,7 @@ export function PeerSyncTab({
   const [workingFiles, setWorkingFiles] = useState<readonly WorkingFileEntry[]>([]);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [mobileFileDetailOpen, setMobileFileDetailOpen] = useState(false);
   const [fileDiffLoading, setFileDiffLoading] = useState(false);
   const [fileDiffError, setFileDiffError] = useState<unknown>(null);
   const [filePatch, setFilePatch] = useState<string | null>(null);
@@ -175,10 +189,12 @@ export function PeerSyncTab({
     setCommitTruncated(false);
     setSelectedCommitSha(null);
     setActiveCommitFile(null);
+    setMobileCommitDetailOpen(false);
     setCommitDiffError(null);
     setWorkingFiles([]);
     setSelectedPaths(new Set());
     setActiveFilePath(null);
+    setMobileFileDetailOpen(false);
     setFilePatch(null);
     setFileIsBinary(false);
     setFilePatchTruncated(false);
@@ -188,14 +204,31 @@ export function PeerSyncTab({
     setActionError(null);
   }, [selectedPeer?.hostId, selectedPeer?.repoPath]);
 
+  useEffect(() => {
+    setMobileCommitDetailOpen(false);
+    setMobileFileDetailOpen(false);
+  }, [section]);
+
+  const localMachine = localInstance
+    ? (machineMap.get(localInstance.hostId) ?? null)
+    : null;
   const peerMachine = selectedPeer
     ? (machineMap.get(selectedPeer.hostId) ?? null)
     : null;
-  const peerOnline = peerMachine ? peerMachine.online : selectedPeer ? !selectedPeer.stale : false;
+
+  const localOnline = localMachine
+    ? localMachine.online
+    : Boolean(localInstance && !localInstance.stale);
+  const peerOnline = peerMachine
+    ? peerMachine.online
+    : Boolean(selectedPeer && !selectedPeer.stale);
+  const bothOnline = localOnline && peerOnline;
+
+  const localLabel = localMachine?.label ?? localInstance?.hostId ?? "当前设备";
   const peerLabel = peerMachine?.label ?? selectedPeer?.hostId ?? "对端";
 
   const loadCommitDiff = useCallback(async () => {
-    if (!tabVisible || !localInstance || !selectedPeer || !peerOnline) return;
+    if (!tabVisible || !localInstance || !selectedPeer || !bothOnline) return;
     setCommitDiffLoading(true);
     setCommitDiffError(null);
     try {
@@ -226,10 +259,10 @@ export function PeerSyncTab({
     } finally {
       setCommitDiffLoading(false);
     }
-  }, [localInstance, peerOnline, rpc, selectedPeer, tabVisible]);
+  }, [bothOnline, localInstance, rpc, selectedPeer, tabVisible]);
 
   const loadWorkingTree = useCallback(async () => {
-    if (!tabVisible || !localInstance || !selectedPeer || !peerOnline) return;
+    if (!tabVisible || !localInstance || !selectedPeer || !bothOnline) return;
     setFilesLoading(true);
     setFilesError(null);
     try {
@@ -262,11 +295,11 @@ export function PeerSyncTab({
     } finally {
       setFilesLoading(false);
     }
-  }, [localInstance, peerOnline, rpc, selectedPeer, tabVisible]);
+  }, [bothOnline, localInstance, rpc, selectedPeer, tabVisible]);
 
   const loadSingleFileDiff = useCallback(
     async (file: WorkingFileEntry) => {
-      if (!tabVisible || !localInstance || !selectedPeer || !peerOnline) return;
+      if (!tabVisible || !localInstance || !selectedPeer || !bothOnline) return;
       if (file.isBinary) {
         setFileIsBinary(true);
         setFilePatch(null);
@@ -297,21 +330,21 @@ export function PeerSyncTab({
         setFileDiffLoading(false);
       }
     },
-    [localInstance, peerOnline, rpc, selectedPeer, tabVisible],
+    [bothOnline, localInstance, rpc, selectedPeer, tabVisible],
   );
 
   useEffect(() => {
-    if (!tabVisible || !localInstance || !selectedPeer || !peerOnline) return;
+    if (!tabVisible || !localInstance || !selectedPeer || !bothOnline) return;
     if (section === "commits") {
       void loadCommitDiff();
     } else {
       void loadWorkingTree();
     }
   }, [
+    bothOnline,
     loadCommitDiff,
     loadWorkingTree,
     localInstance,
-    peerOnline,
     section,
     selectedPeer,
     tabVisible,
@@ -325,8 +358,9 @@ export function PeerSyncTab({
 
   useEffect(() => {
     if (section !== "working_tree" || !activeFile) return;
+    if (isCompact && !mobileFileDetailOpen) return;
     void loadSingleFileDiff(activeFile);
-  }, [activeFile, loadSingleFileDiff, section]);
+  }, [activeFile, isCompact, loadSingleFileDiff, mobileFileDetailOpen, section]);
 
   const commitEntries = useMemo(
     () => parseCommitSummariesFromPatch(commitPatch),
@@ -436,7 +470,7 @@ export function PeerSyncTab({
     readonly paths?: readonly string[];
     readonly verifyPrompt?: string;
   }) {
-    if (!localInstance || !selectedPeer) return;
+    if (!localInstance || !selectedPeer || !bothOnline) return;
     setActionPending(options.key);
     setActionNotice(null);
     setActionError(null);
@@ -490,10 +524,12 @@ export function PeerSyncTab({
     void topology.refresh(true);
     void summary.refresh(true);
     void jobsState.refresh(true);
-    if (section === "commits") {
-      void loadCommitDiff();
-    } else {
-      void loadWorkingTree();
+    if (bothOnline) {
+      if (section === "commits") {
+        void loadCommitDiff();
+      } else {
+        void loadWorkingTree();
+      }
     }
   }
 
@@ -531,7 +567,7 @@ export function PeerSyncTab({
     return (
       <div className="flex flex-col items-start gap-3 p-4">
         <EmptyState
-          icon="FolderGit2"
+          icon="FolderGit"
           message="当前线程仓库暂无已配对的其他设备。你可以在仓库拓扑页将它迁移到另一台设备或手动确认配对。"
         />
         <Button
@@ -554,18 +590,383 @@ export function PeerSyncTab({
         )
       : 0;
 
+  const offlineMessage = !localOnline && !peerOnline
+    ? `${localLabel} 与 ${peerLabel} 当前均离线。当前显示缓存摘要，设备恢复连接后可继续对比与同步。`
+    : !localOnline
+      ? `当前线程所在设备 ${localLabel} 离线（上次在线 ${formatRelativeOrLocalTime(localMachine?.lastSeenAtMs ?? localInstance.lastScannedAtMs)}）。设备重连后可继续读取差异与同步。`
+      : `${peerLabel} 当前离线（上次在线 ${formatRelativeOrLocalTime(peerMachine?.lastSeenAtMs ?? selectedPeer.lastScannedAtMs)}）。当前显示缓存摘要，重连后可继续拉取或推送。`;
+
+  const commitDetailPane = (
+    <div className="flex min-h-[200px] min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+      {isCompact ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-2 py-1.5 text-xs">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setMobileCommitDetailOpen(false)}
+          >
+            <Icon name="ChevronLeft" className="size-3.5" aria-hidden="true" />
+            <span>返回列表</span>
+          </Button>
+          <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
+            {activeCommitFile?.path ?? selectedCommit?.shortSha ?? ""}
+          </span>
+        </div>
+      ) : null}
+      {activeCommitFile ? (
+        <>
+          {!isCompact ? (
+            <div className="flex shrink-0 items-center justify-between border-b border-border bg-muted/30 px-3 py-1.5 text-xs">
+              <span className="truncate font-mono text-foreground">
+                {activeCommitFile.path}
+              </span>
+              {commitTruncated ? (
+                <span className="shrink-0 text-muted-foreground">差异已截断</span>
+              ) : null}
+            </div>
+          ) : null}
+          <div className="min-h-0 flex-1 overflow-auto">
+            <BbDiff
+              path={activeCommitFile.path}
+              patch={activeCommitFile.patch}
+              view="unified"
+            />
+          </div>
+        </>
+      ) : selectedCommit ? (
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4 text-xs">
+          <div className="space-y-1.5 border-b border-border pb-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="font-mono">
+                {selectedCommit.sha.slice(0, 12)}
+              </Badge>
+              {selectedCommit.date ? (
+                <span className="text-muted-foreground">
+                  {selectedCommit.date}
+                </span>
+              ) : null}
+              {commitTruncated ? (
+                <span className="text-muted-foreground">列表已截断</span>
+              ) : null}
+            </div>
+            <p className="text-sm font-medium text-foreground">
+              {selectedCommit.subject}
+            </p>
+          </div>
+          <p className="text-muted-foreground">
+            当前为提交摘要视图；你可以先将提交安全拉取到本地隔离引用或隔离工作树，再按需检视完整文件补丁。
+          </p>
+        </div>
+      ) : (
+        <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
+          选择一条提交查看摘要。
+        </div>
+      )}
+    </div>
+  );
+
+  const commitListPane = (
+    <ScrollArea className="min-h-0 flex-1 rounded-md border border-border">
+      <div className="divide-y divide-border p-1">
+        {commitEntries.map((commit) => {
+          const isSelectedCommit =
+            selectedCommit?.sha === commit.sha && !activeCommitFile;
+          return (
+            <div key={commit.sha} className="space-y-1 p-1">
+              <Button
+                type="button"
+                variant={isSelectedCommit && !isCompact ? "secondary" : "ghost"}
+                size="sm"
+                className="h-auto w-full flex-col items-start gap-1 px-2 py-2 text-left font-normal"
+                onClick={() => {
+                  setSelectedCommitSha(commit.sha);
+                  setActiveCommitFile(commit.files[0] ?? null);
+                  if (isCompact) setMobileCommitDetailOpen(true);
+                }}
+              >
+                <div className="flex w-full items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {commit.shortSha}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {commit.files.length > 0 ? (
+                      <Badge variant="outline">
+                        {commit.files.length} 文件
+                      </Badge>
+                    ) : null}
+                    {isCompact ? (
+                      <Icon
+                        name="ChevronRight"
+                        className="size-3.5 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </div>
+                </div>
+                <span className="w-full truncate text-xs font-medium text-foreground">
+                  {commit.subject}
+                </span>
+              </Button>
+              {commit.files.length > 0 && !isCompact ? (
+                <div className="flex flex-col gap-0.5 pl-2">
+                  {commit.files.map((fileSlice) => (
+                    <Button
+                      key={`${commit.sha}:${fileSlice.path}`}
+                      type="button"
+                      variant={
+                        activeCommitFile?.path === fileSlice.path &&
+                        activeCommitFile.patch === fileSlice.patch
+                          ? "secondary"
+                          : "ghost"
+                      }
+                      size="sm"
+                      className="h-auto w-full justify-start px-2 py-1 font-mono text-xs font-normal"
+                      onClick={() => {
+                        setSelectedCommitSha(commit.sha);
+                        setActiveCommitFile(fileSlice);
+                      }}
+                    >
+                      <span className="truncate">{fileSlice.path}</span>
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+        {standaloneCommitFiles.map((fileSlice) => (
+          <Button
+            key={fileSlice.path}
+            type="button"
+            variant={
+              activeCommitFile?.path === fileSlice.path &&
+              activeCommitFile.patch === fileSlice.patch &&
+              !isCompact
+                ? "secondary"
+                : "ghost"
+            }
+            size="sm"
+            className="h-auto w-full justify-between px-2 py-2 font-mono text-xs font-normal"
+            onClick={() => {
+              setActiveCommitFile(fileSlice);
+              if (isCompact) setMobileCommitDetailOpen(true);
+            }}
+          >
+            <span className="truncate">{fileSlice.path}</span>
+            {isCompact ? (
+              <Icon
+                name="ChevronRight"
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            ) : null}
+          </Button>
+        ))}
+      </div>
+    </ScrollArea>
+  );
+
+  const fileListPane = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5 text-xs">
+        <span className="text-muted-foreground">
+          已选 {selectedPaths.size}/{workingFiles.length}
+        </span>
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              setSelectedPaths(
+                new Set(workingFiles.map((f) => f.relativePathNfc)),
+              )
+            }
+          >
+            全选
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setSelectedPaths(new Set())}
+          >
+            清空
+          </Button>
+        </div>
+      </div>
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="divide-y divide-border p-1">
+          {workingFiles.map((file) => {
+            const checked = selectedPaths.has(file.relativePathNfc);
+            const active = activeFilePath === file.relativePathNfc;
+            return (
+              <div
+                key={file.relativePathNfc}
+                className={cn(
+                  "flex items-center gap-2 rounded-sm px-2 py-1.5",
+                  active && !isCompact && "bg-muted/70",
+                )}
+              >
+                <Checkbox
+                  checked={checked}
+                  aria-label={`选择 ${file.relativePathNfc}`}
+                  onCheckedChange={(val) =>
+                    toggleFile(file.relativePathNfc, val === true)
+                  }
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto min-w-0 flex-1 justify-between gap-2 px-1 py-1 text-left font-normal"
+                  onClick={() => {
+                    setActiveFilePath(file.relativePathNfc);
+                    if (isCompact) setMobileFileDetailOpen(true);
+                  }}
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span
+                      className={cn(
+                        "w-3 shrink-0 font-mono text-xs font-semibold",
+                        statusToneClass(file.status),
+                      )}
+                    >
+                      {file.status}
+                    </span>
+                    <span className="truncate font-mono text-xs text-foreground">
+                      {file.relativePathNfc}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {file.isBinary ? (
+                      <Badge variant="outline">二进制</Badge>
+                    ) : null}
+                    {file.isLfs ? <Badge variant="outline">LFS</Badge> : null}
+                    {file.isSubmodule ? (
+                      <Badge variant="outline">子模块</Badge>
+                    ) : null}
+                    <span className="tabular-nums text-xs text-muted-foreground">
+                      {formatBytes(file.sizeBytes)}
+                    </span>
+                    {isCompact ? (
+                      <Icon
+                        name="ChevronRight"
+                        className="size-3.5 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </div>
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      </ScrollArea>
+    </div>
+  );
+
+  const fileDetailPane = (
+    <div className="flex min-h-[200px] min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-border">
+      {activeFile ? (
+        <>
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5 text-xs">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {isCompact ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="shrink-0 px-1.5"
+                  onClick={() => setMobileFileDetailOpen(false)}
+                >
+                  <Icon
+                    name="ChevronLeft"
+                    className="size-3.5"
+                    aria-hidden="true"
+                  />
+                  <span>列表</span>
+                </Button>
+              ) : null}
+              <span className="truncate font-mono text-foreground">
+                {activeFile.relativePathNfc}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="tabular-nums text-muted-foreground">
+                {formatBytes(activeFile.sizeBytes)}
+                {filePatchTruncated ? " · 已截断" : ""}
+              </span>
+              {isCompact ? (
+                <Checkbox
+                  checked={selectedPaths.has(activeFile.relativePathNfc)}
+                  aria-label={`选择 ${activeFile.relativePathNfc}`}
+                  onCheckedChange={(val) =>
+                    toggleFile(activeFile.relativePathNfc, val === true)
+                  }
+                />
+              ) : null}
+            </div>
+          </div>
+          {fileDiffLoading ? (
+            <div className="space-y-2 p-3">
+              <Skeleton className="h-5 w-2/3" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ) : fileDiffError ? (
+            <div className="p-3">
+              <ErrorRecoveryCard
+                error={fileDiffError}
+                onRecover={() => void loadSingleFileDiff(activeFile)}
+                compact
+              />
+            </div>
+          ) : fileIsBinary || activeFile.isBinary ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+              <Icon name={GANGWAY_BINARY_ICON} className="size-5" aria-hidden="true" />
+              <p className="font-medium text-foreground">
+                二进制文件（不渲染文本补丁）
+              </p>
+              <p>
+                状态：{activeFile.status} · 大小：
+                {formatBytes(activeFile.sizeBytes)} · 模式：{activeFile.mode}
+              </p>
+            </div>
+          ) : filePatch ? (
+            <div className="min-h-0 flex-1 overflow-auto">
+              <BbDiff
+                path={activeFile.relativePathNfc}
+                patch={filePatch}
+                view="unified"
+              />
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
+              该文件当前没有可展示的文本差异。
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="flex flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
+          选择单个文件查看补丁预览。
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* Header summary */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {/* Compact Header */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2.5 sm:px-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {peerCandidates.length > 1 ? (
             <Select
               value={selectedPeer.hostId}
               onValueChange={setSelectedPeerHostId}
             >
               <SelectTrigger
-                className="w-auto min-w-[160px]"
+                className="w-auto min-w-[140px]"
                 aria-label="选择对端设备"
               >
                 <SelectValue />
@@ -604,80 +1005,47 @@ export function PeerSyncTab({
           </Pill>
           {selectedPeer.dirtyCount > 0 ? (
             <Pill variant="secondary" size="sm">
-              {selectedPeer.dirtyCount} 个未提交改动
+              {selectedPeer.dirtyCount} 未提交
             </Pill>
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="刷新对端状态"
-            disabled={summary.isRefreshing || commitDiffLoading || filesLoading}
-            onClick={handleRefreshAll}
-          >
-            <Icon
-              name="RefreshCw"
-              className={cn(
-                "size-4",
-                (summary.isRefreshing || commitDiffLoading || filesLoading) &&
-                  "animate-spin",
-              )}
-              aria-hidden="true"
-            />
-          </Button>
-          {peerOnline ? (
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              disabled={actionPending !== null}
-              onClick={() =>
-                void runTransfer({
-                  key: "pull-worktree",
-                  action: "pull",
-                  direction: "pull",
-                  mode: "both",
-                  destination: "isolated_worktree",
-                })
-              }
-            >
-              {actionPending === "pull-worktree"
-                ? "正在启动…"
-                : "拉取到隔离工作树"}
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleRefreshAll}
-            >
-              重新检查连接
-            </Button>
-          )}
-        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="刷新对端状态"
+          className="shrink-0"
+          disabled={summary.isRefreshing || commitDiffLoading || filesLoading}
+          onClick={handleRefreshAll}
+        >
+          <Icon
+            name={GANGWAY_REFRESH_ICON}
+            className={cn(
+              "size-4",
+              (summary.isRefreshing || commitDiffLoading || filesLoading) &&
+                "animate-spin",
+            )}
+            aria-hidden="true"
+          />
+        </Button>
       </div>
 
-      {!peerOnline ? (
-        <div className="shrink-0 border-b border-border bg-muted/30 px-4 py-2 text-xs text-muted-foreground">
-          <div className="flex items-center gap-2">
-            <Icon name="WifiOff" className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              {peerLabel} 当前离线 · 上次记录{" "}
-              {formatRelativeOrLocalTime(
-                peerMachine?.lastSeenAtMs ?? selectedPeer.lastScannedAtMs,
-              )}
-              。当前显示缓存摘要，重连后可继续拉取或推送。
-            </span>
+      {!bothOnline ? (
+        <div className="shrink-0 border-b border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground sm:px-4">
+          <div className="flex items-start gap-2">
+            <Icon
+              name={GANGWAY_OFFLINE_ICON}
+              className="mt-0.5 size-3.5 shrink-0"
+              aria-hidden="true"
+            />
+            <span>{offlineMessage}</span>
           </div>
         </div>
       ) : null}
 
       {relatedActiveJob ? (
-        <div className="shrink-0 space-y-1.5 border-b border-border bg-muted/20 px-4 py-2">
+        <div className="shrink-0 space-y-1.5 border-b border-border bg-muted/20 px-3 py-2 sm:px-4">
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-medium text-foreground">
               {formatJobPhaseLabel(relatedActiveJob.phase)} ·{" "}
@@ -693,7 +1061,7 @@ export function PeerSyncTab({
       ) : null}
 
       {actionError ? (
-        <div className="shrink-0 px-4 pt-3">
+        <div className="shrink-0 px-3 pt-2.5 sm:px-4">
           <ErrorRecoveryCard
             error={actionError}
             onRecover={handleRefreshAll}
@@ -701,7 +1069,7 @@ export function PeerSyncTab({
           />
         </div>
       ) : actionNotice ? (
-        <div className="shrink-0 px-4 pt-3">
+        <div className="shrink-0 px-3 pt-2.5 sm:px-4">
           <Alert>
             <AlertDescription className="text-xs">{actionNotice}</AlertDescription>
           </Alert>
@@ -712,65 +1080,29 @@ export function PeerSyncTab({
       <Tabs
         value={section}
         onValueChange={(value) => setSection(value as SyncTabSection)}
-        className="flex min-h-0 flex-1 flex-col px-4 pt-3"
+        className="flex min-h-0 flex-1 flex-col px-3 pt-2.5 sm:px-4"
       >
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-          <TabsList>
-            <TabsTrigger value="commits">提交差异</TabsTrigger>
-            <TabsTrigger value="working_tree">
-              未提交文件
-              {workingFiles.length > 0 ? ` (${workingFiles.length})` : ""}
-            </TabsTrigger>
-          </TabsList>
-
-          {section === "commits" && peerOnline ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label="拉取提交到安全隔离引用"
-                disabled={actionPending !== null}
-                onClick={() =>
-                  void runTransfer({
-                    key: "pull-commits",
-                    action: "pull",
-                    direction: "pull",
-                    mode: "commits",
-                    destination: "isolated_ref",
-                  })
-                }
-              >
-                拉取提交
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                aria-label="推送提交到对端安全隔离引用"
-                disabled={actionPending !== null}
-                onClick={() =>
-                  void runTransfer({
-                    key: "push-commits",
-                    action: "push",
-                    direction: "push",
-                    mode: "commits",
-                    destination: "isolated_ref",
-                  })
-                }
-              >
-                推送提交
-              </Button>
-            </div>
-          ) : null}
-        </div>
+        <TabsList className="grid w-full shrink-0 grid-cols-2 sm:inline-flex sm:w-fit">
+          <TabsTrigger value="commits">提交差异</TabsTrigger>
+          <TabsTrigger value="working_tree">
+            未提交文件
+            {workingFiles.length > 0 ? ` (${workingFiles.length})` : ""}
+          </TabsTrigger>
+        </TabsList>
 
         {/* Commits Tab */}
         <TabsContent
           value="commits"
-          className="flex min-h-0 flex-1 flex-col pb-4 data-[state=inactive]:hidden"
+          className="flex min-h-0 flex-1 flex-col pb-3 data-[state=inactive]:hidden"
         >
-          {commitDiffLoading ? (
+          {!bothOnline ? (
+            <div className="pt-4">
+              <EmptyState
+                icon={GANGWAY_OFFLINE_ICON}
+                message="待两端设备恢复在线后，即可对比并拉取提交差异。"
+              />
+            </div>
+          ) : commitDiffLoading ? (
             <div className="space-y-2 pt-3">
               <Skeleton className="h-12 w-full" />
               <Skeleton className="h-12 w-full" />
@@ -789,175 +1121,14 @@ export function PeerSyncTab({
                 message="当前两端提交历史已一致，没有需要拉取或推送的提交差异。"
               />
             </div>
+          ) : isCompact ? (
+            <div className="mt-2 flex min-h-0 flex-1 flex-col">
+              {mobileCommitDetailOpen ? commitDetailPane : commitListPane}
+            </div>
           ) : (
-            <div className="mt-2 grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,260px)_minmax(0,1fr)]">
-              <ScrollArea className="min-h-[160px] rounded-md border border-border">
-                <div className="divide-y divide-border p-1">
-                  {commitEntries.map((commit) => {
-                    const isSelectedCommit =
-                      selectedCommit?.sha === commit.sha && !activeCommitFile;
-                    return (
-                      <div key={commit.sha} className="space-y-1 p-1.5">
-                        <Button
-                          type="button"
-                          variant={isSelectedCommit ? "secondary" : "ghost"}
-                          size="sm"
-                          className="h-auto w-full flex-col items-start gap-1 px-2 py-1.5 text-left font-normal"
-                          onClick={() => {
-                            setSelectedCommitSha(commit.sha);
-                            setActiveCommitFile(commit.files[0] ?? null);
-                          }}
-                        >
-                          <div className="flex w-full items-center justify-between gap-2">
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {commit.shortSha}
-                            </span>
-                            {commit.files.length > 0 ? (
-                              <Badge variant="outline">
-                                {commit.files.length} 文件
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <span className="w-full truncate text-xs font-medium text-foreground">
-                            {commit.subject}
-                          </span>
-                        </Button>
-                        {commit.files.length > 0 ? (
-                          <div className="flex flex-col gap-0.5 pl-2">
-                            {commit.files.map((fileSlice) => (
-                              <Button
-                                key={`${commit.sha}:${fileSlice.path}`}
-                                type="button"
-                                variant={
-                                  activeCommitFile?.path === fileSlice.path &&
-                                  activeCommitFile.patch === fileSlice.patch
-                                    ? "secondary"
-                                    : "ghost"
-                                }
-                                size="sm"
-                                className="h-auto w-full justify-start px-2 py-1 font-mono text-xs font-normal"
-                                onClick={() => {
-                                  setSelectedCommitSha(commit.sha);
-                                  setActiveCommitFile(fileSlice);
-                                }}
-                              >
-                                <span className="truncate">{fileSlice.path}</span>
-                              </Button>
-                            ))}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {standaloneCommitFiles.map((fileSlice) => (
-                    <Button
-                      key={fileSlice.path}
-                      type="button"
-                      variant={
-                        activeCommitFile?.path === fileSlice.path &&
-                        activeCommitFile.patch === fileSlice.patch
-                          ? "secondary"
-                          : "ghost"
-                      }
-                      size="sm"
-                      className="h-auto w-full justify-start px-2 py-1.5 font-mono text-xs font-normal"
-                      onClick={() => setActiveCommitFile(fileSlice)}
-                    >
-                      <span className="truncate">{fileSlice.path}</span>
-                    </Button>
-                  ))}
-                </div>
-              </ScrollArea>
-
-              <div className="flex min-h-[200px] min-w-0 flex-col overflow-hidden rounded-md border border-border">
-                {activeCommitFile ? (
-                  <>
-                    <div className="flex shrink-0 items-center justify-between border-b border-border bg-muted/30 px-3 py-1.5 text-xs">
-                      <span className="truncate font-mono text-foreground">
-                        {activeCommitFile.path}
-                      </span>
-                      {commitTruncated ? (
-                        <span className="shrink-0 text-muted-foreground">
-                          差异已截断
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-auto">
-                      <BbDiff
-                        path={activeCommitFile.path}
-                        patch={activeCommitFile.patch}
-                        view="unified"
-                      />
-                    </div>
-                  </>
-                ) : selectedCommit ? (
-                  <div className="flex flex-1 flex-col gap-3 p-4 text-xs">
-                    <div className="space-y-1.5 border-b border-border pb-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge variant="outline" className="font-mono">
-                          {selectedCommit.sha.slice(0, 12)}
-                        </Badge>
-                        {selectedCommit.date ? (
-                          <span className="text-muted-foreground">
-                            {selectedCommit.date}
-                          </span>
-                        ) : null}
-                        {commitTruncated ? (
-                          <span className="text-muted-foreground">列表已截断</span>
-                        ) : null}
-                      </div>
-                      <p className="text-sm font-medium text-foreground">
-                        {selectedCommit.subject}
-                      </p>
-                    </div>
-                    <p className="text-muted-foreground">
-                      当前为提交摘要视图；你可以先将提交安全拉取到本地隔离引用或隔离工作树，再按需检视完整文件补丁。
-                    </p>
-                    {peerOnline ? (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="sm"
-                          disabled={actionPending !== null}
-                          onClick={() =>
-                            void runTransfer({
-                              key: "pull-commits-detail",
-                              action: "pull",
-                              direction: "pull",
-                              mode: "commits",
-                              destination: "isolated_ref",
-                            })
-                          }
-                        >
-                          拉取到隔离引用
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={actionPending !== null}
-                          onClick={() =>
-                            void runTransfer({
-                              key: "pull-worktree-detail",
-                              action: "pull",
-                              direction: "pull",
-                              mode: "both",
-                              destination: "isolated_worktree",
-                            })
-                          }
-                        >
-                          拉取到隔离工作树
-                        </Button>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : (
-                  <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-                    在左侧选择一条提交查看摘要。
-                  </div>
-                )}
-              </div>
+            <div className="mt-2 grid min-h-0 flex-1 grid-cols-[minmax(0,260px)_minmax(0,1fr)] gap-3">
+              {commitListPane}
+              {commitDetailPane}
             </div>
           )}
         </TabsContent>
@@ -967,7 +1138,14 @@ export function PeerSyncTab({
           value="working_tree"
           className="flex min-h-0 flex-1 flex-col pb-3 data-[state=inactive]:hidden"
         >
-          {filesLoading ? (
+          {!bothOnline ? (
+            <div className="pt-4">
+              <EmptyState
+                icon={GANGWAY_OFFLINE_ICON}
+                message="待两端设备恢复在线后，即可查看并勾选未提交文件。"
+              />
+            </div>
+          ) : filesLoading ? (
             <div className="space-y-2 pt-3">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
@@ -986,223 +1164,181 @@ export function PeerSyncTab({
                 message="对端工作区当前干净，没有未提交文件需要同步。"
               />
             </div>
+          ) : isCompact ? (
+            <div className="mt-2 flex min-h-0 flex-1 flex-col">
+              {mobileFileDetailOpen ? fileDetailPane : fileListPane}
+            </div>
           ) : (
-            <>
-              <div className="mt-2 grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-[minmax(0,280px)_minmax(0,1fr)]">
-                <div className="flex min-h-[180px] flex-col overflow-hidden rounded-md border border-border">
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5 text-xs">
-                    <span className="text-muted-foreground">
-                      已选 {selectedPaths.size}/{workingFiles.length}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() =>
-                          setSelectedPaths(
-                            new Set(workingFiles.map((f) => f.relativePathNfc)),
-                          )
-                        }
-                      >
-                        全选
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setSelectedPaths(new Set())}
-                      >
-                        清空
-                      </Button>
-                    </div>
-                  </div>
-                  <ScrollArea className="min-h-0 flex-1">
-                    <div className="divide-y divide-border p-1">
-                      {workingFiles.map((file) => {
-                        const checked = selectedPaths.has(file.relativePathNfc);
-                        const active = activeFilePath === file.relativePathNfc;
-                        return (
-                          <div
-                            key={file.relativePathNfc}
-                            className={cn(
-                              "flex items-center gap-2 rounded-sm px-2 py-1.5",
-                              active && "bg-muted/70",
-                            )}
-                          >
-                            <Checkbox
-                              checked={checked}
-                              aria-label={`选择 ${file.relativePathNfc}`}
-                              onCheckedChange={(val) =>
-                                toggleFile(file.relativePathNfc, val === true)
-                              }
-                            />
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-auto min-w-0 flex-1 justify-between gap-2 px-1 py-0.5 text-left font-normal"
-                              onClick={() =>
-                                setActiveFilePath(file.relativePathNfc)
-                              }
-                            >
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                <span
-                                  className={cn(
-                                    "w-3 shrink-0 font-mono text-xs font-semibold",
-                                    statusToneClass(file.status),
-                                  )}
-                                >
-                                  {file.status}
-                                </span>
-                                <span className="truncate font-mono text-xs text-foreground">
-                                  {file.relativePathNfc}
-                                </span>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1">
-                                {file.isBinary ? (
-                                  <Badge variant="outline">二进制</Badge>
-                                ) : null}
-                                {file.isLfs ? (
-                                  <Badge variant="outline">LFS</Badge>
-                                ) : null}
-                                {file.isSubmodule ? (
-                                  <Badge variant="outline">子模块</Badge>
-                                ) : null}
-                                <span className="tabular-nums text-xs text-muted-foreground">
-                                  {formatBytes(file.sizeBytes)}
-                                </span>
-                              </div>
-                            </Button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </ScrollArea>
-                </div>
+            <div className="mt-2 grid min-h-0 flex-1 grid-cols-[minmax(0,280px)_minmax(0,1fr)] gap-3">
+              {fileListPane}
+              {fileDetailPane}
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
 
-                {/* Single-file diff pane */}
-                <div className="flex min-h-[200px] min-w-0 flex-col overflow-hidden rounded-md border border-border">
-                  {activeFile ? (
-                    <>
-                      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-xs">
-                        <span className="truncate font-mono text-foreground">
-                          {activeFile.relativePathNfc}
-                        </span>
-                        <span className="shrink-0 text-muted-foreground">
-                          {formatBytes(activeFile.sizeBytes)}
-                          {filePatchTruncated ? " · 预览已截断" : ""}
-                        </span>
-                      </div>
-                      {fileDiffLoading ? (
-                        <div className="space-y-2 p-3">
-                          <Skeleton className="h-5 w-2/3" />
-                          <Skeleton className="h-24 w-full" />
-                        </div>
-                      ) : fileDiffError ? (
-                        <div className="p-3">
-                          <ErrorRecoveryCard
-                            error={fileDiffError}
-                            onRecover={() => void loadSingleFileDiff(activeFile)}
-                            compact
-                          />
-                        </div>
-                      ) : fileIsBinary || activeFile.isBinary ? (
-                        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-                          <Icon name="Binary" className="size-5" aria-hidden="true" />
-                          <p className="font-medium text-foreground">
-                            二进制文件（不渲染文本补丁）
-                          </p>
-                          <p>
-                            状态：{activeFile.status} · 大小：
-                            {formatBytes(activeFile.sizeBytes)} · 模式：
-                            {activeFile.mode}
-                          </p>
-                        </div>
-                      ) : filePatch ? (
-                        <div className="min-h-0 flex-1 overflow-auto">
-                          <BbDiff
-                            path={activeFile.relativePathNfc}
-                            patch={filePatch}
-                            view="unified"
-                          />
-                        </div>
-                      ) : (
-                        <div className="flex flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
-                          该文件当前没有可展示的文本差异。
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="flex flex-1 items-center justify-center p-4 text-xs text-muted-foreground">
-                      在左侧选择单个文件查看补丁预览。
-                    </div>
-                  )}
-                </div>
+      {/* Unified Sticky Bottom Action Bar (Thumb Zone) */}
+      <div className="shrink-0 border-t border-border bg-background/95 px-3 py-2.5 sm:px-4">
+        {!bothOnline ? (
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-xs text-muted-foreground">
+              等待设备重连
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleRefreshAll}
+            >
+              重新检查连接
+            </Button>
+          </div>
+        ) : section === "commits" ? (
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                className="flex-1 sm:flex-none"
+                aria-label="拉取提交到安全隔离引用"
+                disabled={actionPending !== null}
+                onClick={() =>
+                  void runTransfer({
+                    key: "pull-commits",
+                    action: "pull",
+                    direction: "pull",
+                    mode: "commits",
+                    destination: "isolated_ref",
+                  })
+                }
+              >
+                {actionPending === "pull-commits" ? "启动中…" : "拉取提交"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="flex-1 sm:flex-none"
+                aria-label="推送提交到对端安全隔离引用"
+                disabled={actionPending !== null}
+                onClick={() =>
+                  void runTransfer({
+                    key: "push-commits",
+                    action: "push",
+                    direction: "push",
+                    mode: "commits",
+                    destination: "isolated_ref",
+                  })
+                }
+              >
+                {actionPending === "push-commits" ? "启动中…" : "推送提交"}
+              </Button>
+            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="更多同步选项"
+                  disabled={actionPending !== null}
+                >
+                  <Icon name="MoreHorizontal" className="size-4" aria-hidden="true" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onClick={() =>
+                    void runTransfer({
+                      key: "pull-worktree",
+                      action: "pull",
+                      direction: "pull",
+                      mode: "both",
+                      destination: "isolated_worktree",
+                    })
+                  }
+                >
+                  拉取提交与未提交（隔离工作树）
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() =>
+                    navigate.toPluginPanel(GANGWAY_MESH_PANEL_PATH)
+                  }
+                >
+                  打开仓库拓扑页
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="truncate text-xs tabular-nums text-muted-foreground">
+              {selectedPaths.size > 0
+                ? `已选 ${selectionEstimate.fileCount} 项 · 原始 ${formatBytes(selectionEstimate.rawBytes)} · 预估线上 ${formatBytes(selectionEstimate.estimatedWireBytes)}`
+                : "勾选需要同步的最小文件子集"}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  className="flex-1 sm:flex-none"
+                  disabled={selectedPaths.size === 0 || actionPending !== null}
+                  onClick={() =>
+                    void runTransfer({
+                      key: "pull-selected",
+                      action: "pull",
+                      direction: "pull",
+                      mode: "files",
+                      destination: "isolated_worktree",
+                      paths: [...selectedPaths],
+                    })
+                  }
+                >
+                  {actionPending === "pull-selected" ? "启动中…" : "拉取所选"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="flex-1 sm:flex-none"
+                  disabled={selectedPaths.size === 0 || actionPending !== null}
+                  onClick={() =>
+                    void runTransfer({
+                      key: "push-selected",
+                      action: "push",
+                      direction: "push",
+                      mode: "files",
+                      destination: "isolated_worktree",
+                      paths: [...selectedPaths],
+                    })
+                  }
+                >
+                  {actionPending === "push-selected" ? "启动中…" : "推送所选"}
+                </Button>
               </div>
-
-              <Separator className="my-3" />
-
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {selectedPaths.size > 0
-                    ? `已选 ${selectionEstimate.fileCount} 个文件 · 原始 ${formatBytes(selectionEstimate.rawBytes)} · 预估线上 ${formatBytes(selectionEstimate.estimatedWireBytes)}`
-                    : "勾选需要同步的最小文件子集"}
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    disabled={
-                      !peerOnline ||
-                      selectedPaths.size === 0 ||
-                      actionPending !== null
-                    }
-                    onClick={() =>
-                      void runTransfer({
-                        key: "pull-selected",
-                        action: "pull",
-                        direction: "pull",
-                        mode: "files",
-                        destination: "isolated_worktree",
-                        paths: [...selectedPaths],
-                      })
-                    }
-                  >
-                    拉取所选文件
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      !peerOnline ||
-                      selectedPaths.size === 0 ||
-                      actionPending !== null
-                    }
-                    onClick={() =>
-                      void runTransfer({
-                        key: "push-selected",
-                        action: "push",
-                        direction: "push",
-                        mode: "files",
-                        destination: "isolated_worktree",
-                        paths: [...selectedPaths],
-                      })
-                    }
-                  >
-                    推送所选文件
-                  </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
+                    size="icon"
+                    aria-label="更多文件操作"
                     disabled={
-                      !peerOnline ||
-                      selectedPaths.size === 0 ||
-                      actionPending !== null
+                      selectedPaths.size === 0 || actionPending !== null
                     }
+                  >
+                    <Icon
+                      name="MoreHorizontal"
+                      className="size-4"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem
                     onClick={() =>
                       void runTransfer({
                         key: "offload-verify",
@@ -1217,13 +1353,13 @@ export function PeerSyncTab({
                     }
                   >
                     委派远端验证
-                  </Button>
-                </div>
-              </div>
-            </>
-          )}
-        </TabsContent>
-      </Tabs>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+        )}
+      </div>
 
       <ApprovalConfirmDialog
         open={Boolean(pendingApproval)}

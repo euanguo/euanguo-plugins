@@ -15,6 +15,7 @@ import {
   buildUiErrorState,
   encodePeerMentionItemId,
   estimateSelectionBytes,
+  extractRepoDisplayName,
   formatBytes,
   formatLocalTimestamp,
   formatPeerMentionLabel,
@@ -432,7 +433,7 @@ describe("Wave 3B static UI & AI-UX invariants", () => {
       "utf8",
     );
     const disclosureIdx = migrateSrc.indexOf("预估线上流量");
-    const submitIdx = migrateSrc.indexOf("<DialogFooter>");
+    const submitIdx = migrateSrc.indexOf("<DialogFooter");
     assert.ok(
       disclosureIdx > 0 && submitIdx > disclosureIdx,
       "Scope/wire disclosure must appear directly above the MigrateDialog submit footer",
@@ -572,5 +573,53 @@ describe("Wave 4 cross-seam parity regressions", () => {
     assert.equal(tabSrc.includes("Mesh 页面"), false);
     assert.equal(tabSrc.includes("Mesh 矩阵"), false);
     assert.equal(settingsSrc.includes("Mesh 扫描"), false);
+  });
+
+  it("Mobile adaptation invariants: compact viewport layouts, QuickSyncDialog, local+peer online gating, and pinned sheet footers", () => {
+    assert.equal(extractRepoDisplayName("/repos/acme-app"), "acme-app");
+    assert.equal(extractRepoDisplayName("/repos/acme-app/"), "acme-app");
+    assert.equal(extractRepoDisplayName("C:\\work\\sample-portal\\"), "sample-portal");
+    assert.equal(extractRepoDisplayName(""), "未知仓库");
+
+    const meshSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/mesh-panel/MeshPage.tsx"),
+      "utf8",
+    );
+    assert.ok(meshSrc.includes("useIsCompactViewport"));
+    assert.ok(meshSrc.includes("QuickSyncDialog"));
+    assert.ok(meshSrc.includes("grid-cols-3"));
+    assert.equal(meshSrc.includes("max-h-[520px]"), false);
+
+    const quickSyncSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/mesh-panel/QuickSyncDialog.tsx"),
+      "utf8",
+    );
+    assert.ok(quickSyncSrc.includes("handleSwapDirection"));
+    assert.ok(quickSyncSrc.includes("dryRun: true"));
+    assert.ok(quickSyncSrc.includes("max-h-[85dvh]"));
+
+    const migrateSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/mesh-panel/MigrateDialog.tsx"),
+      "utf8",
+    );
+    assert.ok(migrateSrc.includes("max-h-[85dvh]"));
+
+    const tabSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/thread-tab/PeerSyncTab.tsx"),
+      "utf8",
+    );
+    assert.ok(tabSrc.includes("useIsCompactViewport"));
+    assert.ok(tabSrc.includes("bothOnline"));
+    assert.ok(tabSrc.includes("localOnline"));
+    assert.ok(tabSrc.includes("mobileCommitDetailOpen"));
+    assert.ok(tabSrc.includes("mobileFileDetailOpen"));
+    assert.equal(tabSrc.includes("在左侧选择"), false);
+
+    const popupSrc = readFileSync(
+      path.join(PKG_ROOT, "src/app/composer/PeerContextPopup.tsx"),
+      "utf8",
+    );
+    assert.ok(popupSrc.includes("useIsCompactViewport"));
+    assert.ok(popupSrc.includes("if (!isCompact)"));
   });
 });

@@ -31,6 +31,7 @@ import type {
 import type { ApprovalPayloadDto } from "../../shared/rpc-contract.ts";
 import { ApprovalConfirmDialog } from "../components/ApprovalConfirmDialog.tsx";
 import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
+import { GANGWAY_SWAP_ICON } from "../constants.ts";
 import { formatBytes } from "../format.ts";
 import { useGangwayRpc } from "../hooks/use-gangway-rpc.ts";
 
@@ -311,15 +312,15 @@ export function MigrateDialog({
   return (
     <>
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85dvh] max-w-xl flex-col overflow-hidden">
+        <DialogHeader className="shrink-0">
           <DialogTitle>零 GitHub 跨机迁移仓库</DialogTitle>
           <DialogDescription>
             直接经加密通道在你的已注册设备之间迁移仓库，无需先推送到外部代码托管平台。
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-0.5">
           <div className="space-y-1.5">
             <Label htmlFor="gangway-migrate-source">源仓库</Label>
             <Select
@@ -400,13 +401,40 @@ export function MigrateDialog({
                 targetPathTouchedRef.current = true;
                 setTargetPath(event.target.value);
               }}
-              placeholder="/repos/acme-app"
+              placeholder="/path/to/repo"
               className="font-mono"
             />
             {effectiveAllowedRoots.length > 0 ? (
-              <p className="text-xs text-muted-foreground">
-                允许的克隆根目录：{effectiveAllowedRoots.join("，")}
-              </p>
+              <div className="space-y-1.5">
+                <p className="text-xs text-muted-foreground">
+                  点击根目录快速填充：
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {effectiveAllowedRoots.map((root) => {
+                    const leaf =
+                      selectedSource?.instance.displayName.replace(
+                        /[^\w.-]+/g,
+                        "-",
+                      ) ?? "repo";
+                    const candidate = `${root.replace(/\/+$/, "")}/${leaf}`;
+                    return (
+                      <Button
+                        key={root}
+                        type="button"
+                        variant={targetPath === candidate ? "secondary" : "outline"}
+                        size="sm"
+                        className="font-mono"
+                        onClick={() => {
+                          targetPathTouchedRef.current = true;
+                          setTargetPath(candidate);
+                        }}
+                      >
+                        {root}
+                      </Button>
+                    );
+                  })}
+                </div>
+              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2 text-xs text-amber-600 dark:text-amber-400">
                 <span>
@@ -493,7 +521,7 @@ export function MigrateDialog({
 
           {/* Consent & scope disclosure strictly above the submit button (AI-UX Iron Law #3) */}
           <Alert>
-            <Icon name="ArrowRightLeft" className="size-4" aria-hidden="true" />
+            <Icon name={GANGWAY_SWAP_ICON} className="size-4" aria-hidden="true" />
             <AlertDescription className="space-y-1 text-xs">
               <p className="font-medium text-foreground">
                 预估线上流量：
@@ -511,7 +539,7 @@ export function MigrateDialog({
           </Alert>
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="shrink-0 border-t border-border pt-3">
           <Button
             type="button"
             variant="outline"

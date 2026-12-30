@@ -1,5 +1,5 @@
 import { definePluginApp, experimental_lazy } from "@get-bb/plugin-sdk/app";
-import { GangwayMarkIcon } from "./src/app/components/GangwayMarkIcon.tsx";
+import { GANGWAY_ICONS } from "./src/app/components/GangwayMarkIcon.tsx";
 import { PeerContextBanner } from "./src/app/composer/PeerContextBanner.tsx";
 import {
   GANGWAY_ACTION_ID,
@@ -47,10 +47,9 @@ const SettingsSection = experimental_lazy(() =>
 );
 
 export default definePluginApp((app) => {
-  app.experimental_icons.register({
-    name: GANGWAY_ICON_NAME,
-    component: GangwayMarkIcon,
-  });
+  for (const [name, component] of Object.entries(GANGWAY_ICONS)) {
+    app.experimental_icons.register({ name, component });
+  }
 
   app.composer.experimental_registerCommand({
     id: GANGWAY_COMMAND_ID,

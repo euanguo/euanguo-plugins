@@ -17,6 +17,7 @@ import { Icon } from "@bb-ui/icon";
 import { Separator } from "@bb-ui/separator";
 import { cn } from "../../../bb-ui/lib/utils.ts";
 import { ErrorRecoveryCard } from "../components/ErrorRecoveryCard.tsx";
+import { GANGWAY_SHIELD_ICON } from "../constants.ts";
 import {
   buildApprovalValue,
   formatApprovalActionLabel,
@@ -122,7 +123,7 @@ export function ApprovalCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <CardTitle className="flex min-w-0 items-center gap-2 text-sm font-medium">
             <Icon
-              name="ShieldAlert"
+              name={GANGWAY_SHIELD_ICON}
               className="size-4 shrink-0 text-amber-600 dark:text-amber-400"
               aria-hidden="true"
             />
