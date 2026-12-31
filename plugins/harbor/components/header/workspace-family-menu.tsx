@@ -295,6 +295,7 @@ export function FamilyDrilldownBody({
             >
               <FamilyStatusMarker status={tab.selfStatus} />
               <ProviderGlyph
+                threadId={tab.thread.id}
                 providerId={tab.thread.providerId}
                 provider={providerInfoById.get(tab.thread.providerId)}
                 className="size-3.5 shrink-0"
@@ -340,6 +341,7 @@ export function FamilyDrilldownBody({
                   ) : null}
                   <FamilyStatusMarker status={child.status} />
                   <ProviderGlyph
+                    threadId={child.thread.id}
                     providerId={child.thread.providerId}
                     provider={providerInfoById.get(child.thread.providerId)}
                     className="size-3.5 shrink-0"

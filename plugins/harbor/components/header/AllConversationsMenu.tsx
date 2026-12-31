@@ -399,10 +399,9 @@ export function AllConversationsMenu({
                 (isRootActive || isActiveFamily) && "font-medium text-foreground",
               )}
             >
-              <FamilyStatusMarker
-                status={showSearchChildren ? tab.selfStatus : tab.status}
-              />
+              <FamilyStatusMarker status={showSearchChildren ? tab.selfStatus : tab.status} />
               <ProviderGlyph
+                threadId={tab.thread.id}
                 providerId={tab.thread.providerId}
                 provider={providerInfoById.get(tab.thread.providerId)}
                 className="size-3.5 shrink-0"
@@ -632,15 +631,13 @@ export function AllConversationsMenu({
                 >
                   <FamilyStatusMarker status={child.status} />
                   <ProviderGlyph
+                    threadId={child.thread.id}
                     providerId={child.thread.providerId}
                     provider={providerInfoById.get(child.thread.providerId)}
                     className="size-3.5 shrink-0"
                     interactive={false}
                   />
-                  <span
-                    className="min-w-0 flex-1 truncate"
-                    title={child.thread.displayTitle}
-                  >
+                  <span className="min-w-0 flex-1 truncate" title={child.thread.displayTitle}>
                     <ThreadTitle threadId={child.thread.id} />
                   </span>
                   {childActive ? (

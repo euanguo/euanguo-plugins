@@ -235,6 +235,28 @@ export function SidebarPreviewShell({
               </div>
             </div>
           );
+        case "bots":
+          if (sidebarMode === "focus") return null;
+          return (
+            <div
+              key={token.id}
+              data-preview-section="bots"
+              className={cn(
+                "px-1 py-1 text-2xs text-muted-foreground",
+                ringIf(highlightedSection, "bots"),
+              )}
+            >
+              <div className="flex items-center gap-1.5 font-medium">
+                <Icon name="ChevronDown" className="size-3 opacity-70" aria-hidden />
+                <Icon name="Bot" className="size-3 opacity-75" aria-hidden />
+                <span>Bots</span>
+                <span className="h-px flex-1 bg-border/60" />
+                <span className="tabular-nums">
+                  {token.form === "active-group" && effectivePreviewTab !== "all" ? 1 : 2}
+                </span>
+              </div>
+            </div>
+          );
         case "working":
           if (effectiveSurface !== "projects" || sidebarMode !== "threads") return null;
           return (

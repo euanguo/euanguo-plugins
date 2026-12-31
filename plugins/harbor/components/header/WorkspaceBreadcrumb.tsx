@@ -19,6 +19,7 @@ import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { useSidebarMode } from "@/hooks/use-sidebar-mode";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
+import { isBotThread } from "@/lib/domain/bots";
 import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import { lastActiveFor } from "@/lib/ui/last-active";
 import type { Workspace } from "@/lib/domain/workspace-index";
@@ -89,6 +90,36 @@ export function WorkspaceBreadcrumb({
         onSubmit={(next) => threadActions.rename(thread.id, next)}
       />
     ) : null;
+
+  if (workspace === undefined && thread !== undefined && isBotThread(thread) && mode === "workspaces") {
+    return (
+      <>
+        <div className="flex min-w-0 items-center gap-1.5 text-sm">
+          <span className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
+            <Icon name="Bot" aria-hidden="true" className="size-3.5" />
+            <span>Bots</span>
+          </span>
+          <Icon
+            name="ChevronRight"
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-subtle-foreground"
+          />
+          <button
+            type="button"
+            className="flex min-w-0 items-center bg-transparent text-left text-sm"
+            title="Double-click to rename"
+            onDoubleClick={startRename}
+            onKeyDown={(event) => {
+              if (event.key === "F2") startRename();
+            }}
+          >
+            <ThreadTitle threadId={threadId} />
+          </button>
+        </div>
+        {renameDialog}
+      </>
+    );
+  }
 
   if (workspace === undefined || (mode !== "workspaces" && workspace.featureId === null)) {
     return (

@@ -5,8 +5,9 @@ Harbor replaces BB's flat scrolling thread list with a project-first sidebar and
 ## Projects, Groups, Workspaces & Workspace Tabs
 
 - Switch across **Tree**, **Workspaces**, and **Focus** views with project groups, custom ordering, and workspace aliases.
-- Start a conversation from any workspace row — including multi-host checkouts, unregistered Feature worktrees, and re-homed cross-project workspaces — with automatic environment resolution, recovery from destroyed/errored records, and preservation of composer project or environment switches.
-- Browse per-workspace tabs in stable `created-desc` order (pinned left-fixed, zero click reshuffling) backed by a unified family resolver: cross-project and settled-parent active threads promote as top-level tabs with a **Back to parent** cue, off-screen activity surfaces in a pinned overflow pill and `All (N)` status dot, and split panes keep isolated scroll state.
+- Surface personal **Bots** (`bb--bots`) in a composable, auto-hiding top `Bots` section (`top[0]` by default) across **Tree** and **Workspaces** — with per-thread Bot avatars, configurable status badge (`On avatar` vs `Separate`), one-click Bot creation, clean tree deduplication, and virtual header tabs (`__bots__`).
+- Start a conversation from any workspace row — including multi-host checkouts, unregistered Feature worktrees, and re-homed cross-project workspaces — with automatic environment resolution, recovery from errored records, and preserved composer switches.
+- Browse per-workspace tabs in stable `created-desc` order (pinned left-fixed, zero reshuffling) backed by a unified family resolver: cross-project and settled-parent active threads promote as top-level tabs with **Back to parent**, off-screen activity surfaces in a pinned overflow pill and `All (N)` dot, and split panes keep isolated scroll state.
 - Jump back to a parent via the back control, orphan-root sub-bar, or `Alt+ArrowUp`; cycle family members with `Alt+ArrowLeft/Right`.
 - Customize thread rows directly in the **Thread Row Composer**.
 

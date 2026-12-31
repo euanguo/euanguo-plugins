@@ -7,6 +7,7 @@
 
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
+import { isBotThread } from "./bots.ts";
 import type { ThreadShelf } from "./lifecycle.ts";
 import {
   rollupCounts,
@@ -20,6 +21,52 @@ import {
   ownerProjectIdForThread,
   type WorkspaceOwnershipMap,
 } from "./workspace-ownership.ts";
+
+export const BOTS_VIRTUAL_WORKSPACE_KEY = "__bots__";
+const NO_WORKSPACE_PROJECT_PREFIX = "__no_workspace__:";
+
+export function noWorkspaceVirtualKey(projectId: string): string {
+  return `${NO_WORKSPACE_PROJECT_PREFIX}${projectId}`;
+}
+
+export function isVirtualWorkspaceKey(workspaceKey: string): boolean {
+  return (
+    workspaceKey === BOTS_VIRTUAL_WORKSPACE_KEY ||
+    workspaceKey.startsWith(NO_WORKSPACE_PROJECT_PREFIX)
+  );
+}
+
+/**
+ * Virtual workspace scope for an environmentless thread (such as a server-placed
+ * `bb--bots` thread) so header tabs can group and navigate sibling conversations
+ * even when no physical workspace environment exists.
+ */
+export function virtualWorkspaceKeyOfThread(
+  thread: Pick<PluginSidebarThread, "providerId" | "projectId">,
+): string {
+  return isBotThread(thread)
+    ? BOTS_VIRTUAL_WORKSPACE_KEY
+    : noWorkspaceVirtualKey(thread.projectId);
+}
+
+export function threadMatchesWorkspaceKey(
+  thread: PluginSidebarThread,
+  workspaceKey: string,
+  index: Pick<WorkspaceIndex, "workspaceOfThread">,
+): boolean {
+  if (workspaceKey === BOTS_VIRTUAL_WORKSPACE_KEY) {
+    return index.workspaceOfThread(thread) === null && isBotThread(thread);
+  }
+  if (workspaceKey.startsWith(NO_WORKSPACE_PROJECT_PREFIX)) {
+    const projectId = workspaceKey.slice(NO_WORKSPACE_PROJECT_PREFIX.length);
+    return (
+      index.workspaceOfThread(thread) === null &&
+      !isBotThread(thread) &&
+      thread.projectId === projectId
+    );
+  }
+  return index.workspaceOfThread(thread)?.key === workspaceKey;
+}
 
 export type OrphanRootReason =
   | "cross-project"
@@ -193,7 +240,7 @@ function classifyOrphanRoot(input: {
   ) {
     return { orphanReason: "cross-project", externalParent };
   }
-  if (index.workspaceOfThread(externalParent)?.key !== workspaceKey) {
+  if (!threadMatchesWorkspaceKey(externalParent, workspaceKey, index)) {
     return { orphanReason: "cross-workspace", externalParent };
   }
   if (externalParent.isHidden) {
@@ -229,7 +276,7 @@ export function resolveWorkspaceFamilies(
 
   for (const thread of threads) {
     if (thread.isArchived && !parkedThreadIds.has(thread.id)) continue;
-    if (index.workspaceOfThread(thread)?.key !== workspaceKey) continue;
+    if (!threadMatchesWorkspaceKey(thread, workspaceKey, index)) continue;
     if (!shouldSurfaceThread(thread, currentThreadId)) continue;
     const shelf = shelfFor ? shelfFor(thread) : "active";
     // Per-thread shelf filtering first so an active child under a settled or
@@ -246,7 +293,7 @@ export function resolveWorkspaceFamilies(
   ) =>
     ownerProjectIdForThread(candidate, ownership) ===
       ownerProjectIdForThread(current, ownership) &&
-    index.workspaceOfThread(candidate)?.key === workspaceKey;
+    threadMatchesWorkspaceKey(candidate, workspaceKey, index);
 
   const rootById = new Map<string, PluginSidebarThread>();
 

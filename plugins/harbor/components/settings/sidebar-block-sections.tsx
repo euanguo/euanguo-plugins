@@ -43,6 +43,7 @@ import {
   HOST_STYLE_SEGMENT_OPTIONS,
   PROJECT_BADGE_SEGMENT_OPTIONS,
   STUDIO_BOOL_SPECS,
+  BOT_STATUS_DISPLAY_SEGMENT_OPTIONS,
   WORKSPACE_ACTIONS_SEGMENT_OPTIONS,
   WORKSPACE_GLYPH_SEGMENT_OPTIONS,
   WORKSPACE_META_ALIGN_SEGMENT_OPTIONS,
@@ -132,6 +133,15 @@ const SEGMENTED_SPECS: readonly SegmentedSpec[] = [
     hint: "Overlay a corner status dot on the directory/branch glyph, or merge them into one slot.",
     options: WORKSPACE_GLYPH_SEGMENT_OPTIONS,
     read: (_v, p) => p.workspaceGlyphMode,
+  },
+  {
+    key: "botStatusDisplay",
+    group: "containers",
+    terms: "Bot avatar status dot badge corner overlay separate",
+    label: "Bot status indicator",
+    hint: "Show active status as a corner badge on the Bot avatar (hiding idle dots), or in a separate leading slot.",
+    options: BOT_STATUS_DISPLAY_SEGMENT_OPTIONS,
+    read: (_v, p) => p.botStatusDisplay,
   },
   {
     key: "workspaceActionsVisibility",

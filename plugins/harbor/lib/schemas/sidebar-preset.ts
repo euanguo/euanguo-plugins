@@ -11,6 +11,7 @@ import {
   MAX_SIDEBAR_PRESET_ID_LENGTH,
   MAX_SIDEBAR_PRESET_NAME_LENGTH,
   SIDEBAR_PRESET_IDS,
+  BOT_STATUS_DISPLAY_MODES,
   CHILD_EXPANSION_OPTIONS,
   DIFF_DISPLAY_MODES,
   HEADER_WORKSPACE_TABS_OPTIONS,
@@ -88,6 +89,7 @@ export const sidebarPresetAppearanceSchema = z.object({
   workspaceRowLayout: z.enum(WORKSPACE_ROW_LAYOUT_OPTIONS).default("two-line"),
   workspaceMetaAlign: z.enum(WORKSPACE_META_ALIGN_OPTIONS).default("spread"),
   workspaceGlyphMode: z.enum(WORKSPACE_GLYPH_MODES).default("separate"),
+  botStatusDisplay: z.enum(BOT_STATUS_DISPLAY_MODES).default("badge"),
   workspaceActionsVisibility: z
     .enum(WORKSPACE_ACTIONS_VISIBILITIES)
     .default("always"),

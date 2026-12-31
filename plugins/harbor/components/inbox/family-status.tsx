@@ -4,6 +4,7 @@ import type {
   DragEventHandler,
   KeyboardEventHandler,
   MouseEventHandler,
+  ReactNode,
 } from "react";
 import type {
   FamilyStatusColorRole,
@@ -116,6 +117,7 @@ export function familyStatusNeedsIcon(
 export function FamilyStatusIcon({
   status,
   variant = "icon",
+  avatar,
   className,
   draggable = false,
   reorderHelp,
@@ -131,6 +133,11 @@ export function FamilyStatusIcon({
    * keyboard reordering, so the compact form loses no behaviour.
    */
   variant?: "icon" | "dot" | "off";
+  /**
+   * Optional custom avatar (e.g. a Bot's per-thread icon) that takes over the
+   * leading slot while active status renders as a top-right corner dot.
+   */
+  avatar?: ReactNode;
   className?: string;
   draggable?: boolean;
   reorderHelp?: string;
@@ -138,7 +145,7 @@ export function FamilyStatusIcon({
   onDragStart?: DragEventHandler<HTMLElement>;
   onKeyDown?: KeyboardEventHandler<HTMLElement>;
 }) {
-  if (variant === "off") return null;
+  if (variant === "off" && avatar === undefined) return null;
   const help = reorderHelp
     ? `${status.label}: ${status.description} ${reorderHelp}`
     : `${status.label}: ${status.description}`;
@@ -147,35 +154,51 @@ export function FamilyStatusIcon({
     onDragStart !== undefined ||
     onKeyDown !== undefined ||
     reorderHelp !== undefined;
-  const body = (
-    <>
-      {variant === "dot" ? (
-        <span
-          aria-hidden
-          className={cn(
-            "size-1.5 rounded-full",
-            status.animated && "animate-pulse motion-reduce:animate-none",
-          )}
-          style={{
-            backgroundColor: familyStatusColor(status),
-            opacity: status.receded ? 0.6 : 1,
-          }}
-        />
-      ) : (
-        <Icon
-          name={status.icon}
-          aria-hidden
-          className={cn(
-            "size-3.5",
-            status.animated &&
-              (status.icon === "Loading"
-                ? "animate-spin motion-reduce:animate-none"
-                : "animate-pulse motion-reduce:animate-none"),
-          )}
-        />
-      )}
-    </>
-  );
+  const body =
+    avatar !== undefined ? (
+      <span className="relative inline-flex size-4 shrink-0 items-center justify-center">
+        {avatar}
+        {variant !== "off" && !status.receded ? (
+          <span
+            aria-hidden
+            data-harbor-bot-status-badge={status.kind}
+            className={cn(
+              "absolute -top-0.5 -right-0.5 size-2 rounded-full ring-[1.5px] ring-sidebar",
+              status.animated && "animate-pulse motion-reduce:animate-none",
+            )}
+            style={{ backgroundColor: familyStatusColor(status) }}
+          />
+        ) : null}
+      </span>
+    ) : (
+      <>
+        {variant === "dot" ? (
+          <span
+            aria-hidden
+            className={cn(
+              "size-1.5 rounded-full",
+              status.animated && "animate-pulse motion-reduce:animate-none",
+            )}
+            style={{
+              backgroundColor: familyStatusColor(status),
+              opacity: status.receded ? 0.6 : 1,
+            }}
+          />
+        ) : (
+          <Icon
+            name={status.icon}
+            aria-hidden
+            className={cn(
+              "size-3.5",
+              status.animated &&
+                (status.icon === "Loading"
+                  ? "animate-spin motion-reduce:animate-none"
+                  : "animate-pulse motion-reduce:animate-none"),
+            )}
+          />
+        )}
+      </>
+    );
   const tooltipContent = (
     <>
       <span className="block font-semibold">{status.label}</span>

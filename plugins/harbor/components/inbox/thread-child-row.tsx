@@ -15,6 +15,7 @@ import { useHarborViewState } from "@/components/inbox/view-state-context";
 import { ThreadRowLink } from "@/components/inbox/thread-row-link";
 import { useTreeActions } from "@/components/inbox/tree-row-handlers-context";
 import { Icon } from "@bb-ui/icon";
+import { isBotThread } from "@/lib/domain/bots";
 import {
   layoutHostVisibility,
   shouldShowHostBadge,
@@ -160,7 +161,59 @@ export const ChildThreadRow = memo(function ChildThreadRow({
             ariaLabel={title}
             className="rounded-md"
           />
-          {statusDisplay === "off" ? null : (
+          {statusDisplay === "off" ? null : isBotThread(thread) &&
+            preferences.botStatusDisplay === "badge" ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                actions.open(thread.id, {
+                  split: event.metaKey || event.ctrlKey,
+                });
+                onNavigate();
+              }}
+              className="pointer-events-auto relative z-10 inline-flex size-4 shrink-0 items-center justify-center rounded border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <ProviderGlyph
+                threadId={thread.id}
+                providerId={thread.providerId}
+                provider={provider}
+                interactive={false}
+                className="size-3.5 shrink-0"
+                iconClassName="size-3.5"
+              />
+              {needsYou || isFailed || isWorking || thread.isUnread ? (
+                <span
+                  aria-hidden
+                  data-harbor-bot-status-badge={
+                    needsYou
+                      ? "needs-you"
+                      : isFailed
+                        ? "failed"
+                        : isWorking
+                          ? "working"
+                          : "unread"
+                  }
+                  className={cn(
+                    "absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-[1.5px] ring-sidebar",
+                    isWorking && "animate-pulse motion-reduce:animate-none",
+                  )}
+                  style={{
+                    backgroundColor: familyStatusColor(
+                      familyStatusPresentation(
+                        needsYou
+                          ? "needs-you"
+                          : isFailed
+                            ? "failed"
+                            : isWorking
+                              ? "working"
+                              : "unread",
+                      ),
+                    ),
+                  }}
+                />
+              ) : null}
+            </button>
+          ) : (
             <ThreadStateGlyph
               thread={thread}
               onClick={(event) => {
@@ -173,6 +226,18 @@ export const ChildThreadRow = memo(function ChildThreadRow({
           )}
           <div className="pointer-events-none relative min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
+              {isBotThread(thread) &&
+              (preferences.botStatusDisplay === "separate" ||
+                statusDisplay === "off") ? (
+                <ProviderGlyph
+                  threadId={thread.id}
+                  providerId={thread.providerId}
+                  provider={provider}
+                  interactive={false}
+                  className="size-3.5 shrink-0"
+                  iconClassName="size-3.5"
+                />
+              ) : null}
               <span
                 title={title}
                 className={cn(
@@ -212,8 +277,9 @@ export const ChildThreadRow = memo(function ChildThreadRow({
                   {relativeTimeLabel(thread.updatedAt, now)}
                 </span>
               ) : null}
-              {showChildProvider ? (
+              {showChildProvider && !isBotThread(thread) ? (
                 <ProviderGlyph
+                  threadId={thread.id}
                   providerId={thread.providerId}
                   provider={provider}
                 />

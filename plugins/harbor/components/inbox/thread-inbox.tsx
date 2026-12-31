@@ -150,6 +150,8 @@ export function ThreadInbox({ activeThreadId, onNavigate }: PluginThreadListProp
   const {
     activeScopeKey,
     archivedFeatures,
+    botEntries,
+    botsRollup,
     featureNodes,
     firstLevel,
     focusLanes,
@@ -336,6 +338,19 @@ export function ThreadInbox({ activeThreadId, onNavigate }: PluginThreadListProp
         showManageButton: preferences.showGroupManageButton,
       },
       children: toolbarButtons,
+    },
+    bots: {
+      entries: botEntries,
+      rollup: botsRollup,
+      onNewBot: () => {
+        const target =
+          projects.find((project) => project.isPersonal) ?? projects[0];
+        if (target === undefined) {
+          sidebarActions.openNewThread({ focusPrompt: true });
+          return;
+        }
+        newThread.seedNewBot(target.id, target.name);
+      },
     },
     working: {
       entries: workingEntries,

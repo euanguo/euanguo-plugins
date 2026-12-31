@@ -11,6 +11,7 @@ import {
   type HostBadgeStyle,
   type SidebarRowItemForm,
   type SidebarRowItemId,
+  type BotStatusDisplayMode,
   type WorkspaceActionsVisibility,
   type WorkspaceGlyphMode,
   type WorkspaceMetaAlign,
@@ -120,6 +121,19 @@ export const WORKSPACE_GLYPH_SEGMENT_OPTIONS: readonly ControlOption<WorkspaceGl
     { value: "separate", label: "Separate" },
     { value: "merged", label: "Merged" },
   ];
+
+export const BOT_STATUS_DISPLAY_SEGMENT_OPTIONS: readonly ControlOption<BotStatusDisplayMode>[] =
+  [
+    { value: "badge", label: "On avatar" },
+    { value: "separate", label: "Separate" },
+  ];
+
+export const QUICK_BOT_STATUS_DISPLAY_LABELS: Readonly<
+  Record<BotStatusDisplayMode, string>
+> = {
+  badge: "On avatar",
+  separate: "Separate",
+};
 
 export const WORKSPACE_ACTIONS_SEGMENT_OPTIONS: readonly ControlOption<WorkspaceActionsVisibility>[] =
   [

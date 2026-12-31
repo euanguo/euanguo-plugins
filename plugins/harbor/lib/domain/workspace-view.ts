@@ -121,12 +121,21 @@ export function hasWorkspaceCardSecondLine(input: {
 }
 
 /** Which directory icon a workspace draws when nothing outranks it. */
-export type WorkspaceTypeIcon = "Folder" | "GitBranch" | "FolderGit" | "MessageSquare";
+export type WorkspaceTypeIcon =
+  | "Folder"
+  | "GitBranch"
+  | "FolderGit"
+  | "MessageSquare"
+  | "Bot";
 
 export function workspaceTypeIcon(
-  ref: Pick<Workspace, "kind" | "featureId" | "parentKey">,
+  ref: Pick<Workspace, "kind" | "featureId" | "parentKey"> & {
+    readonly label?: string;
+  },
 ): WorkspaceTypeIcon {
-  if (ref.kind === "personal") return "MessageSquare";
+  if (ref.kind === "personal") {
+    return ref.label === "Bots" ? "Bot" : "MessageSquare";
+  }
   if (ref.featureId !== null && ref.parentKey === null) return "FolderGit";
   if (ref.kind === "project-checkout") return "Folder";
   return "GitBranch";

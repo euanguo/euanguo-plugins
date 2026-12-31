@@ -5,6 +5,7 @@ import { QuickSegmentedRow, QuickToggleChip } from "@/components/inbox/view-menu
 import { ViewMenuWorkspaceBlocks } from "@/components/inbox/view-menu-workspace-blocks";
 import type { AppearanceKey } from "@/lib/domain/appearance";
 import {
+  BOT_STATUS_DISPLAY_MODES,
   DIFF_DISPLAY_MODES,
   HOST_BADGE_SCOPES,
   HOST_BADGE_STYLES,
@@ -48,6 +49,7 @@ import {
   applyPinnedChoiceLayout,
   applyRowTokenChoice,
   applySectionVisibilityForm,
+  QUICK_BOT_STATUS_DISPLAY_LABELS,
   QUICK_DIFF_DISPLAY_LABELS,
   QUICK_HOST_SCOPE_LABELS,
   QUICK_HOST_STYLE_LABELS,
@@ -267,10 +269,11 @@ const ROW_TOKEN_TOGGLES: readonly {
 ];
 
 const QUICK_SECTION_ITEMS: readonly {
-  readonly key: "groupTabs" | "working" | "snoozed" | "settled";
+  readonly key: "groupTabs" | "bots" | "working" | "snoozed" | "settled";
   readonly label: string;
 }[] = [
   { key: "groupTabs", label: "Group tabs" },
+  { key: "bots", label: "Bots section" },
   { key: "working", label: "Active strip" },
   { key: "snoozed", label: "Snoozed shelf" },
   { key: "settled", label: "Settled shelf" },
@@ -497,6 +500,13 @@ export function ViewMenuBlocksTab({
         </div>
       </div>
 
+      <QuickSegmentedRow
+        label="Bot status"
+        value={preferences.botStatusDisplay}
+        options={BOT_STATUS_DISPLAY_MODES}
+        labels={QUICK_BOT_STATUS_DISPLAY_LABELS}
+        onChange={(botStatusDisplay) => onPatchAppearance({ botStatusDisplay })}
+      />
       <QuickSegmentedRow
         label="Pinned section"
         value={readPinnedChoice(sectionLayout)}

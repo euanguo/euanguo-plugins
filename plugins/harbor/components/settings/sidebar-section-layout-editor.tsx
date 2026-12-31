@@ -51,6 +51,7 @@ const SECTION_GLYPHS: Readonly<Record<SidebarSectionId, ReactNode>> = {
   featuresSwitch: <Icon name="Puzzle" className="size-3.5 shrink-0 text-violet-500" aria-hidden />,
   pinned: <Icon name="Pin" className="size-3.5 shrink-0 text-amber-500" aria-hidden />,
   groupTabs: <Icon name="Folder" className="size-3.5 shrink-0 text-blue-500" aria-hidden />,
+  bots: <Icon name="Bot" className="size-3.5 shrink-0 text-teal-500" aria-hidden />,
   working: <span aria-hidden className="size-2 shrink-0 rounded-full bg-emerald-500" />,
   snoozed: <Icon name="Clock" className="size-3.5 shrink-0 text-sky-500" aria-hidden />,
   settled: <Icon name="Archive" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />,
@@ -59,6 +60,7 @@ const SECTION_GLYPHS: Readonly<Record<SidebarSectionId, ReactNode>> = {
 
 const SHORT_FORM_TAGS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   pinned: { "active-group": "Tab", "all-groups": "All" },
+  bots: { "active-group": "Tab", "all-groups": "All" },
   featuresSwitch: { auto: "Auto", always: "Always" },
   groupTabs: { "with-groups": "With groups", always: "Always" },
   modeSwitcher: { compact: "Compact", full: "Full" },

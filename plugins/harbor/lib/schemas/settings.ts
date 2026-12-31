@@ -28,6 +28,7 @@ import {
   THREAD_SORT_MODES,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  BOT_STATUS_DISPLAY_MODES,
   WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
@@ -72,6 +73,7 @@ export {
   THREAD_SORT_MODES,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  BOT_STATUS_DISPLAY_MODES,
   WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
@@ -176,6 +178,7 @@ export const appearanceSchema = z.object({
   workspaceRowLayout: z.enum(WORKSPACE_ROW_LAYOUT_OPTIONS).default("two-line"),
   workspaceMetaAlign: z.enum(WORKSPACE_META_ALIGN_OPTIONS).default("spread"),
   workspaceGlyphMode: z.enum(WORKSPACE_GLYPH_MODES).default("separate"),
+  botStatusDisplay: z.enum(BOT_STATUS_DISPLAY_MODES).default("badge"),
   workspaceActionsVisibility: z
     .enum(WORKSPACE_ACTIONS_VISIBILITIES)
     .default("always"),

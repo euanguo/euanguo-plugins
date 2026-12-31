@@ -4,6 +4,10 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 
 import {
+  extractBotFamilies,
+  type BotEntry,
+} from "./bots.ts";
+import {
   groupIdForProject,
   projectInScope,
   shouldShowAllGroupTab,
@@ -26,7 +30,7 @@ import {
 import type { PinnedFamily } from "./pinned.ts";
 import { splitPinnedFamilies } from "./pinned.ts";
 import type { RepoFacts } from "./repo-identity.ts";
-import { worstKind } from "./rollup.ts";
+import { rollupThreads, worstKind, type StatusRollup } from "./rollup.ts";
 import type {
   ProjectSortMode,
   ThreadSortMode,
@@ -92,7 +96,10 @@ import type {
   WorktreeGroupingMode,
 } from "../schemas/settings.ts";
 import type { SidebarMode } from "./organization.ts";
-import type { PinnedSectionScope } from "./sidebar-section-layout.ts";
+import type {
+  BotsSectionScope,
+  PinnedSectionScope,
+} from "./sidebar-section-layout.ts";
 
 /**
  * Resolves whether the Features cockpit switcher & surface are active:
@@ -191,6 +198,8 @@ export interface InboxViewInput {
   readonly worktreeGrouping?: WorktreeGroupingMode;
   /** How the Pinned section is displayed (`all-groups`, `active-group`, or `off`). */
   readonly pinnedScope?: PinnedSectionScope;
+  /** How the Bots section is displayed (`all-groups`, `active-group`, or `off`). */
+  readonly botsScope?: BotsSectionScope;
   /** Whether live working/attention conversations collect into a Working strip in Tree mode. */
   readonly showWorkingSection?: boolean;
   /** Hide the "All" group tab when organizing by project groups and zero projects are ungrouped. */
@@ -241,6 +250,10 @@ export interface InboxView {
    * Pinned root conversations, for the section above the tree/focus view.
    */
   readonly pinnedFamilies: PinnedFamily[];
+  /** Personal Bot conversations isolated when `botsScope !== "off"` in Tree/Workspaces modes. */
+  readonly botEntries: readonly BotEntry[];
+  /** Rollup status across `botEntries` for collapsed-header indicators. */
+  readonly botsRollup: StatusRollup;
   /** Live working/attention families isolated when `showWorkingSection` is active in Tree mode. */
   readonly workingEntries: readonly WorkingEntry[];
   /** Cross-project triage lanes when `sidebarMode === "focus"`. */
@@ -282,6 +295,7 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     showFeaturesSurface = "always",
     worktreeGrouping = "flat",
     pinnedScope = "all-groups",
+    botsScope = "all-groups",
     showWorkingSection = false,
     hideAllGroupTabWhenGrouped = false,
     groupTabsVisible = true,
@@ -525,6 +539,42 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       workspaceIndex,
       now,
     });
+    const featureSectionNameById = new Map(
+      organization.sections.map((section) => [section.id, section.name]),
+    );
+    const featureBotEntries =
+      input.sidebarMode !== "focus" && botsScope !== "off"
+        ? extractBotFamilies({
+            projectGroups: filterProjectThreadGroups(
+              allProjectGroups,
+              filterPreset,
+              now,
+            ),
+            scope: botsScope,
+            groupScope: effectiveGroupScope,
+            assignment: organization.assignment,
+            organizationIds,
+            containerProjectIds,
+            now,
+          }).entries.filter((entry) =>
+            matchesFamilySearch({
+              projectId: entry.projectId,
+              projectName: entry.projectName,
+              family: entry.family,
+              searchQuery,
+              assignment: organization.assignment,
+              sectionNameById: featureSectionNameById,
+              workspaceIndex,
+            }),
+          )
+        : [];
+    const featureBotsRollup = rollupThreads(
+      featureBotEntries.flatMap((entry) => [
+        entry.family.root,
+        ...entry.family.children,
+      ]),
+      now,
+    );
     return {
       firstLevel: input.sidebarMode,
       unfilteredProjectGroups: projectUnfilteredGroups,
@@ -538,6 +588,8 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       parkedFeatures: featureView.parked,
       archivedFeatures: featureView.archived,
       pinnedFamilies: [],
+      botEntries: featureBotEntries,
+      botsRollup: featureBotsRollup,
       workingEntries: [],
       focusLanes: [],
       snoozed,
@@ -613,10 +665,54 @@ export function buildInboxView(input: InboxViewInput): InboxView {
       )
     : scopedProjectGroups;
 
+  const botResult =
+    input.sidebarMode !== "focus" && botsScope !== "off"
+      ? extractBotFamilies({
+          projectGroups: unpinnedGroups,
+          scope: botsScope,
+          groupScope: effectiveGroupScope,
+          assignment: organization.assignment,
+          organizationIds,
+          containerProjectIds,
+          now,
+        })
+      : null;
+
+  const botEntries =
+    botResult === null
+      ? []
+      : botResult.entries.filter((entry) =>
+          matchesFamilySearch({
+            projectId: entry.projectId,
+            projectName: entry.projectName,
+            family: entry.family,
+            searchQuery,
+            assignment: organization.assignment,
+            sectionNameById,
+            workspaceIndex,
+          }),
+        );
+  const botsRollup = rollupThreads(
+    botEntries.flatMap((entry) => [entry.family.root, ...entry.family.children]),
+    now,
+  );
+
+  const nonBotProjectGroups =
+    botResult === null || botResult.extractedRootIds.size === 0
+      ? preSearchProjectGroups
+      : preSearchProjectGroups.map((group) => ({
+          ...group,
+          families: group.families.filter(
+            (family) =>
+              !botResult.extractedRootIds.has(family.root.id) ||
+              (selectionMode && selectedRootIds.has(family.root.id)),
+          ),
+        }));
+
   const workingResult =
     input.sidebarMode === "threads" && showWorkingSection
       ? buildWorkingEntries({
-          projectGroups: preSearchProjectGroups,
+          projectGroups: nonBotProjectGroups,
           now,
         })
       : null;
@@ -638,8 +734,8 @@ export function buildInboxView(input: InboxViewInput): InboxView {
 
   const treeInputGroups =
     workingResult === null || workingResult.extractedRootIds.size === 0
-      ? preSearchProjectGroups
-      : preSearchProjectGroups.map((group) => ({
+      ? nonBotProjectGroups
+      : nonBotProjectGroups.map((group) => ({
           ...group,
           families: group.families.filter(
             (family) =>
@@ -706,6 +802,8 @@ export function buildInboxView(input: InboxViewInput): InboxView {
     parkedFeatures: [],
     archivedFeatures: [],
     pinnedFamilies,
+    botEntries,
+    botsRollup,
     workingEntries,
     focusLanes,
     snoozed,

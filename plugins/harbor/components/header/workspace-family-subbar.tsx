@@ -170,6 +170,7 @@ export function WorkspaceFamilySubbar({
         onClick={() => onOpenThread(rootTab.thread.id)}
       >
         <ProviderGlyph
+          threadId={rootTab.thread.id}
           providerId={rootTab.thread.providerId}
           provider={providerInfoById.get(rootTab.thread.providerId)}
           className="size-3 shrink-0"
@@ -200,6 +201,7 @@ export function WorkspaceFamilySubbar({
                 />
               ) : null}
               <ProviderGlyph
+                threadId={child.thread.id}
                 providerId={child.thread.providerId}
                 provider={providerInfoById.get(child.thread.providerId)}
                 className="size-3 shrink-0"

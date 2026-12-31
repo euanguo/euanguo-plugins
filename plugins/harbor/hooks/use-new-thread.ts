@@ -14,6 +14,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { NewThreadSeed } from "@/components/inbox/new-thread-dialog";
 import type { WorkspaceLaunch } from "@/components/inbox/tree-row-types";
+import { BOT_PROVIDER_ID } from "../lib/domain/bots.ts";
 import { errorMessage } from "../lib/domain/rpc-error.ts";
 import type { WorkspacePaths } from "../lib/domain/workspace.ts";
 import type { Workspace } from "../lib/domain/workspace-index.ts";
@@ -249,6 +250,8 @@ export interface NewThreadApi {
   readonly created: (threadId: string | null) => void;
   /** `+` on a project row: a project and nothing more. */
   readonly seedFromProject: (projectId: string, projectName: string) => void;
+  /** `+` on the Bots section: pre-seeds BB's personal Bot provider. */
+  readonly seedNewBot: (projectId: string, projectName: string) => void;
   /** "New worktree": an instruction to create one, not a reference to one. */
   readonly seedNewWorktree: (projectId: string, projectName: string) => void;
   /** `+` on a workspace row: the worktree that row names. */
@@ -290,6 +293,17 @@ export function useNewThread(input: {
     },
     [],
   );
+
+  const seedNewBot = useCallback((projectId: string, projectName: string) => {
+    setSeed({
+      projectId,
+      projectName,
+      defaultProviderId: BOT_PROVIDER_ID,
+      title: "New Bot",
+      originLabel: "Personal bot",
+      placeholder: "Give this Bot a role, goal, or first message…",
+    });
+  }, []);
 
   const seedNewWorktree = useCallback(
     (projectId: string, projectName: string) => {
@@ -389,6 +403,7 @@ export function useNewThread(input: {
     close,
     created,
     seedFromProject,
+    seedNewBot,
     seedNewWorktree,
     seedFromWorkspace,
     seedFromFeature,

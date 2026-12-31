@@ -11,6 +11,10 @@ export interface NewThreadSeed {
   readonly projectName: string;
   /** The workspace the user clicked + on, when they clicked a workspace row. */
   readonly environment?: WorkspaceSpawnEnvironment;
+  /** Pre-selected agent provider (e.g. `"bb--bots"` for personal bots). */
+  readonly defaultProviderId?: string;
+  /** Optional prompt placeholder override. */
+  readonly placeholder?: string;
   /** Shown in the header so the user can see where the seed came from. */
   readonly originLabel: string;
   /** The dialog's title, when "New thread in <project>" would name the wrong place. */
@@ -81,13 +85,14 @@ function SeedDialog({
         </p>
       )}
       <NewThreadComposer
-        key={`${seed.projectId}:${seed.originLabel}`}
+        key={`${seed.projectId}:${seed.originLabel}:${seed.defaultProviderId ?? ""}`}
         defaultProjectId={seed.projectId}
+        defaultProviderId={seed.defaultProviderId}
         defaultEnvironment={seed.environment}
         layout="document"
         focusRequest={spawn.focusRequest}
-        draftKey={`harbor:new:${seed.projectId}`}
-        placeholder="Describe the work for this thread…"
+        draftKey={`harbor:new:${seed.defaultProviderId ?? "thread"}:${seed.projectId}`}
+        placeholder={seed.placeholder ?? "Describe the work for this thread…"}
         onSubmit={spawn.submit}
       />
     </Modal>

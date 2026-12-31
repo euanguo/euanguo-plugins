@@ -29,6 +29,7 @@ export const HOST_BADGE_STYLES = ["icon", "label"] as const;
 export const WORKSPACE_ROW_LAYOUT_OPTIONS = ["single-line", "two-line"] as const;
 export const WORKSPACE_META_ALIGN_OPTIONS = ["left", "spread", "right"] as const;
 export const WORKSPACE_GLYPH_MODES = ["separate", "merged"] as const;
+export const BOT_STATUS_DISPLAY_MODES = ["badge", "separate"] as const;
 export const WORKSPACE_ACTIONS_VISIBILITIES = ["always", "hover", "off"] as const;
 export const DIFF_DISPLAY_MODES = ["full", "compact", "major-only", "dot"] as const;
 export const DIFF_MAJOR_THRESHOLD = 50;
@@ -91,6 +92,7 @@ export type HostBadgeStyle = (typeof HOST_BADGE_STYLES)[number];
 export type WorkspaceRowLayoutMode = (typeof WORKSPACE_ROW_LAYOUT_OPTIONS)[number];
 export type WorkspaceMetaAlign = (typeof WORKSPACE_META_ALIGN_OPTIONS)[number];
 export type WorkspaceGlyphMode = (typeof WORKSPACE_GLYPH_MODES)[number];
+export type BotStatusDisplayMode = (typeof BOT_STATUS_DISPLAY_MODES)[number];
 export type WorkspaceActionsVisibility = (typeof WORKSPACE_ACTIONS_VISIBILITIES)[number];
 export type DiffDisplayMode = (typeof DIFF_DISPLAY_MODES)[number];
 export type WorkspaceRowBadge = (typeof WORKSPACE_ROW_BADGE_OPTIONS)[number];
@@ -179,6 +181,7 @@ export const SIDEBAR_SECTION_IDS = [
   "featuresSwitch",
   "pinned",
   "groupTabs",
+  "bots",
   "working",
   "snoozed",
   "settled",

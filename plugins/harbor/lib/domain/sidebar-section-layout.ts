@@ -58,6 +58,14 @@ export const SIDEBAR_SECTIONS: readonly SidebarSectionDefinition[] = [
     description: "Horizontal All / Group scope filter tabs with optional toolbar controls.",
   },
   {
+    id: "bots",
+    label: "Bots",
+    shortLabel: "Bots",
+    scopeTag: "Tree & Workspaces",
+    description:
+      "Server-placed personal bots grouped into a collapsible section; auto-hides when zero bots exist.",
+  },
+  {
     id: "working",
     label: "Active strip",
     shortLabel: "Active",
@@ -94,6 +102,7 @@ const SIDEBAR_SECTION_FORMS_MAP: Readonly<
   featuresSwitch: ["always", "auto"],
   pinned: ["all-groups", "active-group"],
   groupTabs: ["always", "with-groups"],
+  bots: ["all-groups", "active-group"],
   modeSwitcher: ["full", "compact"],
 };
 
@@ -111,6 +120,10 @@ const FORM_LABELS_BY_ID: Readonly<
   groupTabs: {
     always: "Always show strip",
     "with-groups": "Only when groups exist",
+  },
+  bots: {
+    "all-groups": "All groups (always reachable)",
+    "active-group": "Current group tab only",
   },
   modeSwitcher: {
     full: "Standard bar",
@@ -151,7 +164,12 @@ type MutableSectionLayout = Record<SidebarSectionZone, SidebarSectionToken[]>;
 type DefaultStoredSectionLayout = Readonly<Record<SidebarSectionZone, readonly string[]>>;
 
 export const DEFAULT_STORED_SECTION_LAYOUT: DefaultStoredSectionLayout = {
-  top: ["featuresSwitch:always", "pinned:all-groups", "groupTabs:always"],
+  top: [
+    "bots:all-groups",
+    "featuresSwitch:always",
+    "pinned:all-groups",
+    "groupTabs:always",
+  ],
   before: [],
   after: ["snoozed", "settled"],
   bottom: ["modeSwitcher:full"],
@@ -204,6 +222,16 @@ export function resolveSidebarSectionLayout(
     layout[zone].push(token);
   };
 
+  const placeAt = (
+    zone: SidebarSectionZone,
+    index: number,
+    token: SidebarSectionToken,
+  ) => {
+    if (placed.has(token.id)) return;
+    placed.add(token.id);
+    layout[zone].splice(Math.min(index, layout[zone].length), 0, token);
+  };
+
   const hasStoredZones = SIDEBAR_SECTION_ZONES.some(
     (zone) => Array.isArray(source[zone]) && (source[zone]?.length ?? 0) > 0,
   );
@@ -217,11 +245,11 @@ export function resolveSidebarSectionLayout(
     }
   }
 
-  // Forward compatibility: any omitted section inherits its default zone cleanly.
+  // Forward compatibility: any omitted section inherits its default zone and slot cleanly.
   for (const zone of SIDEBAR_SECTION_ZONES) {
-    for (const raw of defaults[zone]) {
+    for (const [index, raw] of defaults[zone].entries()) {
       const token = parseSectionToken(raw);
-      if (token !== null) place(zone, token);
+      if (token !== null) placeAt(zone, index, token);
     }
   }
 
@@ -385,6 +413,7 @@ export function setSidebarSectionVisible(
 }
 
 export type PinnedSectionScope = "off" | "all-groups" | "active-group";
+export type BotsSectionScope = "off" | "all-groups" | "active-group";
 
 function readSectionChoice<A extends string, B extends string>(
   layout: SidebarSectionLayout,
@@ -402,6 +431,9 @@ export const featuresSurfaceModeFromLayout = (layout: SidebarSectionLayout) =>
 
 export const pinnedScopeFromLayout = (layout: SidebarSectionLayout): PinnedSectionScope =>
   readSectionChoice(layout, "pinned", "active-group", "all-groups");
+
+export const botsScopeFromLayout = (layout: SidebarSectionLayout): BotsSectionScope =>
+  readSectionChoice(layout, "bots", "active-group", "all-groups");
 
 export const groupTabsVisibilityFromLayout = (layout: SidebarSectionLayout) =>
   readSectionChoice(layout, "groupTabs", "with-groups", "always");

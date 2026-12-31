@@ -3,6 +3,7 @@ import type {
   PluginSidebarThread,
 } from "@get-bb/plugin-sdk/app";
 import type { ThreadFamily } from "./inbox.ts";
+import { isBotFamily } from "./bots.ts";
 import { rollupThreads, mergeRollups, type StatusRollup } from "./rollup.ts";
 import {
   NO_WORKSPACE_REF,
@@ -391,10 +392,18 @@ function buildProjectNode(input: ProjectRow & {
   );
   const inFeatures =
     leadFeatureId === null ? null : { count: featureIds.length, featureId: leadFeatureId };
-  if (familiesByKey.has(NO_WORKSPACE_KEY)) {
+  const noWorkspaceFamilies = familiesByKey.get(NO_WORKSPACE_KEY);
+  if (noWorkspaceFamilies !== undefined) {
+    const allBots =
+      noWorkspaceFamilies.length > 0 &&
+      noWorkspaceFamilies.every((family) => isBotFamily(family));
     refsByKey.set(NO_WORKSPACE_KEY, {
       ...NO_WORKSPACE_REF,
-      label: project.isPersonal ? "Personal workspace" : "Workspace",
+      label: allBots
+        ? "Bots"
+        : project.isPersonal
+          ? "Personal workspace"
+          : "No workspace",
     });
   }
 

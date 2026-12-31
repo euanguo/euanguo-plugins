@@ -29,6 +29,7 @@ import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  BOT_STATUS_DISPLAY_MODES,
   WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
@@ -82,6 +83,7 @@ export const APPEARANCE_DEFAULTS: Readonly<AppearanceValues> = {
   workspaceRowLayout: "two-line",
   workspaceMetaAlign: "spread",
   workspaceGlyphMode: "separate",
+  botStatusDisplay: "badge",
   workspaceActionsVisibility: "always",
   workspaceHostScope: "remote-only",
   workspaceHostStyle: "icon",
@@ -140,6 +142,8 @@ export function validAppearanceValue(
       return isOption(value, WORKSPACE_META_ALIGN_OPTIONS);
     case "workspaceGlyphMode":
       return isOption(value, WORKSPACE_GLYPH_MODES);
+    case "botStatusDisplay":
+      return isOption(value, BOT_STATUS_DISPLAY_MODES);
     case "workspaceActionsVisibility":
       return isOption(value, WORKSPACE_ACTIONS_VISIBILITIES);
     case "workspaceHostScope":

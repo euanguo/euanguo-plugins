@@ -95,6 +95,34 @@ visible and truncating `subjects` past 25 items.
 owners. The mode changes only where conversations are drawn: Threads expands a
 workspace into thread families and keeps Pinned above the tree; Workspaces stops
 at the workspace and draws its conversations as tabs under the thread header.
+
+Server-placed personal **Bots** (`providerId === "bb--bots"`, `environment === null`)
+live outside physical git workspaces. Harbor registers `"bots"` as a first-class
+composable section in `sidebarSectionLayout` (`top[0]` as `"bots:all-groups"` by
+default — also inserted at `top[0]` for older saved layouts that omit `"bots"`,
+supporting `"all-groups"` and `"active-group"` forms, auto-hiding at zero bots,
+and staying visible across both `Projects` and `Features` surfaces to prevent
+layout shift when toggling the switcher). In both **Threads** and **Workspaces**
+modes, `extractBotFamilies` (`lib/domain/bots.ts`) isolates unpinned Bot families
+into `BotsSection` — preventing single-checkout projects from splitting into
+artificial multi-workspace trees while preserving single-instance `FamilyRow`
+deduplication (`Pinned` wins over `Bots` in Threads mode; `Workspaces` omits
+`Pinned` so pinned Bots remain visible in `Bots`; `Focus` leaves Bots in
+attention lanes). When `"bots"` is hidden by the user, fallback `NO_WORKSPACE_KEY`
+buckets label pure-Bot groups `"Bots"` (icon `"Bot"`) and non-Bot environmentless
+groups `"No workspace"`. `ProviderGlyph` forwards `threadId` to
+`experimental_ProviderIcon` so BB's `agentPresentation` custom Bot avatars render
+across sidebar rows and header tabs; `ThreadCard` and `ChildThreadRow` always
+render the Bot avatar (`size-4` / `size-3.5`) for `isBotThread` threads
+(independent of the generic `provider` row token, suppressing duplicate
+trailing provider icons). The configurable `botStatusDisplay` preference
+(`"badge"` default | `"separate"`) controls whether active status renders as a
+top-right corner dot (`ring-[1.5px] ring-sidebar`, hidden when idle/stale)
+directly on the leading Bot avatar to save horizontal space, or in a separate
+leading status column beside the avatar; `WorkspaceTabs` / `WorkspaceBreadcrumb` resolve environmentless threads
+through virtual workspace keys (`__bots__` and `__no_workspace__:<projectId>`)
+so sibling Bots remain switchable and launchable (`defaultProviderId: "bb--bots"`)
+in the header strip.
 In Workspaces mode, `variant="card"` uses an independent 1-line or auto-collapsing
 2-line layout (`workspaceRowLayout`, shared via `hasWorkspaceCardSecondLine`
 between live rows and Harbor Studio's `WorkspaceRowsPreview`): line 1 shows the

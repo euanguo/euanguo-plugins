@@ -64,6 +64,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "groupTabs"), true);
     assert.equal(prefs.worktreeGrouping, "flat");
     assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "pinned"), true);
+    assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "bots"), true);
     assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "working"), false);
     assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "snoozed"), true);
     assert.equal(isSidebarSectionVisible(prefs.sidebarSectionLayout, "settled"), true);
@@ -83,6 +84,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.showFeatureLinkRow, true);
     assert.equal(prefs.workspaceRowLayout, "two-line");
     assert.equal(prefs.workspaceGlyphMode, "separate");
+    assert.equal(prefs.botStatusDisplay, "badge");
     assert.equal(prefs.workspaceActionsVisibility, "always");
     assert.equal(prefs.workspaceHostScope, "remote-only");
     assert.equal(prefs.workspaceHostStyle, "icon");
@@ -207,6 +209,7 @@ describe("resolveHarborPreferences", () => {
       headerWorkspaceTabs: 123,
       workspaceRowLayout: "three-line",
       workspaceGlyphMode: "stacked",
+      botStatusDisplay: "hidden",
       workspaceActionsVisibility: "sometimes",
       workspaceHostScope: "never",
       workspaceHostStyle: "badge",
@@ -222,6 +225,7 @@ describe("resolveHarborPreferences", () => {
     assert.equal(prefs.headerWorkspaceTabs, "auto");
     assert.equal(prefs.workspaceRowLayout, "two-line");
     assert.equal(prefs.workspaceGlyphMode, "separate");
+    assert.equal(prefs.botStatusDisplay, "badge");
     assert.equal(prefs.workspaceActionsVisibility, "always");
     assert.equal(prefs.workspaceHostScope, "remote-only");
     assert.equal(prefs.workspaceHostStyle, "icon");

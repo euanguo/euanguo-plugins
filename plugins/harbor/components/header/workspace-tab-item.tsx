@@ -11,6 +11,7 @@ import { WorkspaceFamilyMenu } from "@/components/header/workspace-family-menu";
 import { ProviderGlyph, type ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import { RowMenu, type RowMenuItem } from "@/components/inbox/row-context-menu";
 import { Icon } from "@bb-ui/icon";
+import { isBotThread } from "@/lib/domain/bots";
 import { threadLinkUrl } from "@/lib/domain/thread-link";
 import {
   tabsToClose,
@@ -333,9 +334,11 @@ export function WorkspaceTabItem({
         <span className={SLOT_CLASS}>
           <span className={SLOT_GLYPH_CLASS}>
             <ProviderGlyph
+              threadId={tab.thread.id}
               providerId={tab.thread.providerId}
               provider={providerInfoById.get(tab.thread.providerId)}
-              className="size-3"
+              className={isBotThread(tab.thread) ? "size-3.5" : "size-3"}
+              iconClassName={isBotThread(tab.thread) ? "size-3.5" : undefined}
               interactive={false}
             />
           </span>

@@ -23,6 +23,7 @@ import {
 import type { harborRpcContract } from "@/server/contract";
 import { WorkspaceMenu } from "@/components/header/WorkspaceMenu";
 import { WorkspaceTabStrip } from "@/components/header/WorkspaceTabStrip";
+import { NewThreadDialog, type NewThreadSeed } from "@/components/inbox/new-thread-dialog";
 import { RemoveWorktreeDialog } from "@/components/inbox/remove-worktree-dialog";
 import { HarborTooltipProvider } from "@/components/ui/tooltip";
 import { Icon } from "@bb-ui/icon";
@@ -31,9 +32,11 @@ import { useSidebarMode } from "@/hooks/use-sidebar-mode";
 import { useSharedHeaderWorkspaceTabsMode } from "@/lib/ui/workspace-index-store";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
+import { BOT_PROVIDER_ID } from "@/lib/domain/bots";
 import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import { formatLineCount } from "@/lib/domain/workspace";
 import {
+  BOTS_VIRTUAL_WORKSPACE_KEY,
   canParkWorkspaceTab,
   deferSettleUntilOpen,
   findDiffTabKey,
@@ -43,6 +46,7 @@ import {
   tabAfterBulkClose,
   tabAfterClose,
   takePendingSettle,
+  virtualWorkspaceKeyOfThread,
   workspaceTabs,
 } from "@/lib/domain/workspace-tabs";
 import { recordLastActive } from "@/lib/ui/last-active";
@@ -72,7 +76,8 @@ export function WorkspaceTabs({
   const headerTabsMode = useSharedHeaderWorkspaceTabsMode() ?? "auto";
   const rpc = useRpc<typeof harborRpcContract>();
   const [removing, setRemoving] = useState(false);
-  const { threads: hostThreads } = useSidebarThreads();
+  const [newChatSeed, setNewChatSeed] = useState<NewThreadSeed | null>(null);
+  const { threads: hostThreads, projects } = useSidebarThreads();
   const shelves = useThreadShelves();
   const ownership = useEffectiveWorkspaceOwnership();
   const actions = useThreadActions();
@@ -96,7 +101,11 @@ export function WorkspaceTabs({
     (thread === undefined
       ? undefined
       : (index.workspaceOfThread(thread) ?? undefined));
-  const workspaceKey = workspace?.key ?? null;
+  const virtualWorkspaceKey =
+    workspace === undefined && thread !== undefined
+      ? virtualWorkspaceKeyOfThread(thread)
+      : null;
+  const workspaceKey = workspace?.key ?? virtualWorkspaceKey;
   const changes = useWorkspaceChanges(
     workspace?.canonicalEnvironmentId ?? environmentId,
   );
@@ -140,7 +149,7 @@ export function WorkspaceTabs({
     isWorkspaceHeaderVisible({
       headerTabsMode,
       sidebarMode: mode,
-      hasWorkspace: workspace !== undefined,
+      hasWorkspace: workspaceKey !== null,
     }) && tabs.length > 0;
 
   useEffect(() => {
@@ -204,24 +213,27 @@ export function WorkspaceTabs({
     }
   }, [settle, tabs, threadId]);
 
-  if (!stripVisible || workspace === undefined) return null;
+  if (!stripVisible || workspaceKey === null) return null;
 
   const activeTabThreadId = activeRootId ?? threadId;
   const chats = tabs.map((tab) => tab.thread);
-  const diffTabKey = findDiffTabKey(panelTabs.tabs);
+  const diffTabKey = workspace === undefined ? null : findDiffTabKey(panelTabs.tabs);
   const targetEnvironmentId =
-    workspace.canonicalEnvironmentId ?? environmentId;
-  const hubDirectory = hubDirectoryForWorkspace({
-    featureId: workspace.featureId,
-    featureName:
-      workspace.featureId === null
-        ? null
-        : (index.featureNames?.get(workspace.featureId) ?? null),
-    parentKey: workspace.parentKey,
-    kind: workspace.kind,
-    label: workspace.label,
-    path: workspace.path,
-  });
+    workspace?.canonicalEnvironmentId ?? environmentId;
+  const hubDirectory =
+    workspace === undefined
+      ? ""
+      : hubDirectoryForWorkspace({
+          featureId: workspace.featureId,
+          featureName:
+            workspace.featureId === null
+              ? null
+              : (index.featureNames?.get(workspace.featureId) ?? null),
+          parentKey: workspace.parentKey,
+          kind: workspace.kind,
+          label: workspace.label,
+          path: workspace.path,
+        });
   /**
    * Settle a run of conversations at once.
    *
@@ -269,15 +281,41 @@ export function WorkspaceTabs({
         activeThreadId={threadId}
         activeTabId={activeRootId ?? threadId}
         activeFamily={activeFamily}
-        scopeKey={workspace.key}
+        scopeKey={workspaceKey}
         now={now}
         untitled={false}
         canParkTab={canParkTab}
-        onNewChat={() =>
-          navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
-            subPath: targetEnvironmentId ?? "",
-          })
-        }
+        onNewChat={() => {
+          if (workspace !== undefined) {
+            navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
+              subPath: targetEnvironmentId ?? "",
+            });
+            return;
+          }
+          const isBotsScope = workspaceKey === BOTS_VIRTUAL_WORKSPACE_KEY;
+          const targetProject =
+            (isBotsScope
+              ? projects.find((entry) => entry.isPersonal)
+              : projects.find((entry) => entry.id === thread?.projectId)) ??
+            projects.find((entry) => entry.id === thread?.projectId) ??
+            projects[0];
+          if (targetProject === undefined) {
+            actions.openNewThread({ focusPrompt: true });
+            return;
+          }
+          setNewChatSeed({
+            projectId: targetProject.id,
+            projectName: targetProject.name,
+            originLabel: isBotsScope ? "Personal bot" : targetProject.name,
+            ...(isBotsScope
+              ? {
+                  defaultProviderId: BOT_PROVIDER_ID,
+                  title: "New Bot",
+                  placeholder: "Give this Bot a role, goal, or first message…",
+                }
+              : {}),
+          });
+        }}
         onCloseTab={closeTab}
         onOpenTab={(tab) => navigate.toThread(tab.thread.id)}
         onOpenThread={(id) => navigate.toThread(id)}
@@ -305,65 +343,77 @@ export function WorkspaceTabs({
             .catch(() => toast.error("Could not batch settle idle conversations."));
         }}
         trailing={
-          <>
-            {workspace.featureId !== null ? (
-              <button
-                type="button"
-                title="Open Feature Hub"
-                aria-label="Open Feature Hub"
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
-                onClick={() =>
-                  panel.openTab({
-                    tab: FEATURE_HUB_TAB_REF,
-                    target: { directory: hubDirectory },
-                  })
-                }
-              >
-                <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-                <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
-              </button>
-            ) : null}
-            {diffTabKey === null ? null : (
-              <button
-                type="button"
-                title="All changes"
-                aria-label="All changes"
-                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
-                onClick={() => panel.selectTab(diffTabKey)}
-              >
-                <Icon name="GitBranch" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-                {/* A phone row spends its width on the conversation chip, so
-                    the counts go and the icon keeps the meaning. */}
-                <span className="[@media(pointer:coarse)]:hidden">
-                  {changes === null ||
-                  (changes.insertions === 0 && changes.deletions === 0) ? (
-                    "Changes"
-                  ) : (
-                    <span className="tabular-nums">
-                      <span className="text-success-foreground">
-                        +{formatLineCount(changes.insertions)}
-                      </span>{" "}
-                      <span className="text-destructive">
-                        -{formatLineCount(changes.deletions)}
+          workspace === undefined ? null : (
+            <>
+              {workspace.featureId !== null ? (
+                <button
+                  type="button"
+                  title="Open Feature Hub"
+                  aria-label="Open Feature Hub"
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
+                  onClick={() =>
+                    panel.openTab({
+                      tab: FEATURE_HUB_TAB_REF,
+                      target: { directory: hubDirectory },
+                    })
+                  }
+                >
+                  <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
+                  <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
+                </button>
+              ) : null}
+              {diffTabKey === null ? null : (
+                <button
+                  type="button"
+                  title="All changes"
+                  aria-label="All changes"
+                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
+                  onClick={() => panel.selectTab(diffTabKey)}
+                >
+                  <Icon name="GitBranch" className="size-3.5 [@media(pointer:coarse)]:size-5" />
+                  {/* A phone row spends its width on the conversation chip, so
+                      the counts go and the icon keeps the meaning. */}
+                  <span className="[@media(pointer:coarse)]:hidden">
+                    {changes === null ||
+                    (changes.insertions === 0 && changes.deletions === 0) ? (
+                      "Changes"
+                    ) : (
+                      <span className="tabular-nums">
+                        <span className="text-success-foreground">
+                          +{formatLineCount(changes.insertions)}
+                        </span>{" "}
+                        <span className="text-destructive">
+                          -{formatLineCount(changes.deletions)}
+                        </span>
                       </span>
-                    </span>
-                  )}
-                </span>
-              </button>
-            )}
-            <WorkspaceMenu
-              workspace={workspace}
-              environmentId={environmentId}
-              onRemoveWorktree={() => setRemoving(true)}
-            />
-          </>
+                    )}
+                  </span>
+                </button>
+              )}
+              <WorkspaceMenu
+                workspace={workspace}
+                environmentId={environmentId}
+                onRemoveWorktree={() => setRemoving(true)}
+              />
+            </>
+          )
         }
       />
-      <RemoveWorktreeDialog
-        open={removing}
-        environmentId={targetEnvironmentId}
-        label={workspace.label}
-        onClose={() => setRemoving(false)}
+      {workspace === undefined ? null : (
+        <RemoveWorktreeDialog
+          open={removing}
+          environmentId={targetEnvironmentId}
+          label={workspace.label}
+          onClose={() => setRemoving(false)}
+        />
+      )}
+      <NewThreadDialog
+        seed={newChatSeed}
+        onClose={() => setNewChatSeed(null)}
+        onCreated={(createdId) => {
+          setNewChatSeed(null);
+          if (createdId !== null) navigate.toThread(createdId);
+        }}
       />
     </HarborTooltipProvider>
   );

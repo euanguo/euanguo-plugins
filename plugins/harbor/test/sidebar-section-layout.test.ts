@@ -43,7 +43,7 @@ describe("sidebar section macro layout domain", () => {
     );
     assert.deepEqual(
       pinnedFirst.top.map((t) => t.id),
-      ["pinned", "featuresSwitch", "groupTabs"],
+      ["pinned", "bots", "featuresSwitch", "groupTabs"],
     );
 
     const scopedPins = setSidebarSectionForm(pinnedFirst, "pinned", "active-group");

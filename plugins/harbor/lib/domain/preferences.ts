@@ -14,12 +14,14 @@ import {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  BOT_STATUS_DISPLAY_MODES,
   WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_BADGE_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
+  type BotStatusDisplayMode,
   type WorkspaceRowBadge,
 } from "./constants.ts";
 import type {
@@ -70,12 +72,14 @@ export {
   SIDEBAR_TEXT_SIZE_OPTIONS,
   WORKSPACE_ACTIONS_VISIBILITIES,
   WORKSPACE_GLYPH_MODES,
+  BOT_STATUS_DISPLAY_MODES,
   WORKSPACE_META_ALIGN_OPTIONS,
   WORKSPACE_OWNERSHIP_OPTIONS,
   WORKSPACE_ROW_BADGE_OPTIONS,
   WORKSPACE_ROW_LAYOUT_OPTIONS,
   WORKTREE_GROUPING_OPTIONS,
   WORKTREE_LABEL_OPTIONS,
+  type BotStatusDisplayMode,
   type ChildExpansionOption,
   type DiffDisplayMode,
   type FeatureRowIcon,
@@ -372,6 +376,8 @@ export interface HarborPreferences {
   workspaceMetaAlign: WorkspaceMetaAlign;
   /** Leading glyph style on Workspaces mode cards (`separate` | `merged`). */
   workspaceGlyphMode: WorkspaceGlyphMode;
+  /** How Bot thread rows render their status dot (`badge` on avatar top-right, or `separate` column). */
+  botStatusDisplay: BotStatusDisplayMode;
   /** Visibility rule for inline quick actions on Workspace & worktree group rows. */
   workspaceActionsVisibility: WorkspaceActionsVisibility;
   /** Host badge visibility rule on Workspaces & worktree group rows. */
@@ -603,6 +609,11 @@ export function resolveHarborPreferences(
       values?.workspaceGlyphMode,
       WORKSPACE_GLYPH_MODES,
       "separate",
+    ),
+    botStatusDisplay: readOption(
+      values?.botStatusDisplay,
+      BOT_STATUS_DISPLAY_MODES,
+      "badge",
     ),
     workspaceActionsVisibility: readOption(
       values?.workspaceActionsVisibility,

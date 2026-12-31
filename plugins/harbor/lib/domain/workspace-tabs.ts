@@ -8,11 +8,16 @@ import { familyStatus, type FamilyStatusPresentation } from "./family-status.ts"
 import { sortByCreatedAtDescending } from "./inbox.ts";
 import type { ThreadShelf } from "./lifecycle.ts";
 import {
+  BOTS_VIRTUAL_WORKSPACE_KEY,
   compareWorkspaceTabThreads,
   computeHiddenAttention,
+  isVirtualWorkspaceKey,
+  noWorkspaceVirtualKey,
   resolveLandingThreadId,
   resolveWorkspaceFamilies,
   shouldSurfaceThread,
+  threadMatchesWorkspaceKey,
+  virtualWorkspaceKeyOfThread,
   type HiddenAttentionSummary,
   type OrphanRootReason,
 } from "./workspace-family-view.ts";
@@ -87,6 +92,12 @@ export function nextWorkspaceTabStripCompact(
  */
 export type WorkspaceOfThread = Pick<WorkspaceIndex, "workspaceOfThread">;
 
+export {
+  BOTS_VIRTUAL_WORKSPACE_KEY,
+  isVirtualWorkspaceKey,
+  noWorkspaceVirtualKey,
+  virtualWorkspaceKeyOfThread,
+};
 export type { OrphanRootReason };
 
 export interface WorkspaceTabsOptions {
@@ -112,7 +123,7 @@ function threadBelongsToWorkspace(
 ): boolean {
   return (
     (!thread.isArchived || parkedThreadIds?.has(thread.id) === true) &&
-    index.workspaceOfThread(thread)?.key === workspaceKey
+    threadMatchesWorkspaceKey(thread, workspaceKey, index)
   );
 }
 

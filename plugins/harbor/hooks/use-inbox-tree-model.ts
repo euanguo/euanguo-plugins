@@ -18,6 +18,7 @@ import {
 } from "@/lib/domain/organization";
 import { buildInboxView, resolveFeaturesSurfaceVisible } from "@/lib/domain/inbox-view";
 import {
+  botsScopeFromLayout,
   featuresSurfaceModeFromLayout,
   groupTabsVisibilityFromLayout,
   isSidebarSectionVisible,
@@ -112,6 +113,7 @@ export function useInboxTreeModel(input: {
     preferences.sidebarSectionLayout,
   );
   const pinnedScope = pinnedScopeFromLayout(preferences.sidebarSectionLayout);
+  const botsScope = botsScopeFromLayout(preferences.sidebarSectionLayout);
   const groupTabsMode = groupTabsVisibilityFromLayout(
     preferences.sidebarSectionLayout,
   );
@@ -361,6 +363,7 @@ export function useInboxTreeModel(input: {
         showFeaturesSurface: featuresSurfaceMode,
         worktreeGrouping: preferences.worktreeGrouping,
         pinnedScope,
+        botsScope,
         showWorkingSection,
         hideAllGroupTabWhenGrouped: preferences.hideAllGroupTabWhenGrouped,
         groupTabsVisible,
@@ -390,6 +393,7 @@ export function useInboxTreeModel(input: {
       organizationIds,
       paths,
       pinnedScope,
+      botsScope,
       preferences.groupByRepository,
       preferences.hideAllGroupTabWhenGrouped,
       preferences.worktreeGrouping,
@@ -506,6 +510,7 @@ export function useInboxTreeModel(input: {
           viewModel.pinnedFamilies.length === 0 &&
           parkedTotal === 0
         : viewModel.treeNodes.length === 0 &&
+          viewModel.botEntries.length === 0 &&
           viewModel.workingEntries.length === 0 &&
           viewModel.pinnedFamilies.length === 0 &&
           parkedTotal === 0;

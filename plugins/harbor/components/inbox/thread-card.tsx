@@ -28,6 +28,7 @@ import {
 import { StatusOrTime } from "@/components/inbox/status-slot";
 import { ChildThreadRow } from "@/components/inbox/thread-child-row";
 import { ThreadRowMenu } from "@/components/inbox/thread-menu-items";
+import { isBotThread } from "@/lib/domain/bots";
 import { ThreadRowLines, type ThreadRowTokenSlots } from "@/components/inbox/thread-row-lines";
 import { ThreadRowLink } from "@/components/inbox/thread-row-link";
 import { useTreeActions, useTreeLiveState } from "@/components/inbox/tree-row-handlers-context";
@@ -283,12 +284,30 @@ export const ThreadCard = memo(function ThreadCard({
     const info = treeActions.threadFeatureLink?.(thread) ?? null;
     return info?.kind === "linked" ? info : null;
   })();
+  const isBot = isBotThread(thread);
+  const botAvatar = isBot ? (
+    <ProviderGlyph
+      threadId={thread.id}
+      providerId={thread.providerId}
+      provider={providerInfoById.get(thread.providerId)}
+      interactive={false}
+      className="size-4 shrink-0"
+      iconClassName="size-4"
+    />
+  ) : null;
+  const botStatusOnAvatar =
+    isBot &&
+    preferences.botStatusDisplay === "badge" &&
+    !selectionMode &&
+    statusDisplay !== "off";
+  const titleBotAvatar = botStatusOnAvatar ? null : botAvatar;
 
   const slots: ThreadRowTokenSlots = {
     status: selectionMode ? null : (
       <FamilyStatusIcon
         status={familyState}
         variant={statusDisplay}
+        avatar={botStatusOnAvatar ? botAvatar : undefined}
         draggable={reorderEnabled}
         reorderHelp={
           reorderEnabled
@@ -324,7 +343,7 @@ export const ThreadCard = memo(function ThreadCard({
         </span>
       ) : null,
     title:
-      linkedFeature === null ? (
+      linkedFeature === null && titleBotAvatar === null ? (
         <span
           title={title}
           className={cn(
@@ -337,6 +356,7 @@ export const ThreadCard = memo(function ThreadCard({
         </span>
       ) : (
         <span className="flex min-w-0 items-center gap-1.5">
+          {titleBotAvatar}
           <span
             title={title}
             className={cn(
@@ -347,25 +367,27 @@ export const ThreadCard = memo(function ThreadCard({
           >
             {title}
           </span>
-          <button
-            type="button"
-            data-harbor-linked-feature={linkedFeature.id}
-            title={`Linked to Feature "${linkedFeature.name}" — open Feature Hub`}
-            disabled={selectionMode}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              treeActions.onOpenFeatureHub?.(linkedFeature.id, "threads");
-            }}
-            className={cn(
-              interactiveTokenClass,
-              "inline-flex max-w-[6.5rem] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0 text-[10px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-state-hover hover:text-foreground",
-              selectionMode && "pointer-events-none opacity-40",
-            )}
-          >
-            <Icon name="Layers" className="size-2.5 shrink-0" aria-hidden />
-            <span className="truncate">{linkedFeature.name}</span>
-          </button>
+          {linkedFeature === null ? null : (
+            <button
+              type="button"
+              data-harbor-linked-feature={linkedFeature.id}
+              title={`Linked to Feature "${linkedFeature.name}" — open Feature Hub`}
+              disabled={selectionMode}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                treeActions.onOpenFeatureHub?.(linkedFeature.id, "threads");
+              }}
+              className={cn(
+                interactiveTokenClass,
+                "inline-flex max-w-[6.5rem] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0 text-[10px] font-medium text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-state-hover hover:text-foreground",
+                selectionMode && "pointer-events-none opacity-40",
+              )}
+            >
+              <Icon name="Layers" className="size-2.5 shrink-0" aria-hidden />
+              <span className="truncate">{linkedFeature.name}</span>
+            </button>
+          )}
         </span>
       ),
     time: showRootTime ? (
@@ -498,8 +520,9 @@ export const ThreadCard = memo(function ThreadCard({
       )
     ) : null,
     provider:
-      showProviderElement && !showChildrenChip ? (
+      showProviderElement && !showChildrenChip && !isBot ? (
         <ProviderGlyph
+          threadId={thread.id}
           providerId={thread.providerId}
           provider={providerInfoById.get(thread.providerId)}
           className="size-3 opacity-75"

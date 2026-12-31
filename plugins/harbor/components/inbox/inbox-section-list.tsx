@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
+import { BotsSection } from "@/components/inbox/bots-section";
 import { FeaturesSwitch } from "@/components/inbox/features-switch";
 import { GroupTabs } from "@/components/inbox/group-tabs";
 import { CHROME_EDGE_CLASS } from "@/components/inbox/inbox-layout";
@@ -39,6 +40,7 @@ export interface InboxMacroSlots {
     readonly props: Omit<ComponentProps<typeof GroupTabs>, "children">;
     readonly children: ReactNode;
   };
+  readonly bots: ComponentProps<typeof BotsSection>;
   readonly working: {
     readonly entries: readonly WorkingEntry[];
   };
@@ -75,7 +77,7 @@ function StickyListWrapper({
   return (
     <div
       className={cn(
-        "shrink-0 overflow-y-auto",
+        "shrink-0 overflow-x-hidden overflow-y-auto",
         maxHeightClass,
         zone === "top" ? "pb-1.5" : "border-t border-sidebar-border/60 py-1",
         CHROME_EDGE_CLASS,
@@ -155,6 +157,22 @@ export function InboxSectionList({
                 <GroupTabs {...slots.groupTabs.props}>
                   {slots.groupTabs.children}
                 </GroupTabs>
+              </div>
+            );
+          }
+
+          case "bots": {
+            if (
+              slots.firstLevel === "focus" ||
+              slots.bots.entries.length === 0
+            ) {
+              return null;
+            }
+            return (
+              <div key={token.id} data-harbor-section="bots">
+                <StickyListWrapper zone={zone} maxHeightClass="max-h-[34vh]">
+                  <BotsSection {...slots.bots} />
+                </StickyListWrapper>
               </div>
             );
           }

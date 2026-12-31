@@ -41,6 +41,11 @@ export function workingSectionCollapseKey(): string {
   return "__working_section__";
 }
 
+/** Collapse key for the collapsible Bots section in Tree & Workspaces modes. */
+export function botsSectionCollapseKey(): string {
+  return "__bots_section__";
+}
+
 /** Collapse key for one Focus mode lane (`attention`, `working`, `recent`). */
 export function focusLaneCollapseKey(laneId: string): string {
   return `focus:${laneId}`;

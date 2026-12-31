@@ -12,7 +12,7 @@ import {
 describe("appearance:v2 domain model", () => {
   it("stores under appearance:v2 with curated keys only and zero hex overrides", () => {
     assert.equal(APPEARANCE_KV_KEY, "appearance:v2");
-    assert.equal(APPEARANCE_KEYS.length, 47);
+    assert.equal(APPEARANCE_KEYS.length, 48);
     for (const key of APPEARANCE_KEYS) {
       assert.equal(key.endsWith("Color"), false);
     }
@@ -135,6 +135,9 @@ describe("appearance:v2 domain model", () => {
     assert.equal(validAppearanceValue("workspaceRowLayout", "three-line"), false);
     assert.equal(validAppearanceValue("workspaceGlyphMode", "merged"), true);
     assert.equal(validAppearanceValue("workspaceGlyphMode", "stacked"), false);
+    assert.equal(validAppearanceValue("botStatusDisplay", "badge"), true);
+    assert.equal(validAppearanceValue("botStatusDisplay", "separate"), true);
+    assert.equal(validAppearanceValue("botStatusDisplay", "hidden"), false);
     assert.equal(validAppearanceValue("workspaceActionsVisibility", "hover"), true);
     assert.equal(validAppearanceValue("workspaceActionsVisibility", "never"), false);
     assert.equal(validAppearanceValue("workspaceHostScope", "remote-only"), true);
