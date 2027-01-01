@@ -172,8 +172,8 @@ export function resolveActiveProvider(
 ): PickerProvider | null {
   const tabs = providerTabs(root);
   if (tabs.length > 0) {
-    // Prefer `aria-pressed="true"` because dedicated mode swaps native
-    // `border-foreground` highlight classes while leaving React's pressed state intact.
+    // Prefer `aria-pressed="true"` as React's authoritative active tab state,
+    // falling back to `border-foreground` for legacy markup.
     const active =
       tabs.find((tab) => tab.getAttribute("aria-pressed") === "true") ??
       tabs.find((tab) => tab.classList.contains("border-foreground"));
@@ -1123,6 +1123,7 @@ export class PickerProMenu {
     const tab = this.doc.createElement("button");
     tab.type = "button";
     tab.setAttribute(TAB_ATTR, "");
+    tab.setAttribute("aria-pressed", "false");
     tab.title = title;
     tab.setAttribute("aria-label", title);
 
@@ -1224,27 +1225,20 @@ export class PickerProMenu {
 
   private setTabActive(active: boolean): void {
     if (!this.tab) return;
+    // Never mutate React-owned native tab classes (`border-foreground` /
+    // `text-foreground`). While dedicated mode is active, picker.css hides
+    // native tab underlines declaratively via `[data-mpp-dedicated="true"]`,
+    // so exiting or tearing down can never restore a stale `this.provider`
+    // underline over React's newly selected tab.
+    this.tab.classList.toggle("border-foreground", active);
+    this.tab.classList.toggle("text-foreground", active);
+    this.tab.classList.toggle("border-transparent", !active);
+    this.tab.classList.toggle("text-muted-foreground", !active);
+    this.tab.setAttribute("aria-pressed", String(active));
     if (active) {
-      this.tab.classList.remove("border-transparent", "text-muted-foreground");
-      this.tab.classList.add("border-foreground", "text-foreground");
       this.tab.dataset.mppActive = "true";
-      for (const tab of this.root ? providerTabs(this.root) : []) {
-        tab.classList.remove("border-foreground", "text-foreground");
-        tab.classList.add("border-transparent", "text-muted-foreground");
-      }
-      return;
-    }
-    this.tab.classList.remove("border-foreground", "text-foreground");
-    this.tab.classList.add("border-transparent", "text-muted-foreground");
-    delete this.tab.dataset.mppActive;
-    if (!this.root || !this.provider) return;
-    for (const tab of providerTabs(this.root)) {
-      const isActive =
-        normalizeTabTitle(tab.title) === this.provider.displayName;
-      tab.classList.toggle("border-foreground", isActive);
-      tab.classList.toggle("text-foreground", isActive);
-      tab.classList.toggle("border-transparent", !isActive);
-      tab.classList.toggle("text-muted-foreground", !isActive);
+    } else {
+      delete this.tab.dataset.mppActive;
     }
   }
 

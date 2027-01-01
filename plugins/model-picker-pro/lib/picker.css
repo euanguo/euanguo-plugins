@@ -1,3 +1,16 @@
+/* Suppress native provider tab underline/highlight declaratively while the
+   dedicated tab is active, without mutating React-owned tab className. */
+[data-mpp-dedicated="true"] button[title][class*="border-b-2"]:not([data-mpp-tab]),
+.bb-mpp-dedicated-mode button[title][class*="border-b-2"]:not([data-mpp-tab]) {
+  border-bottom-color: transparent !important;
+  color: var(--muted-foreground, var(--subtle-foreground, inherit)) !important;
+}
+
+[data-mpp-dedicated="true"] button[title][class*="border-b-2"]:not([data-mpp-tab]):hover,
+.bb-mpp-dedicated-mode button[title][class*="border-b-2"]:not([data-mpp-tab]):hover {
+  color: var(--foreground, inherit) !important;
+}
+
 /* Dedicated mode hides the native model list and "More models" trigger cleanly.
    Using data-mpp-dedicated ensures React re-renders on PopoverContent className
    cannot wipe the hiding selector. */

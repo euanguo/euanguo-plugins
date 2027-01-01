@@ -1033,4 +1033,84 @@ describe("PickerProMenu", () => {
       assert.equal(star.getAttribute("tabindex"), "-1");
     }
   });
+
+  it("never overwrites React-owned tab underline classes when switching to an unmapped or empty-catalog provider", async () => {
+    state = {
+      ...state,
+      providers: [
+        makeProvider(),
+        makeProvider({
+          id: "provider-b",
+          displayName: "Provider B",
+          models: [],
+          more: [],
+        }),
+      ],
+    };
+    controller!.start();
+
+    const tabs = doc.querySelectorAll<HTMLButtonElement>(
+      '[role="group"][aria-label="Providers"] button:not([data-mpp-tab])',
+    );
+    const tabA = tabs[0]!;
+    const tabB = tabs[1]!;
+    assert.ok(doc.querySelector(`[${TAB_ATTR}]`));
+
+    // Simulate React switching active tab from Provider A to empty-catalog Provider B
+    // while visible rows are still non-empty (rows.length > 0 && mapped.size === 0).
+    tabA.setAttribute("aria-pressed", "false");
+    tabA.classList.remove("border-foreground", "text-foreground");
+    tabA.classList.add("border-transparent", "text-muted-foreground");
+    tabB.setAttribute("aria-pressed", "true");
+    tabB.classList.remove("border-transparent", "text-muted-foreground");
+    tabB.classList.add("border-foreground", "text-foreground");
+    await flushRafs();
+
+    // Plugin tears down its own tab/decorations, leaving React's underline on Provider B intact.
+    assert.equal(doc.querySelector(`[${TAB_ATTR}]`), null);
+    assert.equal(tabB.classList.contains("border-foreground"), true);
+    assert.equal(tabB.classList.contains("text-foreground"), true);
+    assert.equal(tabA.classList.contains("border-foreground"), false);
+    assert.equal(tabA.classList.contains("border-transparent"), true);
+  });
+
+  it("keeps native tab classes untouched while entering and exiting dedicated mode", async () => {
+    controller!.start();
+    const popover = doc.querySelector<HTMLElement>(".model-picker-popover")!;
+    const quickTab = doc.querySelector<HTMLButtonElement>(`[${TAB_ATTR}]`)!;
+    const tabs = doc.querySelectorAll<HTMLButtonElement>(
+      '[role="group"][aria-label="Providers"] button:not([data-mpp-tab])',
+    );
+    const tabA = tabs[0]!;
+    const tabB = tabs[1]!;
+
+    assert.equal(quickTab.getAttribute("aria-pressed"), "false");
+
+    // Enter dedicated mode: only the plugin-owned tab flips classes and aria-pressed.
+    quickTab.click();
+    assert.equal(popover.getAttribute(DEDICATED_ATTR), "true");
+    assert.equal(quickTab.getAttribute("aria-pressed"), "true");
+    assert.equal(quickTab.dataset.mppActive, "true");
+    assert.equal(quickTab.classList.contains("border-foreground"), true);
+    assert.equal(tabA.classList.contains("border-foreground"), true);
+    assert.equal(tabA.classList.contains("text-foreground"), true);
+
+    // Switch directly from dedicated mode to an unknown provider (not in state.providers).
+    tabA.setAttribute("aria-pressed", "false");
+    tabA.classList.remove("border-foreground", "text-foreground");
+    tabA.classList.add("border-transparent", "text-muted-foreground");
+    tabB.setAttribute("aria-pressed", "true");
+    tabB.classList.remove("border-transparent", "text-muted-foreground");
+    tabB.classList.add("border-foreground", "text-foreground");
+    state = { ...state, providers: [makeProvider()] };
+    tabB.click();
+    await flushRafs();
+
+    assert.equal(popover.hasAttribute(DEDICATED_ATTR), false);
+    assert.equal(doc.querySelector(`[${TAB_ATTR}]`), null);
+    assert.equal(tabB.classList.contains("border-foreground"), true);
+    assert.equal(tabB.classList.contains("text-foreground"), true);
+    assert.equal(tabA.classList.contains("border-foreground"), false);
+    assert.equal(tabA.classList.contains("border-transparent"), true);
+  });
 });
