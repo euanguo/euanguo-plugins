@@ -1,0 +1,50 @@
+[data-poteto-guide-flex="true"] {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Keep the injected header button aligned with BB's right-panel toggle across skins. */
+[data-poteto-guide-header-btn="true"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  color: color-mix(in srgb, var(--foreground) 58%, transparent);
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+[data-poteto-guide-header-btn="true"]:hover {
+  background: var(--state-hover, color-mix(in srgb, var(--foreground) 8%, transparent));
+  color: var(--muted-foreground, var(--foreground));
+}
+
+[data-poteto-guide-header-btn="true"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--ring, currentColor);
+}
+
+[data-poteto-guide-header-btn="true"] svg {
+  width: 16px;
+  height: 16px;
+  pointer-events: none;
+}
+
+@media (max-width: 767px) and (pointer: coarse) {
+  [data-poteto-guide-header-btn="true"] {
+    width: 36px;
+    height: 36px;
+  }
+
+  [data-poteto-guide-header-btn="true"] svg {
+    width: 20px;
+    height: 20px;
+  }
+}

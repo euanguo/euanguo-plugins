@@ -1,0 +1,21 @@
+{
+  "outDir": "bb-ui",
+  "items": [
+    "badge",
+    "button",
+    "card",
+    "coarse-pointer-sizing",
+    "collapsible",
+    "drawer",
+    "empty-state",
+    "icon",
+    "ime-keyboard",
+    "input",
+    "pill",
+    "scroll-area",
+    "separator",
+    "sheet",
+    "tooltip",
+    "use-compact-viewport"
+  ]
+}

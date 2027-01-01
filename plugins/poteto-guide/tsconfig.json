@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "paths": {
+      "@bb-ui/*": ["./bb-ui/components/ui/*"],
+      "@/*": ["./*"]
+    }
+  },
+  "include": [
+    "app.tsx",
+    "server.ts",
+    "lib/**/*.ts",
+    "server/**/*.ts",
+    "components/**/*.ts",
+    "components/**/*.tsx",
+    "bb-ui/**/*.ts",
+    "bb-ui/**/*.tsx",
+    "test/**/*.ts"
+  ]
+}
