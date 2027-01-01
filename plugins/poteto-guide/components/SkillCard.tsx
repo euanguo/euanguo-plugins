@@ -17,6 +17,11 @@ import {
 } from "@bb-ui/collapsible";
 import { Icon } from "@bb-ui/icon";
 import { Pill } from "@bb-ui/pill";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@bb-ui/tooltip";
 import { cn } from "../bb-ui/lib/utils";
 import {
   RELATION_KIND_LABELS,
@@ -35,7 +40,7 @@ export interface SkillCardProps {
   onJumpToSkill: (targetId: string) => void;
   onInsertText: (
     text: string,
-    options?: { closeAfter?: boolean; label?: string },
+    options?: { closeAfter?: boolean; label?: string; skillId?: string },
   ) => Promise<void>;
   cardRef?: (node: HTMLDivElement | null) => void;
 }
@@ -110,7 +115,58 @@ export function SkillCard({
               </button>
             </CollapsibleTrigger>
 
-            <div className="flex shrink-0 items-center gap-0.5 pr-1.5 pt-2">
+            <div className="flex shrink-0 items-center gap-1 pr-1.5 pt-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={hasComposer ? `插入 /${entry.id}` : `复制 /${entry.id}`}
+                onClick={() => {
+                  void onInsertText(`/${entry.id} `, {
+                    closeAfter: true,
+                    label: `/${entry.id}`,
+                    skillId: entry.id,
+                  });
+                }}
+                className="hidden sm:inline-flex"
+              >
+                <Icon
+                  name={hasComposer ? "Plus" : "Copy"}
+                  aria-hidden="true"
+                  className="size-3.5"
+                />
+                {hasComposer ? "插入" : "复制"}
+              </Button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={hasComposer ? `插入 /${entry.id}` : `复制 /${entry.id}`}
+                    onClick={() => {
+                      void onInsertText(`/${entry.id} `, {
+                        closeAfter: true,
+                        label: `/${entry.id}`,
+                        skillId: entry.id,
+                      });
+                    }}
+                    className={cn(
+                      COARSE_POINTER_COMPACT_ICON_BUTTON_CLASS,
+                      "text-muted-foreground hover:text-foreground sm:hidden",
+                    )}
+                  >
+                    <Icon
+                      name={hasComposer ? "Plus" : "Copy"}
+                      aria-hidden="true"
+                      className={COARSE_POINTER_COMPACT_ICON_SIZE_CLASS}
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top">
+                  {hasComposer ? `插入 /${entry.id}` : `复制 /${entry.id}`}
+                </TooltipContent>
+              </Tooltip>
               <Button
                 type="button"
                 variant="ghost"
@@ -247,6 +303,7 @@ export function SkillCard({
                       void onInsertText(`/${entry.id} `, {
                         closeAfter: true,
                         label: `/${entry.id}`,
+                        skillId: entry.id,
                       });
                     }}
                   >
@@ -281,6 +338,9 @@ export function SkillCard({
                         void onInsertText(entry.examplePrompt, {
                           closeAfter: true,
                           label: `/${entry.id} 示例`,
+                          skillId: entry.examplePrompt.startsWith(`/${entry.id}`)
+                            ? entry.id
+                            : undefined,
                         });
                       }}
                     >

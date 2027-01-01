@@ -21,7 +21,7 @@ export interface PotetoGuideDrawerProps {
   hasComposer: boolean;
   onInsertText: (
     text: string,
-    options?: { closeAfter?: boolean; label?: string },
+    options?: { closeAfter?: boolean; label?: string; skillId?: string },
   ) => Promise<void>;
 }
 

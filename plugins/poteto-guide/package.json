@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-poteto-guide",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Interactive right-side drawer (bottom drawer on mobile) explaining poteto-help and pstack skills, playbooks, and principles in plain Chinese with live local install status.",
   "license": "MIT",
   "author": "euanguo",

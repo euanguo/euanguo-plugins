@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   experimental_copyToClipboard,
   useComposers,
+  type ComposerMention,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import {
@@ -36,12 +37,34 @@ export function PotetoGuideOverlay() {
 
   const handleInsertText = async (
     text: string,
-    options?: { closeAfter?: boolean; label?: string },
+    options?: { closeAfter?: boolean; label?: string; skillId?: string },
   ): Promise<void> => {
     const displayLabel = options?.label ?? text.trim();
     if (targetComposer) {
       try {
-        targetComposer.insert(text, { at: "end" });
+        if (options?.skillId) {
+          const mention: ComposerMention = {
+            from: 0,
+            to: 0,
+            kind: "command",
+            trigger: "/",
+            name: options.skillId,
+            label: `/${options.skillId}`,
+            source: "skill",
+            origin: "user",
+            argumentHint: null,
+          };
+          const prefix = `/${options.skillId}`;
+          const rest = text.startsWith(prefix)
+            ? text.slice(prefix.length)
+            : ` ${text}`;
+          targetComposer.insert(
+            rest ? [mention, rest] : [mention, " "],
+            { at: "end" },
+          );
+        } else {
+          targetComposer.insert(text, { at: "end" });
+        }
         if (options?.closeAfter !== false) {
           closePotetoGuide();
         }

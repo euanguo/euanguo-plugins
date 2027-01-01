@@ -79,7 +79,7 @@ export interface GuideBodyProps {
   hasComposer: boolean;
   onInsertText: (
     text: string,
-    options?: { closeAfter?: boolean; label?: string },
+    options?: { closeAfter?: boolean; label?: string; skillId?: string },
   ) => Promise<void>;
 }
 
@@ -947,6 +947,7 @@ function PrincipleRow({
             void onInsertText(`/${item.id} `, {
               closeAfter: true,
               label: `/${item.id}`,
+              skillId: item.id,
             });
           }}
         >
