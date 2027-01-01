@@ -22,4 +22,4 @@ Multi-machine repository topology, adaptive incremental sync, and zero-GitHub mi
 
 Git project threads receive five statically mounted, strongly typed tools (`gangway_inspect`, `gangway_diff`, `gangway_sync`, `gangway_job`, `gangway_offload`) paired with the bundled `gangway` skill (`skills/gangway/SKILL.md`). Companion CLI commands run under `bb gangway <status|topology|diff|pull|push|migrate|offload|jobs|cleanup|traffic>`.
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the complete architecture, RPC contracts, and safety model.
+See [`docs/ARCHITECTURE.md`](https://github.com/euanguo/euanguo-plugins/blob/main/plugins/gangway/docs/ARCHITECTURE.md) for the complete architecture, RPC contracts, and safety model.
