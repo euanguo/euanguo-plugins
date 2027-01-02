@@ -12,6 +12,13 @@
  */
 import { APPEARANCE_DEFAULTS, resolveAppearance, type AppearanceValues } from "@/lib/domain/appearance";
 import { DEFAULT_AGENT_ACCESS_TIER, type AgentAccessTier } from "@/lib/domain/agent-access";
+import {
+  DEFAULT_CAPTAIN_SETTINGS,
+  type CaptainMemberRecord,
+  type CaptainRecord,
+  type CaptainSettings,
+  type CaptainWakeLogRecord,
+} from "@/lib/domain/captain";
 import type { Feature, FeatureAssignment, FeatureMember, FeatureRefLink } from "@/lib/domain/features";
 import type { FeatureDispatchPolicy, FeatureMetaSummary } from "@/lib/domain/feature-meta";
 import type { GroupAssignment, ProjectGroup } from "@/lib/domain/groups";
@@ -63,7 +70,17 @@ export type BootstrapScope =
   | "presets"
   | "features"
   | "nestMigration"
-  | "agentAccess";
+  | "agentAccess"
+  | "captain";
+
+export interface CaptainStateSlice {
+  readonly settings: CaptainSettings;
+  readonly captains: readonly CaptainRecord[];
+  readonly members: readonly CaptainMemberRecord[];
+  readonly pendingCounts: Readonly<Record<string, number>>;
+  readonly recentWakeLogs: readonly CaptainWakeLogRecord[];
+  readonly ready: boolean;
+}
 
 export interface FeatureStateSlice {
   readonly features: readonly Feature[];
@@ -111,6 +128,7 @@ export interface HarborClientState {
   readonly nestMigration: NestMigrationPreview | null;
   readonly nestMigrationLoading: boolean;
   readonly agentAccess: AgentAccessTier;
+  readonly captain: CaptainStateSlice;
   readonly workspacePaths: WorkspacePaths;
   readonly repoFacts: RepoFacts;
   readonly workspaceReady: boolean;
@@ -167,6 +185,15 @@ const EMPTY_FEATURES: FeatureStateSlice = {
   ready: false,
 };
 
+const EMPTY_CAPTAIN: CaptainStateSlice = {
+  settings: DEFAULT_CAPTAIN_SETTINGS,
+  captains: [],
+  members: [],
+  pendingCounts: {},
+  recentWakeLogs: [],
+  ready: false,
+};
+
 function createInitialState(): HarborClientState {
   const appSeed = appearanceSnapshot.read();
   const viewSeed = viewPreferencesSnapshot.read();
@@ -213,6 +240,7 @@ function createInitialState(): HarborClientState {
     nestMigration: null,
     nestMigrationLoading: true,
     agentAccess: DEFAULT_AGENT_ACCESS_TIER,
+    captain: EMPTY_CAPTAIN,
     workspacePaths: pathsSeed ?? EMPTY_PATHS,
     repoFacts: factsSeed ?? NO_REPO_FACTS,
     workspaceReady: pathsSeed !== undefined && factsSeed !== undefined,
@@ -250,6 +278,7 @@ const ALL_SCOPES: readonly BootstrapScope[] = [
   "features",
   "nestMigration",
   "agentAccess",
+  "captain",
 ];
 
 function createHarborStore(): HarborStoreInstance {
@@ -398,6 +427,26 @@ function createHarborStore(): HarborStoreInstance {
           next = { ...next, agentAccess: aa.tier };
         }
       }
+      if (data.captain !== undefined) {
+        const c = data.captain as {
+          settings: CaptainSettings;
+          captains: readonly CaptainRecord[];
+          members: readonly CaptainMemberRecord[];
+          pendingCounts: Readonly<Record<string, number>>;
+          recentWakeLogs?: readonly CaptainWakeLogRecord[];
+        };
+        next = {
+          ...next,
+          captain: {
+            settings: c.settings,
+            captains: c.captains,
+            members: c.members,
+            pendingCounts: c.pendingCounts,
+            recentWakeLogs: c.recentWakeLogs ?? [],
+            ready: true,
+          },
+        };
+      }
       if (!next.bootstrapLoaded) next = { ...next, bootstrapLoaded: true };
       return next;
     });
@@ -452,6 +501,7 @@ function createHarborStore(): HarborStoreInstance {
           projectIconsLoading: false,
           sidebarPresetsReady: true,
           features: { ...prev.features, ready: true },
+          captain: { ...prev.captain, ready: true },
           nestMigrationLoading: false,
           bootstrapLoaded: true,
         }));

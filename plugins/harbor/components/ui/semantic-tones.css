@@ -97,3 +97,28 @@ button:hover .harbor-scope-badge[data-selected="false"] {
 .harbor-scope-dot[data-selected="true"] {
   box-shadow: 0 0 0 1.5px var(--sidebar, var(--background));
 }
+
+.harbor-captain-badge {
+  background-color: light-dark(rgb(13 148 136 / 0.12), rgb(45 212 191 / 0.16));
+  border-color: light-dark(rgb(13 148 136 / 0.28), rgb(45 212 191 / 0.34));
+  color: light-dark(#0f5f5c, #5eead4);
+}
+
+.harbor-captain-surface {
+  background-color: light-dark(rgb(13 148 136 / 0.08), rgb(45 212 191 / 0.1));
+  color: light-dark(#0d5855, #5eead4);
+}
+
+.harbor-captain-border {
+  border-color: light-dark(rgb(13 148 136 / 0.3), rgb(45 212 191 / 0.36));
+}
+
+.harbor-captain-text {
+  color: light-dark(#0f5f5c, #5eead4);
+}
+
+.harbor-captain-drop {
+  background-color: light-dark(rgb(13 148 136 / 0.12), rgb(45 212 191 / 0.16));
+  outline: 1.5px dashed light-dark(#0f766e, #2dd4bf);
+  outline-offset: -2px;
+}

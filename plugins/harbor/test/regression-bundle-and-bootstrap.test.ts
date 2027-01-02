@@ -165,6 +165,21 @@ describe("Browser bundle hygiene and cold-start bootstrap convergence", () => {
             },
             nestMigration: null,
             agentAccess: { tier: "read-only" },
+            captain: {
+              settings: {
+                enabled: false,
+                wakeMode: "coalesced",
+                maxConcurrency: 6,
+                moveSettleMs: 1_000,
+                turnCoalesceMs: 2_500,
+                breakerWindowMs: 60_000,
+                breakerMaxWakes: 6,
+              },
+              captains: [],
+              members: [],
+              pendingCounts: {},
+              recentWakeLogs: [],
+            },
           };
         }
         return {
@@ -209,6 +224,7 @@ describe("Browser bundle hygiene and cold-start bootstrap convergence", () => {
     assert.equal(Object.is(before.projectIcons, after.projectIcons), true);
     assert.equal(Object.is(before.sidebarPresets, after.sidebarPresets), true);
     assert.equal(Object.is(before.features, after.features), true);
+    assert.equal(Object.is(before.captain, after.captain), true);
     assert.equal(Object.is(before.workspacePaths, after.workspacePaths), true);
     assert.equal(Object.is(before.repoFacts, after.repoFacts), true);
 

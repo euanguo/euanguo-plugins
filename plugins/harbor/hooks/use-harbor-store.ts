@@ -54,14 +54,21 @@ function scopesFromEvent(
   return fallback;
 }
 
-const SIDEBAR_ALLOWED: readonly SidebarRealtimeScope[] = [
+export const SIDEBAR_ALLOWED: readonly SidebarRealtimeScope[] = [
   "groups",
   "order",
   "pinned",
   "lifecycle",
   "colors",
   "icons",
+  "captain",
 ];
+
+export function resolveSidebarRealtimeScopes(
+  payload: unknown,
+): readonly BootstrapScope[] {
+  return scopesFromEvent(payload, SIDEBAR_ALLOWED, SIDEBAR_ALLOWED);
+}
 
 const CONFIG_ALLOWED: readonly ConfigRealtimeScope[] = [
   "appearance",
@@ -181,14 +188,7 @@ export function useHarborRealtimeBridge(): void {
     if (!isLeader()) return;
     store.enqueueRealtimeScopes(
       rpcRef.current,
-      scopesFromEvent(payload, SIDEBAR_ALLOWED, [
-        "groups",
-        "order",
-        "pinned",
-        "lifecycle",
-        "colors",
-        "icons",
-      ]),
+      resolveSidebarRealtimeScopes(payload),
     );
   });
 
