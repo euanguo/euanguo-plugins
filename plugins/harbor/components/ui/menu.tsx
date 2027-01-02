@@ -272,7 +272,7 @@ export function MenuSub({
           onClick={() => setExpanded((value) => !value)}
           className={cn(
             MENU_ITEM_CLASS,
-            "w-full py-2 text-left hover:bg-state-hover hover:text-foreground",
+            "w-full py-1.5 text-left hover:bg-state-hover hover:text-foreground",
           )}
         >
           <MenuItemBody icon={icon} label={label} />

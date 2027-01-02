@@ -346,8 +346,8 @@ export function FamilyDrilldownBody({
             className={cn(
               "w-full border border-border bg-transparent text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
               touchSized
-                ? "h-8 rounded-lg px-2.5 text-xs"
-                : "h-6 rounded-sm px-1.5 text-xs",
+                ? "h-8 max-md:pointer-coarse:h-8 rounded-lg px-2.5 text-xs max-md:pointer-coarse:text-xs"
+                : "h-6 max-md:pointer-coarse:h-6 rounded-sm px-1.5 text-xs max-md:pointer-coarse:text-xs",
             )}
             onFocus={focus.onSearchFocus}
             onChange={(event) => {

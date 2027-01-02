@@ -7,7 +7,7 @@ import { useNarrowPane } from "@/hooks/use-narrow-pane";
  * Three-axis responsive & input-mode layout state for Harbor's workspace header:
  * - `isCompactViewport` (`<= 767px`): single-sheet drawer, H3 2-button mobile trailing bar, sheet `+ New chat`.
  * - `isNarrowPane` (`520/560px` container hysteresis): collapses tab strip into compact switcher pill even on wide desktop split panes.
- * - `isCoarsePointer` (`(pointer: coarse)`): touch hit geometry (`36x36` buttons, `8px` gaps, non-overlapping tab status/close) across all coarse widths including iPad.
+ * - `isCoarsePointer` (`(pointer: coarse)`): compact 28x28 header buttons, 4px gaps, non-overlapping tab status/close across all coarse widths including iPad.
  */
 export interface WorkspaceHeaderLayout {
   readonly ref: (node: HTMLDivElement | null) => void;

@@ -419,8 +419,16 @@ export function Pill({ children, className, variant, size }) {
   if (id === "@bb-ui/input") {
     return `
 import { createElement, forwardRef } from "react";
-export const Input = forwardRef(function Input(props, ref) {
-  return createElement("input", { ref, ...props });
+import { twMerge } from "tailwind-merge";
+export const Input = forwardRef(function Input({ className, ...props }, ref) {
+  return createElement("input", {
+    ref,
+    ...props,
+    className: twMerge(
+      "h-9 max-md:pointer-coarse:h-10 text-sm max-md:pointer-coarse:text-base",
+      className,
+    ),
+  });
 });
 `;
   }
@@ -612,7 +620,7 @@ const [
     workspaceTabSizingClass,
   },
   { WorkspaceFamilySubbar },
-  { WorkspaceFamilyMenu },
+  { FamilyDrilldownBody, WorkspaceFamilyMenu },
   { AllConversationsMenu },
   { ThreadActionDrilldownBody, buildWorkspaceTabLocalInlineActions },
   { WorkspaceTabStrip },
@@ -1559,8 +1567,54 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(mobileLevel1Html, /min-h-8 rounded-md/);
     assert.match(mobileLevel1Html, /max-md:pointer-coarse:py-1/);
     assert.match(mobileLevel1Html, /pr-7 pl-8/);
+    assert.match(mobileLevel1Html, /<input[^>]*class="[^"]*\bh-8\b[^"]*\bmax-md:pointer-coarse:h-8\b[^"]*\btext-xs\b[^"]*\bmax-md:pointer-coarse:text-xs\b/);
+    assert.doesNotMatch(mobileLevel1Html, /max-md:pointer-coarse:h-10|max-md:pointer-coarse:text-base/);
     assert.doesNotMatch(mobileLevel1Html, /data-harbor-row-actions-toggle=""/);
     assert.doesNotMatch(mobileLevel1Html, /data-harbor-row-actions=""/);
+
+    // Touch-sized FamilyDrilldownBody (>8 children) overrides @bb-ui/input coarse height & font-size tokens.
+    const touchFamilySearchHtml = renderToStaticMarkup(
+      createElement(FamilyDrilldownBody, {
+        tab: manyRootTab,
+        activeThreadId: "thr_many_0",
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+        open: true,
+        onClose: () => {},
+        onBack: () => {},
+        touchSized: true,
+      }),
+    );
+    assert.match(
+      touchFamilySearchHtml,
+      /<input[^>]*class="[^"]*\bh-8\b[^"]*\bmax-md:pointer-coarse:h-8\b[^"]*\btext-xs\b[^"]*\bmax-md:pointer-coarse:text-xs\b/,
+    );
+    assert.doesNotMatch(
+      touchFamilySearchHtml,
+      /max-md:pointer-coarse:h-10|max-md:pointer-coarse:text-base/,
+    );
+
+    // Desktop-sized drawer search inputs also strip @bb-ui/input coarse height & font-size defaults.
+    const desktopFamilySearchHtml = renderToStaticMarkup(
+      createElement(FamilyDrilldownBody, {
+        tab: manyRootTab,
+        activeThreadId: "thr_many_0",
+        providerInfoById: new Map(),
+        onOpenThread: () => {},
+        open: true,
+        onClose: () => {},
+        onBack: () => {},
+        touchSized: false,
+      }),
+    );
+    assert.match(
+      desktopFamilySearchHtml,
+      /<input[^>]*class="[^"]*\bh-6\b[^"]*\bmax-md:pointer-coarse:h-6\b[^"]*\btext-xs\b[^"]*\bmax-md:pointer-coarse:text-xs\b/,
+    );
+    assert.doesNotMatch(
+      desktopFamilySearchHtml,
+      /max-md:pointer-coarse:h-10|max-md:pointer-coarse:text-base/,
+    );
 
     // Fine-pointer FamilyRowMoreButton carries compact coarse-pointer visibility fallback even when touchSized is false.
     assert.match(

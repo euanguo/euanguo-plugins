@@ -496,7 +496,7 @@ export function AllConversationsMenu({
                           ? "Search conversations & children"
                           : `Search ${totalThreads} conversations`
                       }
-                      className="h-8 w-full rounded-lg border border-border/70 bg-transparent pr-7 pl-8 text-xs text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                      className="h-8 max-md:pointer-coarse:h-8 w-full rounded-lg border border-border/70 bg-transparent pr-7 pl-8 text-xs max-md:pointer-coarse:text-xs text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                       onFocus={focus.onSearchFocus}
                       onChange={(event) => {
                         setQuery(event.currentTarget.value);
@@ -529,7 +529,7 @@ export function AllConversationsMenu({
                         ? "Search conversations & children"
                         : `Search ${totalThreads} conversations`
                     }
-                    className="h-6 w-full rounded-sm border border-border bg-transparent px-1.5 text-xs text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                    className="h-6 max-md:pointer-coarse:h-6 w-full rounded-sm border border-border bg-transparent px-1.5 text-xs max-md:pointer-coarse:text-xs text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                     onFocus={focus.onSearchFocus}
                     onChange={(event) => {
                       setQuery(event.currentTarget.value);
