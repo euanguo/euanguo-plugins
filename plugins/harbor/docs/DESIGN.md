@@ -579,10 +579,25 @@ disabled.
 - **UI mounting slots & lazy boundaries**:
   - `app.tsx` statically imports only lightweight
     `components/captain/captain-tab-ref.ts` (`CAPTAIN_TAB_REF`,
-    `useCaptainPanelVisible`) and the zero-overhead composer gate wrappers in
-    `components/captain/captain-composer-banners.tsx`, while loading
-    `CaptainPanel`, `CaptainContextCardRow`, and `CaptainInfoRow` via
+    `useCaptainPanelVisible`), `components/captain/captain-thread-actions.ts`
+    (universal `experimental_threadAction` data hook + pure builders re-exported
+    from `captain-thread-action-builders.ts`), and the zero-overhead composer
+    gate wrappers in `components/captain/captain-composer-banners.tsx`, while
+    loading `CaptainPanel`, `CaptainContextCardRow`, and `CaptainInfoRow` via
     `experimental_lazy`.
+  - Universal thread actions (`captain-role` at `order: 20` and `captain-crew`
+    at `order: 21` in `experimental_THREAD_ACTION_GROUPS.organize`) register via
+    `app.slots.experimental_threadAction`, reusing `useCaptainTreeActions` with an
+    O(1) disabled fast path so every surface — active thread header `...` menu,
+    mobile bottom drawer, sidebar context menus, and multi-select bulk menus
+    across `workspaces`, `threads`, `focus`, and BB's native sidebar — shares a
+    single source of truth. Promoting to Standalone Captain (or a Feature
+    Captain without a Feature Hub) best-effort opens `CAPTAIN_TAB_REF` when
+    `panel.openTab` is available. Crew actions enforce server-side
+    `assertSingleLayerAdopt` (active crew only expose `Release` with `Unlink`,
+    never cross-Captain handoff), and `featureHasCaptain` checks
+    `active | paused` (more conservative than `captains_active_feature_idx`) to
+    avoid promote-then-resume conflicts.
   - Composer banners mount via `app.composer.customize({ id: "harbor-captain", scopes: ["thread"], banners: [{ id: "captain-requests", chrome: "bare" }, { id: "captain-worker", chrome: "bare" }] })`.
   - Command palette action `open-captain` and `useCaptainPanelVisible` both call
     the shared 4-tier resolver in `components/captain/captain-visibility.ts`
@@ -598,16 +613,21 @@ disabled.
     all 4 return branches (Bots `workspaces` mode, default `threads`,
     single-workspace, and sibling-switcher menu) when a Captain's active crew
     spans multiple projects.
-  - Inbox context menus (`components/inbox/thread-menu-items.tsx`) receive pure
-    `TreeActions.captain` callbacks from `hooks/use-captain-tree-actions.ts`
-    (zero direct `use-harbor-store` or `use-captain` imports in menu modules),
-    keeping bulk menus `[]` when Captain is off and aligning single/bulk
-    adoption eligibility with server-side `assertSingleLayerAdopt` (already
-    assigned active crew only expose `Release`, never cross-Captain handoff).
-    Frontend `featureHasCaptain` intentionally checks `active | paused` (more
-    conservative than the SQLite partial unique index
-    `captains_active_feature_idx`, which covers `active` only) to avoid
-    promote-then-resume conflicts.
+  - `WorkspaceTabs` renders a coarse-pointer-friendly `Captain` button
+    (`data-harbor-header-captain`, `[@media(pointer:coarse)]:size-9`, compact
+    pending count badge) next to `Hub` and `Changes` whenever
+    `resolveCaptainPanelVisibility` is true (including virtual workspaces where
+    `workspace === undefined`, without duplicating `Hub` for Feature Captains
+    already bound to a Feature Hub), opening `CAPTAIN_TAB_REF` in one tap.
+    `WorkspaceTabItem` adds a lightweight `Compass` icon marker on active or
+    paused Captain tabs.
+  - Inbox context menus (`components/inbox/thread-menu-items.tsx`) no longer
+    duplicate Captain single-select or bulk `inline` items (which now flow
+    through `experimental_threadAction` inside
+    `experimental_ThreadActionsContextMenu`), keeping `bulkInline` strictly `[]`
+    and zero direct `use-harbor-store` or `use-captain` imports in menu modules.
+    `TreeActions.captain` remains wired from `hooks/use-captain-tree-actions.ts`
+    for `ThreadCard` micro-badges and 25% / 50% / 25% drag adoption.
   - `ThreadCard` renders compact Captain / adopted-crew micro-badges and uses
     `components/inbox/captain-row-helpers.ts` for root-card-scoped 25% / 50% /
     25% drag zones (excluding expanded child lists, checking `closest("[data-harbor-root-card]")`

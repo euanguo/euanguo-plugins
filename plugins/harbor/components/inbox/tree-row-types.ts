@@ -69,7 +69,7 @@ export interface CaptainTreeActions {
     readonly threadId: string;
     readonly scopeKind: CaptainScopeKind;
     readonly featureId?: string | null;
-  }) => void;
+  }) => Promise<boolean>;
   readonly onDemoteCaptain: (threadId: string) => void;
   readonly onAdoptToCaptain: (
     captainThreadId: string,

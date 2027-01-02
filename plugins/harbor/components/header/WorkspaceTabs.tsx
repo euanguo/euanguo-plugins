@@ -11,6 +11,10 @@ import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
 import {
+  CAPTAIN_TAB_REF,
+  resolveCaptainPanelVisibility,
+} from "@/components/captain/captain-tab-ref";
+import {
   FEATURE_HUB_TAB_REF,
   hubDirectoryForWorkspace,
 } from "@/components/feature-hub/hub-tab-ref";
@@ -28,6 +32,7 @@ import { RemoveWorktreeDialog } from "@/components/inbox/remove-worktree-dialog"
 import { HarborTooltipProvider } from "@/components/ui/tooltip";
 import { Icon } from "@bb-ui/icon";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
+import { useHarborStore } from "@/hooks/use-harbor-store";
 import { useSidebarMode } from "@/hooks/use-sidebar-mode";
 import { useSharedHeaderWorkspaceTabsMode } from "@/lib/ui/workspace-index-store";
 import { useThreadActions } from "@/hooks/use-thread-actions";
@@ -50,6 +55,7 @@ import {
   workspaceTabs,
 } from "@/lib/domain/workspace-tabs";
 import { recordLastActive } from "@/lib/ui/last-active";
+import { cn } from "@/lib/ui/utils";
 import { useWorkspaceChanges } from "@/lib/ui/workspace-change-counts";
 
 /**
@@ -109,6 +115,52 @@ export function WorkspaceTabs({
   const changes = useWorkspaceChanges(
     workspace?.canonicalEnvironmentId ?? environmentId,
   );
+  const captainSlice = useHarborStore((s) => s.captain);
+  const featureSlice = useHarborStore((s) => s.features);
+  const fallbackEnvironmentPath = useHarborStore((s) =>
+    environmentId === null
+      ? null
+      : (s.workspacePaths.environments[environmentId]?.path ?? null),
+  );
+  const captainEnvironmentPath = workspace?.path ?? fallbackEnvironmentPath;
+  const showCaptainButton = useMemo(
+    () =>
+      resolveCaptainPanelVisibility({
+        enabled: captainSlice.settings.enabled,
+        captains: captainSlice.captains,
+        threadId,
+        environmentId,
+        environmentPath: captainEnvironmentPath,
+        features: featureSlice.features,
+        members: featureSlice.members,
+        adoptions: featureSlice.adoptions,
+        threadLinks: featureSlice.threadLinks,
+      }),
+    [
+      captainEnvironmentPath,
+      captainSlice.captains,
+      captainSlice.settings.enabled,
+      environmentId,
+      featureSlice.adoptions,
+      featureSlice.features,
+      featureSlice.members,
+      featureSlice.threadLinks,
+      threadId,
+    ],
+  );
+  const activeCaptainPending = showCaptainButton
+    ? (captainSlice.pendingCounts[threadId] ?? 0)
+    : 0;
+  const captainThreadIds = useMemo(() => {
+    if (!captainSlice.settings.enabled) return undefined;
+    const ids = new Set<string>();
+    for (const entry of captainSlice.captains) {
+      if (entry.state === "active" || entry.state === "paused") {
+        ids.add(entry.threadId);
+      }
+    }
+    return ids.size > 0 ? ids : undefined;
+  }, [captainSlice.captains, captainSlice.settings.enabled]);
 
   const familyOptions = useMemo(
     () => ({
@@ -274,6 +326,94 @@ export function WorkspaceTabs({
     settle(tab.thread.id);
   };
 
+  const captainButton = !showCaptainButton ? null : (
+    <button
+      type="button"
+      data-harbor-header-captain={activeCaptainPending > 0 ? "pending" : "active"}
+      title={
+        activeCaptainPending > 0
+          ? `Open Captain (${activeCaptainPending} pending)`
+          : "Open Captain"
+      }
+      aria-label={
+        activeCaptainPending > 0
+          ? `Open Captain, ${activeCaptainPending} pending`
+          : "Open Captain"
+      }
+      className={cn(
+        "relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0",
+        activeCaptainPending > 0 && "harbor-captain-text",
+      )}
+      onClick={() => panel.openTab({ tab: CAPTAIN_TAB_REF })}
+    >
+      <Icon name="Compass" className="size-3.5 [@media(pointer:coarse)]:size-5" />
+      <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Captain</span>
+      {activeCaptainPending > 0 ? (
+        <span className="rounded-full bg-background/90 px-1 text-[10px] font-semibold leading-[14px] tabular-nums [@media(pointer:coarse)]:absolute [@media(pointer:coarse)]:right-0.5 [@media(pointer:coarse)]:top-0.5 [@media(pointer:coarse)]:min-w-3.5 [@media(pointer:coarse)]:px-0.5">
+          {activeCaptainPending}
+        </span>
+      ) : null}
+    </button>
+  );
+  const trailingContent =
+    workspace === undefined ? (
+      captainButton
+    ) : (
+      <>
+        {workspace.featureId !== null ? (
+          <button
+            type="button"
+            title="Open Feature Hub"
+            aria-label="Open Feature Hub"
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
+            onClick={() =>
+              panel.openTab({
+                tab: FEATURE_HUB_TAB_REF,
+                target: { directory: hubDirectory },
+              })
+            }
+          >
+            <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
+            <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
+          </button>
+        ) : null}
+        {captainButton}
+        {diffTabKey === null ? null : (
+          <button
+            type="button"
+            title="All changes"
+            aria-label="All changes"
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
+            onClick={() => panel.selectTab(diffTabKey)}
+          >
+            <Icon name="GitBranch" className="size-3.5 [@media(pointer:coarse)]:size-5" />
+            {/* A phone row spends its width on the conversation chip, so
+                the counts go and the icon keeps the meaning. */}
+            <span className="[@media(pointer:coarse)]:hidden">
+              {changes === null ||
+              (changes.insertions === 0 && changes.deletions === 0) ? (
+                "Changes"
+              ) : (
+                <span className="tabular-nums">
+                  <span className="text-success-foreground">
+                    +{formatLineCount(changes.insertions)}
+                  </span>{" "}
+                  <span className="text-destructive">
+                    -{formatLineCount(changes.deletions)}
+                  </span>
+                </span>
+              )}
+            </span>
+          </button>
+        )}
+        <WorkspaceMenu
+          workspace={workspace}
+          environmentId={environmentId}
+          onRemoveWorktree={() => setRemoving(true)}
+        />
+      </>
+    );
+
   return (
     <HarborTooltipProvider>
       <WorkspaceTabStrip
@@ -284,6 +424,7 @@ export function WorkspaceTabs({
         scopeKey={workspaceKey}
         now={now}
         untitled={false}
+        captainThreadIds={captainThreadIds}
         canParkTab={canParkTab}
         onNewChat={() => {
           if (workspace !== undefined) {
@@ -342,62 +483,7 @@ export function WorkspaceTabs({
             })
             .catch(() => toast.error("Could not batch settle idle conversations."));
         }}
-        trailing={
-          workspace === undefined ? null : (
-            <>
-              {workspace.featureId !== null ? (
-                <button
-                  type="button"
-                  title="Open Feature Hub"
-                  aria-label="Open Feature Hub"
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
-                  onClick={() =>
-                    panel.openTab({
-                      tab: FEATURE_HUB_TAB_REF,
-                      target: { directory: hubDirectory },
-                    })
-                  }
-                >
-                  <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-                  <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
-                </button>
-              ) : null}
-              {diffTabKey === null ? null : (
-                <button
-                  type="button"
-                  title="All changes"
-                  aria-label="All changes"
-                  className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
-                  onClick={() => panel.selectTab(diffTabKey)}
-                >
-                  <Icon name="GitBranch" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-                  {/* A phone row spends its width on the conversation chip, so
-                      the counts go and the icon keeps the meaning. */}
-                  <span className="[@media(pointer:coarse)]:hidden">
-                    {changes === null ||
-                    (changes.insertions === 0 && changes.deletions === 0) ? (
-                      "Changes"
-                    ) : (
-                      <span className="tabular-nums">
-                        <span className="text-success-foreground">
-                          +{formatLineCount(changes.insertions)}
-                        </span>{" "}
-                        <span className="text-destructive">
-                          -{formatLineCount(changes.deletions)}
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                </button>
-              )}
-              <WorkspaceMenu
-                workspace={workspace}
-                environmentId={environmentId}
-                onRemoveWorktree={() => setRemoving(true)}
-              />
-            </>
-          )
-        }
+        trailing={trailingContent ?? undefined}
       />
       {workspace === undefined ? null : (
         <RemoveWorktreeDialog

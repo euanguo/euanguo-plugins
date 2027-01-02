@@ -3,6 +3,7 @@
 // place, so activity changes state without moving the user's navigation.
 import {
   definePluginApp,
+  experimental_THREAD_ACTION_GROUPS,
   experimental_lazy,
 } from "@get-bb/plugin-sdk/app";
 import "@/components/ui/semantic-tones.css";
@@ -31,6 +32,12 @@ import {
   resolveCaptainPanelVisibility,
   useCaptainPanelVisible,
 } from "@/components/captain/captain-tab-ref";
+import {
+  buildCaptainCrewBulkThreadAction,
+  buildCaptainCrewThreadAction,
+  buildCaptainRoleThreadAction,
+  useCaptainThreadActionData,
+} from "@/components/captain/captain-thread-actions";
 import { getHarborStore } from "@/lib/ui/harbor-store";
 
 const NewChatPage = experimental_lazy(() =>
@@ -256,6 +263,35 @@ export default definePluginApp((app) => {
     group: "harbor",
     order: 2,
     component: CaptainInfoRow,
+  });
+
+  app.slots.experimental_threadAction({
+    id: "captain-role",
+    title: "Captain role",
+    icon: "Compass",
+    group: experimental_THREAD_ACTION_GROUPS.organize,
+    order: 20,
+    useData: useCaptainThreadActionData,
+    item: ({ thread, data, panel }) =>
+      buildCaptainRoleThreadAction({
+        thread,
+        data,
+        openCaptainTab: () => {
+          panel?.openTab({ tab: CAPTAIN_TAB_REF });
+        },
+      }),
+  });
+
+  app.slots.experimental_threadAction({
+    id: "captain-crew",
+    title: "Captain crew",
+    icon: "Compass",
+    group: experimental_THREAD_ACTION_GROUPS.organize,
+    order: 21,
+    useData: useCaptainThreadActionData,
+    item: ({ thread, data }) => buildCaptainCrewThreadAction({ thread, data }),
+    experimental_bulkItem: ({ threads, data }) =>
+      buildCaptainCrewBulkThreadAction({ threads, data }),
   });
 
   // The view menu can change filtering and ordering, but the display settings

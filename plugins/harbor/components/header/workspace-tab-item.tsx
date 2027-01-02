@@ -192,6 +192,7 @@ export function WorkspaceTabItem({
   tabs,
   active,
   activeThreadId = null,
+  isCaptain = false,
   activeRef,
   closable,
   singleScrollingTab,
@@ -208,6 +209,7 @@ export function WorkspaceTabItem({
   tabs: readonly WorkspaceTab[];
   active: boolean;
   activeThreadId?: string | null;
+  isCaptain?: boolean;
   activeRef?: Ref<HTMLDivElement>;
   closable: boolean;
   singleScrollingTab: boolean;
@@ -371,6 +373,17 @@ export function WorkspaceTabItem({
         ) : (
           <span className={cn("pointer-events-none", TAB_TITLE_CLASS)}>
             <ThreadTitle threadId={tab.thread.id} />
+          </span>
+        )}
+        {!isCaptain ? null : (
+          <span
+            data-harbor-tab-captain=""
+            className="harbor-captain-text pointer-events-none inline-flex size-3.5 shrink-0 items-center justify-center"
+            title="Captain"
+            aria-label="Captain"
+            role="img"
+          >
+            <Icon name="Compass" className="size-3 shrink-0" aria-hidden />
           </span>
         )}
         {orphanLabel === null ? null : (

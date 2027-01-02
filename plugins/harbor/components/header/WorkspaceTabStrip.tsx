@@ -71,6 +71,7 @@ export function WorkspaceTabStrip({
   onCloseTabs,
   onBatchSettleIdle,
   onOpenThread,
+  captainThreadIds,
   canParkTab,
   trailing,
 }: {
@@ -91,6 +92,7 @@ export function WorkspaceTabStrip({
   onCloseTabs?(tabs: readonly WorkspaceTab[]): void;
   onBatchSettleIdle?(threadIds: readonly string[]): void;
   onOpenThread?(threadId: string): void;
+  captainThreadIds?: ReadonlySet<string>;
   canParkTab?(tab: WorkspaceTab): boolean;
   trailing?: ReactNode;
 }) {
@@ -303,6 +305,7 @@ export function WorkspaceTabStrip({
       tabs={tabs}
       active={tab.thread.id === effectiveActiveId}
       activeThreadId={activeThreadId}
+      isCaptain={captainThreadIds?.has(tab.thread.id) === true}
       closable={closable}
       singleScrollingTab={singleScrollingTab}
       providerInfoById={providerInfoById}

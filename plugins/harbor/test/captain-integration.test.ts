@@ -5,6 +5,14 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  buildCaptainCrewBulkThreadAction,
+  buildCaptainCrewThreadAction,
+  buildCaptainRoleThreadAction,
+  type CaptainActionMenuTarget,
+  type CaptainThreadActionData,
+  type CaptainThreadActionTarget,
+} from "../components/captain/captain-thread-action-builders.ts";
+import {
   isCaptainPanelVisible,
   resolveCaptainPanelVisibility,
 } from "../components/captain/captain-visibility.ts";
@@ -412,16 +420,43 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
       );
     }
     assert.ok(appStatic.some((spec) => spec.includes("captain-tab-ref")));
+    assert.ok(appStatic.some((spec) => spec.includes("captain-thread-actions")));
     assert.match(appSrc, /experimental_lazy\(\(\)\s*=>\s*import\("@\/components\/captain\/captain-panel"\)/);
     assert.match(appSrc, /experimental_lazy\(\(\)\s*=>\s*import\("@\/components\/captain\/captain-context-row"\)/);
     assert.match(appSrc, /app\.composer\.customize\(/);
+    assert.match(appSrc, /app\.slots\.experimental_threadAction\(\{[\s\S]*?id:\s*"captain-role"/);
+    assert.match(appSrc, /app\.slots\.experimental_threadAction\(\{[\s\S]*?id:\s*"captain-crew"/);
     assert.match(appSrc, /id:\s*"open-captain"/);
     assert.match(appSrc, /resolveCaptainPanelVisibility\(/);
     assert.equal(appSrc.includes("captain.featureId"), false);
 
+    const threadActionsSrc = readSource("components/captain/captain-thread-actions.ts");
+    const threadActionsStatic = staticImportSpecifiers(threadActionsSrc);
+    for (const forbidden of [
+      "captain-panel",
+      "captain-requests-banner",
+      "captain-worker-banner",
+      "captain-settings-section",
+      "captain-header-strip",
+      "captain-handoff-dialog",
+      "captain-context-row",
+    ]) {
+      assert.equal(
+        threadActionsStatic.some((spec) => spec.includes(forbidden)),
+        false,
+        `captain-thread-actions.ts must not statically import ${forbidden}`,
+      );
+    }
+
     const menuSrc = readSource("components/inbox/thread-menu-items.tsx");
     assert.equal(menuSrc.includes("use-harbor-store"), false);
     assert.equal(menuSrc.includes("use-captain"), false);
+    assert.equal(menuSrc.includes("harbor-captain-"), false);
+
+    const tabsSrc = readSource("components/header/WorkspaceTabs.tsx");
+    assert.match(tabsSrc, /CAPTAIN_TAB_REF/);
+    assert.match(tabsSrc, /resolveCaptainPanelVisibility\(/);
+    assert.match(tabsSrc, /data-harbor-header-captain=/);
 
     const settingsSrc = readSource("components/settings/agent-features-panel.tsx");
     assert.equal(
@@ -454,5 +489,288 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     assert.match(threadCardSrc, /resolveCaptainCardDropZone\(/);
     assert.match(threadCardSrc, /window\.addEventListener\("dragend", clear, \{ once: true \}\)/);
     assert.match(threadCardSrc, /captain\.memberOfThread\(id\) === undefined/);
+  });
+
+  it("builds universal captain-role and captain-crew thread actions with single-layer, archive, and bulk guards", async () => {
+    const noopRename = () => {};
+    const makeThread = (
+      overrides: Partial<CaptainThreadActionTarget> = {},
+    ): CaptainThreadActionTarget => ({
+      id: "thr_root_1",
+      parentThreadId: null,
+      archivedAt: null,
+      environment: null,
+      ...overrides,
+    });
+
+    const capA: CaptainActionMenuTarget = {
+      threadId: "thr_cap_a",
+      title: "Rollout Captain",
+      scopeKind: "feature",
+      featureId: "feat_alpha",
+      state: "active",
+    };
+    const capB: CaptainActionMenuTarget = {
+      threadId: "thr_cap_b",
+      title: "Triage Captain",
+      scopeKind: "standalone",
+      featureId: null,
+      state: "paused",
+    };
+
+    const calls: string[] = [];
+    let openedTabCount = 0;
+    let promoteResult = true;
+    const makeData = (
+      overrides: Partial<CaptainThreadActionData> = {},
+      membersByCrew: Record<
+        string,
+        { captainThreadId: string; captainTitle: string; origin: "spawned" | "adopted" }
+      > = {},
+    ): CaptainThreadActionData => {
+      const activeCaptains = overrides.activeCaptains ?? [capA, capB];
+      return {
+        enabled: true,
+        activeCaptains,
+        captainOfThread: (id) => activeCaptains.find((c) => c.threadId === id),
+        memberOfThread: (id) => membersByCrew[id],
+        onPromoteCaptain: async ({ threadId, scopeKind, featureId }) => {
+          calls.push(`promote:${threadId}:${scopeKind}:${featureId ?? ""}`);
+          return promoteResult;
+        },
+        onDemoteCaptain: (threadId) => {
+          calls.push(`demote:${threadId}`);
+        },
+        onAdoptToCaptain: (captainThreadId, crewThreadIds) => {
+          calls.push(`adopt:${captainThreadId}:${crewThreadIds.join(",")}`);
+        },
+        onReleaseFromCaptain: (captainThreadId, crewThreadId) => {
+          calls.push(`release:${captainThreadId}:${crewThreadId}`);
+        },
+        features: [],
+        members: [],
+        adoptions: {},
+        threadLinks: {},
+        ...overrides,
+      };
+    };
+
+    // Disabled state returns null across all three builders.
+    const disabledData = makeData({ enabled: false });
+    assert.equal(buildCaptainRoleThreadAction({ thread: makeThread(), data: disabledData }), null);
+    assert.equal(buildCaptainCrewThreadAction({ thread: makeThread(), data: disabledData }), null);
+    assert.equal(
+      buildCaptainCrewBulkThreadAction({
+        threads: [makeThread({ id: "thr_1" }), makeThread({ id: "thr_2" })],
+        data: disabledData,
+      }),
+      null,
+    );
+
+    // Archived threads and child threads (for role) return null.
+    const archived = makeThread({ id: "thr_arch", archivedAt: 1_700_000_000_000 });
+    assert.equal(buildCaptainRoleThreadAction({ thread: archived, data: makeData() }), null);
+    assert.equal(buildCaptainCrewThreadAction({ thread: archived, data: makeData() }), null);
+    assert.equal(
+      buildCaptainRoleThreadAction({
+        thread: makeThread({ id: "thr_child_1", parentThreadId: "thr_root_1" }),
+        data: makeData(),
+      }),
+      null,
+    );
+
+    // Free root outside any Feature -> direct Standalone Promote; opens panel only on success.
+    const directPromote = buildCaptainRoleThreadAction({
+      thread: makeThread({ id: "thr_free_1" }),
+      data: makeData(),
+      openCaptainTab: () => {
+        openedTabCount += 1;
+      },
+    });
+    assert.ok(directPromote);
+    assert.equal(directPromote.label, "Promote to Captain");
+    assert.equal(directPromote.choices, undefined);
+    promoteResult = false;
+    await directPromote.run({ requestRename: noopRename });
+    assert.equal(openedTabCount, 0);
+    promoteResult = true;
+    await directPromote.run({ requestRename: noopRename });
+    assert.equal(openedTabCount, 1);
+
+    // Swallows errors thrown by panel.openTab outside thread panel contexts.
+    const safeOpenPromote = buildCaptainRoleThreadAction({
+      thread: makeThread({ id: "thr_free_throw" }),
+      data: makeData(),
+      openCaptainTab: () => {
+        throw new Error("no panel");
+      },
+    });
+    assert.ok(safeOpenPromote);
+    await safeOpenPromote.run({ requestRename: noopRename });
+
+    // Free root inside a Feature with no active/paused Captain -> choices (feature / standalone).
+    const featureNoCap = makeFeature({
+      id: "feat_beta",
+      slug: "beta",
+      name: "Beta Feature",
+      rootPath: "/repos/harbor-features/beta",
+    });
+    const featureChoices = buildCaptainRoleThreadAction({
+      thread: makeThread({
+        id: "thr_feat_free",
+        environment: { id: "env_beta", path: "/repos/harbor-features/beta/acme-web" },
+      }),
+      data: makeData({ features: [featureNoCap] }),
+      openCaptainTab: () => {
+        openedTabCount += 1;
+      },
+    });
+    assert.ok(featureChoices);
+    assert.equal(featureChoices.label, "Promote to Captain");
+    assert.deepEqual(featureChoices.choices, {
+      heading: "Promote to Captain",
+      items: [
+        { id: "feature", label: "Feature Captain", icon: "Layers" },
+        { id: "standalone", label: "Standalone Captain", icon: "Compass" },
+      ],
+    });
+    await featureChoices.run({ value: "feature", requestRename: noopRename });
+    assert.equal(openedTabCount, 1);
+    await featureChoices.run({ value: "standalone", requestRename: noopRename });
+    assert.equal(openedTabCount, 2);
+
+    // Feature that already owns an active or paused Captain -> direct Standalone Promote only.
+    const featureWithActiveCap = makeFeature({
+      id: "feat_alpha",
+      slug: "alpha",
+      name: "Alpha Feature",
+      rootPath: "/repos/harbor-features/alpha",
+    });
+    const pausedFeatureCap: CaptainActionMenuTarget = {
+      threadId: "thr_cap_paused",
+      title: "Paused Feature Captain",
+      scopeKind: "feature",
+      featureId: "feat_beta",
+      state: "paused",
+    };
+    const fallbackActive = buildCaptainRoleThreadAction({
+      thread: makeThread({ id: "thr_linked_alpha" }),
+      data: makeData({
+        features: [featureWithActiveCap],
+        threadLinks: { thr_linked_alpha: "feat_alpha" },
+      }),
+    });
+    assert.ok(fallbackActive);
+    assert.equal(fallbackActive.choices, undefined);
+
+    const fallbackPaused = buildCaptainRoleThreadAction({
+      thread: makeThread({
+        id: "thr_paused_beta",
+        environment: { id: "env_beta", path: "/repos/harbor-features/beta/acme-web" },
+      }),
+      data: makeData({
+        features: [featureNoCap],
+        activeCaptains: [pausedFeatureCap],
+      }),
+    });
+    assert.ok(fallbackPaused);
+    assert.equal(fallbackPaused.choices, undefined);
+
+    // Existing Captain returns destructive Demote Captain and hides crew handoff.
+    const demote = buildCaptainRoleThreadAction({
+      thread: makeThread({ id: "thr_cap_a" }),
+      data: makeData(),
+    });
+    assert.ok(demote);
+    assert.equal(demote.label, "Demote Captain");
+    assert.equal(demote.variant, "destructive");
+    await demote.run({ requestRename: noopRename });
+    assert.equal(buildCaptainCrewThreadAction({ thread: makeThread({ id: "thr_cap_a" }), data: makeData() }), null);
+
+    // Assigned crew member: role is null, crew offers Release only (Unlink), no cross-Captain handoff.
+    const crewData = makeData(
+      {},
+      { thr_crew_1: { captainThreadId: "thr_cap_a", captainTitle: "Rollout Captain", origin: "adopted" } },
+    );
+    assert.equal(buildCaptainRoleThreadAction({ thread: makeThread({ id: "thr_crew_1" }), data: crewData }), null);
+    const release = buildCaptainCrewThreadAction({ thread: makeThread({ id: "thr_crew_1" }), data: crewData });
+    assert.ok(release);
+    assert.equal(release.label, "Release from Rollout Captain");
+    assert.equal(release.icon, "Unlink");
+    assert.equal(release.choices, undefined);
+    await release.run({ requestRename: noopRename });
+
+    // Single target vs multi-target crew handoff.
+    const singleTarget = buildCaptainCrewThreadAction({
+      thread: makeThread({ id: "thr_child_free", parentThreadId: "thr_other_root" }),
+      data: makeData({ activeCaptains: [capB] }),
+    });
+    assert.ok(singleTarget);
+    assert.equal(singleTarget.label, "Hand off to Triage Captain");
+    assert.equal(singleTarget.choices, undefined);
+    await singleTarget.run({ requestRename: noopRename });
+
+    const multiTarget = buildCaptainCrewThreadAction({
+      thread: makeThread({ id: "thr_free_multi" }),
+      data: makeData(),
+    });
+    assert.ok(multiTarget);
+    assert.equal(multiTarget.label, "Hand off to Captain");
+    assert.deepEqual(multiTarget.choices?.items.map((item) => item.id), ["thr_cap_a", "thr_cap_b"]);
+    await multiTarget.run({ value: "thr_cap_a", requestRename: noopRename });
+
+    // Bulk handoff filters archived, already-assigned crew, and selected Captains.
+    const bulkSingleTarget = buildCaptainCrewBulkThreadAction({
+      threads: [
+        makeThread({ id: "thr_cap_a" }),
+        makeThread({ id: "thr_arch", archivedAt: 1_700_000_000_000 }),
+        makeThread({ id: "thr_crew_1" }),
+        makeThread({ id: "thr_ok_1" }),
+        makeThread({ id: "thr_ok_2" }),
+      ],
+      data: crewData,
+    });
+    assert.ok(bulkSingleTarget);
+    assert.equal(bulkSingleTarget.label, "Hand off 2 threads to Triage Captain");
+    assert.equal(bulkSingleTarget.choices, undefined);
+    await bulkSingleTarget.run({ requestRename: noopRename });
+
+    const bulkMultiTarget = buildCaptainCrewBulkThreadAction({
+      threads: [makeThread({ id: "thr_ok_1" }), makeThread({ id: "thr_ok_1" })],
+      data: makeData(),
+    });
+    assert.ok(bulkMultiTarget);
+    assert.equal(bulkMultiTarget.label, "Hand off 1 thread to Captain");
+    assert.equal(bulkMultiTarget.choices?.items.length, 2);
+    await bulkMultiTarget.run({ value: "thr_cap_b", requestRename: noopRename });
+
+    assert.equal(
+      buildCaptainCrewBulkThreadAction({
+        threads: [makeThread({ id: "thr_crew_1" }), makeThread({ id: "thr_arch", archivedAt: 1 })],
+        data: crewData,
+      }),
+      null,
+    );
+    assert.equal(
+      buildCaptainCrewBulkThreadAction({
+        threads: [makeThread({ id: "thr_cap_a" }), makeThread({ id: "thr_cap_b" }), makeThread({ id: "thr_ok_1" })],
+        data: makeData(),
+      }),
+      null,
+    );
+
+    assert.deepEqual(calls, [
+      "promote:thr_free_1:standalone:",
+      "promote:thr_free_1:standalone:",
+      "promote:thr_free_throw:standalone:",
+      "promote:thr_feat_free:feature:feat_beta",
+      "promote:thr_feat_free:standalone:",
+      "demote:thr_cap_a",
+      "release:thr_cap_a:thr_crew_1",
+      "adopt:thr_cap_b:thr_child_free",
+      "adopt:thr_cap_a:thr_free_multi",
+      "adopt:thr_cap_b:thr_ok_1,thr_ok_2",
+      "adopt:thr_cap_b:thr_ok_1",
+    ]);
   });
 });

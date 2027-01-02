@@ -31,7 +31,6 @@ export interface BuildHarborInlineThreadActionsInput {
     Pick<
       TreeActions,
       | "adoptableFeatures"
-      | "captain"
       | "onLinkThreadToFeature"
       | "onOpenFeatureHub"
       | "threadFeatureLink"
@@ -79,25 +78,7 @@ export function buildHarborInlineThreadActions({
   resolveTomorrowSnooze = resolveTomorrow,
 }: BuildHarborInlineThreadActionsInput): readonly PluginThreadActionsInlineItem[] {
   if (bulkThreadIds !== undefined && bulkThreadIds.length >= 2) {
-    const captain = treeActions?.captain;
-    if (!captain?.enabled) return [];
-    const selectedSet = new Set(bulkThreadIds);
-    const crewCandidates = [...selectedSet].filter(
-      (id) =>
-        captain.captainOfThread(id) === undefined &&
-        captain.memberOfThread(id) === undefined,
-    );
-    if (crewCandidates.length === 0) return [];
-    const targets = captain.activeCaptains.filter((c) => !selectedSet.has(c.threadId));
-    return targets.map((target) => ({
-      key: `harbor-captain-handoff-bulk-${target.threadId}`,
-      group: experimental_THREAD_ACTION_GROUPS.organize,
-      action: {
-        label: `Hand off ${crewCandidates.length} thread${crewCandidates.length === 1 ? "" : "s"} to ${target.title}`,
-        icon: "Compass",
-        run: () => captain.onAdoptToCaptain(target.threadId, crewCandidates),
-      },
-    }));
+    return [];
   }
 
   const inline: PluginThreadActionsInlineItem[] = [];
@@ -172,129 +153,6 @@ export function buildHarborInlineThreadActions({
           },
         },
       });
-    }
-  }
-
-  if (!thread.isArchived && treeActions?.captain?.enabled === true) {
-    const captain = treeActions.captain;
-    const captainInfo = captain.captainOfThread(thread.id);
-    const memberInfo = captain.memberOfThread(thread.id);
-    if (captainInfo !== undefined) {
-      inline.push({
-        key: "harbor-captain-demote",
-        group: experimental_THREAD_ACTION_GROUPS.organize,
-        action: {
-          label: "Demote Captain",
-          icon: "Compass",
-          run: () => captain.onDemoteCaptain(thread.id),
-        },
-      });
-    } else {
-      if (!thread.parentThreadId && memberInfo === undefined) {
-        const featureLink = treeActions.threadFeatureLink?.(thread as PluginSidebarThread) ?? null;
-        const featureHasCaptain =
-          featureLink !== null &&
-          captain.activeCaptains.some(
-            (target) => target.scopeKind === "feature" && target.featureId === featureLink.id,
-          );
-        if (featureLink !== null && !featureHasCaptain) {
-          inline.push(
-            {
-              key: "harbor-captain-promote-feature",
-              group: experimental_THREAD_ACTION_GROUPS.organize,
-              action: {
-                label: "Promote to Feature Captain",
-                icon: "Compass",
-                run: () =>
-                  captain.onPromoteCaptain({
-                    threadId: thread.id,
-                    scopeKind: "feature",
-                    featureId: featureLink.id,
-                  }),
-              },
-            },
-            {
-              key: "harbor-captain-promote-standalone",
-              group: experimental_THREAD_ACTION_GROUPS.organize,
-              action: {
-                label: "Promote to Standalone Captain",
-                icon: "Compass",
-                run: () =>
-                  captain.onPromoteCaptain({
-                    threadId: thread.id,
-                    scopeKind: "standalone",
-                  }),
-              },
-            },
-          );
-        } else {
-          inline.push({
-            key: "harbor-captain-promote",
-            group: experimental_THREAD_ACTION_GROUPS.organize,
-            action: {
-              label: "Promote to Captain",
-              icon: "Compass",
-              run: () =>
-                captain.onPromoteCaptain({
-                  threadId: thread.id,
-                  scopeKind: "standalone",
-                }),
-            },
-          });
-        }
-      }
-
-      if (memberInfo !== undefined) {
-        inline.push({
-          key: "harbor-captain-release",
-          group: experimental_THREAD_ACTION_GROUPS.organize,
-          action: {
-            label: `Release from ${memberInfo.captainTitle}`,
-            icon: "CircleX",
-            run: () => captain.onReleaseFromCaptain(memberInfo.captainThreadId, thread.id),
-          },
-        });
-      } else {
-        const handoffTargets = captain.activeCaptains.filter(
-          (target) => target.threadId !== thread.id,
-        );
-        if (handoffTargets.length === 1) {
-          const target = handoffTargets[0];
-          if (target !== undefined) {
-            inline.push({
-              key: "harbor-captain-handoff",
-              group: experimental_THREAD_ACTION_GROUPS.organize,
-              action: {
-                label: `Hand off to ${target.title}`,
-                icon: "Compass",
-                run: () => captain.onAdoptToCaptain(target.threadId, [thread.id]),
-              },
-            });
-          }
-        } else if (handoffTargets.length > 1) {
-          inline.push({
-            key: "harbor-captain-handoff",
-            group: experimental_THREAD_ACTION_GROUPS.organize,
-            action: {
-              label: "Hand off to Captain",
-              icon: "Compass",
-              choices: {
-                heading: "Hand off to Captain",
-                items: handoffTargets.map((target) => ({
-                  id: target.threadId,
-                  label: target.title,
-                  icon: "Compass",
-                })),
-              },
-              run: ({ value }) => {
-                if (value !== undefined && value.length > 0) {
-                  captain.onAdoptToCaptain(value, [thread.id]);
-                }
-              },
-            },
-          });
-        }
-      }
     }
   }
 

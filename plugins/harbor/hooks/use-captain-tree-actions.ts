@@ -24,7 +24,7 @@ const DISABLED_CAPTAIN_TREE_ACTIONS: CaptainTreeActions = {
   activeCaptains: [],
   captainOfThread: () => undefined,
   memberOfThread: () => undefined,
-  onPromoteCaptain: () => {},
+  onPromoteCaptain: () => Promise.resolve(false),
   onDemoteCaptain: () => {},
   onAdoptToCaptain: () => {},
   onReleaseFromCaptain: () => {},
@@ -41,11 +41,12 @@ export function useCaptainTreeActions({
 
   const titleById = useMemo(() => {
     const map = new Map<string, string>();
+    if (!enabled) return map;
     for (const thread of threads) {
       map.set(thread.id, threadDisplayTitle(thread));
     }
     return map;
-  }, [threads]);
+  }, [enabled, threads]);
 
   const activeCaptains = useMemo<readonly CaptainMenuTarget[]>(() => {
     if (!enabled) return [];
@@ -98,8 +99,8 @@ export function useCaptainTreeActions({
       readonly threadId: string;
       readonly scopeKind: CaptainScopeKind;
       readonly featureId?: string | null;
-    }) => {
-      void mutations
+    }): Promise<boolean> =>
+      mutations
         .promote({
           threadId: input.threadId,
           scopeKind: input.scopeKind,
@@ -111,11 +112,12 @@ export function useCaptainTreeActions({
               ? "Promoted thread to Feature Captain."
               : "Promoted thread to Captain.",
           );
+          return true;
         })
         .catch((caught: unknown) => {
           toast.error(errorMessage(caught, "Could not promote thread to Captain."));
-        });
-    },
+          return false;
+        }),
     [mutations],
   );
 

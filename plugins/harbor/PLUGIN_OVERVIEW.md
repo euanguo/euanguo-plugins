@@ -30,7 +30,8 @@ Harbor replaces BB's flat scrolling thread list with a project-first sidebar and
 
 - Off by default under **Settings → Agent & Features → Captain mode**; when disabled, zero Captain subscriptions, tools, or UI chunks load.
 - Promote any top-level thread to a **Feature Captain** (paired with Feature Hub → Threads) or a **Standalone Captain** (dedicated right-panel **Captain** tab for cross-project orchestration across repositories like `acme-web` and `acme-api`).
-- Hand off existing threads via right-click menus (single or multi-select with undo toast) or drag directly onto the center zone of any Captain row (including pinned Captains) while keeping edge drops for reordering.
+- Hand off existing threads or promote/demote Captains from any thread menu (active thread header `...` menu, mobile bottom drawer, sidebar context menu, and multi-select bulk menu across `workspaces`, `threads`, `focus`, and native sidebars) via universal `experimental_threadAction` registrations, or drag directly onto the center zone of any Captain row (including pinned Captains) while keeping edge drops for reordering.
+- In `workspaces` mode and on mobile, open standalone or fallback Captains in one tap from the `Captain` header button next to `Hub` and `Changes` (with a compact pending badge and subtle `Compass` tab marker).
 
 ## Requirements
 
