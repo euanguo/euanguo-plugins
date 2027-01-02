@@ -1,18 +1,34 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
+import { Icon } from "@bb-ui/icon";
 import {
   experimental_THREAD_ACTION_GROUPS,
   experimental_ThreadActionsContextMenu as ThreadActionsContextMenu,
+  experimental_ThreadActionsMenu as ThreadActionsMenu,
   type PluginSidebarThread,
   type PluginThreadActionsInlineItem,
 } from "@get-bb/plugin-sdk/app";
 import { RenameDialog } from "@/components/inbox/rename-dialog";
-import { useOptionalTreeActions } from "@/components/inbox/tree-row-handlers-context";
 import type { TreeActions } from "@/components/inbox/tree-row-types";
 import { useThreadActions } from "@/hooks/use-thread-actions";
-import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { resolveSnoozePresets } from "@/lib/domain/lifecycle";
 import { copyWithAnnouncement } from "@/lib/ui/clipboard";
 import { overlayCoordinator } from "@/lib/ui/overlay-coordinator";
+import { cn } from "@/lib/ui/utils";
+
+export interface HarborThreadMenuSubject {
+  readonly id: string;
+  readonly displayTitle?: string;
+  readonly title?: string | null;
+  readonly titleFallback?: string | null;
+}
+
+export interface BuildTreeRowLocalInlineActionsInput {
+  readonly expanded?: boolean;
+  readonly childCount?: number;
+  readonly canToggleChildren?: boolean;
+  readonly onToggleChildren?: () => void;
+  readonly bulkThreadIds?: readonly string[];
+}
 
 export interface BuildHarborInlineThreadActionsInput {
   readonly thread: Pick<PluginSidebarThread, "id" | "isArchived" | "projectId"> & {
@@ -40,6 +56,16 @@ export interface BuildHarborInlineThreadActionsInput {
   readonly resolveTomorrowSnooze?: () => number | null;
 }
 
+function resolveThreadMenuTitle(thread: HarborThreadMenuSubject): string {
+  const title = thread.title?.trim();
+  if (title) return title;
+  const fallback = thread.titleFallback?.trim();
+  if (fallback) return fallback;
+  const display = thread.displayTitle?.trim();
+  if (display) return display;
+  return "Untitled thread";
+}
+
 /**
  * The tomorrow preset, or null when the clock cannot produce one.
  */
@@ -51,14 +77,45 @@ function resolveTomorrow(): number | null {
 }
 
 /**
- * Harbor-specific thread menu actions layered onto the host's
- * `experimental_ThreadActionsContextMenu` via `inline`.
+ * Tree-row-local inline items for live sidebar rows (`ThreadCard`,
+ * `ChildThreadRow`, `CompactThreadRow`).
  *
- * Host built-ins (Open, Open in split, Copy thread link, Mark read/unread, Pin,
- * Rename, Archive, Delete) and third-party `threadActions` registrations are
- * owned and rendered by the host menu itself. In multi-row bulk menus (`>= 2`
- * selected threads), single-thread inline actions are omitted so users only see
- * bulk-safe actions.
+ * Only injects `harbor-toggle-children` because Harbor's 6 universal actions
+ * (`harbor-copy-id`, `harbor-feature-hub`, `harbor-feature-link`,
+ * `harbor-snooze-tomorrow`, `harbor-settle`, `harbor-wake`) are registered
+ * globally via `app.slots.experimental_threadAction` and rendered by the host.
+ */
+export function buildTreeRowLocalInlineActions({
+  expanded = false,
+  childCount = 0,
+  canToggleChildren = false,
+  onToggleChildren,
+  bulkThreadIds,
+}: BuildTreeRowLocalInlineActionsInput): readonly PluginThreadActionsInlineItem[] {
+  if (
+    (bulkThreadIds !== undefined && bulkThreadIds.length >= 2) ||
+    !canToggleChildren
+  ) {
+    return [];
+  }
+
+  return [
+    {
+      key: "harbor-toggle-children",
+      group: experimental_THREAD_ACTION_GROUPS.open,
+      action: {
+        label: `${expanded ? "Hide" : "Show"} ${childCount} child${childCount === 1 ? "" : "ren"}`,
+        icon: "ChevronDown",
+        run: () => onToggleChildren?.(),
+      },
+    },
+  ];
+}
+
+/**
+ * Legacy inline action builder kept exported for compatibility while callers
+ * and tests migrate onto the globally registered `experimental_threadAction`
+ * builders and `buildTreeRowLocalInlineActions`.
  */
 export function buildHarborInlineThreadActions({
   thread,
@@ -81,19 +138,15 @@ export function buildHarborInlineThreadActions({
     return [];
   }
 
-  const inline: PluginThreadActionsInlineItem[] = [];
-
-  if (canToggleChildren) {
-    inline.push({
-      key: "harbor-toggle-children",
-      group: experimental_THREAD_ACTION_GROUPS.open,
-      action: {
-        label: `${expanded ? "Hide" : "Show"} ${childCount} child${childCount === 1 ? "" : "ren"}`,
-        icon: "ChevronDown",
-        run: () => onToggleChildren?.(),
-      },
-    });
-  }
+  const inline: PluginThreadActionsInlineItem[] = [
+    ...buildTreeRowLocalInlineActions({
+      expanded,
+      childCount,
+      canToggleChildren,
+      onToggleChildren,
+      bulkThreadIds,
+    }),
+  ];
 
   inline.push({
     key: "harbor-copy-id",
@@ -197,12 +250,171 @@ export function buildHarborInlineThreadActions({
   return inline;
 }
 
+export interface HarborThreadContextMenuProps {
+  readonly thread: HarborThreadMenuSubject;
+  readonly inline?: readonly PluginThreadActionsInlineItem[];
+  readonly dragging?: boolean;
+  readonly disabled?: boolean;
+  readonly bulkThreadIds?: readonly string[];
+  readonly children: ReactNode;
+}
+
+function useHostThreadMenu(thread: HarborThreadMenuSubject) {
+  const menuId = useId();
+  const actions = useThreadActions();
+  const [renaming, setRenaming] = useState(false);
+
+  useEffect(() => () => overlayCoordinator.closeMenu(menuId), [menuId]);
+
+  const title = resolveThreadMenuTitle(thread);
+  const onOpenChange = (next: boolean) =>
+    next ? overlayCoordinator.openMenu(menuId) : overlayCoordinator.closeMenu(menuId);
+  const requestRename = () => setRenaming(true);
+  const renameDialog = renaming ? (
+    <RenameDialog
+      open
+      title="Rename thread"
+      fieldLabel="Thread title"
+      currentName={title}
+      maxLength={200}
+      errorFallback="Could not rename the thread."
+      onClose={() => setRenaming(false)}
+      onSubmit={(next) => actions.rename(thread.id, next)}
+    />
+  ) : null;
+
+  return { title, onOpenChange, requestRename, renameDialog };
+}
+
+/**
+ * Reusable host thread context-menu wrapper with sibling `RenameDialog` and
+ * `overlayCoordinator` menu tracking. Safe for sidebar rows, desktop workspace
+ * tabs, and family subbar pills.
+ */
+export function HarborThreadContextMenu({
+  thread,
+  inline,
+  dragging = false,
+  disabled = false,
+  bulkThreadIds,
+  children,
+}: HarborThreadContextMenuProps) {
+  const { onOpenChange, requestRename, renameDialog } =
+    useHostThreadMenu(thread);
+
+  const bulkThreads =
+    bulkThreadIds !== undefined && bulkThreadIds.length >= 2
+      ? bulkThreadIds.map((id) => ({ id }))
+      : undefined;
+
+  return (
+    <>
+      <ThreadActionsContextMenu
+        thread={{ id: thread.id }}
+        inline={inline}
+        dragging={dragging}
+        disabled={disabled}
+        experimental_bulkThreads={bulkThreads}
+        requestRename={requestRename}
+        onOpenChange={onOpenChange}
+      >
+        {children}
+      </ThreadActionsContextMenu>
+      {renameDialog}
+    </>
+  );
+}
+
+export interface HarborThreadActionsButtonProps {
+  readonly thread: HarborThreadMenuSubject;
+  readonly inline?: readonly PluginThreadActionsInlineItem[];
+  readonly label?: string;
+  readonly align?: "start" | "center" | "end";
+  readonly side?: "top" | "right" | "bottom" | "left";
+  readonly sideOffset?: number;
+  readonly className?: string;
+  readonly iconClassName?: string;
+  readonly disabled?: boolean;
+}
+
+/**
+ * Reusable host thread-actions `⋯` button backed by `experimental_ThreadActionsMenu`
+ * with a sibling `RenameDialog` rendered outside `<ThreadActionsMenu>`.
+ *
+ * Intended ONLY for surfaces **outside** `<Menu>` (such as `WorkspaceCompactTabBar`
+ * `[Thread ⋯]`). Never mount `<HarborThreadActionsButton>` inside `<Menu>` —
+ * `AllConversationsMenu` uses `experimental_useThreadActions` Level 3 instead so
+ * opening rename or sub-actions never unmounts a parent menu overlay.
+ */
+export function HarborThreadActionsButton({
+  thread,
+  inline,
+  label,
+  align = "end",
+  side = "bottom",
+  sideOffset,
+  className,
+  iconClassName,
+  disabled = false,
+}: HarborThreadActionsButtonProps) {
+  const { title, onOpenChange, requestRename, renameDialog } =
+    useHostThreadMenu(thread);
+  const buttonLabel = label ?? `Actions for ${title}`;
+
+  return (
+    <>
+      <ThreadActionsMenu
+        thread={{ id: thread.id }}
+        inline={inline}
+        align={align}
+        side={side}
+        sideOffset={sideOffset}
+        requestRename={requestRename}
+        onOpenChange={onOpenChange}
+        trigger={(triggerProps) => (
+          <button
+            type="button"
+            {...triggerProps}
+            aria-label={buttonLabel}
+            title={buttonLabel}
+            disabled={disabled || triggerProps.disabled}
+            data-bb-icon-button=""
+            onPointerDown={(event) => {
+              triggerProps.onPointerDown?.(event);
+              event.stopPropagation();
+              overlayCoordinator.dismissHover();
+            }}
+            onClick={(event) => {
+              triggerProps.onClick?.(event);
+              event.stopPropagation();
+            }}
+            className={cn(
+              "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:size-9",
+              triggerProps.className,
+              className,
+            )}
+          >
+            <Icon
+              name="MoreHorizontal"
+              className={cn(
+                "size-3.5 [@media(pointer:coarse)]:size-5",
+                iconClassName,
+              )}
+              aria-hidden
+            />
+          </button>
+        )}
+      />
+      {renameDialog}
+    </>
+  );
+}
+
 /**
  * Context menu attached to every Harbor thread row (`ThreadCard`,
- * `ChildThreadRow`, `CompactThreadRow`), delegating built-in and plugin-registered
- * actions to the host's `experimental_ThreadActionsContextMenu` while
- * appending Harbor's Feature Hub, lifecycle parking, child toggle, and ID copy
- * items inline.
+ * `ChildThreadRow`, `CompactThreadRow`), composing `HarborThreadContextMenu`
+ * with only tree-row-local `harbor-toggle-children` inline items so globally
+ * registered Harbor thread actions are never duplicated.
  */
 export function ThreadRowMenu({
   thread,
@@ -210,10 +422,6 @@ export function ThreadRowMenu({
   childCount = 0,
   canToggleChildren = false,
   onToggleChildren,
-  onSettle,
-  onSnooze,
-  canPark = false,
-  onUnarchive,
   dragging = false,
   bulkThreadIds,
   children,
@@ -231,58 +439,22 @@ export function ThreadRowMenu({
   bulkThreadIds?: readonly string[];
   children: ReactNode;
 }) {
-  const menuId = useId();
-  const actions = useThreadActions();
-  const treeActions = useOptionalTreeActions();
-  const [renaming, setRenaming] = useState(false);
-
-  useEffect(() => () => overlayCoordinator.closeMenu(menuId), [menuId]);
-
-  const inline = buildHarborInlineThreadActions({
-    thread,
+  const inline = buildTreeRowLocalInlineActions({
     expanded,
     childCount,
     canToggleChildren,
     onToggleChildren,
-    onSettle,
-    onSnooze,
-    canPark,
-    onUnarchive,
     bulkThreadIds,
-    treeActions,
   });
 
-  const bulkThreads =
-    bulkThreadIds !== undefined && bulkThreadIds.length >= 2
-      ? bulkThreadIds.map((id) => ({ id }))
-      : undefined;
-
   return (
-    <>
-      <ThreadActionsContextMenu
-        thread={{ id: thread.id }}
-        inline={inline}
-        dragging={dragging}
-        experimental_bulkThreads={bulkThreads}
-        requestRename={() => setRenaming(true)}
-        onOpenChange={(next) =>
-          next ? overlayCoordinator.openMenu(menuId) : overlayCoordinator.closeMenu(menuId)
-        }
-      >
-        {children}
-      </ThreadActionsContextMenu>
-      {renaming ? (
-        <RenameDialog
-          open
-          title="Rename thread"
-          fieldLabel="Thread title"
-          currentName={threadDisplayTitle(thread)}
-          maxLength={200}
-          errorFallback="Could not rename the thread."
-          onClose={() => setRenaming(false)}
-          onSubmit={(next) => actions.rename(thread.id, next)}
-        />
-      ) : null}
-    </>
+    <HarborThreadContextMenu
+      thread={thread}
+      inline={inline}
+      dragging={dragging}
+      bulkThreadIds={bulkThreadIds}
+    >
+      {children}
+    </HarborThreadContextMenu>
   );
 }
