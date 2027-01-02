@@ -1285,7 +1285,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(tabHtml, /--harbor-status-waiting/);
     assert.match(tabHtml, /h-\[18px\][^"]*cursor-pointer/);
     assert.match(tabHtml, /data-\[state=open\]:bg-current\/20/);
-    assert.match(tabHtml, /\[@media\(pointer:coarse\)\]:gap-2/);
+    assert.match(tabHtml, /\bh-7\b[^"]*gap-1\.5/);
+    assert.doesNotMatch(tabHtml, /\[@media\(pointer:coarse\)\]:h-9|\[@media\(pointer:coarse\)\]:gap-2/);
 
     // External-only children (0 local + 1 external) still show Workflow badge tinted by allChildrenStatus.
     const externalOnlyTab = {
@@ -1328,7 +1329,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     );
     assert.match(coarseActiveTabHtml, /data-tab-status-slot=""/);
     assert.match(coarseActiveTabHtml, /data-tab-pill-close=""/);
-    assert.match(coarseActiveTabHtml, /data-tab-pill-close=""[^>]*class="[^"]*\bsize-7\b/);
+    assert.match(coarseActiveTabHtml, /data-tab-pill-close=""[^>]*class="[^"]*\bsize-5\b/);
+    assert.match(coarseActiveTabHtml, /data-tab-pill-close=""[\s\S]*data-bb-icon="X"[^>]*class="[^"]*\bsize-3\b/);
     assert.ok(
       coarseActiveTabHtml.indexOf('data-tab-status-slot=""') <
         coarseActiveTabHtml.indexOf('data-tab-pill-close=""'),
@@ -1509,7 +1511,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(familyMenuHtml, /\bpl-5\b/);
     assert.doesNotMatch(familyMenuHtml, /padding-left:/);
 
-    // Level 1 touch sheet: `+ New chat` button, `min-h-11` primary row, `min-h-9 ... mr-2` drill chip (8px gap), `size-9` trailing `⋯` trigger, zero MobileRowActionBar.
+    // Level 1 touch sheet: compact `+ New chat` button, `min-h-8` primary row, `h-6` drill chip, `size-6` trailing `⋯` trigger with `gap-1`, zero MobileRowActionBar.
     const manyChildren = Array.from({ length: 20 }, (_, index) => ({
       thread: makeThread({
         id: `thr_many_${index}`,
@@ -1547,25 +1549,26 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       }),
     );
     assert.match(mobileLevel1Html, /data-harbor-sheet-new-chat=""/);
-    assert.match(mobileLevel1Html, /min-h-9 shrink-0[^"]*rounded-full[^"]*px-3/);
+    assert.match(mobileLevel1Html, /h-6 shrink-0[^"]*rounded-md[^"]*px-2/);
     assert.match(mobileLevel1Html, /New chat/);
-    assert.match(mobileLevel1Html, /gap-2 rounded-xl/);
+    assert.match(mobileLevel1Html, /gap-1 rounded-md/);
     assert.match(mobileLevel1Html, /data-harbor-family-drill=""/);
-    assert.match(mobileLevel1Html, /min-h-9 gap-1 rounded-full px-2\.5/);
+    assert.match(mobileLevel1Html, /h-6 gap-0\.5 rounded-md px-1\.5 text-\[11px\]/);
     assert.match(mobileLevel1Html, /data-harbor-row-actions-trigger=""/);
-    assert.match(mobileLevel1Html, /mr-1\.5 size-9 rounded-lg/);
-    assert.match(mobileLevel1Html, /min-h-11 rounded-xl/);
-    assert.match(mobileLevel1Html, /pr-11 pl-9/);
+    assert.match(mobileLevel1Html, /mr-0\.5 size-6 rounded-md/);
+    assert.match(mobileLevel1Html, /min-h-8 rounded-md/);
+    assert.match(mobileLevel1Html, /max-md:pointer-coarse:py-1/);
+    assert.match(mobileLevel1Html, /pr-7 pl-8/);
     assert.doesNotMatch(mobileLevel1Html, /data-harbor-row-actions-toggle=""/);
     assert.doesNotMatch(mobileLevel1Html, /data-harbor-row-actions=""/);
 
-    // Fine-pointer FamilyRowMoreButton carries coarse-pointer CSS fallback even when touchSized is false.
+    // Fine-pointer FamilyRowMoreButton carries compact coarse-pointer visibility fallback even when touchSized is false.
     assert.match(
       familyMenuHtml,
-      /\[@media\(pointer:coarse\)\]:size-9 \[@media\(pointer:coarse\)\]:rounded-lg \[@media\(pointer:coarse\)\]:opacity-100/,
+      /mr-0\.5 size-6 rounded-md[\s\S]*\[@media\(pointer:coarse\)\]:opacity-100/,
     );
 
-    // Coarse-pointer tablet (768x1024): WorkspaceTabItem and WorkspaceFamilySubbar forward touchSized into WorkspaceFamilyMenu.
+    // Coarse-pointer tablet (768x1024): WorkspaceTabItem and WorkspaceFamilySubbar forward touchSized into WorkspaceFamilyMenu with compact density.
     const coarseSubbarHtml = renderToStaticMarkup(
       createElement(WorkspaceFamilySubbar, {
         compact: false,
@@ -1582,20 +1585,20 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
         onOpenThread: () => {},
       }),
     );
-    assert.match(coarseSubbarHtml, /\[@media\(pointer:coarse\)\]:gap-2/);
-    assert.match(coarseSubbarHtml, /\[@media\(pointer:coarse\)\]:min-h-9/);
-    assert.match(coarseSubbarHtml, /data-harbor-row-actions-trigger=""[^>]*class="[^"]*\bsize-9\b/);
+    assert.doesNotMatch(coarseSubbarHtml, /\[@media\(pointer:coarse\)\]:(min-h-10|min-h-9|gap-2)/);
+    assert.match(coarseSubbarHtml, /min-h-8 w-full min-w-0 shrink-0 items-center gap-1\.5/);
+    assert.match(coarseSubbarHtml, /data-harbor-row-actions-trigger=""[^>]*class="[^"]*\bsize-6\b/);
     assert.doesNotMatch(
       coarseSubbarHtml,
       /data-harbor-row-actions-trigger=""[^>]*opacity-0/,
     );
-    assert.match(coarseActiveTabHtml, /data-harbor-row-actions-trigger=""[^>]*class="[^"]*\bsize-9\b/);
+    assert.match(coarseActiveTabHtml, /data-harbor-row-actions-trigger=""[^>]*class="[^"]*\bsize-6\b/);
     assert.doesNotMatch(
       coarseActiveTabHtml,
       /data-harbor-row-actions-trigger=""[^>]*opacity-0/,
     );
 
-    // Touch Clean up N idle button uses 44px min-h-11 target.
+    // Touch Clean up N idle button uses compact min-h-8 target.
     const idleCleanupHtml = renderToStaticMarkup(
       createElement(AllConversationsMenu, {
         tabs: [
@@ -1610,7 +1613,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
         touchSized: true,
       }),
     );
-    assert.match(idleCleanupHtml, /min-h-11 rounded-xl[^>]*>[\s\S]*Clean up 2 idle/);
+    assert.match(idleCleanupHtml, /min-h-8 rounded-md px-2 py-1 text-xs font-medium[^>]*>[\s\S]*Clean up 2 idle/);
 
     // Promoted orphan root WITH children allows Pin (canPinWorkspaceTab), renders CornerUpLeft + Workflow, and subbar offers Back to parent.
     const externalPlanThread = makeThread({
@@ -1694,7 +1697,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(fineCompactMissingHtml, />Detached thread<\/span>/);
     assert.doesNotMatch(fineCompactMissingHtml, /↳ Detached thread/);
 
-    // H3 compact bar: `[Thread ⋯]` + `gap-2` trailing cluster; `untitled` / null activeThread omits `[Thread ⋯]`; Captain back target shows `◎ <title>`.
+    // H3 compact bar: compact `min-h-7` pill, `[Thread ⋯]` + `gap-1` trailing cluster; `untitled` / null activeThread omits `[Thread ⋯]`; Captain back target shows `◎ <title>`.
     const rootInline = buildWorkspaceTabLocalInlineActions({
       tab: rootTab,
       tabs: [rootTab, secondTab],
@@ -1747,10 +1750,13 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     );
     assert.match(h3CompactBarHtml, /aria-label="Back to Captain: Release Captain"/);
     assert.match(h3CompactBarHtml, /◎ Release Captain/);
+    assert.match(h3CompactBarHtml, /data-harbor-compact-pill=""[^>]*class="[^"]*\bmin-h-7\b[^"]*\brounded-md\b/);
     assert.match(h3CompactBarHtml, /data-harbor-compact-family-trigger=""/);
+    assert.match(h3CompactBarHtml, /data-harbor-compact-family-trigger=""[^>]*class="[^"]*min-h-7 gap-1 px-2 text-xs/);
     assert.match(h3CompactBarHtml, /aria-label="Show workflow with 1 child thread"/);
-    assert.match(h3CompactBarHtml, /data-harbor-compact-trailing=""[^>]*gap-2/);
+    assert.match(h3CompactBarHtml, /data-harbor-compact-trailing=""[^>]*gap-1/);
     assert.match(h3CompactBarHtml, /data-host-thread-menu="thr_root"/);
+    assert.match(h3CompactBarHtml, /data-host-thread-menu="thr_root"[^>]*class="[^"]*\bsize-7\b/);
     assert.match(h3CompactBarHtml, /data-inline-keys="close-others,close-left,close-right"/);
     assert.match(h3CompactBarHtml, /aria-label="Thread actions for Main feature thread"/);
 
@@ -1850,20 +1856,19 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(personalWsMenuHtml, /data-bb-icon="Folder"/);
     assert.match(personalWsMenuHtml, /data-harbor-workspace-menu-badge="changes"/);
 
-    // Source geometry assertions for H3 spacing, coarse icon targets, and FamilySegment parity.
+    // Source geometry assertions for unified compact mobile/coarse density and FamilySegment parity.
     const stripSource = readFileSync(
       path.join(pluginRoot, "components/header/WorkspaceTabStrip.tsx"),
       "utf8",
     );
-    assert.match(stripSource, /isCompactViewport \|\| \(compact && useTouchChrome\)/);
-    assert.match(stripSource, /min-h-12 gap-2 px-2 py-1/);
-    assert.match(stripSource, /role="tablist"[\s\S]*?\[@media\(pointer:coarse\)\]:gap-2/);
+    assert.match(stripSource, /compact \? "min-h-9 gap-1 px-1\.5 py-0\.5" : "h-9 gap-1 px-2"/);
+    assert.doesNotMatch(stripSource, /min-h-12|\[@media\(pointer:coarse\)\]:(size-9|gap-2|h-10)/);
     const breadcrumbSource = readFileSync(
       path.join(pluginRoot, "components/header/WorkspaceBreadcrumb.tsx"),
       "utf8",
     );
-    assert.match(breadcrumbSource, /\[@media\(pointer:coarse\)\]:min-h-9/);
-    assert.doesNotMatch(breadcrumbSource, /\[@media\(pointer:coarse\)\]:min-h-8/);
+    assert.match(breadcrumbSource, /onClick=\{isCoarsePointer \? startRename : undefined\}/);
+    assert.doesNotMatch(breadcrumbSource, /\[@media\(pointer:coarse\)\]:min-h-(8|9)/);
     const tabsSource = readFileSync(
       path.join(pluginRoot, "components/header/WorkspaceTabs.tsx"),
       "utf8",
@@ -1871,13 +1876,21 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(tabsSource, /registerWorkspaceSettleInterceptor\(/);
     assert.match(tabsSource, /useConsumePendingFeatureHubOpen\(/);
     assert.match(tabsSource, /if \(captainTitle === undefined\) return null;/);
-    assert.match(tabsSource, /\[@media\(pointer:coarse\)\]:size-9/);
+    assert.match(tabsSource, /\[@media\(pointer:coarse\)\]:size-7/);
+    assert.doesNotMatch(tabsSource, /\[@media\(pointer:coarse\)\]:size-9/);
     const menuTriggerSource = readFileSync(
       path.join(pluginRoot, "components/header/WorkspaceMenu.tsx"),
       "utf8",
     );
-    assert.match(menuTriggerSource, /\[@media\(pointer:coarse\)\]:size-9/);
+    assert.match(menuTriggerSource, /\bsize-7\b/);
+    assert.doesNotMatch(menuTriggerSource, /\[@media\(pointer:coarse\)\]:size-9|\bsize-9\b/);
     assert.doesNotMatch(menuTriggerSource, /MoreHorizontal/);
+    const menuUiSource = readFileSync(
+      path.join(pluginRoot, "components/ui/menu.tsx"),
+      "utf8",
+    );
+    assert.match(menuUiSource, /max-md:pointer-coarse:py-1\.5/);
+    assert.match(menuUiSource, /isCompactViewport \? "gap-0\.5 p-1\.5"/);
     const segmentSource = readFileSync(
       path.join(pluginRoot, "components/thread-context/family-segment.tsx"),
       "utf8",
@@ -2126,7 +2139,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       assert.equal(mobileLayout?.isCompactBar, true);
       assert.equal(mobileLayout?.useTouchChrome, true);
 
-      // 4. Coarse-pointer WorkspaceTabItem & WorkspaceFamilySubbar open Level-3 actions with min-h-11 touch rows.
+      // 4. Coarse-pointer WorkspaceTabItem & WorkspaceFamilySubbar open Level-3 actions with compact min-h-8 touch rows and size-6 triggers.
       await act(async () => {
         clientRoot.render(
           createElement(WorkspaceTabItem, {
@@ -2147,7 +2160,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
           el.attributes["data-harbor-row-actions-trigger"] !== undefined &&
           el.attributes["aria-label"] === "Actions for Main feature thread",
       )[0];
-      assert.match(coarseTabMoreBtn?.attributes.class ?? "", /\bsize-9\b/);
+      assert.match(coarseTabMoreBtn?.attributes.class ?? "", /\bsize-6\b/);
       assert.doesNotMatch(coarseTabMoreBtn?.attributes.class ?? "", /\bopacity-0\b/);
       await act(async () => {
         reactClick(coarseTabMoreBtn);
@@ -2157,7 +2170,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
         (el) => "data-harbor-action-key" in el.attributes,
       );
       assert.ok(coarseTabActionBtns.length > 0);
-      assert.match(coarseTabActionBtns[0]?.attributes.class ?? "", /\bmin-h-11\b/);
+      assert.match(coarseTabActionBtns[0]?.attributes.class ?? "", /\bmin-h-8\b/);
 
       await act(async () => {
         clientRoot.render(
@@ -2184,7 +2197,7 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
           el.attributes["data-harbor-row-actions-trigger"] !== undefined &&
           el.attributes["aria-label"] === "Actions for Main feature thread",
       )[0];
-      assert.match(coarseSubbarMoreBtn?.attributes.class ?? "", /\bsize-9\b/);
+      assert.match(coarseSubbarMoreBtn?.attributes.class ?? "", /\bsize-6\b/);
       assert.doesNotMatch(coarseSubbarMoreBtn?.attributes.class ?? "", /\bopacity-0\b/);
       await act(async () => {
         reactClick(coarseSubbarMoreBtn);
@@ -2194,9 +2207,9 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
         (el) => "data-harbor-action-key" in el.attributes,
       );
       assert.ok(coarseSubbarActionBtns.length > 0);
-      assert.match(coarseSubbarActionBtns[0]?.attributes.class ?? "", /\bmin-h-11\b/);
+      assert.match(coarseSubbarActionBtns[0]?.attributes.class ?? "", /\bmin-h-8\b/);
 
-      // 5. Coarse narrow split pane (isNarrowPane && !isCompactViewport && isCoarsePointer) uses min-h-12 so min-h-10 pill is never clipped.
+      // 5. Coarse narrow split pane (isNarrowPane && !isCompactViewport && isCoarsePointer) uses unified compact min-h-9 bar.
       globals.__harborStubCompactViewport = false;
       globals.__harborStubPointerCoarse = true;
       const origCreateEl = doc.createElement.bind(doc);
@@ -2205,11 +2218,11 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
         node.getBoundingClientRect = () =>
           ({
             width: 460,
-            height: 48,
+            height: 36,
             left: 0,
             right: 460,
             top: 0,
-            bottom: 48,
+            bottom: 36,
           }) as DOMRect;
         return node;
       }) as typeof doc.createElement;
@@ -2238,7 +2251,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
           (el) => "data-harbor-workspace-tabs" in el.attributes,
         )[0];
         assert.equal(stripRow?.attributes["data-compact"], "true");
-        assert.match(stripRow?.attributes.class ?? "", /\bmin-h-12\b/);
+        assert.match(stripRow?.attributes.class ?? "", /\bmin-h-9\b/);
+        assert.match(stripRow?.attributes.class ?? "", /\bgap-1\b/);
       } finally {
         doc.createElement = origCreateEl;
       }

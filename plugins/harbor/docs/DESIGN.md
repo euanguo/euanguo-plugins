@@ -246,57 +246,71 @@ The header is a family tree driven by a three-axis responsive layout hook
 (`components/header/use-workspace-header-layout.ts`: `isCompactViewport`
 `<= 767px`, `isNarrowPane` `520/560px` container hysteresis, and
 `isCoarsePointer` `(pointer: coarse)` across all widths including `768×1024`
-tablets). Desktop narrow split panes (`isNarrowPane && !isCompactViewport &&
-!isCoarsePointer`) collapse into the compact switcher pill while preserving
-fine-pointer `28px` buttons and floating Radix menus, whereas coarse tablets
-and phones keep `36×36` (`[@media(pointer:coarse)]:size-9`) icon controls and
-`gap-2` (`8px`) clearance. The main desktop strip locks to visible root tabs
-(including promoted orphan roots marked with a `CornerUpLeft` origin indicator
-and pinnable like any other root). Every root tab wraps in
-`<HarborThreadContextMenu>` with tab-local `Close others / left / right`
-(`inline`, carrying explainable disabled `detail` copy), renders a
-`Workflow <totalChildCount>` pill tinted by `allChildrenStatus` whenever local
-or external children exist, and on coarse pointers renders a dedicated
-non-overlapping status slot plus an active-tab-only `size-7` inline `X` close
-button separated by `[@media(pointer:coarse)]:gap-2` (inactive coarse tabs omit
-inline `X` to prevent accidental closes). Beneath the strip, the contextual
-`WorkspaceFamilySubbar` renders when `totalTabChildCount > 0` or an orphan root
-has an `externalParent`: it pins `Main` outside `<ScrollStrip>`, wraps `Main`,
-every local child pill (`depth >= 2` with `ChevronRight` and `via <parent>`
-tooltip), and every dashed/tinted cross-workspace/cross-project external child
-pill (`ArrowUpRight` + monospace `scopeLabel`) in `<HarborThreadContextMenu>`,
-and pins an `All N` overflow menu on the right at `totalChildCount >= 4` or
+tablets), paired with **unified compact mobile & coarse density** across the
+sidebar and workspace header. Sidebar structural rows (`GroupSection` `h-6.5`
+`26px`, `ProjectNode` / `FeatureNode` / single-line `WorkspaceRow` `h-7` /
+`min-h-7` `28px`) retain compact row heights on coarse pointers with `24×24`
+(`[@media(pointer:coarse)]:size-6`) row controls separated by `gap-1` (`4px`).
+Desktop narrow split panes (`isNarrowPane && !isCompactViewport &&
+!isCoarsePointer`) collapse into the compact switcher pill with floating Radix
+menus, while coarse tablets and phones share the same compact `28×28`
+(`size-7`) header icon controls and `gap-1` (`4px`) spacing while using touch
+affordances (always-visible row `⋯` buttons, non-overlapping active-tab close,
+and single-sheet drawers). The main desktop strip locks to visible `h-7`
+(`28px`) root tabs (including promoted orphan roots marked with a
+`CornerUpLeft` origin indicator and pinnable like any other root). Every root
+tab wraps in `<HarborThreadContextMenu>` with tab-local `Close others / left /
+right` (`inline`, carrying explainable disabled `detail` copy), renders a
+compact `h-[18px]` `Workflow <totalChildCount>` pill tinted by
+`allChildrenStatus` whenever local or external children exist, and on coarse
+pointers renders a dedicated non-overlapping status slot plus an active-tab-only
+`size-5` (`20×20`, `size-3` icon) inline `X` close button (inactive coarse tabs
+omit inline `X` to prevent accidental closes). Beneath the strip, the
+contextual `WorkspaceFamilySubbar` renders compactly (`min-h-8`, `h-6` pills,
+`gap-1` scroll strip) when `totalTabChildCount > 0` or an orphan root has an
+`externalParent`: it pins `Main` outside `<ScrollStrip>`, wraps `Main`, every
+local child pill (`depth >= 2` with `ChevronRight` and `via <parent>` tooltip),
+and every dashed/tinted cross-workspace/cross-project external child pill
+(`ArrowUpRight` + monospace `scopeLabel`) in `<HarborThreadContextMenu>`, and
+pins an `h-6` `All N` overflow menu on the right at `totalChildCount >= 4` or
 horizontal scroll overflow.
 
-Compact panes and phones use the `H3` single bar (`min-h-12 gap-2 px-2 py-1`
-whenever `isCompactViewport || (isCompactBar && useTouchChrome)`):
-a `@bb-ui/button` (`variant="ghost" size="icon"`) leading `+` or monochrome
+Compact panes and phones use the compact `H3` single bar (`min-h-9 gap-1 px-1.5
+py-0.5`, `36px` matching BB's native header bar): a `@bb-ui/button`
+(`variant="ghost" size="icon"`) `size-7` (`28×28`) leading `+` or monochrome
 `ArrowLeft` Back button resolved by `resolveHeaderBackTarget` (covering native
 parents, promoted orphan `externalParent`, and `adopted` Captain crew), a
-center split pill (`WorkspaceTabSwitcher`) with two-line subtitle (`◎ <Captain>`,
-`↑ <parent> · <reason>`, or `Parent unavailable`) and right `Workflow N`
-(`totalChildCount`) trigger, and a `gap-2` trailing cluster of at most two
-buttons: `[Thread ⋯]` (`<HarborThreadActionsButton>`, omitted on `untitled`
-`NewChatPage`) + `<WorkspaceMenu>` (`FolderGit` for git repos/worktrees or
-`Folder` otherwise — never `MoreHorizontal` — consolidating `New conversation
-in workspace`, `Open Feature Hub`, `Open Captain (N pending)`, and `All changes`
-at the top with pending/changes badges; wide desktop `WorkspaceMenu` omits
-those inline duplicates; virtual `__bots__` / `__no_workspace__` scopes render
-`Captain` beside `[Thread ⋯]`). Both halves of the mobile split pill drive one
-shared three-level single-sheet drawer (`AllConversationsMenu` +
+center `min-h-7` (`28px`) `rounded-md` segmented switcher pill
+(`WorkspaceTabSwitcher`) with compact two-line subtitle (`◎ <Captain>`,
+`↑ <parent> · <reason>`, or `Parent unavailable`) and `min-h-7 gap-1 px-2
+text-xs` `Workflow N` (`totalChildCount`) right trigger, and a `gap-1` trailing
+cluster of at most two `size-7` (`28×28`) buttons: `[Thread ⋯]`
+(`<HarborThreadActionsButton>`, omitted on `untitled` `NewChatPage`) +
+`<WorkspaceMenu>` (`FolderGit` for git repos/worktrees or `Folder` otherwise —
+never `MoreHorizontal` — consolidating `New conversation in workspace`, `Open
+Feature Hub`, `Open Captain (N pending)`, and `All changes` at the top with
+pending/changes badges; wide desktop `WorkspaceMenu` omits those inline
+duplicates; virtual `__bots__` / `__no_workspace__` scopes render `Captain`
+beside `[Thread ⋯]`). Both halves of the mobile split pill drive one shared
+three-level single-sheet drawer (`AllConversationsMenu` +
 `all-conversations-row.tsx` + `all-conversations-actions.tsx` +
-`workspace-family-menu.tsx`): Level 1 (`Conversations` + count + `+ New chat`
-button, `min-h-11` primary rows, `min-h-9` family drill chips, and
-`size-9` trailing `⋯` buttons separated by `gap-2` on every root and search-expanded local/external
-child row), Level 2 (`FamilyDrilldownBody`: `Back to parent` or `Parent
-unavailable`, `Main` card, `Children (M)` with pure Tailwind depth classes
-`pl-2`–`pl-11` and `↳ <immediateParent>` subtitles, `In other workspaces (K)`
-with `ArrowUpRight` + monospace `scopeLabel`, and per-row `⋯`), and Level 3
-(`ThreadActionDrilldownBody` backed by `experimental_useThreadActions` +
-tab-local `Close others / left / right`, grouped separators, 2nd-line disabled
-`detail`, inline `choices` sub-step, and `<RenameDialog>` hoisted above `<Menu>`
-so closing the menu never unmounts rename dialogs). `WorkspaceBreadcrumb`
-supports coarse-pointer tap-to-rename when no sibling workspaces exist.
+`workspace-family-menu.tsx`, with `max-md:pointer-coarse:py-1.5` on
+`MENU_ITEM_CLASS` and `p-1.5` compact sheet padding): Level 1 (`Conversations`
++ count + `h-6` `New chat` button, `h-8` search input, `min-h-8` `32px`
+primary rows with `max-md:pointer-coarse:py-1`, `h-6` `24px` family drill
+chips, `size-6` `24×24` trailing `⋯` buttons always visible on coarse pointers
+separated by `gap-1` on every root and search-expanded local/external child
+row, plus `min-h-8` `Clean up N idle`), Level 2 (`FamilyDrilldownBody`: `h-6`
+Back, `h-8` search, `Back to parent` or `Parent unavailable`, `Main` card,
+`Children (M)` with pure Tailwind depth classes `pl-2`–`pl-11` and
+`↳ <immediateParent>` subtitles, `In other workspaces (K)` with `ArrowUpRight`
++ monospace `scopeLabel`, `min-h-8` touch rows, and `size-6` per-row `⋯`), and
+Level 3 (`ThreadActionDrilldownBody` backed by `experimental_useThreadActions`
++ tab-local `Close others / left / right`, `h-6` Back, `min-h-8` touch rows,
+grouped separators, `text-2xs` 2nd-line disabled `detail`, inline `choices`
+sub-step, and `<RenameDialog>` hoisted above `<Menu>` so closing the menu never
+unmounts rename dialogs). `WorkspaceBreadcrumb` keeps compact height while
+preserving coarse-pointer tap-to-rename when no sibling workspaces exist.
 Whenever Harbor's workspace header strip renders at least one tab for the
 active thread (including virtual `__bots__` and `__no_workspace__:<projectId>`
 scopes via `resolveFamilySegmentVisibility`), Harbor's composer-row
@@ -668,8 +682,8 @@ disabled.
     all 4 return branches (Bots `workspaces` mode, default `threads`,
     single-workspace, and sibling-switcher menu) when a Captain's active crew
     spans multiple projects.
-  - `WorkspaceTabs` renders a coarse-pointer-friendly `Captain` button
-    (`data-harbor-header-captain`, `[@media(pointer:coarse)]:size-9`, compact
+  - `WorkspaceTabs` renders a compact `Captain` button
+    (`data-harbor-header-captain`, `h-7` / `[@media(pointer:coarse)]:size-7`, compact
     pending count badge) next to `Hub` and `Changes` whenever
     `resolveCaptainPanelVisibility` is true (including virtual workspaces where
     `workspace === undefined`, without duplicating `Hub` for Feature Captains

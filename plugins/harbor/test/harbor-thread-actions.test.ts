@@ -858,26 +858,41 @@ describe("Universal Harbor thread action builders", () => {
     const rowActionsSrc = readSource("components/inbox/row-actions.tsx");
     assert.match(
       rowActionsSrc,
-      /\[@media\(pointer:coarse\)\]:size-8 \[@media\(pointer:coarse\)\]:\[&_\[data-icon-root\]\]:size-4/,
+      /\[@media\(pointer:coarse\)\]:size-6 \[@media\(pointer:coarse\)\]:\[&_\[data-icon-root\]\]:size-3\.5/,
     );
-    assert.match(rowActionsSrc, /\[@media\(pointer:coarse\)\]:gap-2/);
+    assert.match(rowActionsSrc, /\[@media\(pointer:coarse\)\]:gap-1/);
 
     const rowContextMenuSrc = readSource("components/inbox/row-context-menu.tsx");
     assert.match(
       rowContextMenuSrc,
-      /\[@media\(pointer:coarse\)\]:size-8 \[@media\(pointer:coarse\)\]:\[&_\[data-icon-root\]\]:size-4/,
+      /\[@media\(pointer:coarse\)\]:size-6 \[@media\(pointer:coarse\)\]:\[&_\[data-icon-root\]\]:size-3\.5/,
     );
 
+    assert.match(
+      readSource("components/inbox/group-section.tsx"),
+      /flex h-6\.5 w-full items-center gap-1\.5 rounded-md px-1\.5/,
+    );
+    assert.match(
+      readSource("components/inbox/project-node.tsx"),
+      /relative flex h-7 w-full items-center gap-1\.5 rounded-md px-1\.5/,
+    );
+    assert.match(
+      readSource("components/inbox/feature-node.tsx"),
+      /relative flex h-7 w-full items-center gap-1\.5 rounded-md px-1\.5/,
+    );
+    const workspaceRowSrc = readSource("components/inbox/workspace-row.tsx");
+    assert.match(workspaceRowSrc, /"min-h-7 pl-2"/);
+    assert.match(workspaceRowSrc, /row\.stacked \? "min-h-11 py-1" : "h-7"/);
     for (const rel of [
       "components/inbox/workspace-row.tsx",
       "components/inbox/project-node.tsx",
       "components/inbox/feature-node.tsx",
       "components/inbox/group-section.tsx",
     ]) {
-      assert.match(
+      assert.doesNotMatch(
         readSource(rel),
-        /\[@media\(pointer:coarse\)\]:min-h-10 \[@media\(pointer:coarse\)\]:py-1/,
-        `${rel} must expand row height cleanly on coarse pointers`,
+        /\[@media\(pointer:coarse\)\]:min-h-10/,
+        `${rel} must keep compact sidebar row density on coarse pointers`,
       );
     }
   });

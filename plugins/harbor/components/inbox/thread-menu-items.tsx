@@ -389,7 +389,7 @@ export function HarborThreadActionsButton({
               event.stopPropagation();
             }}
             className={cn(
-              "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40 [@media(pointer:coarse)]:size-9",
+              "inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40",
               triggerProps.className,
               className,
             )}
@@ -397,7 +397,7 @@ export function HarborThreadActionsButton({
             <Icon
               name="MoreHorizontal"
               className={cn(
-                "size-3.5 [@media(pointer:coarse)]:size-5",
+                "size-3.5 [@media(pointer:coarse)]:size-4",
                 iconClassName,
               )}
               aria-hidden

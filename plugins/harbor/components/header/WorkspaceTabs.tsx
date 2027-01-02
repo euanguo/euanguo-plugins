@@ -487,20 +487,20 @@ export function WorkspaceTabs({
           : "Open Captain"
       }
       className={cn(
-        "relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0",
+        "relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-7 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0",
         activeCaptainPending > 0 && "harbor-captain-text",
       )}
       onClick={openCaptain}
     >
       <Icon
         name="Compass"
-        className="size-3.5 [@media(pointer:coarse)]:size-5"
+        className="size-3.5 [@media(pointer:coarse)]:size-4"
       />
       <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">
         Captain
       </span>
       {activeCaptainPending > 0 ? (
-        <span className="rounded-full bg-background/90 px-1 text-[10px] font-semibold leading-[14px] tabular-nums [@media(pointer:coarse)]:absolute [@media(pointer:coarse)]:top-0.5 [@media(pointer:coarse)]:right-0.5 [@media(pointer:coarse)]:min-w-3.5 [@media(pointer:coarse)]:px-0.5">
+        <span className="rounded-full bg-background/90 px-1 text-[10px] font-semibold leading-[14px] tabular-nums [@media(pointer:coarse)]:absolute [@media(pointer:coarse)]:top-0 [@media(pointer:coarse)]:right-0 [@media(pointer:coarse)]:min-w-3.5 [@media(pointer:coarse)]:px-0.5">
           {activeCaptainPending}
         </span>
       ) : null}
@@ -538,12 +538,12 @@ export function WorkspaceTabs({
             type="button"
             title="Open Feature Hub"
             aria-label="Open Feature Hub"
-            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-7 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
             onClick={openFeatureHub}
           >
             <Icon
               name="Layers"
-              className="size-3.5 [@media(pointer:coarse)]:size-5"
+              className="size-3.5 [@media(pointer:coarse)]:size-4"
             />
             <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">
               Hub
@@ -556,12 +556,12 @@ export function WorkspaceTabs({
             type="button"
             title="All changes"
             aria-label="All changes"
-            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
+            className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-7 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
             onClick={openChanges}
           >
             <Icon
               name="GitBranch"
-              className="size-3.5 [@media(pointer:coarse)]:size-5"
+              className="size-3.5 [@media(pointer:coarse)]:size-4"
             />
             <span className="[@media(pointer:coarse)]:hidden">
               {!hasChanges ? (

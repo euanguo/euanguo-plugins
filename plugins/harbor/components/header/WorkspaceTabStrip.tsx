@@ -125,7 +125,6 @@ export function WorkspaceTabStrip({
   const layout = useWorkspaceHeaderLayout();
   const {
     ref: stripRef,
-    isCompactViewport,
     isCompactBar: compact,
     isCoarsePointer,
     useTouchChrome,
@@ -393,9 +392,7 @@ export function WorkspaceTabStrip({
         data-has-subbar={hasDesktopSubbar ? "true" : undefined}
         className={cn(
           "relative flex w-full min-w-0 shrink-0 items-center border-b border-border-hairline",
-          isCompactViewport || (compact && useTouchChrome)
-            ? "min-h-12 gap-2 px-2 py-1"
-            : "h-9 gap-1 px-2 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:gap-2",
+          compact ? "min-h-9 gap-1 px-1.5 py-0.5" : "h-9 gap-1 px-2",
         )}
       >
         {compact ? (
@@ -425,22 +422,22 @@ export function WorkspaceTabStrip({
               type="button"
               aria-label={newChatLabel}
               title={newChatLabel}
-              className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-9"
+              className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-state-hover hover:text-foreground"
               onClick={onNewChat}
             >
               <Icon
                 name="Plus"
-                className="size-3.5 [@media(pointer:coarse)]:size-5"
+                className="size-3.5 [@media(pointer:coarse)]:size-4"
               />
             </button>
             <div
               role="tablist"
               aria-label="Conversations in this workspace"
-              className="flex min-w-0 flex-1 items-center gap-1 [@media(pointer:coarse)]:gap-2"
+              className="flex min-w-0 flex-1 items-center gap-1"
             >
               {pinnedTabs.length === 0 ? null : (
                 <>
-                  <div className="flex shrink-0 items-center gap-1 pl-1.5 [@media(pointer:coarse)]:gap-2">
+                  <div className="flex shrink-0 items-center gap-1 pl-1.5">
                     {pinnedTabs.map(renderTab)}
                   </div>
                   {scrollingTabs.length === 0 ? null : (
@@ -478,21 +475,14 @@ export function WorkspaceTabStrip({
                   ) : null}
                 </div>
               ) : null}
-              <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scroll-padding-inline:10px] [@media(pointer:coarse)]:gap-2">
+              <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scroll-padding-inline:10px]">
                 {scrollingTabs.map(renderTab)}
               </ScrollStrip>
             </div>
             {resolvedTrailing === undefined &&
             switcher === null &&
             overflowAttentionPill === null ? null : (
-              <div
-                className={cn(
-                  "relative flex shrink-0 items-center",
-                  isCoarsePointer
-                    ? "gap-2"
-                    : "gap-1 [@media(pointer:coarse)]:gap-2",
-                )}
-              >
+              <div className="relative flex shrink-0 items-center gap-1">
                 {overflowAttentionPill}
                 {switcher}
                 {resolvedTrailing}

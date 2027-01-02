@@ -195,7 +195,7 @@ export function ExternalScopeBadge({
 export function FamilyRowMoreButton({
   title,
   touchSized,
-  touchMarginClass = "mr-1",
+  touchMarginClass = "mr-0.5",
   onClick,
 }: {
   readonly title: string;
@@ -212,8 +212,8 @@ export function FamilyRowMoreButton({
       className={cn(
         "inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         touchSized
-          ? `${touchMarginClass} size-9 rounded-lg text-muted-foreground active:bg-foreground/[0.12]`
-          : "mr-1 size-6 rounded-md text-muted-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:rounded-lg [@media(pointer:coarse)]:opacity-100",
+          ? `${touchMarginClass} size-6 rounded-md text-muted-foreground active:bg-foreground/[0.12]`
+          : "mr-0.5 size-6 rounded-md text-muted-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100",
       )}
       {...STOP_POINTER}
       onClick={(event) => {
@@ -223,7 +223,7 @@ export function FamilyRowMoreButton({
     >
       <Icon
         name="MoreHorizontal"
-        className={touchSized ? "size-4" : "size-3.5"}
+        className="size-3.5"
         aria-hidden
       />
     </button>
@@ -320,10 +320,7 @@ export function FamilyDrilldownBody({
             type="button"
             data-harbor-family-back=""
             aria-label={`Back to ${backLabel}`}
-            className={cn(
-              "inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium text-foreground transition-colors hover:bg-state-hover active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-              touchSized ? "min-h-9 px-2 text-sm" : "h-6",
-            )}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium text-foreground transition-colors hover:bg-state-hover active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             {...STOP_POINTER}
             onClick={(event) => {
               stopClick(event);
@@ -340,7 +337,7 @@ export function FamilyDrilldownBody({
         />
       </div>
       {hasSearch ? (
-        <div className={touchSized ? "px-1 pb-2" : "px-2 pb-1"}>
+        <div className={touchSized ? "px-1 pb-1" : "px-2 pb-1"}>
           <Input
             ref={focus.searchInputRef}
             value={query}
@@ -349,7 +346,7 @@ export function FamilyDrilldownBody({
             className={cn(
               "w-full border border-border bg-transparent text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring",
               touchSized
-                ? "h-10 rounded-lg px-3 text-base"
+                ? "h-8 rounded-lg px-2.5 text-xs"
                 : "h-6 rounded-sm px-1.5 text-xs",
             )}
             onFocus={focus.onSearchFocus}
@@ -409,8 +406,7 @@ export function FamilyDrilldownBody({
             ) : null}
             <div
               className={cn(
-                "group/row relative flex min-w-0 items-center border transition-colors",
-                touchSized ? "gap-2 rounded-xl" : "gap-1 rounded-lg",
+                "group/row relative flex min-w-0 items-center gap-1 rounded-lg border transition-colors",
                 tab.thread.id === activeThreadId
                   ? "border-border/70 bg-accent/65"
                   : "border-border/60 bg-muted/30",
@@ -419,8 +415,8 @@ export function FamilyDrilldownBody({
               <MenuRow
                 onSelect={() => onOpenThread(tab.thread.id)}
                 className={cn(
-                  "w-auto min-w-0 flex-1 cursor-pointer items-center gap-2 [@media(pointer:coarse)]:min-h-11",
-                  touchSized ? "min-h-11 rounded-xl" : "rounded-lg",
+                  "w-auto min-w-0 flex-1 cursor-pointer items-center gap-1.5 min-h-7 py-1 max-md:pointer-coarse:py-1 text-xs rounded-lg",
+                  touchSized && "min-h-8",
                   tab.thread.id === activeThreadId &&
                     "font-medium text-foreground",
                 )}
@@ -470,16 +466,15 @@ export function FamilyDrilldownBody({
                   <div
                     key={child.thread.id}
                     className={cn(
-                      "group/row relative flex min-w-0 items-center transition-colors",
-                      touchSized ? "gap-2 rounded-xl" : "gap-1 rounded-md",
+                      "group/row relative flex min-w-0 items-center gap-1 rounded-md transition-colors",
                       childActive && "bg-accent/65",
                     )}
                   >
                     <MenuRow
                       onSelect={() => onOpenThread(child.thread.id)}
                       className={cn(
-                        "w-auto min-w-0 flex-1 cursor-pointer items-center gap-2 [@media(pointer:coarse)]:min-h-11",
-                        touchSized && "min-h-11 rounded-xl",
+                        "w-auto min-w-0 flex-1 cursor-pointer items-center gap-1.5 min-h-7 py-1 max-md:pointer-coarse:py-1 text-xs",
+                        touchSized && "min-h-8",
                         familyDepthIndentClass(child.depth),
                         childActive && "font-medium text-foreground",
                       )}
@@ -548,16 +543,15 @@ export function FamilyDrilldownBody({
                     key={child.thread.id}
                     data-harbor-external-child-row={child.scopeKind}
                     className={cn(
-                      "group/row relative flex min-w-0 items-center transition-colors",
-                      touchSized ? "gap-2 rounded-xl" : "gap-1 rounded-md",
+                      "group/row relative flex min-w-0 items-center gap-1 rounded-md transition-colors",
                       childActive && "bg-accent/65",
                     )}
                   >
                     <MenuRow
                       onSelect={() => onOpenThread(child.thread.id)}
                       className={cn(
-                        "w-auto min-w-0 flex-1 cursor-pointer items-center gap-2 pl-2 [@media(pointer:coarse)]:min-h-11",
-                        touchSized && "min-h-11 rounded-xl",
+                        "w-auto min-w-0 flex-1 cursor-pointer items-center gap-1.5 min-h-7 py-1 max-md:pointer-coarse:py-1 text-xs pl-2",
+                        touchSized && "min-h-8",
                         childActive && "font-medium text-foreground",
                       )}
                     >

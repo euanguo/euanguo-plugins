@@ -314,7 +314,7 @@ export function RowMenuButton({
             }}
             className={cn(
               "relative z-10 flex size-5 shrink-0 items-center justify-center rounded-md",
-              "[@media(pointer:coarse)]:size-8 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-4",
+              "[@media(pointer:coarse)]:size-6 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-3.5",
               "text-muted-foreground transition-colors duration-150 ease-out hover:bg-sidebar-accent hover:text-foreground",
               "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
               "data-[state=open]:bg-sidebar-accent data-[state=open]:text-foreground",

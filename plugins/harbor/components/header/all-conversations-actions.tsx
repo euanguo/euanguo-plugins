@@ -176,16 +176,14 @@ export function ThreadActionDrilldownBody({
     return groupThreadActionEntries(hostEntries, inlineEntries);
   }, [handleRequestRename, hostEntries, inline]);
 
-  const backButtonClass = cn(
-    "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium text-foreground transition-colors hover:bg-state-hover active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-    touchSized ? "min-h-9 px-2 text-sm" : "h-6",
-  );
+  const backButtonClass =
+    "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium text-foreground transition-colors hover:bg-state-hover active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
   const rowButtonClass = cn(
-    "flex w-full cursor-pointer items-start gap-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+    "flex w-full cursor-pointer items-start gap-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
     touchSized
-      ? "min-h-11 rounded-xl px-2.5 py-2 text-sm active:bg-foreground/[0.06]"
-      : "min-h-7 rounded-md px-2 py-1.5 text-xs hover:bg-state-hover",
+      ? "min-h-8 rounded-md px-2 py-1 text-xs active:bg-foreground/[0.06]"
+      : "min-h-7 rounded-md px-2 py-1 text-xs hover:bg-state-hover",
   );
 
   if (choiceEntry !== null && choiceEntry.action.choices !== undefined) {
@@ -214,10 +212,7 @@ export function ThreadActionDrilldownBody({
             <span>Actions</span>
           </button>
           <span
-            className={cn(
-              "min-w-0 truncate pr-1 font-medium text-muted-foreground",
-              touchSized ? "text-xs" : "text-2xs",
-            )}
+            className="min-w-0 truncate pr-1 text-2xs font-medium text-muted-foreground"
             title={heading}
           >
             {heading}
@@ -249,10 +244,7 @@ export function ThreadActionDrilldownBody({
               {choice.icon === undefined ? null : (
                 <Icon
                   name={choice.icon}
-                  className={cn(
-                    "shrink-0 text-muted-foreground",
-                    touchSized ? "size-4" : "size-3.5",
-                  )}
+                  className="size-3.5 shrink-0 text-muted-foreground"
                   aria-hidden
                 />
               )}
@@ -297,10 +289,7 @@ export function ThreadActionDrilldownBody({
           <span>{backLabel}</span>
         </button>
         <span
-          className={cn(
-            "min-w-0 truncate pr-1 text-muted-foreground",
-            touchSized ? "text-xs" : "text-2xs",
-          )}
+          className="min-w-0 truncate pr-1 text-2xs text-muted-foreground"
           title={target.title}
         >
           {target.title}
@@ -354,9 +343,8 @@ export function ThreadActionDrilldownBody({
                     <Icon
                       name={action.icon}
                       className={cn(
-                        "shrink-0",
+                        "size-3.5 shrink-0",
                         showDetail && "mt-0.5",
-                        touchSized ? "size-4" : "size-3.5",
                         destructive
                           ? "text-destructive"
                           : "text-muted-foreground",
@@ -370,10 +358,7 @@ export function ThreadActionDrilldownBody({
                       {showDetail ? (
                         <span
                           data-harbor-action-detail=""
-                          className={cn(
-                            "truncate leading-tight text-muted-foreground",
-                            touchSized ? "text-xs" : "text-2xs",
-                          )}
+                          className="truncate text-2xs leading-tight text-muted-foreground"
                         >
                           {action.detail}
                         </span>

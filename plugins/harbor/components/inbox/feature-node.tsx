@@ -282,7 +282,7 @@ export const FeatureNode = memo(function FeatureNode({
       <div
         data-active={active ? "true" : undefined}
         className={cn(
-          "group/project relative flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 [@media(pointer:coarse)]:h-auto [@media(pointer:coarse)]:min-h-10 [@media(pointer:coarse)]:py-1",
+          "group/project relative flex h-7 w-full items-center gap-1.5 rounded-md px-1.5",
           active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
         )}
       >

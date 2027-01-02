@@ -114,7 +114,7 @@ export function RowDisclosure({
       }}
       className={cn(
         "relative z-10 flex size-5 shrink-0 items-center justify-center rounded-md",
-        "[@media(pointer:coarse)]:size-8 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-4",
+        "[@media(pointer:coarse)]:size-6 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-3.5",
         "text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground motion-reduce:transition-none",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
       )}
@@ -165,7 +165,7 @@ export function RowActionButton({
       }}
       className={cn(
         "relative z-10 flex size-5 shrink-0 items-center justify-center rounded-md",
-        "[@media(pointer:coarse)]:size-8 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-4",
+        "[@media(pointer:coarse)]:size-6 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-3.5",
         "text-muted-foreground transition-colors duration-150 ease-out hover:text-foreground motion-reduce:transition-none",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         "disabled:cursor-not-allowed disabled:opacity-40",
@@ -195,7 +195,7 @@ export function RowActions({
   return (
     <span
       className={cn(
-        "ml-auto flex min-w-0 shrink-0 items-center justify-end gap-0.5 [@media(pointer:coarse)]:gap-2",
+        "ml-auto flex min-w-0 shrink-0 items-center justify-end gap-0.5 [@media(pointer:coarse)]:gap-1",
         className,
       )}
     >

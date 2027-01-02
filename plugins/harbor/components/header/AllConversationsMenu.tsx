@@ -349,30 +349,23 @@ export function AllConversationsMenu({
               type="button"
               aria-label={`Switch conversation (${tabs.length} in this workspace)`}
               className={cn(
-                "inline-flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-                useTouchSizing
-                  ? cn(
-                      "min-h-10 pl-3.5 text-sm active:bg-state-hover",
-                      hasFamilyTrigger ? "pr-2" : "pr-3",
-                      !splitPill && "rounded-full border border-border/80",
-                    )
-                  : cn(
-                      "h-7 px-2 text-xs hover:bg-state-hover",
-                      !splitPill &&
-                        "rounded-md border border-border/70 bg-sidebar-accent/40",
-                    ),
+                "inline-flex min-h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 pl-2 text-left text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                hasFamilyTrigger ? "pr-1.5" : "pr-2",
+                useTouchSizing ? "active:bg-state-hover" : "hover:bg-state-hover",
+                !splitPill &&
+                  "rounded-md border border-border/75 bg-sidebar-accent/35",
               )}
             >
               {activeStatus === null ? null : (
-                <StatusDot status={activeStatus} className="size-2 shrink-0" />
+                <StatusDot status={activeStatus} className="size-1.5 shrink-0" />
               )}
               {compactSubtitle !== null ? (
                 useTouchSizing ? (
-                  <span className="flex min-w-0 flex-1 flex-col justify-center leading-tight">
-                    <span className="truncate text-[13px] font-medium leading-[1.2] text-foreground">
+                  <span className="flex min-w-0 flex-1 flex-col justify-center py-0.5 leading-tight">
+                    <span className="truncate text-xs font-medium leading-[1.15] text-foreground">
                       {compactTitle}
                     </span>
-                    <span className="truncate text-[11px] leading-[1.15] text-muted-foreground">
+                    <span className="truncate text-[10px] leading-[1.1] text-muted-foreground">
                       {compactSubtitle}
                     </span>
                   </span>
@@ -396,17 +389,14 @@ export function AllConversationsMenu({
               ) : null}
               <Icon
                 name="ChevronDown"
-                className={cn(
-                  "shrink-0 text-muted-foreground",
-                  useTouchSizing ? "size-4" : "size-3.5",
-                )}
+                className="size-3 shrink-0 text-muted-foreground"
                 aria-hidden
               />
             </button>
           ) : (
             <button
               type="button"
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:h-9"
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground"
             >
               {workspaceStatus === null ? null : (
                 <span
@@ -459,12 +449,12 @@ export function AllConversationsMenu({
         ) : (
           <>
             {useTouchSizing ? (
-              <div className="flex items-center justify-between gap-2 px-2.5 pt-0.5 pb-1.5">
+              <div className="flex items-center justify-between gap-2 px-2 pt-0 pb-1">
                 <div className="flex min-w-0 items-baseline gap-2">
-                  <span className="text-sm font-semibold text-foreground">
+                  <span className="text-xs font-semibold text-foreground">
                     {queryEmpty ? "Conversations" : "Matches"}
                   </span>
-                  <span className="text-xs tabular-nums text-muted-foreground">
+                  <span className="text-2xs tabular-nums text-muted-foreground">
                     {queryEmpty
                       ? `${tabs.length}`
                       : `${visible.length} of ${tabs.length}`}
@@ -474,7 +464,7 @@ export function AllConversationsMenu({
                   <button
                     type="button"
                     data-harbor-sheet-new-chat=""
-                    className="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/70 bg-foreground/[0.04] px-3 text-xs font-medium text-foreground transition-colors active:bg-foreground/[0.12] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border/70 bg-foreground/[0.04] px-2 text-2xs font-medium text-foreground transition-colors active:bg-foreground/[0.12] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     {...STOP}
                     onClick={(event) => {
                       stopClick(event);
@@ -482,19 +472,19 @@ export function AllConversationsMenu({
                       onNewChat();
                     }}
                   >
-                    <Icon name="Plus" className="size-3.5 shrink-0" aria-hidden />
+                    <Icon name="Plus" className="size-3 shrink-0" aria-hidden />
                     <span>New chat</span>
                   </button>
                 )}
               </div>
             ) : null}
             {hasSearch ? (
-              <div className={useTouchSizing ? "px-1 pb-2" : "px-2 pb-1"}>
+              <div className={useTouchSizing ? "px-1 pb-1" : "px-2 pb-1"}>
                 {useTouchSizing ? (
                   <div className="relative">
                     <Icon
                       name="Search"
-                      className="pointer-events-none absolute top-1/2 left-3 z-10 size-4 -translate-y-1/2 text-muted-foreground"
+                      className="pointer-events-none absolute top-1/2 left-2.5 z-10 size-3.5 -translate-y-1/2 text-muted-foreground"
                       aria-hidden
                     />
                     <Input
@@ -506,7 +496,7 @@ export function AllConversationsMenu({
                           ? "Search conversations & children"
                           : `Search ${totalThreads} conversations`
                       }
-                      className="h-10 w-full rounded-xl border border-border/70 bg-transparent pr-11 pl-9 text-[15px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                      className="h-8 w-full rounded-lg border border-border/70 bg-transparent pr-7 pl-8 text-xs text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                       onFocus={focus.onSearchFocus}
                       onChange={(event) => {
                         setQuery(event.currentTarget.value);
@@ -518,14 +508,14 @@ export function AllConversationsMenu({
                       <button
                         type="button"
                         aria-label="Clear search"
-                        className="absolute top-1/2 right-1 z-10 inline-flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-muted-foreground active:bg-foreground/[0.08]"
+                        className="absolute top-1/2 right-1 z-10 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground active:bg-foreground/[0.08]"
                         {...STOP}
                         onClick={(event) => {
                           stopClick(event);
                           setQuery("");
                         }}
                       >
-                        <Icon name="X" className="size-3.5" aria-hidden />
+                        <Icon name="X" className="size-3" aria-hidden />
                       </button>
                     ) : null}
                   </div>
@@ -584,7 +574,7 @@ export function AllConversationsMenu({
                   className={cn(
                     "flex w-full cursor-pointer items-center gap-2 text-left text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground active:bg-foreground/[0.08]",
                     useTouchSizing
-                      ? "min-h-11 rounded-xl px-2.5 text-[13px] font-medium"
+                      ? "min-h-8 rounded-md px-2 py-1 text-xs font-medium"
                       : "rounded-sm px-2 py-1 text-2xs",
                   )}
                 >
@@ -592,7 +582,7 @@ export function AllConversationsMenu({
                     name="Archive"
                     className={cn(
                       "shrink-0",
-                      useTouchSizing ? "size-4" : "size-3",
+                      useTouchSizing ? "size-3.5" : "size-3",
                     )}
                     aria-hidden
                   />

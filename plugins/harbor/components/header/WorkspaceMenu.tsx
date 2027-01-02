@@ -24,7 +24,6 @@ export function WorkspaceMenu({
   workspace,
   environmentId,
   compactBar = false,
-  touchSized = false,
   newChatLabel = "New conversation in workspace",
   onNewChat,
   onOpenFeatureHub,
@@ -90,22 +89,19 @@ export function WorkspaceMenu({
               : "Workspace actions"
           }
           className={cn(
-            "relative inline-flex shrink-0 cursor-pointer items-center justify-center self-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:rounded-md",
-            touchSized ? "size-9" : "size-7",
+            "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center self-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             compactBar && pendingCount > 0 && "harbor-captain-text",
           )}
         >
           <Icon
             name={triggerIcon}
-            className={cn(
-              touchSized ? "size-5" : "size-4 [@media(pointer:coarse)]:size-5",
-            )}
+            className="size-4"
             aria-hidden
           />
           {compactBar && pendingCount > 0 ? (
             <span
               data-harbor-workspace-menu-badge="pending"
-              className="absolute top-0.5 right-0.5 min-w-3.5 rounded-full bg-background/90 px-0.5 text-center text-[10px] font-semibold leading-[14px] tabular-nums"
+              className="absolute top-0 right-0 min-w-3.5 rounded-full bg-background/90 px-0.5 text-center text-[10px] font-semibold leading-[14px] tabular-nums"
             >
               {pendingCount}
             </span>
@@ -113,7 +109,7 @@ export function WorkspaceMenu({
             <span
               data-harbor-workspace-menu-badge="changes"
               aria-hidden="true"
-              className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-amber-500/85"
+              className="absolute top-1 right-1 size-1.5 rounded-full bg-amber-500/85"
             />
           ) : null}
         </button>

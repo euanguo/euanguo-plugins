@@ -455,10 +455,10 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
                 type="button"
                 title="Open Feature Hub"
                 aria-label="Open Feature Hub"
-                className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
+                className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-7 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
                 onClick={() => setHubOpen(true)}
               >
-                <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
+                <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-4" />
                 <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
               </button>
             )

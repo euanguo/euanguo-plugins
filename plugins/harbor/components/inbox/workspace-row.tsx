@@ -250,13 +250,10 @@ export const WorkspaceRow = memo(function WorkspaceRow({
                 isCard
                   ? isTwoLineCard
                     ? "min-h-11 py-1.5 pl-2"
-                    : "min-h-7 pl-2 [@media(pointer:coarse)]:min-h-10 [@media(pointer:coarse)]:py-1"
+                    : "min-h-7 pl-2"
                   : "pl-2.5 sm:pl-3.5",
                 row.renaming || !isTwoLineCard ? "items-center" : "items-start",
-                !isCard &&
-                  (row.stacked
-                    ? "min-h-11 py-1"
-                    : "h-7 [@media(pointer:coarse)]:h-auto [@media(pointer:coarse)]:min-h-10 [@media(pointer:coarse)]:py-1"),
+                !isCard && (row.stacked ? "min-h-11 py-1" : "h-7"),
                 row.active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/50",
               )}
             >

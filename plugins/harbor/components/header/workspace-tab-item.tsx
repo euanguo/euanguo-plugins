@@ -48,7 +48,7 @@ const TAB_TITLE_CLASS =
   "min-w-0 max-h-5 truncate [&_*]:whitespace-nowrap";
 
 const CHILD_BADGE_CLASS =
-  "pointer-events-auto relative z-10 inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-current/15 bg-current/10 px-1.5 text-2xs font-medium leading-none tabular-nums text-muted-foreground transition-colors hover:border-current/30 hover:bg-current/15 hover:text-foreground active:bg-current/20 data-[state=open]:border-current/35 data-[state=open]:bg-current/20 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-7 [@media(pointer:coarse)]:px-2";
+  "pointer-events-auto relative z-10 inline-flex h-[18px] shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-current/15 bg-current/10 px-1.5 text-2xs font-medium leading-none tabular-nums text-muted-foreground transition-colors hover:border-current/30 hover:bg-current/15 hover:text-foreground active:bg-current/20 data-[state=open]:border-current/35 data-[state=open]:bg-current/20 data-[state=open]:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 const TRAILING_SLOT_CLASS =
   "pointer-events-none relative flex size-4 shrink-0 items-center justify-center";
 const TRAILING_STATUS_CLASS =
@@ -341,7 +341,7 @@ export function WorkspaceTabItem({
                   onCloseTab(tab);
                 }}
               >
-                <Icon name="X" className="size-3.5" />
+                <Icon name="X" className="size-3" />
               </button>
             ) : null}
           </>

@@ -41,7 +41,7 @@ export const MENU_SUBMENU_CLASS = cn(Z_SUBMENU, MENU_SURFACE_CLASS);
  * Shared row sizing and layout across dropdown and context menu primitives.
  */
 export const MENU_ITEM_CLASS =
-  "flex min-w-0 max-w-full cursor-default select-none items-center gap-2 rounded-md px-2 py-1 text-xs outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40";
+  "flex min-w-0 max-w-full cursor-default select-none items-center gap-2 rounded-md px-2 py-1 max-md:pointer-coarse:py-1.5 text-xs outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-40";
 
 /** The row that opens a submenu, in either menu primitive. */
 export const MENU_SUBTRIGGER_CLASS = cn(
@@ -173,7 +173,7 @@ export function Menu({
         side={side}
         sideOffset={sideOffset}
         collisionPadding={8}
-        className={cn(isCompactViewport ? "gap-0.5 p-2" : MENU_CONTENT_CLASS, className)}
+        className={cn(isCompactViewport ? "gap-0.5 p-1.5" : MENU_CONTENT_CLASS, className)}
       >
         {children}
       </DropdownMenuContent>

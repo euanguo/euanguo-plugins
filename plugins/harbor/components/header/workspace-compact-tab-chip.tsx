@@ -130,10 +130,8 @@ export function WorkspaceTabSwitcher({
       (childrenStatus.kind === "working" || childrenStatus.kind === "unread"));
 
   const workflowTriggerClassName = cn(
-    "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 border-l border-border/60 font-medium leading-none tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-    touchSized
-      ? "min-h-10 min-w-12 pl-3 pr-3.5 text-[13px] active:bg-state-hover"
-      : "h-7 min-w-9 px-2 text-xs hover:bg-state-hover",
+    "inline-flex shrink-0 cursor-pointer items-center justify-center min-h-7 gap-1 px-2 text-xs border-l border-border/60 font-medium leading-none tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+    touchSized ? "active:bg-state-hover" : "hover:bg-state-hover",
     !tinted && "text-muted-foreground",
     alertWash && "bg-current/[0.08] active:bg-current/15",
   );
@@ -145,12 +143,7 @@ export function WorkspaceTabSwitcher({
   return (
     <div
       data-harbor-compact-pill=""
-      className={cn(
-        "flex min-w-0 flex-1 items-stretch overflow-hidden",
-        touchSized
-          ? "min-h-10 rounded-full border border-border/80 bg-background/60"
-          : "h-7 rounded-md border border-border/70 bg-sidebar-accent/40",
-      )}
+      className="flex min-h-7 min-w-0 flex-1 items-stretch overflow-hidden rounded-md border border-border/75 bg-sidebar-accent/35"
     >
       {menu}
       {familyTab === null ? null : sharedSingleSheet ? (
@@ -165,7 +158,7 @@ export function WorkspaceTabSwitcher({
             setSheetOpen(true);
           }}
         >
-          <Icon name="Workflow" className="size-3.5 shrink-0" aria-hidden />
+          <Icon name="Workflow" className="size-3 shrink-0" aria-hidden />
           {familyTotalChildren}
         </button>
       ) : (
@@ -189,7 +182,7 @@ export function WorkspaceTabSwitcher({
             >
               <Icon
                 name="Workflow"
-                className="size-3.5 shrink-0"
+                className="size-3 shrink-0"
                 aria-hidden
               />
               {familyTotalChildren}
@@ -251,10 +244,10 @@ export function WorkspaceCompactTabBar({
           size="icon"
           aria-label={newChatLabel}
           className={cn(
-            "shrink-0 active:bg-state-active [@media(pointer:coarse)]:size-9",
-            touchSized
-              ? "text-muted-foreground [&_[data-icon-root]]:size-5"
-              : "size-7 text-subtle-foreground [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-5",
+            "size-7 shrink-0 active:bg-state-active",
+            touchSized || isCoarsePointer
+              ? "text-muted-foreground [&_[data-icon-root]]:size-4"
+              : "text-subtle-foreground [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-4",
           )}
           onClick={onNewChat}
         >
@@ -267,10 +260,10 @@ export function WorkspaceCompactTabBar({
           size="icon"
           aria-label={`Back to ${resolvedBackTarget.kind === "captain" ? "Captain" : "parent"}: ${resolvedBackTarget.title}`}
           className={cn(
-            "shrink-0 text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9",
-            touchSized
-              ? "[&_[data-icon-root]]:size-5"
-              : "size-7 [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-5",
+            "size-7 shrink-0 text-foreground active:bg-state-active",
+            touchSized || isCoarsePointer
+              ? "[&_[data-icon-root]]:size-4"
+              : "[&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-4",
           )}
           onClick={() => onOpenThread?.(resolvedBackTarget.threadId)}
         >
@@ -281,23 +274,14 @@ export function WorkspaceCompactTabBar({
       {hasTrailingCluster ? (
         <div
           data-harbor-compact-trailing=""
-          className={cn(
-            "flex shrink-0 items-center",
-            touchSized || isCoarsePointer
-              ? "gap-2"
-              : "gap-1 [@media(pointer:coarse)]:gap-2",
-          )}
+          className="flex shrink-0 items-center gap-1"
         >
           {showThreadActions ? (
             <HarborThreadActionsButton
               thread={activeThread}
               inline={activeThreadInline}
               label={`Thread actions for ${activeThreadTitle}`}
-              className={
-                touchSized
-                  ? "size-9"
-                  : "size-7 [@media(pointer:coarse)]:size-9"
-              }
+              className="size-7"
             />
           ) : null}
           {trailing}

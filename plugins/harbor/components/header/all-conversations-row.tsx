@@ -28,7 +28,7 @@ const STOP_POINTER = {
 };
 
 const ROW_CLASS =
-  "cursor-pointer items-center gap-2 [@media(pointer:coarse)]:min-h-11 max-md:pointer-coarse:py-1.5";
+  "cursor-pointer items-center gap-1.5 min-h-7 py-1 max-md:pointer-coarse:py-1 text-xs";
 
 function stopClick(event: MouseEvent) {
   event.preventDefault();
@@ -44,9 +44,9 @@ export interface RowActionTargetInput {
 /**
  * Level-1 root conversation row for `AllConversationsMenu`.
  *
- * Keeps primary tap area at >=44px on touch and separates `<MenuRow>`, the
- * family drill chip (`min-h-9`), and the `36x36` (`size-9`) trailing `⋯`
- * trigger uniformly via `gap-2` (`8px`).
+ * Uses compact density (`min-h-8` on touch, `min-h-7` on desktop) and
+ * separates `<MenuRow>`, the `h-6` family drill chip, and the `size-6`
+ * trailing `⋯` trigger uniformly via `gap-1` (`4px`).
  */
 export function AllConversationsRootRow({
   tab,
@@ -88,8 +88,7 @@ export function AllConversationsRootRow({
   return (
     <div
       className={cn(
-        "group/row relative flex min-w-0 items-center transition-colors",
-        useTouchSizing ? "gap-2 rounded-xl" : "gap-1 rounded-md",
+        "group/row relative flex min-w-0 items-center gap-1 rounded-md transition-colors",
         isRootActive
           ? "bg-accent/65"
           : isActiveFamily && "bg-accent/35",
@@ -101,7 +100,7 @@ export function AllConversationsRootRow({
           ROW_CLASS,
           "w-auto min-w-0 flex-1",
           useTouchSizing
-            ? "min-h-11 rounded-xl px-2.5 focus:bg-transparent active:bg-foreground/[0.04]"
+            ? "min-h-8 rounded-md px-2 focus:bg-transparent active:bg-foreground/[0.04]"
             : hasSearch && !keyboardRowNav && "hover:bg-accent/50",
           (isRootActive || isActiveFamily) && "font-medium text-foreground",
         )}
@@ -139,12 +138,7 @@ export function AllConversationsRootRow({
             ) : null}
           </span>
           {activeChildTitle !== null && isActiveFamily && !showSearchChildren ? (
-            <span
-              className={cn(
-                "truncate leading-[1.2] text-muted-foreground",
-                useTouchSizing ? "text-xs" : "text-2xs",
-              )}
-            >
+            <span className="truncate text-2xs leading-[1.2] text-muted-foreground">
               ↳ {activeChildTitle}
             </span>
           ) : null}
@@ -167,7 +161,7 @@ export function AllConversationsRootRow({
             "inline-flex shrink-0 cursor-pointer items-center font-medium leading-none tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             useTouchSizing
               ? cn(
-                  "min-h-9 gap-1 rounded-full px-2.5 text-xs active:bg-foreground/[0.12]",
+                  "h-6 gap-0.5 rounded-md px-1.5 text-[11px] active:bg-foreground/[0.12]",
                   alertWash ? "bg-current/[0.12]" : "bg-foreground/[0.06]",
                 )
               : "h-6 gap-0.5 rounded-md px-1.5 text-2xs hover:bg-state-hover hover:text-foreground",
@@ -184,11 +178,11 @@ export function AllConversationsRootRow({
             onDrillFamily(tab.thread.id);
           }}
         >
-          <Icon name="Workflow" className="size-3 shrink-0" aria-hidden />
+          <Icon name="Workflow" className="size-2.5 shrink-0" aria-hidden />
           <span>{totalChildren}</span>
           <Icon
             name="ChevronRight"
-            className="size-3 shrink-0 opacity-60"
+            className="size-2.5 shrink-0 opacity-60"
             aria-hidden
           />
         </button>
@@ -196,7 +190,7 @@ export function AllConversationsRootRow({
       <FamilyRowMoreButton
         title={tab.thread.displayTitle}
         touchSized={useTouchSizing}
-        touchMarginClass="mr-1.5"
+        touchMarginClass="mr-0.5"
         onClick={() =>
           onOpenActions({
             threadId: tab.thread.id,
@@ -249,8 +243,7 @@ export function AllConversationsSearchChildren({
           <div
             key={child.thread.id}
             className={cn(
-              "group/row relative flex min-w-0 items-center transition-colors",
-              useTouchSizing ? "gap-2 rounded-xl" : "gap-1 rounded-md",
+              "group/row relative flex min-w-0 items-center gap-1 rounded-md transition-colors",
               childActive && "bg-accent/60",
             )}
           >
@@ -260,7 +253,7 @@ export function AllConversationsSearchChildren({
                 ROW_CLASS,
                 "w-auto min-w-0 flex-1",
                 familyDepthIndentClass(child.depth),
-                useTouchSizing && "min-h-11 rounded-xl",
+                useTouchSizing && "min-h-8 rounded-md",
                 hasSearch && !keyboardRowNav && "hover:bg-accent/50",
                 childActive && "font-medium text-foreground",
               )}
@@ -297,7 +290,7 @@ export function AllConversationsSearchChildren({
             <FamilyRowMoreButton
               title={child.thread.displayTitle}
               touchSized={useTouchSizing}
-              touchMarginClass="mr-1.5"
+              touchMarginClass="mr-0.5"
               onClick={() =>
                 onOpenActions({
                   threadId: child.thread.id,
@@ -316,8 +309,7 @@ export function AllConversationsSearchChildren({
             key={child.thread.id}
             data-harbor-search-external-child={child.scopeKind}
             className={cn(
-              "group/row relative flex min-w-0 items-center transition-colors",
-              useTouchSizing ? "gap-2 rounded-xl" : "gap-1 rounded-md",
+              "group/row relative flex min-w-0 items-center gap-1 rounded-md transition-colors",
               childActive && "bg-accent/60",
             )}
           >
@@ -326,7 +318,7 @@ export function AllConversationsSearchChildren({
               className={cn(
                 ROW_CLASS,
                 "w-auto min-w-0 flex-1 pl-2",
-                useTouchSizing && "min-h-11 rounded-xl",
+                useTouchSizing && "min-h-8 rounded-md",
                 hasSearch && !keyboardRowNav && "hover:bg-accent/50",
                 childActive && "font-medium text-foreground",
               )}
@@ -364,7 +356,7 @@ export function AllConversationsSearchChildren({
             <FamilyRowMoreButton
               title={child.thread.displayTitle}
               touchSized={useTouchSizing}
-              touchMarginClass="mr-1.5"
+              touchMarginClass="mr-0.5"
               onClick={() =>
                 onOpenActions({
                   threadId: child.thread.id,
