@@ -5,9 +5,12 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  CAPTAIN_TAB_OPEN_MAX_RETRIES,
+  CAPTAIN_TAB_OPEN_RETRY_MS,
   buildCaptainCrewBulkThreadAction,
   buildCaptainCrewThreadAction,
   buildCaptainRoleThreadAction,
+  openTabWithRetry,
   type CaptainActionMenuTarget,
   type CaptainThreadActionData,
   type CaptainThreadActionTarget,
@@ -432,6 +435,8 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
 
     const threadActionsSrc = readSource("components/captain/captain-thread-actions.ts");
     const threadActionsStatic = staticImportSpecifiers(threadActionsSrc);
+    assert.match(threadActionsSrc, /useSidebarThreads\(\{\s*experimental_enabled:\s*enabled\s*\}\)/);
+    assert.match(threadActionsSrc, /enabled\s*\?\s*s\.features\s*:\s*EMPTY_FEATURES_SLICE/);
     for (const forbidden of [
       "captain-panel",
       "captain-requests-banner",
@@ -447,6 +452,10 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
         `captain-thread-actions.ts must not statically import ${forbidden}`,
       );
     }
+
+    const treeActionsSrc = readSource("hooks/use-captain-tree-actions.ts");
+    assert.match(treeActionsSrc, /const EMPTY_TITLE_MAP\b/);
+    assert.match(treeActionsSrc, /if \(!enabled\) return EMPTY_TITLE_MAP;/);
 
     const menuSrc = readSource("components/inbox/thread-menu-items.tsx");
     assert.equal(menuSrc.includes("use-harbor-store"), false);
@@ -585,6 +594,7 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
       data: makeData(),
       openCaptainTab: () => {
         openedTabCount += 1;
+        return true;
       },
     });
     assert.ok(directPromote);
@@ -623,6 +633,7 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
       data: makeData({ features: [featureNoCap] }),
       openCaptainTab: () => {
         openedTabCount += 1;
+        return true;
       },
     });
     assert.ok(featureChoices);
@@ -772,5 +783,102 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
       "adopt:thr_cap_b:thr_ok_1,thr_ok_2",
       "adopt:thr_cap_b:thr_ok_1",
     ]);
+  });
+
+  it("retries panel.openTab on false until accepted, bounds exhausted retries, and swallows sync/async errors", async () => {
+    const createScheduler = () => {
+      const delays: number[] = [];
+      const queue: Array<() => void> = [];
+      return {
+        delays,
+        schedule(callback: () => void, delayMs: number) {
+          delays.push(delayMs);
+          queue.push(callback);
+        },
+        drain() {
+          let steps = 0;
+          while (queue.length > 0) {
+            steps += 1;
+            assert.ok(steps <= 50, "retry scheduler must terminate");
+            queue.shift()?.();
+          }
+        },
+      };
+    };
+
+    // Case 1: first two attempts return false, third returns true -> stops immediately.
+    const winSched = createScheduler();
+    let winAttempts = 0;
+    openTabWithRetry(
+      () => {
+        winAttempts += 1;
+        return winAttempts >= 3;
+      },
+      { schedule: winSched.schedule },
+    );
+    winSched.drain();
+    assert.equal(winAttempts, 3);
+    assert.deepEqual(winSched.delays, [CAPTAIN_TAB_OPEN_RETRY_MS, CAPTAIN_TAB_OPEN_RETRY_MS]);
+
+    // Case 2: always returns false -> stops after 1 initial + CAPTAIN_TAB_OPEN_MAX_RETRIES retries.
+    const loseSched = createScheduler();
+    let loseAttempts = 0;
+    openTabWithRetry(
+      () => {
+        loseAttempts += 1;
+        return false;
+      },
+      { schedule: loseSched.schedule },
+    );
+    loseSched.drain();
+    assert.equal(loseAttempts, 1 + CAPTAIN_TAB_OPEN_MAX_RETRIES);
+    assert.equal(loseSched.delays.length, CAPTAIN_TAB_OPEN_MAX_RETRIES);
+
+    // Case 3: async rejection and sync throw are swallowed without scheduling retries.
+    const errSched = createScheduler();
+    let asyncAttempts = 0;
+    openTabWithRetry(
+      async () => {
+        asyncAttempts += 1;
+        throw new Error("panel gone async");
+      },
+      { schedule: errSched.schedule },
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    errSched.drain();
+    assert.equal(asyncAttempts, 1);
+    assert.equal(errSched.delays.length, 0);
+
+    // Case 4: buildCaptainRoleThreadAction passes through retry logic after successful promote.
+    const roleSched = createScheduler();
+    let roleOpenAttempts = 0;
+    const action = buildCaptainRoleThreadAction({
+      thread: { id: "thr_retry_promote", parentThreadId: null, archivedAt: null, environment: null },
+      data: {
+        enabled: true,
+        activeCaptains: [],
+        captainOfThread: () => undefined,
+        memberOfThread: () => undefined,
+        onPromoteCaptain: async () => true,
+        onDemoteCaptain: () => {},
+        onAdoptToCaptain: () => {},
+        onReleaseFromCaptain: () => {},
+        features: [],
+        members: [],
+        adoptions: {},
+        threadLinks: {},
+      },
+      openCaptainTab: () => {
+        roleOpenAttempts += 1;
+        return roleOpenAttempts >= 3;
+      },
+      openTabRetryOptions: { schedule: roleSched.schedule },
+    });
+    assert.ok(action);
+    await action.run({ requestRename: () => {} });
+    assert.equal(roleOpenAttempts, 1);
+    roleSched.drain();
+    assert.equal(roleOpenAttempts, 3);
+    assert.deepEqual(roleSched.delays, [CAPTAIN_TAB_OPEN_RETRY_MS, CAPTAIN_TAB_OPEN_RETRY_MS]);
   });
 });

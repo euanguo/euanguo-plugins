@@ -11,19 +11,39 @@ import {
   type PluginThreadActionDataInput,
 } from "@get-bb/plugin-sdk/app";
 import {
+  CAPTAIN_TAB_OPEN_MAX_RETRIES,
+  CAPTAIN_TAB_OPEN_RETRY_MS,
   buildCaptainCrewBulkThreadAction,
   buildCaptainCrewThreadAction,
   buildCaptainRoleThreadAction,
+  openTabWithRetry,
   type CaptainThreadActionData,
 } from "@/components/captain/captain-thread-action-builders";
 import { useCaptainTreeActions } from "@/hooks/use-captain-tree-actions";
 import { useHarborStore } from "@/hooks/use-harbor-store";
+import type { FeatureStateSlice } from "@/lib/ui/harbor-store";
 
 export {
+  CAPTAIN_TAB_OPEN_MAX_RETRIES,
+  CAPTAIN_TAB_OPEN_RETRY_MS,
   buildCaptainCrewBulkThreadAction,
   buildCaptainCrewThreadAction,
   buildCaptainRoleThreadAction,
+  openTabWithRetry,
   type CaptainThreadActionData,
+};
+
+const EMPTY_FEATURES_SLICE: FeatureStateSlice = {
+  features: [],
+  members: [],
+  refLinks: [],
+  adoptions: {},
+  threadLinks: {},
+  dispatchPolicies: {},
+  homeProjects: {},
+  featureProjectIds: [],
+  meta: {},
+  ready: false,
 };
 
 const DISABLED_CAPTAIN_THREAD_ACTION_DATA: CaptainThreadActionData = {
@@ -44,12 +64,13 @@ const DISABLED_CAPTAIN_THREAD_ACTION_DATA: CaptainThreadActionData = {
 export function useCaptainThreadActionData(
   _input?: PluginThreadActionDataInput,
 ): CaptainThreadActionData {
-  const { threads } = useSidebarThreads();
+  const enabled = useHarborStore((s) => s.captain.settings.enabled);
+  const { threads } = useSidebarThreads({ experimental_enabled: enabled });
   const captain = useCaptainTreeActions({ threads });
-  const features = useHarborStore((s) => s.features);
+  const features = useHarborStore((s) => (enabled ? s.features : EMPTY_FEATURES_SLICE));
 
   return useMemo(() => {
-    if (!captain.enabled) return DISABLED_CAPTAIN_THREAD_ACTION_DATA;
+    if (!enabled || !captain.enabled) return DISABLED_CAPTAIN_THREAD_ACTION_DATA;
     return {
       enabled: true,
       activeCaptains: captain.activeCaptains,
@@ -64,5 +85,12 @@ export function useCaptainThreadActionData(
       adoptions: features.adoptions,
       threadLinks: features.threadLinks,
     };
-  }, [captain, features.adoptions, features.features, features.members, features.threadLinks]);
+  }, [
+    captain,
+    enabled,
+    features.adoptions,
+    features.features,
+    features.members,
+    features.threadLinks,
+  ]);
 }

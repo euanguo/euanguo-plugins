@@ -276,9 +276,10 @@ export default definePluginApp((app) => {
       buildCaptainRoleThreadAction({
         thread,
         data,
-        openCaptainTab: () => {
-          panel?.openTab({ tab: CAPTAIN_TAB_REF });
-        },
+        openCaptainTab:
+          panel?.openTab === undefined
+            ? undefined
+            : () => panel.openTab({ tab: CAPTAIN_TAB_REF }),
       }),
   });
 

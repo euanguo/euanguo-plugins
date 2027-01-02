@@ -19,9 +19,14 @@ import type { CaptainScopeKind } from "@/lib/domain/captain";
 import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { errorMessage } from "@/lib/domain/rpc-error";
 
+const EMPTY_TITLE_MAP: ReadonlyMap<string, string> = new Map();
+const EMPTY_CAPTAIN_TARGETS_LIST: readonly CaptainMenuTarget[] = [];
+const EMPTY_CAPTAIN_TARGET_MAP: ReadonlyMap<string, CaptainMenuTarget> = new Map();
+const EMPTY_MEMBER_LINK_MAP: ReadonlyMap<string, CaptainMemberLinkInfo> = new Map();
+
 const DISABLED_CAPTAIN_TREE_ACTIONS: CaptainTreeActions = {
   enabled: false,
-  activeCaptains: [],
+  activeCaptains: EMPTY_CAPTAIN_TARGETS_LIST,
   captainOfThread: () => undefined,
   memberOfThread: () => undefined,
   onPromoteCaptain: () => Promise.resolve(false),
@@ -40,8 +45,8 @@ export function useCaptainTreeActions({
   const enabled = captainState.settings.enabled;
 
   const titleById = useMemo(() => {
+    if (!enabled) return EMPTY_TITLE_MAP;
     const map = new Map<string, string>();
-    if (!enabled) return map;
     for (const thread of threads) {
       map.set(thread.id, threadDisplayTitle(thread));
     }
@@ -49,7 +54,7 @@ export function useCaptainTreeActions({
   }, [enabled, threads]);
 
   const activeCaptains = useMemo<readonly CaptainMenuTarget[]>(() => {
-    if (!enabled) return [];
+    if (!enabled) return EMPTY_CAPTAIN_TARGETS_LIST;
     return captainState.activeCaptains.map((captain) => ({
       threadId: captain.threadId,
       title: titleById.get(captain.threadId) ?? "Captain",
@@ -62,14 +67,14 @@ export function useCaptainTreeActions({
     }));
   }, [captainState, enabled, titleById]);
 
-  const captainTargetById = useMemo(
-    () => new Map(activeCaptains.map((target) => [target.threadId, target])),
-    [activeCaptains],
-  );
+  const captainTargetById = useMemo(() => {
+    if (!enabled) return EMPTY_CAPTAIN_TARGET_MAP;
+    return new Map(activeCaptains.map((target) => [target.threadId, target]));
+  }, [activeCaptains, enabled]);
 
   const memberLinkByCrewId = useMemo(() => {
+    if (!enabled) return EMPTY_MEMBER_LINK_MAP;
     const map = new Map<string, CaptainMemberLinkInfo>();
-    if (!enabled) return map;
     for (const member of captainState.members) {
       if (member.state !== "active") continue;
       map.set(member.crewThreadId, {

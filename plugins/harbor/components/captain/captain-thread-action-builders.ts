@@ -84,27 +84,71 @@ export interface CaptainEvaluatedThreadAction {
   }) => void | Promise<void>;
 }
 
+export const CAPTAIN_TAB_OPEN_MAX_RETRIES = 6;
+export const CAPTAIN_TAB_OPEN_RETRY_MS = 50;
+
+export interface OpenTabRetryOptions {
+  readonly maxRetries?: number;
+  readonly retryMs?: number;
+  readonly schedule?: (callback: () => void, delayMs: number) => unknown;
+}
+
 function isLiveCaptain(target: Pick<CaptainActionMenuTarget, "state">): boolean {
   return target.state === "active" || target.state === "paused";
 }
 
-function tryOpenCaptainTab(openCaptainTab: (() => void) | undefined): void {
-  if (openCaptainTab === undefined) return;
-  try {
-    openCaptainTab();
-  } catch {
-    // Panel opening is best-effort outside thread panel contexts.
-  }
+/**
+ * Tries to open a thread panel tab immediately and retries briefly when the
+ * host declines (`false`) because `useSyncExternalStore` visibility has not
+ * committed yet. Stops on acceptance, retry exhaustion, or any thrown error.
+ */
+export function openTabWithRetry(
+  openTab: () => boolean | Promise<boolean> | undefined,
+  options: OpenTabRetryOptions = {},
+): void {
+  const maxRetries = options.maxRetries ?? CAPTAIN_TAB_OPEN_MAX_RETRIES;
+  const retryMs = options.retryMs ?? CAPTAIN_TAB_OPEN_RETRY_MS;
+  const schedule =
+    options.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+  let retries = 0;
+
+  const handleResult = (accepted: boolean | undefined) => {
+    if (accepted !== false) return;
+    if (retries >= maxRetries) return;
+    retries += 1;
+    schedule(attempt, retryMs);
+  };
+
+  const attempt = () => {
+    let result: boolean | Promise<boolean> | undefined;
+    try {
+      result = openTab();
+    } catch {
+      // Panel opening is best-effort outside thread panel contexts.
+      return;
+    }
+    if (result instanceof Promise) {
+      void result.then(handleResult, () => {
+        // Swallow async rejection outside thread panel contexts.
+      });
+      return;
+    }
+    handleResult(result);
+  };
+
+  attempt();
 }
 
 export function buildCaptainRoleThreadAction({
   thread,
   data,
   openCaptainTab,
+  openTabRetryOptions,
 }: {
   readonly thread: CaptainThreadActionTarget;
   readonly data: CaptainThreadActionData;
-  readonly openCaptainTab?: () => void;
+  readonly openCaptainTab?: () => boolean | Promise<boolean> | undefined;
+  readonly openTabRetryOptions?: OpenTabRetryOptions;
 }): CaptainEvaluatedThreadAction | null {
   if (!data.enabled || thread.archivedAt !== null) return null;
 
@@ -151,8 +195,8 @@ export function buildCaptainRoleThreadAction({
       scopeKind,
       featureId,
     });
-    if (ok === true && (scopeKind === "standalone" || feature === null)) {
-      tryOpenCaptainTab(openCaptainTab);
+    if (ok === true && (scopeKind === "standalone" || feature === null) && openCaptainTab !== undefined) {
+      openTabWithRetry(openCaptainTab, openTabRetryOptions);
     }
   };
 
