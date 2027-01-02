@@ -378,6 +378,9 @@ own: a pin moved in bb's built-in sidebar is in the same place here, and draggin
 a pinned row writes that same order back. Alt+Up/Alt+Down moves one position from
 the row's status icon.
 
+Click the **Pinned** heading to collapse or expand the list. The count stays
+visible, and the sidebar remembers your choice without changing pin order.
+
 The section obeys search and the filter and **ignores the group tab**, which is
 deliberate: a pin that vanishes because you are looking at another group is the
 one thing a pin is for.

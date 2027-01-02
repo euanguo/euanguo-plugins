@@ -21,6 +21,9 @@ import {
   type PinnedFamily,
 } from "@/lib/domain/pinned";
 import { FamilyRow } from "@/components/inbox/family-row";
+import { useHarborViewState } from "@/components/inbox/view-state-context";
+import { pinnedSectionCollapseKey } from "@/lib/ui/view-state";
+import { Icon } from "@bb-ui/icon";
 
 export function PinnedSection({
   pinned,
@@ -37,6 +40,10 @@ export function PinnedSection({
     position: "before" | "after";
   }) => void;
 }) {
+  const viewState = useHarborViewState();
+  const key = pinnedSectionCollapseKey();
+  const expanded = !viewState.isGroupCollapsed(key);
+
   if (pinned.length === 0) return null;
   return (
     <section
@@ -44,71 +51,85 @@ export function PinnedSection({
       data-harbor-pinned-section=""
       className="mb-1"
     >
-      <h2 className="flex items-center gap-2 px-1.5 pb-1 pt-1.5">
-        <span className="text-2xs font-medium text-muted-foreground/70">
-          Pinned
-        </span>
-        <span className="h-px flex-1 bg-sidebar-border" />
-        <span className="text-2xs tabular-nums text-muted-foreground/70">
-          {pinned.length}
-        </span>
-      </h2>
-      {/*
-        The drop target is the list, and the row under the pointer is found from
-        the pointer itself. `FamilyRow` renders a thread card whose `<li>` already
-        carries `data-harbor-family`, so the section can address a row without the
-        card having to know this section exists.
-      */}
-      <ul
-        className="flex flex-col gap-px"
-        onDragOver={(event) => {
-          if (!reorderEnabled) return;
-          if (!event.dataTransfer.types.includes(PINNED_DRAG_TYPE)) return;
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "move";
-        }}
-        onDrop={(event) => {
-          if (!reorderEnabled) return;
-          const dragged = parseDraggedPinned(
-            event.dataTransfer.getData(PINNED_DRAG_TYPE),
-          );
-          if (dragged === null) return;
-          const target = pinnedRowId(event.target);
-          if (target === null) return;
-          event.preventDefault();
-          const bounds = target.bounds;
-          onReorder({
-            sourceId: dragged.rootId,
-            targetId: target.rootId,
-            position:
-              event.clientY >= bounds.top + bounds.height / 2
-                ? "after"
-                : "before",
-          });
-        }}
-      >
-        {pinned.map((entry) => (
-          <FamilyRow
-            key={entry.family.root.id}
-            family={entry.family}
-            projectId={entry.projectId}
-            pinned
-            showProject
+      <h2>
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => viewState.setGroupCollapsed(key, expanded)}
+          className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-2xs font-medium text-muted-foreground/80 hover:bg-sidebar-accent/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <Icon
+            name={expanded ? "ChevronDown" : "ChevronRight"}
+            className="size-3 shrink-0 opacity-70"
+            aria-hidden
           />
-        ))}
-      </ul>
-      {reorderEnabled || reorderDisabledReason === null ? null : (
-        <p className="px-1.5 pt-1 text-2xs text-muted-foreground/70">
-          {reorderDisabledReason}
-        </p>
-      )}
-      {/*
-        A pinned row names its project, because the section is cross-project and
-        the tree's own header is not there to say which project a row came from.
-      */}
-      <span className="sr-only">
-        {pinned.map((entry) => entry.projectName).join(", ")}
-      </span>
+          <span>Pinned</span>
+          <span className="h-px flex-1 bg-sidebar-border" />
+          <span className="tabular-nums text-muted-foreground/70">
+            {pinned.length}
+          </span>
+        </button>
+      </h2>
+      {expanded ? (
+        <>
+          {/*
+            The drop target is the list, and the row under the pointer is found from
+            the pointer itself. `FamilyRow` renders a thread card whose `<li>` already
+            carries `data-harbor-family`, so the section can address a row without the
+            card having to know this section exists.
+          */}
+          <ul
+            className="flex flex-col gap-px"
+            onDragOver={(event) => {
+              if (!reorderEnabled) return;
+              if (!event.dataTransfer.types.includes(PINNED_DRAG_TYPE)) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = "move";
+            }}
+            onDrop={(event) => {
+              if (!reorderEnabled) return;
+              const dragged = parseDraggedPinned(
+                event.dataTransfer.getData(PINNED_DRAG_TYPE),
+              );
+              if (dragged === null) return;
+              const target = pinnedRowId(event.target);
+              if (target === null) return;
+              event.preventDefault();
+              const bounds = target.bounds;
+              onReorder({
+                sourceId: dragged.rootId,
+                targetId: target.rootId,
+                position:
+                  event.clientY >= bounds.top + bounds.height / 2
+                    ? "after"
+                    : "before",
+              });
+            }}
+          >
+            {pinned.map((entry) => (
+              <FamilyRow
+                key={entry.family.root.id}
+                family={entry.family}
+                projectId={entry.projectId}
+                pinned
+                showProject
+              />
+            ))}
+          </ul>
+          {reorderEnabled || reorderDisabledReason === null ? null : (
+            <p className="px-1.5 pt-1 text-2xs text-muted-foreground/70">
+              {reorderDisabledReason}
+            </p>
+          )}
+          {/*
+            A pinned row names its project, because the section is cross-project and
+            the tree's own header is not there to say which project a row came from.
+          */}
+          <span className="sr-only">
+            {pinned.map((entry) => entry.projectName).join(", ")}
+          </span>
+        </>
+      ) : null}
     </section>
   );
 }
