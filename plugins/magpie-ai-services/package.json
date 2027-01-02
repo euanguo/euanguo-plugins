@@ -1,0 +1,73 @@
+{
+  "name": "bb-plugin-magpie-ai-services",
+  "version": "0.1.0",
+  "description": "Local OpenAI-compatible AI service bridge for BB thread titles and commit messages (defaults to Magpie).",
+  "license": "MIT",
+  "author": "euanguo",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "bb",
+    "bb-plugin",
+    "ai-services",
+    "thread-title",
+    "commit-message",
+    "openai-compatible",
+    "magpie",
+    "local"
+  ],
+  "engines": {
+    "node": ">=22.16",
+    "bb": ">=0.51",
+    "bbPluginSdk": ">=0.6.329 <0.7"
+  },
+  "bb": {
+    "name": "Magpie AI Services",
+    "description": "Serve BB thread titles and commit messages through a local OpenAI-compatible gateway such as Magpie.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "skills": []
+  },
+  "bbMarketplace": {
+    "category": "utilities",
+    "secondaryCategories": [
+      "agents-and-providers"
+    ]
+  },
+  "files": [
+    "server.ts",
+    "client.ts",
+    "assets/",
+    "dist/**/*.js",
+    "dist/**/*.meta.json",
+    "!dist/**/*.map",
+    "PLUGIN_OVERVIEW.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {},
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.363",
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  },
+  "scripts": {
+    "build": "bb plugin build .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "check": "npm run typecheck && npm test && npm run build",
+    "dev": "bb plugin dev .",
+    "clean": "rm -rf dist"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/euanguo/euanguo-plugins.git",
+    "directory": "plugins/magpie-ai-services"
+  },
+  "homepage": "https://github.com/euanguo/euanguo-plugins/tree/main/plugins/magpie-ai-services#readme",
+  "bugs": {
+    "url": "https://github.com/euanguo/euanguo-plugins/issues"
+  }
+}
