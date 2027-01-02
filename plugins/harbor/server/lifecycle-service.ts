@@ -36,6 +36,7 @@ export function createLifecycleService(input: {
   readonly db: Database.Database;
 }) {
   const { bb, db } = input;
+  const inFlightSettles = new Set<string>();
 
   const readAll = (): StoredLifecycleRow[] =>
     (
@@ -167,30 +168,35 @@ export function createLifecycleService(input: {
     threadId: string,
     options?: { readonly publish?: boolean },
   ): Promise<{ ok: boolean; archived: boolean }> => {
-    write(
-      {
-        threadId,
-        settledAt: Date.now(),
-        snoozedUntil: null,
-        snoozedAt: null,
-        archivedThreadIds: [],
-      },
-      options,
-    );
-    const archivedThreadIds = await archiveThread(threadId);
-    if (archivedThreadIds.length > 0) {
-      // Second write, second publish — and the publish is the point. bb has
-      // just evicted the thread from the host's sidebar view, so this is what
-      // tells the frontend to fetch it back from `listSettledThreads`.
-      // Re-read rather than re-derive: a user who restored the thread while
-      // the archive was in flight must not have their un-settle overwritten by
-      // the settle that started before it.
-      const row = readOne(threadId);
-      if (row !== undefined && row.settledAt !== null) {
-        write({ ...row, archivedThreadIds }, options);
+    inFlightSettles.add(threadId);
+    try {
+      write(
+        {
+          threadId,
+          settledAt: Date.now(),
+          snoozedUntil: null,
+          snoozedAt: null,
+          archivedThreadIds: [],
+        },
+        options,
+      );
+      const archivedThreadIds = await archiveThread(threadId);
+      if (archivedThreadIds.length > 0) {
+        // Second write, second publish — and the publish is the point. bb has
+        // just evicted the thread from the host's sidebar view, so this is what
+        // tells the frontend to fetch it back from `listSettledThreads`.
+        // Re-read rather than re-derive: a user who restored the thread while
+        // the archive was in flight must not have their un-settle overwritten by
+        // the settle that started before it.
+        const row = readOne(threadId);
+        if (row !== undefined && row.settledAt !== null) {
+          write({ ...row, archivedThreadIds }, options);
+        }
       }
+      return { ok: true, archived: archivedThreadIds.length > 0 };
+    } finally {
+      inFlightSettles.delete(threadId);
     }
-    return { ok: true, archived: archivedThreadIds.length > 0 };
   };
 
   /** Unsettle: the archive first, then the row — the mirror of settle. */
@@ -336,6 +342,7 @@ export function createLifecycleService(input: {
     askToRetryUnarchive,
     archivedIdsFor,
     settleThread,
+    isSettling: (threadId: string): boolean => inFlightSettles.has(threadId),
     unsettleThread,
     unsettleForWake,
     snoozeThread,

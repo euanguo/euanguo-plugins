@@ -357,6 +357,13 @@ export function wrapCaptainCrewData(raw: string, maxChars = MAX_CAPTAIN_INBOX_PR
   return `<captain-crew-data trust="reference-only">\n${safe}\n</captain-crew-data>`;
 }
 
+export function sanitizeCaptainSingleLine(
+  raw: string,
+  maxChars = MAX_CAPTAIN_STATUS_LENGTH,
+): string {
+  return sanitizeCaptainText(raw, maxChars).replace(/\n+/gu, " ").trim();
+}
+
 export function normalizeCaptainStatusText(raw: string): string | null {
   const cleaned = raw
     .replace(ALL_CONTROL_CHARS_RE, " ")
@@ -364,19 +371,6 @@ export function normalizeCaptainStatusText(raw: string): string | null {
     .trim()
     .slice(0, MAX_CAPTAIN_STATUS_LENGTH);
   return cleaned.length === 0 ? null : cleaned;
-}
-
-export function isPathWithinAny(targetPath: string, roots: readonly string[]): boolean {
-  const normalize = (value: string): string =>
-    value.replaceAll("\\", "/").replace(/\/+$/u, "");
-  const target = normalize(targetPath);
-  if (target.length === 0) return false;
-  for (const rawRoot of roots) {
-    const root = normalize(rawRoot);
-    if (root.length === 0) continue;
-    if (target === root || target.startsWith(`${root}/`)) return true;
-  }
-  return false;
 }
 
 export function rewriteCaptainDedupeKeyPrefix(

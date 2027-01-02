@@ -1,8 +1,9 @@
 /**
  * Per-captain debounced wake coalescer with atomic claim/release/deliver,
- * `inFlight` + `dirty` mutex, `finally` re-arm, exponential backoff on
- * transient send failures (excluded from circuit breaker counts), and
- * non-interactive `unsettleForWake` before `threads.send`.
+ * `inFlight` + `dirty` mutex, `finally` re-arm, bounded exponential backoff on
+ * transient send failures (excluded from circuit breaker counts, stops cleanly
+ * after exhaustion until manual `flushNow` or `resume`), and post-`unsettleForWake`
+ * state re-verification before `threads.send`.
  */
 
 import { randomUUID } from "node:crypto";
@@ -28,11 +29,13 @@ interface CaptainWakeState {
   inFlight: boolean;
   dirty: boolean;
   backoffAttempts: number;
+  backoffExhausted: boolean;
   canceled: boolean;
 }
 
 export interface CaptainWakeLifecyclePort {
   readOne(threadId: string): StoredLifecycleRow | undefined;
+  isSettling?(threadId: string): boolean;
   unsettleForWake(threadId: string): Promise<{
     readonly ok: boolean;
     readonly unarchived: boolean;
@@ -42,7 +45,8 @@ export interface CaptainWakeLifecyclePort {
 
 export interface CaptainWakeCoalescer {
   schedule(captainThreadId: string, kinds?: readonly CaptainInboxKind[]): void;
-  flushNow(captainThreadId: string): Promise<void>;
+  flushNow(captainThreadId: string, options?: { readonly manual?: boolean }): Promise<void>;
+  resetBackoff(captainThreadId: string): void;
   cancel(captainThreadId: string): void;
   cancelAll(): void;
   dispose(): void;
@@ -71,6 +75,7 @@ export function createCaptainWakeCoalescer(input: {
         inFlight: false,
         dirty: false,
         backoffAttempts: 0,
+        backoffExhausted: false,
         canceled: false,
       };
       states.set(captainThreadId, state);
@@ -92,7 +97,7 @@ export function createCaptainWakeCoalescer(input: {
 
   const armTimer = (captainThreadId: string, delayMs: number): void => {
     const state = ensureState(captainThreadId);
-    if (disposed || state.canceled) return;
+    if (disposed || state.canceled || state.backoffExhausted) return;
     const dueAt = now() + delayMs;
     if (state.timer !== null && state.nextDueAt !== null && state.nextDueAt <= dueAt) {
       return;
@@ -109,41 +114,51 @@ export function createCaptainWakeCoalescer(input: {
     }, delayMs);
   };
 
-  const scheduleBackoff = (captainThreadId: string, state: CaptainWakeState): void => {
-    if (disposed || state.canceled) return;
-    if (state.backoffAttempts >= CAPTAIN_BACKOFF_MAX_ATTEMPTS) return;
-    const delayMs = computeWakeBackoffMs(state.backoffAttempts);
-    if (state.backoffTimer !== null) {
-      clearTimeout(state.backoffTimer);
+  const handleTransientFailure = (captainThreadId: string, state: CaptainWakeState): void => {
+    state.backoffAttempts += 1;
+    if (state.backoffAttempts >= CAPTAIN_BACKOFF_MAX_ATTEMPTS) {
+      state.backoffExhausted = true;
+      clearTimers(state);
+      bb.log?.warn?.(
+        `captain ${captainThreadId} paused automatic wake retries after ${state.backoffAttempts} transient failures; resume or trigger manually`,
+      );
+      return;
     }
+    if (disposed || state.canceled) return;
+    const delayMs = computeWakeBackoffMs(state.backoffAttempts);
+    if (state.backoffTimer !== null) clearTimeout(state.backoffTimer);
     state.backoffTimer = setTimeout(() => {
       state.backoffTimer = null;
       void flushNow(captainThreadId);
     }, delayMs);
   };
 
+  const canAutoWake = (captainThreadId: string): boolean => {
+    const settings = settingsStore.current();
+    if (!settings.enabled || settings.wakeMode === "manual") return false;
+    const captain = store.getCaptain(captainThreadId);
+    return captain !== undefined && captain.state === "active" && !isBlockedByUserStop(captain);
+  };
+
   const schedule = (
     captainThreadId: string,
     kinds: readonly CaptainInboxKind[] = ["settled"],
   ): void => {
-    if (disposed) return;
-    const settings = settingsStore.current();
-    if (!settings.enabled || settings.wakeMode === "manual") return;
-    const captain = store.getCaptain(captainThreadId);
-    if (captain === undefined || captain.state !== "active") return;
-    if (isBlockedByUserStop(captain)) return;
-
+    if (disposed || !canAutoWake(captainThreadId)) return;
     const state = ensureState(captainThreadId);
+    if (state.backoffExhausted) return;
     state.canceled = false;
-    if (state.inFlight) {
+    if (state.inFlight || state.backoffTimer !== null) {
       state.dirty = true;
       return;
     }
-    const delayMs = computeWakeDelayMs(kinds, settings);
-    armTimer(captainThreadId, delayMs);
+    armTimer(captainThreadId, computeWakeDelayMs(kinds, settingsStore.current()));
   };
 
-  const flushNow = async (captainThreadId: string): Promise<void> => {
+  const flushNow = async (
+    captainThreadId: string,
+    options?: { readonly manual?: boolean },
+  ): Promise<void> => {
     if (disposed) return;
     const settings = settingsStore.current();
     if (!settings.enabled) return;
@@ -153,10 +168,10 @@ export function createCaptainWakeCoalescer(input: {
       state.dirty = true;
       return;
     }
-    if (state.timer !== null) {
-      clearTimeout(state.timer);
-      state.timer = null;
-      state.nextDueAt = null;
+    clearTimers(state);
+    if (options?.manual === true) {
+      state.backoffAttempts = 0;
+      state.backoffExhausted = false;
     }
 
     state.inFlight = true;
@@ -190,6 +205,7 @@ export function createCaptainWakeCoalescer(input: {
       const timestamp = now();
       const breaker = evaluateCircuitBreaker({ store, captain, settings, now: timestamp });
       if (!breaker.allowed) {
+        clearTimers(state);
         store.appendWakeLog({
           captainThreadId,
           batchSize: 0,
@@ -215,7 +231,6 @@ export function createCaptainWakeCoalescer(input: {
         const wakeResult = await lifecycle.unsettleForWake(captainThreadId);
         if (!wakeResult.ok || !wakeResult.unarchived) {
           store.releaseClaim(claimToken);
-          state.backoffAttempts += 1;
           store.appendWakeLog({
             captainThreadId,
             batchSize: claimed.length,
@@ -223,15 +238,30 @@ export function createCaptainWakeCoalescer(input: {
             outcome: "error",
             detail: `unsettle failed: ${wakeResult.message ?? "unknown"}`,
           });
-          scheduleBackoff(captainThreadId, state);
+          handleTransientFailure(captainThreadId, state);
           onStateChange?.();
           return;
         }
       }
 
+      // Re-check lifecycle, settings, and stop/demote flags after any async await.
+      const postSettings = settingsStore.current();
+      const postCaptain = store.getCaptain(captainThreadId);
+      if (
+        disposed ||
+        state.canceled ||
+        !postSettings.enabled ||
+        postCaptain === undefined ||
+        postCaptain.state !== "active" ||
+        isBlockedByUserStop(postCaptain)
+      ) {
+        store.releaseClaim(claimToken);
+        return;
+      }
+
       const activeCrewCount = store.listMembers(captainThreadId, ["active"]).length;
       const prompt = formatCaptainInboxBatchPrompt({
-        captain,
+        captain: postCaptain,
         events: claimed,
         activeCrewCount,
       });
@@ -243,6 +273,7 @@ export function createCaptainWakeCoalescer(input: {
           input: [{ type: "text", text: prompt, mentions: [] }],
         });
         state.backoffAttempts = 0;
+        state.backoffExhausted = false;
         const deliveredAt = now();
         store.markDelivered(claimToken, deliveredAt);
         const delivery = result.delivery === "queued" ? "queued" : "sent";
@@ -260,7 +291,6 @@ export function createCaptainWakeCoalescer(input: {
         onStateChange?.();
       } catch (error) {
         store.releaseClaim(claimToken);
-        state.backoffAttempts += 1;
         store.appendWakeLog({
           captainThreadId,
           batchSize: claimed.length,
@@ -268,21 +298,17 @@ export function createCaptainWakeCoalescer(input: {
           outcome: "error",
           detail: errorMessage(error, "threads.send failed"),
         });
-        scheduleBackoff(captainThreadId, state);
+        handleTransientFailure(captainThreadId, state);
         onStateChange?.();
       }
     } finally {
       state.inFlight = false;
-      const latestSettings = settingsStore.current();
-      const latestCaptain = store.getCaptain(captainThreadId);
       if (
         !disposed &&
         !state.canceled &&
+        !state.backoffExhausted &&
         state.backoffTimer === null &&
-        latestSettings.enabled &&
-        latestSettings.wakeMode !== "manual" &&
-        latestCaptain?.state === "active" &&
-        !isBlockedByUserStop(latestCaptain)
+        canAutoWake(captainThreadId)
       ) {
         const remaining = store.countUndelivered(captainThreadId);
         if (state.dirty || remaining > 0) {
@@ -292,11 +318,22 @@ export function createCaptainWakeCoalescer(input: {
             .map((entry) => entry.kind);
           armTimer(
             captainThreadId,
-            computeWakeDelayMs(pendingKinds.length > 0 ? pendingKinds : ["settled"], latestSettings),
+            computeWakeDelayMs(
+              pendingKinds.length > 0 ? pendingKinds : ["settled"],
+              settingsStore.current(),
+            ),
           );
         }
       }
     }
+  };
+
+  const resetBackoff = (captainThreadId: string): void => {
+    const state = states.get(captainThreadId);
+    if (state === undefined) return;
+    state.backoffAttempts = 0;
+    state.backoffExhausted = false;
+    state.canceled = false;
   };
 
   const cancel = (captainThreadId: string): void => {
@@ -305,13 +342,12 @@ export function createCaptainWakeCoalescer(input: {
     state.canceled = true;
     state.dirty = false;
     state.backoffAttempts = 0;
+    state.backoffExhausted = false;
     clearTimers(state);
   };
 
   const cancelAll = (): void => {
-    for (const captainThreadId of states.keys()) {
-      cancel(captainThreadId);
-    }
+    for (const captainThreadId of states.keys()) cancel(captainThreadId);
   };
 
   const dispose = (): void => {
@@ -319,5 +355,5 @@ export function createCaptainWakeCoalescer(input: {
     cancelAll();
   };
 
-  return { schedule, flushNow, cancel, cancelAll, dispose };
+  return { schedule, flushNow, resetBackoff, cancel, cancelAll, dispose };
 }

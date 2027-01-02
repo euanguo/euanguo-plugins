@@ -48,11 +48,33 @@ export function normalizePath(value: string): string {
   return value.replaceAll("\\", "/").replace(/\/+$/u, "");
 }
 
-/** Whether `path` is `root` itself or sits below it. */
+function normalizePathSegments(value: string): string {
+  const normalized = normalizePath(value);
+  if (normalized.length === 0) return "";
+  const isAbsolute = normalized.startsWith("/");
+  const segments: string[] = [];
+  for (const part of normalized.split("/")) {
+    if (part.length === 0 || part === ".") continue;
+    if (part === "..") {
+      if (segments.length > 0 && segments[segments.length - 1] !== "..") {
+        segments.pop();
+      } else if (!isAbsolute) {
+        segments.push("..");
+      }
+      continue;
+    }
+    segments.push(part);
+  }
+  const joined = segments.join("/");
+  return isAbsolute ? `/${joined}` : joined;
+}
+
+/** Whether `path` is `root` itself or sits below it (normalizing `.` and `..`). */
 export function isWithinPath(root: string, path: string): boolean {
-  const outer = normalizePath(root);
-  const inner = normalizePath(path);
+  const outer = normalizePathSegments(root);
+  const inner = normalizePathSegments(path);
   if (outer.length === 0) return false;
+  if (outer === "/") return inner.startsWith("/");
   return inner === outer || inner.startsWith(`${outer}/`);
 }
 

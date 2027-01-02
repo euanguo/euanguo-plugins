@@ -5,11 +5,11 @@
  */
 
 import {
-  isPathWithinAny,
   type CaptainMemberRecord,
   type CaptainRecord,
   type CaptainSettings,
 } from "../../lib/domain/captain.ts";
+import { isWithinPath } from "../../lib/domain/feature-root.ts";
 import { RpcError } from "../../lib/domain/rpc-error.ts";
 import type { CaptainStore } from "../../lib/stores/captain-store.ts";
 
@@ -121,6 +121,7 @@ export function isBlockedByUserStop(captain: CaptainRecord): boolean {
 export interface FeatureSpawnScopeInput {
   readonly featureName: string;
   readonly allowedRoots: readonly string[];
+  readonly forbiddenRoots?: readonly string[];
   readonly allowedProjectIds: readonly string[];
   readonly targetPath: string | null;
   readonly targetProjectId: string | null;
@@ -128,14 +129,22 @@ export interface FeatureSpawnScopeInput {
 
 /**
  * Confines Feature Captain `spawn` calls to the bound feature's root folder,
- * writable member worktree directories, or its owning Features project.
+ * writable member worktree directories (excluding read-only `ref` paths), or
+ * its owning Features project.
  */
 export function assertFeatureSpawnScope(input: FeatureSpawnScopeInput): void {
   if (input.targetPath !== null) {
-    if (isPathWithinAny(input.targetPath, input.allowedRoots)) return;
+    const target = input.targetPath;
+    if (input.forbiddenRoots?.some((root) => isWithinPath(root, target))) {
+      throw new RpcError(
+        "blocked",
+        `Feature Captain for "${input.featureName}" cannot spawn inside a read-only reference repository (${target}).`,
+      );
+    }
+    if (input.allowedRoots.some((root) => isWithinPath(root, target))) return;
     throw new RpcError(
       "blocked",
-      `Feature Captain for "${input.featureName}" cannot spawn outside the bound feature repositories (${input.targetPath}).`,
+      `Feature Captain for "${input.featureName}" cannot spawn outside the bound feature repositories (${target}).`,
     );
   }
   if (input.targetProjectId !== null && input.allowedProjectIds.includes(input.targetProjectId)) {

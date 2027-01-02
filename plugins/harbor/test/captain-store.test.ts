@@ -218,6 +218,37 @@ describe("captain SQLite store and migrations", () => {
     }
   });
 
+  it("caps claimPending at 200 rows so markDelivered never drops row 201+", () => {
+    const db = openMigratedDb();
+    const store = createCaptainStore(db);
+    try {
+      store.promote({
+        threadId: "thr_cap_bulk",
+        scopeKind: "standalone",
+        featureId: null,
+        maxConcurrency: 4,
+        now: 1000,
+      });
+      for (let i = 0; i < 205; i += 1) {
+        store.enqueueInbox({
+          captainThreadId: "thr_cap_bulk",
+          crewThreadId: "thr_crew_bulk",
+          crewEpoch: 1,
+          kind: "settled",
+          dedupeKey: captainDedupeKey("thr_cap_bulk", "thr_crew_bulk", 1, `settled:${i}`),
+          payloadJson: JSON.stringify({ i }),
+          occurredAt: 2000 + i,
+        });
+      }
+      const claimed = store.claimPending("thr_cap_bulk", "tok_200", 5000, 4000);
+      assert.equal(claimed.length, 200);
+      assert.equal(store.markDelivered("tok_200", 5001), 200);
+      assert.equal(store.countUndelivered("thr_cap_bulk"), 5);
+    } finally {
+      db.close();
+    }
+  });
+
   it("executes feature handoff transaction demoting old BEFORE inserting new and transfers inbox", () => {
     const db = openMigratedDb();
     const store = createCaptainStore(db);

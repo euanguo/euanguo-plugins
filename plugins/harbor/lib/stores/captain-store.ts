@@ -567,7 +567,14 @@ export function createCaptainStore(db: Database.Database): CaptainStore {
     (captainThreadId: string, claimToken: string, now: number, staleBefore: number): CaptainInboxRecord[] => {
       db.prepare(
         `UPDATE captain_inbox SET claimed_at = ?, claim_token = ?
-          WHERE captain_thread_id = ? AND delivered_at IS NULL AND (claimed_at IS NULL OR claimed_at < ?)`,
+          WHERE id IN (
+            SELECT id FROM captain_inbox
+             WHERE captain_thread_id = ?
+               AND delivered_at IS NULL
+               AND (claimed_at IS NULL OR claimed_at < ?)
+             ORDER BY occurred_at ASC, id ASC
+             LIMIT 200
+          )`,
       ).run(now, claimToken, captainThreadId, staleBefore);
       const rows = db
         .prepare(`SELECT * FROM captain_inbox WHERE captain_thread_id = ? AND delivered_at IS NULL AND claim_token = ? ORDER BY occurred_at ASC, id ASC`)

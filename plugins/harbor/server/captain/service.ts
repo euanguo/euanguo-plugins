@@ -217,6 +217,8 @@ export function createCaptainService(deps: CaptainServiceDeps) {
   const { bb, store, settingsStore, coalescer, getReactor, features, spawnPort, publish } = deps;
   const now = deps.now ?? (() => Date.now());
 
+  const inFlightSpawns = new Map<string, number>();
+
   const snapshot = (): CaptainSnapshot => ({
     settings: settingsStore.current(),
     captains: store.listCaptains(),
@@ -229,7 +231,7 @@ export function createCaptainService(deps: CaptainServiceDeps) {
 
   const updateSettings = async (patch: Partial<CaptainSettings>): Promise<CaptainSettings> => {
     const next = await settingsStore.patch(patch);
-    if (!next.enabled) {
+    if (!next.enabled || next.wakeMode === "manual") {
       coalescer.cancelAll();
     }
     getReactor().syncActiveCrewSet();
@@ -240,22 +242,18 @@ export function createCaptainService(deps: CaptainServiceDeps) {
   const readThreadLocation = async (threadId: string) => {
     const getFn = bb.sdk.threads?.get;
     if (typeof getFn !== "function") return null;
-    try {
-      const thread = await getFn({ threadId });
-      const environmentId =
-        "environmentId" in thread && typeof thread.environmentId === "string"
-          ? thread.environmentId
-          : null;
-      const parentThreadId =
-        typeof thread.parentThreadId === "string" ? thread.parentThreadId : null;
-      const envPath =
-        environmentId === null
-          ? null
-          : ((await spawnPort.environment(environmentId).catch(() => null))?.path ?? null);
-      return { thread, environmentId, parentThreadId, envPath };
-    } catch {
-      return null;
-    }
+    const thread = await getFn({ threadId });
+    const environmentId =
+      "environmentId" in thread && typeof thread.environmentId === "string"
+        ? thread.environmentId
+        : null;
+    const parentThreadId =
+      typeof thread.parentThreadId === "string" ? thread.parentThreadId : null;
+    const envPath =
+      environmentId === null
+        ? null
+        : ((await spawnPort.environment(environmentId).catch(() => null))?.path ?? null);
+    return { thread, environmentId, parentThreadId, envPath };
   };
 
   const ensureFeatureThreadLinked = (
@@ -263,15 +261,15 @@ export function createCaptainService(deps: CaptainServiceDeps) {
     threadId: string,
     loc: Awaited<ReturnType<typeof readThreadLocation>>,
   ): void => {
-    // Auto-link external Feature Captain threads so Feature Hub and CaptainPanel stay visible.
+    // Auto-link external Feature Captain threads so Feature Hub and CaptainPanel
+    // stay visible, without overwriting an existing link to a different feature.
     const located = features.locateForThread({
       threadId,
       environmentId: loc?.environmentId ?? null,
       path: loc?.envPath ?? null,
     });
-    if (located === null || located.feature.id !== featureId) {
-      features.linkThread({ featureId, threadId, linkedBy: "user" });
-    }
+    if (located !== null) return;
+    features.linkThread({ featureId, threadId, linkedBy: "user" });
   };
 
   const promote = async (input: {
@@ -283,7 +281,12 @@ export function createCaptainService(deps: CaptainServiceDeps) {
     const settings = settingsStore.current();
     assertCaptainEnabled(settings);
 
-    const loc = await readThreadLocation(input.threadId);
+    const loc = await readThreadLocation(input.threadId).catch((error: unknown) => {
+      throw new RpcError(
+        "unavailable",
+        `Could not verify parent lineage for thread ${input.threadId}: ${errorMessage(error, "threads.get failed")}`,
+      );
+    });
     assertSingleLayerPromote(store, input.threadId, loc?.parentThreadId ?? null);
 
     let featureId: string | null = null;
@@ -295,7 +298,6 @@ export function createCaptainService(deps: CaptainServiceDeps) {
       if (features.findFeature(featureId) === null) {
         throw new RpcError("not-found", `Feature "${featureId}" was not found.`);
       }
-      ensureFeatureThreadLinked(featureId, input.threadId, loc);
     }
 
     const record = store.promote({
@@ -305,6 +307,9 @@ export function createCaptainService(deps: CaptainServiceDeps) {
       maxConcurrency: input.maxConcurrency ?? settings.maxConcurrency,
       now: now(),
     });
+    if (featureId !== null) {
+      ensureFeatureThreadLinked(featureId, input.threadId, loc);
+    }
     getReactor().syncActiveCrewSet();
     publish();
     return record;
@@ -330,6 +335,7 @@ export function createCaptainService(deps: CaptainServiceDeps) {
   const resume = (threadId: string): CaptainRecord | undefined => {
     const updated = store.resume(threadId, now());
     if (updated !== undefined && updated.state === "active") {
+      coalescer.resetBackoff(threadId);
       publish();
       if (store.countUndelivered(threadId) > 0) {
         const kinds = store
@@ -465,12 +471,13 @@ export function createCaptainService(deps: CaptainServiceDeps) {
       };
     }
 
-    // mode === "spawn": enforce concurrency cap & Feature Captain scope.
+    // mode === "spawn": reserve concurrency slot before awaiting spawnPort.spawn.
     const activeCount = store.listMembers(input.captainThreadId, ["active"]).length;
-    if (activeCount >= captain.maxConcurrency) {
+    const reserved = inFlightSpawns.get(input.captainThreadId) ?? 0;
+    if (activeCount + reserved >= captain.maxConcurrency) {
       throw new RpcError(
         "blocked",
-        `Captain "${input.captainThreadId}" is at maxConcurrency (${activeCount}/${captain.maxConcurrency}). Release or finish a crew thread before spawning another.`,
+        `Captain "${input.captainThreadId}" is at maxConcurrency (${activeCount + reserved}/${captain.maxConcurrency}). Release or finish a crew thread before spawning another.`,
       );
     }
 
@@ -486,8 +493,13 @@ export function createCaptainService(deps: CaptainServiceDeps) {
       const allowedRoots = [
         ...(found.feature.rootPath ? [found.feature.rootPath] : []),
         ...(found.feature.draftRootPath ? [found.feature.draftRootPath] : []),
-        ...found.members.map((member) => member.path),
+        ...found.members
+          .filter((member) => member.role !== "ref")
+          .map((member) => member.path),
       ];
+      const forbiddenRoots = found.members
+        .filter((member) => member.role === "ref")
+        .map((member) => member.path);
       const homeProjectId = await features.homeProjectId(found.feature);
       const allowedProjectIds = homeProjectId ? [homeProjectId] : [];
 
@@ -536,6 +548,7 @@ export function createCaptainService(deps: CaptainServiceDeps) {
       assertFeatureSpawnScope({
         featureName: found.feature.name,
         allowedRoots,
+        forbiddenRoots,
         allowedProjectIds,
         targetPath: resolvedTargetPath,
         targetProjectId: projectId || null,
@@ -553,19 +566,43 @@ export function createCaptainService(deps: CaptainServiceDeps) {
       throw new RpcError("invalid", "dispatch mode=\"spawn\" requires projectId or environmentId.");
     }
 
-    const spawnedId = await spawnPort.spawn({
-      projectId,
-      prompt: input.prompt,
-      ...(input.title === undefined ? {} : { title: input.title }),
-      parentThreadId: input.captainThreadId,
-      parentNotifications: "off",
-      ...(spawnEnvironment === undefined ? {} : { environment: spawnEnvironment }),
-      ...(input.providerId === undefined ? {} : { providerId: input.providerId }),
-      ...(input.model === undefined ? {} : { model: input.model }),
-      ...(input.reasoningLevel === undefined ? {} : { reasoningLevel: input.reasoningLevel }),
-    });
+    // Re-check reservation synchronously right before entering spawnPort.spawn.
+    const latestActive = store.listMembers(input.captainThreadId, ["active"]).length;
+    const latestReserved = inFlightSpawns.get(input.captainThreadId) ?? 0;
+    if (latestActive + latestReserved >= captain.maxConcurrency) {
+      throw new RpcError(
+        "blocked",
+        `Captain "${input.captainThreadId}" is at maxConcurrency (${latestActive + latestReserved}/${captain.maxConcurrency}).`,
+      );
+    }
+    inFlightSpawns.set(input.captainThreadId, latestReserved + 1);
+    let spawnedId: string | null;
+    try {
+      spawnedId = await spawnPort.spawn({
+        projectId,
+        prompt: input.prompt,
+        ...(input.title === undefined ? {} : { title: input.title }),
+        parentThreadId: input.captainThreadId,
+        parentNotifications: "off",
+        ...(spawnEnvironment === undefined ? {} : { environment: spawnEnvironment }),
+        ...(input.providerId === undefined ? {} : { providerId: input.providerId }),
+        ...(input.model === undefined ? {} : { model: input.model }),
+        ...(input.reasoningLevel === undefined ? {} : { reasoningLevel: input.reasoningLevel }),
+      });
+    } finally {
+      const remaining = (inFlightSpawns.get(input.captainThreadId) ?? 1) - 1;
+      if (remaining <= 0) inFlightSpawns.delete(input.captainThreadId);
+      else inFlightSpawns.set(input.captainThreadId, remaining);
+    }
     if (spawnedId === null) {
       throw new RpcError("unavailable", "bb did not return a thread id for the spawned crew thread.");
+    }
+    const postCaptain = store.getCaptain(input.captainThreadId);
+    if (postCaptain === undefined || postCaptain.state === "demoted") {
+      throw new RpcError(
+        "conflict",
+        `Captain "${input.captainThreadId}" was demoted while spawning ${spawnedId}.`,
+      );
     }
 
     store.addOrAdoptMember({
@@ -663,7 +700,12 @@ export function createCaptainService(deps: CaptainServiceDeps) {
     readonly warnings: string[];
   }> => {
     assertCaptainEnabled(settingsStore.current());
-    const newLoc = await readThreadLocation(input.newCaptainId);
+    const newLoc = await readThreadLocation(input.newCaptainId).catch((error: unknown) => {
+      throw new RpcError(
+        "unavailable",
+        `Could not verify parent lineage for target captain ${input.newCaptainId}: ${errorMessage(error, "threads.get failed")}`,
+      );
+    });
     assertSingleLayerPromote(store, input.newCaptainId, newLoc?.parentThreadId ?? null);
 
     coalescer.cancel(input.oldCaptainId);
@@ -800,17 +842,7 @@ export function createCaptainService(deps: CaptainServiceDeps) {
     }
   };
 
-  const handleFeatureArchived = (featureId: string): void => {
-    const captain = store.getActiveCaptainForFeature(featureId);
-    if (captain === undefined) return;
-    const timestamp = now();
-    coalescer.cancel(captain.threadId);
-    store.demote(captain.threadId, timestamp);
-    getReactor().syncActiveCrewSet();
-    publish();
-  };
-
-  const handleFeatureDeleted = (featureId: string): void => {
+  const demoteCaptainsForFeature = (featureId: string): void => {
     const timestamp = now();
     let changed = false;
     for (const captain of store.listCaptains(["active", "paused"])) {
@@ -823,6 +855,14 @@ export function createCaptainService(deps: CaptainServiceDeps) {
       getReactor().syncActiveCrewSet();
       publish();
     }
+  };
+
+  const handleFeatureArchived = (featureId: string): void => {
+    demoteCaptainsForFeature(featureId);
+  };
+
+  const handleFeatureDeleted = (featureId: string): void => {
+    demoteCaptainsForFeature(featureId);
   };
 
   return {

@@ -1,24 +1,24 @@
 /**
  * Event & hook reactor for Harbor Captain:
- * - Dual-track `user_said` capture (`message.dispatch` hook O(1) fast-path
- *   ALWAYS returning `{ action: "proceed" }` + `message.dispatched` event).
- * - Exhaustive 5-branch `experimental_thread.settled` handling with settled-
- *   captain archive & cascade protection.
+ * - Two-phase `user_said` capture: `message.dispatch` hook stages inline human
+ *   text in bounded memory (O(1) fast-path, `try/catch` ALWAYS returning
+ *   `{ action: "proceed" }`); `message.queued` discards staged inline text when
+ *   core queues it; `thread.active` commits staged inline text with a monotonic
+ *   sequence key; `message.dispatched` commits queued human text by `entry.id`.
+ * - Exhaustive 5-branch `experimental_thread.settled` handling with dynamic
+ *   settled-captain / `isSettling` cascade suppression (no permanent blacklist).
  * - `turn.failed` increments `retry_count` & evaluates breaker without double-
  *   recording inbox `failed`.
- * - `interaction.pending` wakes settled captains when `createdAt > settledAt`.
- * - `thread.active` refreshes `pendingCounts` so stale request banners clear.
- * - `reconcileOnStartup` queries active crew in 200-item chunks (`limit: 200`).
+ * - `interaction.pending` deduplicates `pendingCounts` by `interactionId` Set
+ *   and wakes settled captains when `createdAt > settledAt`.
+ * - `reconcileOnStartup` queries active crew & captains in 200-item chunks with
+ *   `includeHidden: true`, releasing ONLY omitted IDs from succeeded chunks.
  */
 
 import type {
   BbPluginApi,
-  MessageDispatchHookDecision,
   PluginThreadEventPayloads,
 } from "@get-bb/plugin-sdk";
-
-type PendingInteraction = PluginThreadEventPayloads["interaction.pending"]["interaction"];
-type ThreadQueuedMessage = PluginThreadEventPayloads["message.dispatched"]["entry"];
 import {
   captainDedupeKey,
   sanitizeCaptainText,
@@ -32,8 +32,23 @@ import { retryIdempotentSdkRead } from "../loopback-retry.ts";
 import { evaluateCircuitBreaker } from "./guards.ts";
 import type { CaptainWakeCoalescer } from "./wake-coalescer.ts";
 
+type PendingInteraction = PluginThreadEventPayloads["interaction.pending"]["interaction"];
+type ThreadQueuedMessage = PluginThreadEventPayloads["message.dispatched"]["entry"];
+
+interface StagedInlineMessage {
+  readonly seq: number;
+  readonly text: string;
+  readonly title: string | null;
+  readonly occurredAt: number;
+}
+
+const MAX_STAGED_PER_CREW = 20;
+const MAX_STAGED_CREWS = 500;
+const STAGED_TTL_MS = 60_000;
+
 export interface CaptainReactorLifecyclePort {
   readOne(threadId: string): StoredLifecycleRow | undefined;
+  isSettling?(threadId: string): boolean;
 }
 
 export interface CaptainReactor {
@@ -59,10 +74,9 @@ function summarizeInteraction(interaction: PendingInteraction): string {
   if (payload.kind === "approval") {
     const reason = payload.reason ? ` (${payload.reason})` : "";
     const subject = payload.subject;
-    if (subject.kind === "command") {
-      return `approval:command ${subject.command}${reason}`;
-    }
-    return `approval:${subject.kind}${reason}`;
+    return subject.kind === "command"
+      ? `approval:command ${subject.command}${reason}`
+      : `approval:${subject.kind}${reason}`;
   }
   if (payload.kind === "user_question") {
     const first = payload.questions[0]?.prompt ?? "question";
@@ -93,8 +107,9 @@ export function createCaptainReactor(input: {
   const now = input.now ?? (() => Date.now());
 
   const activeCrewSet = new Set<string>();
-  const ignoredCascadeIds = new Set<string>();
-  const pendingByCaptainCrew = new Map<string, Map<string, number>>();
+  const pendingByCaptainCrew = new Map<string, Map<string, Set<string>>>();
+  const stagedInlineByCrew = new Map<string, StagedInlineMessage[]>();
+  let inlineSeq = 0;
   let registered = false;
 
   const syncActiveCrewSet = (): void => {
@@ -102,47 +117,98 @@ export function createCaptainReactor(input: {
     const liveIds = new Set(store.listActiveCrewIds());
     for (const id of liveIds) activeCrewSet.add(id);
 
-    // Drop stale pending counts for released crew threads.
     for (const [captainId, crewMap] of pendingByCaptainCrew) {
       for (const crewId of crewMap.keys()) {
         if (!liveIds.has(crewId)) crewMap.delete(crewId);
       }
       if (crewMap.size === 0) pendingByCaptainCrew.delete(captainId);
     }
+    for (const crewId of stagedInlineByCrew.keys()) {
+      if (!liveIds.has(crewId)) stagedInlineByCrew.delete(crewId);
+    }
   };
 
-  const setCrewPendingCount = (
+  const replaceCrewPendingIds = (
     captainThreadId: string,
     crewThreadId: string,
-    count: number,
+    ids: Iterable<string>,
   ): boolean => {
-    const normalized = Math.max(0, Math.round(count));
-    let crewMap = pendingByCaptainCrew.get(captainThreadId);
-    const previous = crewMap?.get(crewThreadId) ?? 0;
-    if (previous === normalized) return false;
-    if (normalized === 0) {
+    const next = new Set(ids);
+    const crewMap = pendingByCaptainCrew.get(captainThreadId);
+    const prev = crewMap?.get(crewThreadId);
+    const unchanged =
+      (prev === undefined && next.size === 0) ||
+      (prev !== undefined && prev.size === next.size && [...next].every((id) => prev.has(id)));
+    if (unchanged) return false;
+
+    if (next.size === 0) {
       crewMap?.delete(crewThreadId);
-      if (crewMap !== undefined && crewMap.size === 0) {
-        pendingByCaptainCrew.delete(captainThreadId);
-      }
+      if (crewMap !== undefined && crewMap.size === 0) pendingByCaptainCrew.delete(captainThreadId);
     } else {
-      if (crewMap === undefined) {
-        crewMap = new Map<string, number>();
-        pendingByCaptainCrew.set(captainThreadId, crewMap);
-      }
-      crewMap.set(crewThreadId, normalized);
+      const target = crewMap ?? new Map<string, Set<string>>();
+      if (crewMap === undefined) pendingByCaptainCrew.set(captainThreadId, target);
+      target.set(crewThreadId, next);
     }
     return true;
+  };
+
+  const addCrewPendingId = (
+    captainThreadId: string,
+    crewThreadId: string,
+    interactionId: string,
+  ): boolean => {
+    let crewMap = pendingByCaptainCrew.get(captainThreadId);
+    if (crewMap === undefined) {
+      crewMap = new Map<string, Set<string>>();
+      pendingByCaptainCrew.set(captainThreadId, crewMap);
+    }
+    let set = crewMap.get(crewThreadId);
+    if (set === undefined) {
+      set = new Set<string>();
+      crewMap.set(crewThreadId, set);
+    }
+    const before = set.size;
+    set.add(interactionId);
+    return set.size !== before;
   };
 
   const getPendingCounts = (): Record<string, number> => {
     const totals: Record<string, number> = {};
     for (const [captainId, crewMap] of pendingByCaptainCrew) {
       let sum = 0;
-      for (const count of crewMap.values()) sum += count;
+      for (const ids of crewMap.values()) sum += ids.size;
       if (sum > 0) totals[captainId] = sum;
     }
     return totals;
+  };
+
+  const stageInlineUserMessage = (
+    crewThreadId: string,
+    text: string,
+    title: string | null,
+  ): void => {
+    if (!stagedInlineByCrew.has(crewThreadId) && stagedInlineByCrew.size >= MAX_STAGED_CREWS) {
+      const oldestKey = stagedInlineByCrew.keys().next().value;
+      if (oldestKey !== undefined) stagedInlineByCrew.delete(oldestKey);
+    }
+    let queue = stagedInlineByCrew.get(crewThreadId);
+    if (queue === undefined) {
+      queue = [];
+      stagedInlineByCrew.set(crewThreadId, queue);
+    }
+    inlineSeq += 1;
+    queue.push({ seq: inlineSeq, text: sanitizeCaptainText(text), title, occurredAt: now() });
+    if (queue.length > MAX_STAGED_PER_CREW) queue.shift();
+  };
+
+  const discardStagedInlineMessage = (crewThreadId: string, text: string): void => {
+    const queue = stagedInlineByCrew.get(crewThreadId);
+    if (queue === undefined || queue.length === 0) return;
+    const sanitized = sanitizeCaptainText(text);
+    const matchIndex = queue.findIndex((entry) => entry.text === sanitized);
+    if (matchIndex >= 0) queue.splice(matchIndex, 1);
+    else queue.shift();
+    if (queue.length === 0) stagedInlineByCrew.delete(crewThreadId);
   };
 
   const enqueueAndWake = (params: {
@@ -155,18 +221,17 @@ export function createCaptainReactor(input: {
     readonly occurredAt: number;
     readonly wake?: boolean;
   }): boolean => {
-    const dedupeKey = captainDedupeKey(
-      params.captainThreadId,
-      params.crewThreadId,
-      params.crewEpoch,
-      params.suffix,
-    );
     const result = store.enqueueInbox({
       captainThreadId: params.captainThreadId,
       crewThreadId: params.crewThreadId,
       crewEpoch: params.crewEpoch,
       kind: params.kind,
-      dedupeKey,
+      dedupeKey: captainDedupeKey(
+        params.captainThreadId,
+        params.crewThreadId,
+        params.crewEpoch,
+        params.suffix,
+      ),
       payloadJson: JSON.stringify(params.payload),
       occurredAt: params.occurredAt,
     });
@@ -176,18 +241,41 @@ export function createCaptainReactor(input: {
     return result.inserted;
   };
 
+  const flushStagedInlineMessages = (crewThreadId: string): void => {
+    const queue = stagedInlineByCrew.get(crewThreadId);
+    if (queue === undefined || queue.length === 0) return;
+    stagedInlineByCrew.delete(crewThreadId);
+    const member = store.getMember(crewThreadId);
+    if (member === undefined || member.state !== "active") return;
+    const cutoff = now() - STAGED_TTL_MS;
+    let changed = false;
+    for (const entry of queue) {
+      if (entry.occurredAt < cutoff) continue;
+      if (
+        enqueueAndWake({
+          captainThreadId: member.captainThreadId,
+          crewThreadId: member.crewThreadId,
+          crewEpoch: member.epoch,
+          kind: "user_said",
+          suffix: `user_said:inline:${entry.seq}`,
+          payload: { source: "inline", title: entry.title, text: entry.text },
+          occurredAt: entry.occurredAt,
+        })
+      ) {
+        changed = true;
+      }
+    }
+    if (changed) onCaptainChanged();
+  };
+
   const isCascadeArchiveFromSettledCaptain = (
     captainThreadId: string,
     crewThreadId: string,
   ): boolean => {
-    if (ignoredCascadeIds.has(crewThreadId)) return true;
+    if (lifecycle.isSettling?.(captainThreadId) === true) return true;
     const captainLifecycle = lifecycle.readOne(captainThreadId);
     if (captainLifecycle?.settledAt == null) return false;
-    if (captainLifecycle.archivedThreadIds.includes(crewThreadId)) {
-      ignoredCascadeIds.add(crewThreadId);
-      return true;
-    }
-    return false;
+    return captainLifecycle.archivedThreadIds.includes(crewThreadId);
   };
 
   const handleSettled = (event: PluginThreadEventPayloads["experimental_thread.settled"]): void => {
@@ -198,61 +286,55 @@ export function createCaptainReactor(input: {
     switch (event.outcome) {
       case "completed": {
         if (!activeCrewSet.has(threadId)) return;
+        stagedInlineByCrew.delete(threadId);
         const member = store.getMember(threadId);
         if (member === undefined || member.state !== "active") return;
-        const preview = event.lastAssistantText
-          ? sanitizeCaptainText(event.lastAssistantText)
-          : null;
-        const inserted = enqueueAndWake({
-          captainThreadId: member.captainThreadId,
-          crewThreadId: threadId,
-          crewEpoch: member.epoch,
-          kind: "settled",
-          suffix: `settled:${event.thread.updatedAt}:${shortCaptainHash(preview ?? "")}`,
-          payload: {
-            outcome: "completed",
-            title: event.thread.title ?? null,
-            output: preview,
-          },
-          occurredAt: timestamp,
-        });
-        if (inserted) onCaptainChanged();
+        const preview = event.lastAssistantText ? sanitizeCaptainText(event.lastAssistantText) : null;
+        if (
+          enqueueAndWake({
+            captainThreadId: member.captainThreadId,
+            crewThreadId: threadId,
+            crewEpoch: member.epoch,
+            kind: "settled",
+            suffix: `settled:${event.thread.updatedAt}:${shortCaptainHash(preview ?? "")}`,
+            payload: { outcome: "completed", title: event.thread.title ?? null, output: preview },
+            occurredAt: timestamp,
+          })
+        ) {
+          onCaptainChanged();
+        }
         return;
       }
       case "failed": {
         if (!activeCrewSet.has(threadId)) return;
+        stagedInlineByCrew.delete(threadId);
         const member = store.getMember(threadId);
         if (member === undefined || member.state !== "active") return;
         const safeError = event.error ? sanitizeCaptainText(event.error) : null;
-        const inserted = enqueueAndWake({
-          captainThreadId: member.captainThreadId,
-          crewThreadId: threadId,
-          crewEpoch: member.epoch,
-          kind: "failed",
-          suffix: `failed:${event.thread.updatedAt}:${shortCaptainHash(safeError ?? "")}`,
-          payload: {
-            outcome: "failed",
-            title: event.thread.title ?? null,
-            error: safeError,
-          },
-          occurredAt: timestamp,
-        });
-        if (inserted) onCaptainChanged();
+        if (
+          enqueueAndWake({
+            captainThreadId: member.captainThreadId,
+            crewThreadId: threadId,
+            crewEpoch: member.epoch,
+            kind: "failed",
+            suffix: `failed:${event.thread.updatedAt}:${shortCaptainHash(safeError ?? "")}`,
+            payload: { outcome: "failed", title: event.thread.title ?? null, error: safeError },
+            occurredAt: timestamp,
+          })
+        ) {
+          onCaptainChanged();
+        }
         return;
       }
-      case "cancelled": {
-        // Explicit exhaustive branch: cancelled queued messages do not archive
-        // crew or record a failure; only debug logging is emitted if needed.
+      case "cancelled":
         return;
-      }
       case "archived": {
         const asCaptain = store.getCaptain(threadId);
         if (asCaptain !== undefined && asCaptain.state !== "demoted") {
-          const captainLifecycle = lifecycle.readOne(threadId);
-          if (captainLifecycle?.settledAt != null) {
-            for (const cascadedId of captainLifecycle.archivedThreadIds) {
-              ignoredCascadeIds.add(cascadedId);
-            }
+          if (
+            lifecycle.isSettling?.(threadId) === true ||
+            lifecycle.readOne(threadId)?.settledAt != null
+          ) {
             return;
           }
           coalescer.cancel(threadId);
@@ -276,7 +358,8 @@ export function createCaptainReactor(input: {
           return;
         }
         store.setMemberState(threadId, "archived", timestamp);
-        setCrewPendingCount(member.captainThreadId, threadId, 0);
+        replaceCrewPendingIds(member.captainThreadId, threadId, []);
+        stagedInlineByCrew.delete(threadId);
         syncActiveCrewSet();
         enqueueAndWake({
           captainThreadId: member.captainThreadId,
@@ -284,16 +367,14 @@ export function createCaptainReactor(input: {
           crewEpoch: member.epoch,
           kind: "given_back",
           suffix: `archived:${timestamp}`,
-          payload: {
-            reason: "archived",
-            title: event.thread.title ?? null,
-          },
+          payload: { reason: "archived", title: event.thread.title ?? null },
           occurredAt: timestamp,
         });
         onCaptainChanged();
         return;
       }
       case "deleted": {
+        stagedInlineByCrew.delete(threadId);
         onThreadDeleted(threadId);
         return;
       }
@@ -312,11 +393,13 @@ export function createCaptainReactor(input: {
     if (typeof listFn !== "function") return 0;
     try {
       const interactions = await retryIdempotentSdkRead(() => listFn({ threadId: crewThreadId }));
-      const pending = interactions.filter((item) => item.status === "pending").length;
-      if (setCrewPendingCount(captainThreadId, crewThreadId, pending)) {
+      const pendingIds = interactions
+        .filter((item) => item.status === "pending")
+        .map((item) => item.id);
+      if (replaceCrewPendingIds(captainThreadId, crewThreadId, pendingIds)) {
         onCaptainChanged();
       }
-      return pending;
+      return pendingIds.length;
     } catch {
       return 0;
     }
@@ -327,72 +410,45 @@ export function createCaptainReactor(input: {
     registered = true;
     syncActiveCrewSet();
 
-    // Track 1: inline human messages on idle/active crew via message.dispatch.
-    // Must stay O(1) on non-crew threads and ALWAYS return { action: "proceed" }.
-    const hookRegister = (
-      bb as unknown as {
-        experimental_hooks?: {
-          on?: (
-            hook: "message.dispatch",
-            handler: (context: {
-              thread: { id: string; title?: string | null };
-              initiator: "user" | "agent" | "system" | "mixed";
-              senderThreadId: string | "mixed" | null;
-              queuedMessages: readonly unknown[];
-              input: { text: string };
-            }) => MessageDispatchHookDecision,
-          ) => void;
-        };
-      }
-    ).experimental_hooks?.on;
-
-    if (typeof hookRegister === "function") {
-      hookRegister("message.dispatch", (context) => {
-        try {
-          if (!settingsStore.current().enabled || !activeCrewSet.has(context.thread.id)) {
-            return { action: "proceed" };
-          }
-          if (
-            context.queuedMessages.length !== 0 ||
-            context.initiator !== "user" ||
-            context.senderThreadId !== null
-          ) {
-            return { action: "proceed" };
-          }
-          const text = context.input.text.trim();
-          if (text.length === 0) return { action: "proceed" };
-          const member = store.getMember(context.thread.id);
-          if (member === undefined || member.state !== "active") {
-            return { action: "proceed" };
-          }
-          const timestamp = now();
-          const bucket = Math.floor(timestamp / 1_000);
-          enqueueAndWake({
-            captainThreadId: member.captainThreadId,
-            crewThreadId: member.crewThreadId,
-            crewEpoch: member.epoch,
-            kind: "user_said",
-            suffix: `user_said:inline:${bucket}:${shortCaptainHash(text)}`,
-            payload: {
-              source: "inline",
-              title: context.thread.title ?? null,
-              text: sanitizeCaptainText(text),
-            },
-            occurredAt: timestamp,
-          });
-        } catch (error) {
-          bb.log?.warn?.(`captain message.dispatch observer failed: ${String(error)}`);
+    // Track 1 (stage): inline human messages on active crew via message.dispatch.
+    // Always O(1) for non-crew and always returns `{ action: "proceed" }`.
+    bb.experimental_hooks?.on?.("message.dispatch", (context) => {
+      try {
+        if (!settingsStore.current().enabled || !activeCrewSet.has(context.thread.id)) {
+          return { action: "proceed" };
         }
-        return { action: "proceed" };
-      });
-    }
+        if (
+          context.queuedMessages.length !== 0 ||
+          context.initiator !== "user" ||
+          context.senderThreadId !== null
+        ) {
+          return { action: "proceed" };
+        }
+        const text = context.input.text.trim();
+        if (text.length === 0) return { action: "proceed" };
+        stageInlineUserMessage(context.thread.id, text, context.thread.title ?? null);
+      } catch (error) {
+        bb.log?.warn?.(`captain message.dispatch observer failed: ${String(error)}`);
+      }
+      return { action: "proceed" };
+    });
 
-    // Track 2: queued / Send-now human messages after their waits clear.
+    // Core queued the human message: discard staged inline entry so only
+    // `message.dispatched` records it once waits clear.
+    bb.events.on("message.queued", ({ entry }) => {
+      if (!settingsStore.current().enabled || !activeCrewSet.has(entry.threadId)) return;
+      if (entry.initiator !== "user" || entry.senderThreadId !== null) return;
+      const text = extractQueuedText(entry);
+      if (text.length > 0) discardStagedInlineMessage(entry.threadId, text);
+    });
+
+    // Track 2 (commit): queued / Send-now human messages after waits clear.
     bb.events.on("message.dispatched", ({ entry }) => {
       if (!settingsStore.current().enabled || !activeCrewSet.has(entry.threadId)) return;
       if (entry.initiator !== "user" || entry.senderThreadId !== null) return;
       const text = extractQueuedText(entry);
       if (text.length === 0) return;
+      discardStagedInlineMessage(entry.threadId, text);
       const member = store.getMember(entry.threadId);
       if (member === undefined || member.state !== "active") return;
       enqueueAndWake({
@@ -401,11 +457,7 @@ export function createCaptainReactor(input: {
         crewEpoch: member.epoch,
         kind: "user_said",
         suffix: `user_said:${entry.id}`,
-        payload: {
-          source: "queued",
-          queuedMessageId: entry.id,
-          text: sanitizeCaptainText(text),
-        },
+        payload: { source: "queued", queuedMessageId: entry.id, text: sanitizeCaptainText(text) },
         occurredAt: now(),
       });
     });
@@ -443,11 +495,8 @@ export function createCaptainReactor(input: {
       const member = store.getMember(thread.id);
       if (member === undefined || member.state !== "active") return;
 
-      const currentCount = pendingByCaptainCrew.get(member.captainThreadId)?.get(thread.id) ?? 0;
-      setCrewPendingCount(member.captainThreadId, thread.id, currentCount + 1);
-
-      const captainLifecycle = lifecycle.readOne(member.captainThreadId);
-      const settledAt = captainLifecycle?.settledAt ?? null;
+      addCrewPendingId(member.captainThreadId, thread.id, interaction.id);
+      const settledAt = lifecycle.readOne(member.captainThreadId)?.settledAt ?? null;
       const occurredAt = interaction.createdAt || now();
       const shouldWake = settledAt === null || occurredAt > settledAt;
 
@@ -470,6 +519,7 @@ export function createCaptainReactor(input: {
 
     bb.events.on("thread.active", ({ thread }) => {
       if (!settingsStore.current().enabled || !activeCrewSet.has(thread.id)) return;
+      flushStagedInlineMessages(thread.id);
       const member = store.getMember(thread.id);
       if (member === undefined || member.state !== "active") return;
       void refreshPendingCountForCrew(member.captainThreadId, thread.id);
@@ -480,22 +530,34 @@ export function createCaptainReactor(input: {
     if (!settingsStore.current().enabled) return;
     syncActiveCrewSet();
     const activeMembers = store.listMembers(undefined, ["active"]);
-    if (activeMembers.length === 0) return;
+    const liveCaptains = store.listCaptains(["active", "paused"]);
+    if (activeMembers.length === 0 && liveCaptains.length === 0) return;
 
     const listFn = bb.sdk.threads?.list;
     if (typeof listFn !== "function") return;
 
-    const crewIds = activeMembers.map((member) => member.crewThreadId);
-    const seen = new Map<string, { archivedAt: number | null; deletedAt: number | null; hasPendingInteraction?: boolean }>();
+    const allIds = [
+      ...new Set([
+        ...activeMembers.map((member) => member.crewThreadId),
+        ...liveCaptains.map((captain) => captain.threadId),
+      ]),
+    ];
+    const checkedIds = new Set<string>();
+    const seen = new Map<
+      string,
+      { archivedAt: number | null; deletedAt: number | null; hasPendingInteraction?: boolean }
+    >();
 
-    for (let start = 0; start < crewIds.length; start += 200) {
+    for (let start = 0; start < allIds.length; start += 200) {
       if (signal?.aborted) return;
-      const chunk = crewIds.slice(start, start + 200);
+      const chunk = allIds.slice(start, start + 200);
       try {
+        // Omitting `archived` returns both active and archived rows; deleted/unknown IDs are omitted by SDK.
         const rows = await retryIdempotentSdkRead(
-          () => listFn({ threadIds: chunk, limit: 200, signal }),
+          () => listFn({ threadIds: chunk, includeHidden: true, limit: 200, signal }),
           { disposeSignal: signal },
         );
+        for (const id of chunk) checkedIds.add(id);
         for (const row of rows) {
           seen.set(row.id, {
             archivedAt: row.archivedAt ?? null,
@@ -510,10 +572,20 @@ export function createCaptainReactor(input: {
 
     const timestamp = now();
     let changed = false;
-    for (const member of activeMembers) {
+
+    for (const captain of liveCaptains) {
+      if (!checkedIds.has(captain.threadId)) continue;
+      const live = seen.get(captain.threadId);
+      if (live === undefined || live.deletedAt !== null) {
+        onThreadDeleted(captain.threadId);
+        changed = true;
+      }
+    }
+
+    for (const member of store.listMembers(undefined, ["active"])) {
+      if (!checkedIds.has(member.crewThreadId)) continue;
       const live = seen.get(member.crewThreadId);
-      if (live === undefined) continue;
-      if (live.deletedAt !== null) {
+      if (live === undefined || live.deletedAt !== null) {
         store.setMemberState(member.crewThreadId, "released", timestamp);
         store.dropUndeliveredForCrew(member.crewThreadId);
         changed = true;
@@ -534,6 +606,7 @@ export function createCaptainReactor(input: {
         await refreshPendingCountForCrew(member.captainThreadId, member.crewThreadId);
       }
     }
+
     if (changed) {
       syncActiveCrewSet();
       onCaptainChanged();

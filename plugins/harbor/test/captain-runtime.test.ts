@@ -14,7 +14,7 @@ import { CAPTAIN_MIGRATIONS, createCaptainStore } from "../lib/stores/captain-st
 import { createCaptainReactor, type CaptainReactor } from "../server/captain/reactor.ts";
 import { createCaptainService } from "../server/captain/service.ts";
 import { createCaptainWakeCoalescer } from "../server/captain/wake-coalescer.ts";
-import type { StoredLifecycleRow } from "../server/lifecycle-service.ts";
+import { createLifecycleService, type StoredLifecycleRow } from "../server/lifecycle-service.ts";
 import { captainHandlers } from "../server/rpc/captain.ts";
 
 function makeRuntimeHarness(options?: {
@@ -333,9 +333,28 @@ describe("captain runtime state machine, coalescing, and guards", () => {
     }
   });
 
-  it("does not count transient send errors toward breakerMaxWakes", async () => {
+  it("stops automatic retries cleanly after backoff exhaustion without a 0ms loop", async () => {
+    const scheduled: { delay: number; fn: () => void; canceled: boolean }[] = [];
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    let fakeId = 1;
+    const byId = new Map<number, { delay: number; fn: () => void; canceled: boolean }>();
+    globalThis.setTimeout = ((fn: () => void, delay?: number) => {
+      const entry = { delay: Number(delay ?? 0), fn, canceled: false };
+      const id = fakeId++;
+      byId.set(id, entry);
+      scheduled.push(entry);
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      const entry = byId.get(id as unknown as number);
+      if (entry) entry.canceled = true;
+    }) as typeof clearTimeout;
+
+    let sendCalls = 0;
     const h = makeRuntimeHarness({
       sendImpl: async () => {
+        sendCalls += 1;
         throw new Error("temporary network blip");
       },
     });
@@ -351,21 +370,116 @@ describe("captain runtime state machine, coalescing, and guards", () => {
       });
       await h.service.promote({ threadId: "thr_cap", scopeKind: "standalone" });
       h.service.adoptThreads({ captainThreadId: "thr_cap", crewThreadIds: ["thr_crew_1"] });
+      // Enqueue an urgent `needs_you` (0ms coalesce delay) to prove no 0ms loop forms.
+      h.emit("interaction.pending", {
+        thread: { id: "thr_crew_1", title: "Crew 1" },
+        interaction: {
+          id: "int_backoff",
+          createdAt: 1_000_050,
+          status: "pending",
+          payload: {
+            kind: "approval",
+            reason: "Check",
+            availableDecisions: ["allow_once", "deny"],
+            subject: { kind: "command", itemId: "i1", command: "ls", cwd: null, actions: [], sessionGrant: null },
+          },
+        },
+      });
 
-      for (let i = 0; i < 4; i += 1) {
-        await h.coalescer.flushNow("thr_cap");
+      // Drive scheduled timers faithfully up to 12 ticks (well past CAPTAIN_BACKOFF_MAX_ATTEMPTS = 5).
+      let cursor = 0;
+      for (let step = 0; step < 12; step += 1) {
+        while (cursor < scheduled.length && scheduled[cursor]?.canceled) cursor += 1;
+        const next = scheduled[cursor];
+        if (!next) break;
+        cursor += 1;
+        next.fn();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
       }
+
+      assert.equal(sendCalls, 5);
+      const retryDelays = scheduled.filter((entry) => entry.delay >= 1_500).map((entry) => entry.delay);
+      assert.deepEqual(retryDelays, [1_500, 3_000, 6_000, 12_000]);
       assert.equal(h.store.getCaptain("thr_cap")?.state, "active");
       const logs = h.store.listWakeLogs("thr_cap");
-      assert.equal(logs.filter((row) => row.outcome === "error").length, 4);
+      assert.equal(logs.filter((row) => row.outcome === "error").length, 5);
       assert.equal(logs.filter((row) => row.outcome === "tripped_breaker").length, 0);
+
+      // Scheduling another event while backoffExhausted must NOT spin up a 0ms retry.
+      const beforeExtra = scheduled.length;
+      h.coalescer.schedule("thr_cap", ["needs_you"]);
+      assert.equal(scheduled.length, beforeExtra);
+
+      // Explicit resume clears backoffExhausted cleanly.
+      h.service.resume("thr_cap");
+      assert.ok(scheduled.length > beforeExtra);
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+      h.cleanup();
+    }
+  });
+
+  it("aborts send when stopAll fires during await unsettleForWake", async () => {
+    let resolveUnsettle!: () => void;
+    const h = makeRuntimeHarness({
+      unsettleImpl: async () => {
+        await new Promise<void>((resolve) => {
+          resolveUnsettle = resolve;
+        });
+        return { ok: true, unarchived: true, message: null };
+      },
+    });
+    try {
+      await h.settingsStore.set({
+        enabled: true,
+        wakeMode: "coalesced",
+        maxConcurrency: 6,
+        moveSettleMs: 10,
+        turnCoalesceMs: 10,
+        breakerWindowMs: 60_000,
+        breakerMaxWakes: 6,
+      });
+      await h.service.promote({ threadId: "thr_cap", scopeKind: "standalone" });
+      h.service.adoptThreads({ captainThreadId: "thr_cap", crewThreadIds: ["thr_crew_1"] });
+      h.lifecycleRows.set("thr_cap", {
+        threadId: "thr_cap",
+        settledAt: 1_000_000,
+        snoozedUntil: null,
+        snoozedAt: null,
+        archivedThreadIds: ["thr_cap"],
+      });
+
+      const flushPromise = h.coalescer.flushNow("thr_cap");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await h.service.stopAll("thr_cap");
+      resolveUnsettle();
+      await flushPromise;
+
+      assert.equal(h.sentMessages.length, 0);
+      assert.equal(h.store.getCaptain("thr_cap")?.state, "paused");
+      assert.equal(h.store.countUndelivered("thr_cap"), 1);
     } finally {
       h.cleanup();
     }
   });
 
-  it("orders stopAll pause-before-stop and resume resets breaker_reset_at & retry_count", async () => {
-    const h = makeRuntimeHarness();
+  it("orders stopAll pause-before-stop, ignores mid-stop settled, and resume resets breaker_reset_at & retry_count", async () => {
+    const h = makeRuntimeHarness({
+      stopImpl: async () => {
+        // Record captain state synchronously when threads.stop executes.
+        h.orderLog.push(`state:${h.store.getCaptain("thr_cap")?.state ?? "missing"}`);
+        h.emit("experimental_thread.settled", {
+          outcome: "completed",
+          thread: { id: "thr_crew_1", title: "Crew 1", updatedAt: 9999 },
+          lastAssistantText: "stopped",
+        });
+        return { ok: true, status: "idle" };
+      },
+    });
     try {
       await h.settingsStore.set({
         enabled: true,
@@ -399,9 +513,11 @@ describe("captain runtime state machine, coalescing, and guards", () => {
 
       h.orderLog.length = 0;
       const stopped = await h.service.stopAll("thr_cap");
+      await new Promise((resolve) => setTimeout(resolve, 30));
       assert.deepEqual(stopped.stopped.sort(), ["thr_crew_1", "thr_crew_2"]);
       assert.equal(h.orderLog[0], "publish");
-      assert.ok(h.orderLog.indexOf("stop:thr_crew_1") > 0);
+      assert.ok(h.orderLog.includes("state:paused"));
+      assert.equal(h.sentMessages.length, 0);
       assert.equal(h.store.getCaptain("thr_cap")?.state, "paused");
       assert.equal(h.store.getCaptain("thr_cap")?.pausedReason, "user_stopped");
       assert.ok(h.store.getCaptain("thr_cap")?.lastStoppedAt !== null);
@@ -491,8 +607,122 @@ describe("captain runtime state machine, coalescing, and guards", () => {
     }
   });
 
-  it("captures user_said on both tracks and ALWAYS returns { action: proceed } even on hook error", async () => {
-    const h = makeRuntimeHarness({ throwOnInboxHook: true });
+  it("suppresses mid-settle cascade archive via real createLifecycleService().settleThread without permanent poisoning", async () => {
+    const db = new Database(":memory:");
+    db.exec(
+      `CREATE TABLE thread_lifecycle (
+         thread_id TEXT PRIMARY KEY,
+         settled_at INTEGER,
+         snoozed_until INTEGER,
+         snoozed_at INTEGER,
+         archived_thread_ids TEXT
+       )`,
+    );
+    for (const sql of CAPTAIN_MIGRATIONS) db.exec(sql);
+    const kv = new Map<string, unknown>();
+    const events = new Map<string, ((payload: unknown) => void)[]>();
+    const emit = (name: string, payload: unknown) => {
+      for (const fn of events.get(name) ?? []) fn(payload);
+    };
+    const sent: string[] = [];
+    const unarchived: string[] = [];
+
+    const bb = {
+      storage: {
+        kv: {
+          get: async <T>(key: string) => kv.get(key) as T | undefined,
+          set: async (key: string, value: unknown) => {
+            kv.set(key, value);
+          },
+        },
+      },
+      log: { warn() {}, info() {}, error() {} },
+      realtime: { publish() {} },
+      events: {
+        on(name: string, fn: (payload: unknown) => void) {
+          const list = events.get(name) ?? [];
+          list.push(fn);
+          events.set(name, list);
+        },
+      },
+      sdk: {
+        threads: {
+          archive: async ({ threadId }: { threadId: string }) => {
+            // Fire concurrent cascade archive SSE events BEFORE settleThread writes archivedThreadIds!
+            emit("experimental_thread.settled", {
+              outcome: "archived",
+              thread: { id: threadId, title: "Cap", updatedAt: 100 },
+            });
+            emit("experimental_thread.settled", {
+              outcome: "archived",
+              thread: { id: "thr_spawned", title: "Spawned", updatedAt: 101 },
+            });
+            return { archivedThreadIds: [threadId, "thr_spawned"] };
+          },
+          unarchive: async ({ threadId }: { threadId: string }) => {
+            unarchived.push(threadId);
+          },
+          send: async () => {
+            sent.push("sent");
+            return { ok: true, delivery: "sent", messageSequence: 1 };
+          },
+        },
+      },
+    } as unknown as BbPluginApi;
+
+    const lifecycle = createLifecycleService({ bb, db });
+    const settingsStore = createCaptainSettingsStore(bb);
+    const store = createCaptainStore(db);
+    const coalescer = createCaptainWakeCoalescer({ bb, store, settingsStore, lifecycle });
+    const reactor = createCaptainReactor({
+      bb,
+      store,
+      settingsStore,
+      lifecycle,
+      coalescer,
+      onCaptainChanged: () => {},
+      onThreadDeleted: () => {},
+    });
+    reactor.register();
+    try {
+      await settingsStore.set({
+        enabled: true,
+        wakeMode: "coalesced",
+        maxConcurrency: 6,
+        moveSettleMs: 10,
+        turnCoalesceMs: 10,
+        breakerWindowMs: 60_000,
+        breakerMaxWakes: 6,
+      });
+      store.promote({ threadId: "thr_cap", scopeKind: "standalone", featureId: null, maxConcurrency: 6, now: 1 });
+      store.addOrAdoptMember({ captainThreadId: "thr_cap", crewThreadId: "thr_spawned", origin: "spawned", now: 2 });
+      store.addOrAdoptMember({ captainThreadId: "thr_cap", crewThreadId: "thr_adopted", origin: "adopted", now: 3 });
+      reactor.syncActiveCrewSet();
+
+      await lifecycle.settleThread("thr_cap");
+      await new Promise((resolve) => setTimeout(resolve, 30));
+
+      assert.equal(store.getCaptain("thr_cap")?.state, "active");
+      assert.equal(store.getMember("thr_spawned")?.state, "active");
+      assert.equal(store.getMember("thr_adopted")?.state, "active");
+      assert.equal(unarchived.length, 0);
+      assert.equal(sent.length, 0);
+
+      // After unsettling captain, a subsequent real archive of thr_spawned MUST NOT be poisoned/ignored.
+      await lifecycle.unsettleForWake("thr_cap");
+      emit("experimental_thread.settled", {
+        outcome: "archived",
+        thread: { id: "thr_spawned", title: "Spawned", updatedAt: 200 },
+      });
+      assert.equal(store.getMember("thr_spawned")?.state, "archived");
+    } finally {
+      coalescer.dispose();
+      db.close();
+    }
+  });
+
+  it("uses two-phase user_said commit: idle inline, queued no-double, rejected 0 rows, identical ok x2, and hook ALWAYS returns proceed", async () => {
+    const h = makeRuntimeHarness();
     try {
       await h.settingsStore.set({
         enabled: true,
@@ -506,43 +736,44 @@ describe("captain runtime state machine, coalescing, and guards", () => {
       await h.service.promote({ threadId: "thr_cap", scopeKind: "standalone" });
       h.service.adoptThreads({ captainThreadId: "thr_cap", crewThreadIds: ["thr_crew_1"] });
 
-      // Even though store.enqueueInbox throws on user_said, hook must return proceed.
-      const decision = h.invokeHook("message.dispatch", {
-        thread: { id: "thr_crew_1", title: "Crew" },
-        initiator: "user",
-        senderThreadId: null,
-        queuedMessages: [],
-        input: { text: "Please keep this change minimal" },
-      });
-      assert.deepEqual(decision, { action: "proceed" });
-    } finally {
-      h.cleanup();
-    }
+      // (a) Idle inline human message -> staged on message.dispatch, committed ONCE on thread.active.
+      assert.deepEqual(
+        h.invokeHook("message.dispatch", {
+          thread: { id: "thr_crew_1", title: "Crew" },
+          initiator: "user",
+          senderThreadId: null,
+          queuedMessages: [],
+          input: { text: "Inline human note" },
+        }),
+        { action: "proceed" },
+      );
+      assert.equal(h.store.listInbox("thr_cap").filter((r) => r.kind === "user_said").length, 0);
+      h.emit("thread.active", { thread: { id: "thr_crew_1" } });
+      assert.equal(h.store.listInbox("thr_cap").filter((r) => r.kind === "user_said").length, 1);
 
-    const okHarness = makeRuntimeHarness();
-    try {
-      await okHarness.settingsStore.set({
-        enabled: true,
-        wakeMode: "coalesced",
-        maxConcurrency: 6,
-        moveSettleMs: 10,
-        turnCoalesceMs: 10,
-        breakerWindowMs: 60_000,
-        breakerMaxWakes: 6,
+      // (b) Busy queued message: message.dispatch stages -> message.queued discards -> message.dispatched commits ONCE.
+      assert.deepEqual(
+        h.invokeHook("message.dispatch", {
+          thread: { id: "thr_crew_1", title: "Crew" },
+          initiator: "user",
+          senderThreadId: null,
+          queuedMessages: [],
+          input: { text: "Queued human note" },
+        }),
+        { action: "proceed" },
+      );
+      h.emit("message.queued", {
+        entry: {
+          id: "q_1",
+          threadId: "thr_crew_1",
+          initiator: "user",
+          senderThreadId: null,
+          content: [{ type: "text", text: "Queued human note" }],
+        },
       });
-      await okHarness.service.promote({ threadId: "thr_cap", scopeKind: "standalone" });
-      okHarness.service.adoptThreads({ captainThreadId: "thr_cap", crewThreadIds: ["thr_crew_1"] });
-
-      const decision = okHarness.invokeHook("message.dispatch", {
-        thread: { id: "thr_crew_1", title: "Crew" },
-        initiator: "user",
-        senderThreadId: null,
-        queuedMessages: [],
-        input: { text: "Inline human note" },
-      });
-      assert.deepEqual(decision, { action: "proceed" });
-
-      okHarness.emit("message.dispatched", {
+      h.emit("thread.active", { thread: { id: "thr_crew_1" } });
+      assert.equal(h.store.listInbox("thr_cap").filter((r) => r.kind === "user_said").length, 1);
+      h.emit("message.dispatched", {
         entry: {
           id: "q_1",
           threadId: "thr_crew_1",
@@ -552,7 +783,7 @@ describe("captain runtime state machine, coalescing, and guards", () => {
         },
       });
       // Re-emitting same entry.id is deduplicated.
-      okHarness.emit("message.dispatched", {
+      h.emit("message.dispatched", {
         entry: {
           id: "q_1",
           threadId: "thr_crew_1",
@@ -561,13 +792,59 @@ describe("captain runtime state machine, coalescing, and guards", () => {
           content: [{ type: "text", text: "Queued human note" }],
         },
       });
+      assert.equal(h.store.listInbox("thr_cap").filter((r) => r.kind === "user_said").length, 2);
 
-      const userSaid = okHarness.store
-        .listInbox("thr_cap")
-        .filter((row) => row.kind === "user_said");
-      assert.equal(userSaid.length, 2);
+      // (c) Rejected message (message.dispatch fires, thread.active never fires) -> 0 new rows.
+      assert.deepEqual(
+        h.invokeHook("message.dispatch", {
+          thread: { id: "thr_crew_1", title: "Crew" },
+          initiator: "user",
+          senderThreadId: null,
+          queuedMessages: [],
+          input: { text: "Rejected note" },
+        }),
+        { action: "proceed" },
+      );
+      h.emit("experimental_thread.settled", {
+        outcome: "completed",
+        thread: { id: "thr_crew_1", title: "Crew", updatedAt: 999 },
+        lastAssistantText: "turn ended",
+      });
+      h.emit("thread.active", { thread: { id: "thr_crew_1" } });
+      assert.equal(h.store.listInbox("thr_cap").filter((r) => r.kind === "user_said").length, 2);
+
+      // (d) Two identical "ok" replies within 1 second -> 2 distinct rows via monotonic seq.
+      h.invokeHook("message.dispatch", {
+        thread: { id: "thr_crew_1", title: "Crew" },
+        initiator: "user",
+        senderThreadId: null,
+        queuedMessages: [],
+        input: { text: "ok" },
+      });
+      h.emit("thread.active", { thread: { id: "thr_crew_1" } });
+      h.invokeHook("message.dispatch", {
+        thread: { id: "thr_crew_1", title: "Crew" },
+        initiator: "user",
+        senderThreadId: null,
+        queuedMessages: [],
+        input: { text: "ok" },
+      });
+      h.emit("thread.active", { thread: { id: "thr_crew_1" } });
+      assert.equal(h.store.listInbox("thr_cap").filter((r) => r.kind === "user_said").length, 4);
+
+      // Even if a weird input throws inside the hook observer, it ALWAYS returns proceed.
+      assert.deepEqual(
+        h.invokeHook("message.dispatch", {
+          thread: { id: "thr_crew_1", title: "Crew" },
+          initiator: "user",
+          senderThreadId: null,
+          queuedMessages: [],
+          input: { text: null },
+        }),
+        { action: "proceed" },
+      );
     } finally {
-      okHarness.cleanup();
+      h.cleanup();
     }
   });
 
@@ -769,6 +1046,14 @@ describe("captain runtime state machine, coalescing, and guards", () => {
       assert.equal(h.store.getCaptain("thr_cap")?.state, "demoted");
       assert.equal(h.store.getMember("thr_crew_2")?.state, "released");
 
+      // Re-promote, pause, and verify handleFeatureArchived ALSO demotes paused Feature Captains.
+      await h.service.promote({ threadId: "thr_cap_paused", scopeKind: "feature", featureId: "f_sample0001" });
+      h.service.adoptThreads({ captainThreadId: "thr_cap_paused", crewThreadIds: ["thr_crew_paused"] });
+      h.service.pause("thr_cap_paused", "user_stopped");
+      h.service.handleFeatureArchived("f_sample0001");
+      assert.equal(h.store.getCaptain("thr_cap_paused")?.state, "demoted");
+      assert.equal(h.store.getMember("thr_crew_paused")?.state, "released");
+
       // Re-promote and test handleFeatureDeleted.
       await h.service.promote({ threadId: "thr_cap_2", scopeKind: "feature", featureId: "f_sample0001" });
       h.service.handleFeatureDeleted("f_sample0001");
@@ -778,30 +1063,192 @@ describe("captain runtime state machine, coalescing, and guards", () => {
     }
   });
 
-  it("chunks reconcileOnStartup queries at limit: 200 and skips when disabled", async () => {
+  it("enforces inFlightSpawns cap and leaves feature_thread_links untouched on promote conflict", async () => {
+    let releaseSpawn!: () => void;
+    let spawnCalls = 0;
+    const h = makeRuntimeHarness();
+    // Override spawnPort directly via a local service with deferred spawn.
+    const deferredService = createCaptainService({
+      bb: {
+        storage: { database: () => h.db },
+        log: { warn() {}, info() {}, error() {} },
+        sdk: {
+          threads: {
+            get: async ({ threadId }: { threadId: string }) => ({
+              id: threadId,
+              title: threadId,
+              parentThreadId: null,
+              environmentId: null,
+              status: "idle",
+              updatedAt: 1,
+            }),
+          },
+        },
+      } as unknown as BbPluginApi,
+      store: h.store,
+      settingsStore: h.settingsStore,
+      coalescer: h.coalescer,
+      getReactor: () => h.reactor,
+      features: {
+        findFeature: () => ({
+          feature: {
+            id: "f_sample0001",
+            name: "Checkout Flow",
+            slug: "checkout-flow",
+            state: "active",
+            phase: "materialized",
+            position: 0,
+            rootPath: "/work/features/checkout-flow",
+            draftRootPath: null,
+            hostId: "host_1",
+            parkedAt: null,
+            parkedReason: null,
+            parkedNote: null,
+            wakeAt: null,
+            wakeOnActivity: false,
+          },
+          members: [
+            {
+              featureId: "f_sample0001",
+              directory: "acme-ref",
+              path: "/work/features/checkout-flow/acme-ref",
+              repository: "acme-ref",
+              repositoryPath: "/work/repos/acme-ref",
+              hostId: "host_1",
+              branch: "main",
+              role: "ref",
+            },
+          ],
+        }),
+        locateForThread: () => null,
+        linkThread: ({ featureId, threadId }) => {
+          h.linkedThreads.push({ featureId, threadId });
+          return true;
+        },
+        homeProjectId: async () => "proj_features",
+      },
+      spawnPort: {
+        spawn: async () => {
+          spawnCalls += 1;
+          await new Promise<void>((resolve) => {
+            releaseSpawn = resolve;
+          });
+          return `thr_sp_${spawnCalls}`;
+        },
+        environment: async (envId) =>
+          envId === "env_ref"
+            ? { path: "/work/features/checkout-flow/acme-ref", projectId: "proj_features", hostId: "host_1" }
+            : { path: "/work/features/checkout-flow", projectId: "proj_features", hostId: "host_1" },
+      },
+      publish: () => {},
+    });
+    try {
+      await h.settingsStore.set({ enabled: true, wakeMode: "coalesced", maxConcurrency: 1, moveSettleMs: 10, turnCoalesceMs: 10, breakerWindowMs: 60_000, breakerMaxWakes: 6 });
+      await deferredService.promote({ threadId: "thr_f1", scopeKind: "feature", featureId: "f_sample0001", maxConcurrency: 1 });
+      assert.equal(h.linkedThreads.length, 1);
+
+      // Promote conflict MUST NOT call linkThread.
+      await assert.rejects(
+        () => deferredService.promote({ threadId: "thr_f2", scopeKind: "feature", featureId: "f_sample0001" }),
+        /already has an active captain/u,
+      );
+      assert.equal(h.linkedThreads.length, 1);
+
+      // Feature Captain spawn into role="ref" via environmentId is rejected.
+      await assert.rejects(
+        () =>
+          deferredService.dispatchCrew({
+            captainThreadId: "thr_f1",
+            mode: "spawn",
+            prompt: "hi",
+            environmentId: "env_ref",
+          }),
+        /read-only reference repository/u,
+      );
+
+      // Concurrent spawn respects maxConcurrency=1 via inFlightSpawns reservation.
+      const firstSpawn = deferredService.dispatchCrew({
+        captainThreadId: "thr_f1",
+        mode: "spawn",
+        prompt: "first",
+      });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await assert.rejects(
+        () =>
+          deferredService.dispatchCrew({
+            captainThreadId: "thr_f1",
+            mode: "spawn",
+            prompt: "second",
+          }),
+        /maxConcurrency/u,
+      );
+      releaseSpawn();
+      await firstSpawn;
+      assert.equal(spawnCalls, 1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("dedupes interaction.pending badge counts by interactionId Set", async () => {
+    const h = makeRuntimeHarness();
+    try {
+      await h.settingsStore.set({ enabled: true, wakeMode: "coalesced", maxConcurrency: 6, moveSettleMs: 10, turnCoalesceMs: 10, breakerWindowMs: 60_000, breakerMaxWakes: 6 });
+      await h.service.promote({ threadId: "thr_cap", scopeKind: "standalone" });
+      h.service.adoptThreads({ captainThreadId: "thr_cap", crewThreadIds: ["thr_crew_1"] });
+      const payload = {
+        thread: { id: "thr_crew_1", title: "Crew 1" },
+        interaction: {
+          id: "int_dup",
+          createdAt: 1_000_050,
+          status: "pending",
+          payload: {
+            kind: "approval",
+            reason: "Run",
+            availableDecisions: ["allow_once", "deny"],
+            subject: { kind: "command", itemId: "i1", command: "ls", cwd: null, actions: [], sessionGrant: null },
+          },
+        },
+      };
+      h.emit("interaction.pending", payload);
+      h.emit("interaction.pending", payload);
+      assert.equal(h.reactor.getPendingCounts().thr_cap, 1);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("chunks reconcileOnStartup at limit: 200 with includeHidden, releases omitted deleted IDs, ignores failed chunks, and skips when disabled", async () => {
     const h = makeRuntimeHarness();
     const db2 = new Database(":memory:");
     try {
-      const calls: { count: number; limit: number }[] = [];
+      const calls: { count: number; limit: number; includeHidden?: boolean }[] = [];
       for (const sql of CAPTAIN_MIGRATIONS) db2.exec(sql);
       const store2 = createCaptainStore(db2);
       store2.promote({ threadId: "thr_c2", scopeKind: "standalone", featureId: null, maxConcurrency: 6, now: 1 });
+      store2.promote({ threadId: "thr_c_deleted", scopeKind: "standalone", featureId: null, maxConcurrency: 6, now: 1 });
       for (let i = 0; i < 205; i += 1) {
         store2.addOrAdoptMember({ captainThreadId: "thr_c2", crewThreadId: `thr_r_${i}`, origin: "adopted", now: 2 + i });
       }
+      let chunkIndex = 0;
       const fakeBb = {
         log: { warn() {}, info() {}, error() {} },
         events: { on() {} },
         sdk: {
           threads: {
-            list: async (args: { threadIds: readonly string[]; limit: number }) => {
-              calls.push({ count: args.threadIds.length, limit: args.limit });
-              return args.threadIds.map((id) => ({
-                id,
-                archivedAt: id === "thr_r_0" ? 99 : null,
-                deletedAt: id === "thr_r_1" ? 99 : null,
-                hasPendingInteraction: false,
-              }));
+            list: async (args: { threadIds: readonly string[]; limit: number; includeHidden?: boolean }) => {
+              const idx = chunkIndex++;
+              calls.push({ count: args.threadIds.length, limit: args.limit, includeHidden: args.includeHidden });
+              if (idx === 1) throw new Error("transient chunk outage");
+              // Match real SDK 0.6.255: deleted IDs (`thr_r_1`, `thr_c_deleted`) are omitted from response.
+              return args.threadIds
+                .filter((id) => id !== "thr_r_1" && id !== "thr_c_deleted")
+                .map((id) => ({
+                  id,
+                  archivedAt: id === "thr_r_0" ? 99 : null,
+                  deletedAt: null,
+                  hasPendingInteraction: false,
+                }));
             },
           },
         },
@@ -813,20 +1260,24 @@ describe("captain runtime state machine, coalescing, and guards", () => {
         lifecycle: { readOne: () => undefined },
         coalescer: h.coalescer,
         onCaptainChanged: () => {},
-        onThreadDeleted: () => {},
+        onThreadDeleted: (id) => store2.demote(id, 5000),
       });
-      // Disabled: reconcileOnStartup must not touch bb.sdk.threads.list.
       await r2.reconcileOnStartup();
       assert.equal(calls.length, 0);
 
       await h.settingsStore.set({ enabled: true, wakeMode: "coalesced", maxConcurrency: 6, moveSettleMs: 10, turnCoalesceMs: 10, breakerWindowMs: 60_000, breakerMaxWakes: 6 });
       await r2.reconcileOnStartup();
       assert.deepEqual(calls, [
-        { count: 200, limit: 200 },
-        { count: 5, limit: 200 },
+        { count: 200, limit: 200, includeHidden: true },
+        { count: 7, limit: 200, includeHidden: true },
       ]);
+      // Succeeded chunk: omitted crew released, archived crew marked archived.
       assert.equal(store2.getMember("thr_r_0")?.state, "archived");
       assert.equal(store2.getMember("thr_r_1")?.state, "released");
+      // Failed chunk: members & captains MUST remain untouched.
+      assert.equal(store2.getMember("thr_r_204")?.state, "active");
+      assert.equal(store2.getCaptain("thr_c2")?.state, "active");
+      assert.equal(store2.getCaptain("thr_c_deleted")?.state, "active");
     } finally {
       db2.close();
       h.cleanup();

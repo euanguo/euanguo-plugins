@@ -226,6 +226,23 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(revisionSeed?.revision, 0);
       assert.equal(harness.registeredProviders.length, 1);
       assert.equal(harness.registeredProviders[0]?.id, "harbor-multi-repo");
+
+      // Verify incremental 39 -> 47 upgrade on a separate database.
+      const upgradeDb = new Database(":memory:");
+      try {
+        for (const sql of statements.slice(0, 39)) upgradeDb.exec(sql);
+        for (const sql of statements.slice(39)) upgradeDb.exec(sql);
+        const upgradedTables = new Set(
+          (upgradeDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(
+            (row) => row.name,
+          ),
+        );
+        for (const name of ["captains", "captain_members", "captain_inbox", "captain_wake_log"]) {
+          assert.equal(upgradedTables.has(name), true, `missing upgraded table ${name}`);
+        }
+      } finally {
+        upgradeDb.close();
+      }
     } finally {
       for (const dispose of harness.disposeCallbacks) dispose();
       await new Promise((resolve) => setTimeout(resolve, 15));

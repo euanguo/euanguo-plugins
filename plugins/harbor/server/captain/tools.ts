@@ -8,6 +8,7 @@
  * spill-to-file handles under `<pluginDataDir>/spills/`.
  */
 
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
@@ -16,7 +17,7 @@ import {
   CAPTAIN_SPILL_THRESHOLD_BYTES,
   MAX_CAPTAIN_SPILL_FILES,
   isCaptainToolAllowed,
-  sanitizeCaptainText,
+  sanitizeCaptainSingleLine,
   wrapCaptainCrewData,
 } from "../../lib/domain/captain.ts";
 import {
@@ -52,7 +53,7 @@ async function writeCaptainSpill(
   await mkdir(spillsDir, { recursive: true, mode: 0o700 });
   const fileName = `captain-${safeFileSegment(label)}-${Date.now()}.txt`;
   const target = path.join(spillsDir, fileName);
-  const temp = `${target}.${process.pid}.tmp`;
+  const temp = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   await writeFile(temp, content, { encoding: "utf8", mode: 0o600 });
   await rename(temp, target);
 
@@ -164,7 +165,7 @@ export function registerCaptainTools(input: {
               ? bb.sdk.threads.output({ threadId: member.crewThreadId }).catch(() => null)
               : Promise.resolve(null),
           ]);
-          const title = threadInfo?.title ? sanitizeCaptainText(threadInfo.title, 120) : "(untitled)";
+          const title = threadInfo?.title ? sanitizeCaptainSingleLine(threadInfo.title, 120) : "(untitled)";
           const status = threadInfo?.status ?? "unknown";
           const rawOutput = outputRes?.output ?? "(no output yet)";
           const wrapped = detailed
