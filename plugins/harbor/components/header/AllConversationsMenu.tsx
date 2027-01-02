@@ -544,7 +544,7 @@ export function AllConversationsMenu({
               ref={focus.listRef}
               className={cn(
                 "flex flex-col gap-0.5 overflow-x-hidden overflow-y-auto",
-                useTouchSizing ? "max-h-[60dvh]" : "max-h-72",
+                useTouchSizing ? "max-h-[36dvh]" : "max-h-72",
               )}
               onFocusCapture={focus.onListFocusCapture}
               onPointerMoveCapture={focus.onListPointerMoveCapture}

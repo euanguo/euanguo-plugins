@@ -360,7 +360,7 @@ export function FamilyDrilldownBody({
       ) : null}
       <div
         ref={focus.listRef}
-        className="max-h-[60dvh] overflow-x-hidden overflow-y-auto md:max-h-72"
+        className="max-h-[38dvh] overflow-x-hidden overflow-y-auto md:max-h-72"
         onFocusCapture={focus.onListFocusCapture}
         onPointerMoveCapture={focus.onListPointerMoveCapture}
       >

@@ -1,3 +1,4 @@
+import { useIsCompactViewport } from "@bb-ui/hooks/use-compact-viewport";
 import { Icon } from "@bb-ui/icon";
 import {
   experimental_THREAD_ACTION_GROUPS,
@@ -14,7 +15,13 @@ import {
   useState,
 } from "react";
 
-import { MenuSeparator } from "@/components/ui/menu";
+import { RenameDialog } from "@/components/inbox/rename-dialog";
+import {
+  HarborThreadActionsButton,
+  type HarborThreadMenuSubject,
+} from "@/components/inbox/thread-menu-items";
+import { Menu, MenuSeparator } from "@/components/ui/menu";
+import { useThreadActions } from "@/hooks/use-thread-actions";
 import { tabsToClose, type WorkspaceTab } from "@/lib/domain/workspace-tabs";
 import { cn } from "@/lib/ui/utils";
 
@@ -110,9 +117,9 @@ function groupThreadActionEntries(
 export interface ThreadActionDrilldownBodyProps {
   readonly target: ThreadActionTarget;
   readonly inline?: readonly PluginThreadActionsInlineItem[];
-  readonly backLabel: string;
+  readonly backLabel?: string;
   readonly touchSized?: boolean;
-  readonly onBack: () => void;
+  readonly onBack?: () => void;
   readonly onClose: () => void;
   readonly onRequestRename: (threadId: string, currentTitle: string) => void;
 }
@@ -218,7 +225,7 @@ export function ThreadActionDrilldownBody({
             {heading}
           </span>
         </div>
-        <div className="flex max-h-[60dvh] flex-col gap-0.5 overflow-x-hidden overflow-y-auto md:max-h-72">
+        <div className="flex max-h-[40dvh] flex-col gap-0.5 overflow-x-hidden overflow-y-auto md:max-h-72">
           {choices.items.map((choice) => (
             <button
               key={choice.id}
@@ -272,30 +279,41 @@ export function ThreadActionDrilldownBody({
 
   return (
     <div data-harbor-actions-view="" className="flex flex-col">
-      <div className="flex items-center justify-between gap-2 pb-1.5">
-        <button
-          type="button"
-          data-harbor-actions-back=""
-          aria-label={`Back to ${backLabel}`}
-          className={backButtonClass}
-          {...STOP_POINTER}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onBack();
-          }}
-        >
-          <Icon name="ChevronLeft" className="size-3.5 shrink-0" aria-hidden />
-          <span>{backLabel}</span>
-        </button>
-        <span
-          className="min-w-0 truncate pr-1 text-2xs text-muted-foreground"
-          title={target.title}
-        >
-          {target.title}
-        </span>
-      </div>
-      <div className="flex max-h-[60dvh] flex-col gap-0.5 overflow-x-hidden overflow-y-auto md:max-h-72">
+      {onBack !== undefined && backLabel !== undefined ? (
+        <div className="flex items-center justify-between gap-2 pb-1.5">
+          <button
+            type="button"
+            data-harbor-actions-back=""
+            aria-label={`Back to ${backLabel}`}
+            className={backButtonClass}
+            {...STOP_POINTER}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onBack();
+            }}
+          >
+            <Icon name="ChevronLeft" className="size-3.5 shrink-0" aria-hidden />
+            <span>{backLabel}</span>
+          </button>
+          <span
+            className="min-w-0 truncate pr-1 text-2xs text-muted-foreground"
+            title={target.title}
+          >
+            {target.title}
+          </span>
+        </div>
+      ) : (
+        <div className="flex items-center px-2 pb-1">
+          <span
+            className="min-w-0 truncate text-xs font-medium text-muted-foreground"
+            title={target.title}
+          >
+            {target.title}
+          </span>
+        </div>
+      )}
+      <div className="flex max-h-[40dvh] flex-col gap-0.5 overflow-x-hidden overflow-y-auto md:max-h-72">
         {groups.length === 0 ? (
           <p className="px-2.5 py-3 text-xs text-muted-foreground">
             No actions available.
@@ -379,5 +397,106 @@ export function ThreadActionDrilldownBody({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Compact header `[Thread ⋯]` trigger:
+ * - On compact mobile viewports (`<= 767px`), renders Harbor's height-capped
+ *   `<Menu>` (`48dvh`) wrapping standalone `<ThreadActionDrilldownBody>` with
+ *   compact `32px` rows and hoisted `<RenameDialog>` so the action sheet never
+ *   expands to full-screen height when 16+ thread actions are present.
+ * - On non-compact viewports (narrow desktop split panes / iPad floating menus),
+ *   delegates to `<HarborThreadActionsButton>`.
+ */
+export function CompactThreadActionsButton({
+  thread,
+  inline,
+  label,
+  className,
+}: {
+  readonly thread: HarborThreadMenuSubject;
+  readonly inline?: readonly PluginThreadActionsInlineItem[];
+  readonly label?: string;
+  readonly className?: string;
+}) {
+  const isCompactViewport = useIsCompactViewport();
+  const [open, setOpen] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<{
+    readonly threadId: string;
+    readonly currentName: string;
+  } | null>(null);
+  const threadActions = useThreadActions();
+
+  if (!isCompactViewport) {
+    return (
+      <HarborThreadActionsButton
+        thread={thread}
+        inline={inline}
+        label={label}
+        className={className}
+      />
+    );
+  }
+
+  const resolvedTitle =
+    thread.title?.trim() ||
+    thread.titleFallback?.trim() ||
+    thread.displayTitle?.trim() ||
+    "Untitled thread";
+  const buttonLabel = label ?? `Actions for ${resolvedTitle}`;
+  const inlineKeys = (inline ?? []).map((item) => item.key).join(",");
+
+  return (
+    <>
+      <Menu
+        label={buttonLabel}
+        open={open}
+        onOpenChange={setOpen}
+        trigger={
+          <button
+            type="button"
+            data-bb-icon-button=""
+            data-harbor-compact-thread-actions=""
+            data-host-thread-menu={thread.id}
+            data-inline-keys={inlineKeys}
+            aria-label={buttonLabel}
+            title={buttonLabel}
+            className={cn(
+              "inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              className,
+            )}
+          >
+            <Icon name="MoreHorizontal" className="size-[18px]" aria-hidden />
+          </button>
+        }
+      >
+        <ThreadActionDrilldownBody
+          target={{
+            threadId: thread.id,
+            title: resolvedTitle,
+            returnTo: "level-1",
+          }}
+          inline={inline}
+          touchSized
+          onClose={() => setOpen(false)}
+          onRequestRename={(threadId, currentName) =>
+            setRenameTarget({ threadId, currentName })
+          }
+        />
+      </Menu>
+      {renameTarget === null ? null : (
+        <RenameDialog
+          open
+          title="Rename thread"
+          fieldLabel="Thread title"
+          currentName={renameTarget.currentName}
+          maxLength={200}
+          errorFallback="Could not rename the thread."
+          onClose={() => setRenameTarget(null)}
+          onSubmit={(next) => threadActions.rename(renameTarget.threadId, next)}
+        />
+      )}
+    </>
   );
 }

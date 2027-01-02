@@ -253,11 +253,12 @@ sidebar and workspace header. Sidebar structural rows (`GroupSection` `h-6.5`
 (`[@media(pointer:coarse)]:size-6`) row controls separated by `gap-1` (`4px`).
 Desktop narrow split panes (`isNarrowPane && !isCompactViewport &&
 !isCoarsePointer`) collapse into the compact switcher pill with floating Radix
-menus, while coarse tablets and phones share the same compact `28×28`
-(`size-7`) header icon controls and `gap-1` (`4px`) spacing while using touch
-affordances (always-visible row `⋯` buttons, non-overlapping active-tab close,
-and single-sheet drawers). The main desktop strip locks to visible `h-7`
-(`28px`) root tabs (including promoted orphan roots marked with a
+menus, while coarse tablets and phones keep the conversation switcher capsule
+compact (`min-h-7`, `28px`) alongside slightly roomier `32×32` (`size-8`,
+`18px` icon) header action buttons and `gap-1.5` (`6px`) compact-bar spacing,
+with touch affordances (always-visible row `⋯` buttons, non-overlapping
+active-tab close, and half-screen height-capped single-sheet drawers). The main
+desktop strip locks to visible `h-7` (`28px`) root tabs (including promoted orphan roots marked with a
 `CornerUpLeft` origin indicator and pinnable like any other root). Every root
 tab wraps in `<HarborThreadContextMenu>` with tab-local `Close others / left /
 right` (`inline`, carrying explainable disabled `detail` copy), renders a
@@ -275,28 +276,34 @@ and every dashed/tinted cross-workspace/cross-project external child pill
 pins an `h-6` `All N` overflow menu on the right at `totalChildCount >= 4` or
 horizontal scroll overflow.
 
-Compact panes and phones use the compact `H3` single bar (`min-h-9 gap-1 px-1.5
-py-0.5`, `36px` matching BB's native header bar): a `@bb-ui/button`
-(`variant="ghost" size="icon"`) `size-7` (`28×28`) leading `+` or monochrome
-`ArrowLeft` Back button resolved by `resolveHeaderBackTarget` (covering native
-parents, promoted orphan `externalParent`, and `adopted` Captain crew), a
-center `min-h-7` (`28px`) `rounded-md` segmented switcher pill
-(`WorkspaceTabSwitcher`) with compact two-line subtitle (`◎ <Captain>`,
-`↑ <parent> · <reason>`, or `Parent unavailable`) and `min-h-7 gap-1 px-2
-text-xs` `Workflow N` (`totalChildCount`) right trigger, and a `gap-1` trailing
-cluster of at most two `size-7` (`28×28`) buttons: `[Thread ⋯]`
-(`<HarborThreadActionsButton>`, omitted on `untitled` `NewChatPage`) +
-`<WorkspaceMenu>` (`FolderGit` for git repos/worktrees or `Folder` otherwise —
-never `MoreHorizontal` — consolidating `New conversation in workspace`, `Open
-Feature Hub`, `Open Captain (N pending)`, and `All changes` at the top with
-pending/changes badges; wide desktop `WorkspaceMenu` omits those inline
-duplicates; virtual `__bots__` / `__no_workspace__` scopes render `Captain`
-beside `[Thread ⋯]`). Both halves of the mobile split pill drive one shared
-three-level single-sheet drawer (`AllConversationsMenu` +
+Compact panes and phones use the `H3` single bar (`min-h-[38px] gap-1.5 px-2
+py-0.5` on touch, `min-h-9 gap-1 px-1.5 py-0.5` on fine-pointer narrow desktop):
+a `@bb-ui/button` (`variant="ghost" size="icon"`) `size-8` (`32×32` on touch,
+`size-7` on fine desktop) leading `+` or monochrome `ArrowLeft` Back button
+resolved by `resolveHeaderBackTarget` (covering native parents, promoted orphan
+`externalParent`, and `adopted` Captain crew), a center `min-h-7` (`28px`)
+`rounded-md` segmented switcher pill (`WorkspaceTabSwitcher`) with compact
+two-line subtitle (`◎ <Captain>`, `↑ <parent> · <reason>`, or `Parent
+unavailable`) and `min-h-7 gap-1 px-2 text-xs` `Workflow N` (`totalChildCount`)
+right trigger, and a `gap-1.5` (`6px` on touch, `gap-1` on fine desktop)
+trailing cluster of at most two `size-8` (`32×32` on touch) buttons:
+`[Thread ⋯]` (`<CompactThreadActionsButton>`, using Harbor's height-capped
+`<Menu>` + `<ThreadActionDrilldownBody>` on compact mobile viewports and
+`<HarborThreadActionsButton>` on floating desktop/tablet menus; omitted on
+`untitled` `NewChatPage`) + `<WorkspaceMenu>` (`FolderGit` for git repos/worktrees or
+`Folder` otherwise — never `MoreHorizontal` — consolidating `New conversation
+in workspace`, `Open Feature Hub`, `Open Captain (N pending)`, and `All
+changes` at the top with pending/changes badges; wide desktop `WorkspaceMenu`
+omits those inline duplicates; virtual `__bots__` / `__no_workspace__` scopes
+render `Captain` beside `[Thread ⋯]`). Both halves of the mobile split pill
+drive one shared three-level single-sheet drawer (`AllConversationsMenu` +
 `all-conversations-row.tsx` + `all-conversations-actions.tsx` +
-`workspace-family-menu.tsx`, with `max-md:pointer-coarse:py-1.5` on
-`MENU_ITEM_CLASS` and `p-1.5` compact sheet padding): Level 1 (`Conversations`
-+ count + `h-6` `New chat` button, `h-8` search input, `min-h-8` `32px`
+`workspace-family-menu.tsx`, capped at `max-h-[min(48dvh,calc(84dvh-var(--bb-drawer-keyboard-inset,0px)))]`
+on `Menu` with inner scroll lists bounded to `36dvh`/`38dvh`/`40dvh` so the top
+drag handle stays within thumb reach for easy pull-down dismissal while keeping
+search results visible above the mobile software keyboard, plus
+`max-md:pointer-coarse:py-1.5` on `MENU_ITEM_CLASS` and `p-1.5` compact sheet
+padding): Level 1 (`Conversations` + count + `h-6` `New chat` button, `h-8` search input, `min-h-8` `32px`
 primary rows with `max-md:pointer-coarse:py-1`, `h-6` `24px` family drill
 chips, `size-6` `24×24` trailing `⋯` buttons always visible on coarse pointers
 separated by `gap-1` on every root and search-expanded local/external child

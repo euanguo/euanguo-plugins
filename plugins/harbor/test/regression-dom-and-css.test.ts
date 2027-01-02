@@ -1808,9 +1808,9 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(h3CompactBarHtml, /data-harbor-compact-family-trigger=""/);
     assert.match(h3CompactBarHtml, /data-harbor-compact-family-trigger=""[^>]*class="[^"]*min-h-7 gap-1 px-2 text-xs/);
     assert.match(h3CompactBarHtml, /aria-label="Show workflow with 1 child thread"/);
-    assert.match(h3CompactBarHtml, /data-harbor-compact-trailing=""[^>]*gap-1/);
+    assert.match(h3CompactBarHtml, /data-harbor-compact-trailing=""[^>]*gap-1\.5/);
     assert.match(h3CompactBarHtml, /data-host-thread-menu="thr_root"/);
-    assert.match(h3CompactBarHtml, /data-host-thread-menu="thr_root"[^>]*class="[^"]*\bsize-7\b/);
+    assert.match(h3CompactBarHtml, /data-host-thread-menu="thr_root"[^>]*class="[^"]*\bsize-8\b/);
     assert.match(h3CompactBarHtml, /data-inline-keys="close-others,close-left,close-right"/);
     assert.match(h3CompactBarHtml, /aria-label="Thread actions for Main feature thread"/);
 
@@ -1827,6 +1827,27 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     );
     assert.doesNotMatch(untitledCompactBarHtml, /data-host-thread-menu=/);
     assert.doesNotMatch(untitledCompactBarHtml, /Thread actions for/);
+
+    // Compact mobile viewport (`<= 767px`) routes `[Thread ⋯]` through Harbor's height-capped `<Menu>` + `<ThreadActionDrilldownBody>`.
+    (globalThis as { __harborStubCompactViewport?: boolean }).__harborStubCompactViewport = true;
+    try {
+      const mobileCompactBarHtml = renderToStaticMarkup(
+        createElement(WorkspaceCompactTabBar, {
+          newChatLabel: "New conversation",
+          switcher: switcherWithExternal,
+          activeThread: rootThread,
+          activeThreadInline: rootInline,
+          untitled: false,
+          touchSized: true,
+          isCoarsePointer: true,
+          onNewChat: () => {},
+        }),
+      );
+      assert.match(mobileCompactBarHtml, /data-harbor-compact-thread-actions=""/);
+      assert.match(mobileCompactBarHtml, /data-host-thread-menu="thr_root"[^>]*class="[^"]*\bsize-8\b/);
+    } finally {
+      (globalThis as { __harborStubCompactViewport?: boolean }).__harborStubCompactViewport = false;
+    }
 
     // WorkspaceMenu icon (`FolderGit` / `Folder`, never `MoreHorizontal`) & compact vs desktop deduplication.
     const gitWorkspace = {
@@ -1915,7 +1936,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       path.join(pluginRoot, "components/header/WorkspaceTabStrip.tsx"),
       "utf8",
     );
-    assert.match(stripSource, /compact \? "min-h-9 gap-1 px-1\.5 py-0\.5" : "h-9 gap-1 px-2"/);
+    assert.match(stripSource, /min-h-\[38px\] gap-1\.5 px-2 py-0\.5/);
+    assert.match(stripSource, /min-h-9 gap-1 px-1\.5 py-0\.5/);
     assert.doesNotMatch(stripSource, /min-h-12|\[@media\(pointer:coarse\)\]:(size-9|gap-2|h-10)/);
     const breadcrumbSource = readFileSync(
       path.join(pluginRoot, "components/header/WorkspaceBreadcrumb.tsx"),
@@ -1930,13 +1952,13 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.match(tabsSource, /registerWorkspaceSettleInterceptor\(/);
     assert.match(tabsSource, /useConsumePendingFeatureHubOpen\(/);
     assert.match(tabsSource, /if \(captainTitle === undefined\) return null;/);
-    assert.match(tabsSource, /\[@media\(pointer:coarse\)\]:size-7/);
+    assert.match(tabsSource, /\[@media\(pointer:coarse\)\]:size-8/);
     assert.doesNotMatch(tabsSource, /\[@media\(pointer:coarse\)\]:size-9/);
     const menuTriggerSource = readFileSync(
       path.join(pluginRoot, "components/header/WorkspaceMenu.tsx"),
       "utf8",
     );
-    assert.match(menuTriggerSource, /\bsize-7\b/);
+    assert.match(menuTriggerSource, /touchSized \? "size-8" : "size-7"/);
     assert.doesNotMatch(menuTriggerSource, /\[@media\(pointer:coarse\)\]:size-9|\bsize-9\b/);
     assert.doesNotMatch(menuTriggerSource, /MoreHorizontal/);
     const menuUiSource = readFileSync(
@@ -1944,7 +1966,13 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
       "utf8",
     );
     assert.match(menuUiSource, /max-md:pointer-coarse:py-1\.5/);
-    assert.match(menuUiSource, /isCompactViewport \? "gap-0\.5 p-1\.5"/);
+    assert.match(menuUiSource, /max-h-\[min\(48dvh,calc\(84dvh-var\(--bb-drawer-keyboard-inset,0px\)\)\)\] gap-0\.5 p-1\.5/);
+    const allConvSource = readFileSync(
+      path.join(pluginRoot, "components/header/AllConversationsMenu.tsx"),
+      "utf8",
+    );
+    assert.match(allConvSource, /max-h-\[36dvh\]/);
+    assert.doesNotMatch(allConvSource, /60dvh/);
     const segmentSource = readFileSync(
       path.join(pluginRoot, "components/thread-context/family-segment.tsx"),
       "utf8",
@@ -2305,8 +2333,8 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
           (el) => "data-harbor-workspace-tabs" in el.attributes,
         )[0];
         assert.equal(stripRow?.attributes["data-compact"], "true");
-        assert.match(stripRow?.attributes.class ?? "", /\bmin-h-9\b/);
-        assert.match(stripRow?.attributes.class ?? "", /\bgap-1\b/);
+        assert.match(stripRow?.attributes.class ?? "", /(?:^|\s)min-h-\[38px\](?:\s|$)/);
+        assert.match(stripRow?.attributes.class ?? "", /\bgap-1\.5\b/);
       } finally {
         doc.createElement = origCreateEl;
       }

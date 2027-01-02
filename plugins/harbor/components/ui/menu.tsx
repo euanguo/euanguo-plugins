@@ -173,7 +173,12 @@ export function Menu({
         side={side}
         sideOffset={sideOffset}
         collisionPadding={8}
-        className={cn(isCompactViewport ? "gap-0.5 p-1.5" : MENU_CONTENT_CLASS, className)}
+        className={cn(
+          isCompactViewport
+            ? "max-h-[min(48dvh,calc(84dvh-var(--bb-drawer-keyboard-inset,0px)))] gap-0.5 p-1.5"
+            : MENU_CONTENT_CLASS,
+          className,
+        )}
       >
         {children}
       </DropdownMenuContent>

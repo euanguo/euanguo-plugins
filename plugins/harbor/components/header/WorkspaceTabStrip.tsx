@@ -392,7 +392,11 @@ export function WorkspaceTabStrip({
         data-has-subbar={hasDesktopSubbar ? "true" : undefined}
         className={cn(
           "relative flex w-full min-w-0 shrink-0 items-center border-b border-border-hairline",
-          compact ? "min-h-9 gap-1 px-1.5 py-0.5" : "h-9 gap-1 px-2",
+          compact
+            ? useTouchChrome
+              ? "min-h-[38px] gap-1.5 px-2 py-0.5"
+              : "min-h-9 gap-1 px-1.5 py-0.5"
+            : "h-9 gap-1 px-2",
         )}
       >
         {compact ? (

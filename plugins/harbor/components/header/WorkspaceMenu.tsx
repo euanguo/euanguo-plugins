@@ -24,6 +24,7 @@ export function WorkspaceMenu({
   workspace,
   environmentId,
   compactBar = false,
+  touchSized = false,
   newChatLabel = "New conversation in workspace",
   onNewChat,
   onOpenFeatureHub,
@@ -89,13 +90,18 @@ export function WorkspaceMenu({
               : "Workspace actions"
           }
           className={cn(
-            "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center self-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "relative inline-flex shrink-0 cursor-pointer items-center justify-center self-center rounded-md text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:size-8",
+            touchSized ? "size-8" : "size-7",
             compactBar && pendingCount > 0 && "harbor-captain-text",
           )}
         >
           <Icon
             name={triggerIcon}
-            className="size-4"
+            className={cn(
+              touchSized
+                ? "size-[18px]"
+                : "size-4 [@media(pointer:coarse)]:size-[18px]",
+            )}
             aria-hidden
           />
           {compactBar && pendingCount > 0 ? (

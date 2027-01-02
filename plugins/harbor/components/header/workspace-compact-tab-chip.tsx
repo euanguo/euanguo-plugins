@@ -7,13 +7,11 @@ import type {
 import { type ReactNode, useState } from "react";
 
 import { AllConversationsMenu } from "@/components/header/AllConversationsMenu";
+import { CompactThreadActionsButton } from "@/components/header/all-conversations-actions";
 import { WorkspaceFamilyMenu } from "@/components/header/workspace-family-menu";
 import { familyStatusColor } from "@/components/inbox/family-status";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
-import {
-  HarborThreadActionsButton,
-  type HarborThreadMenuSubject,
-} from "@/components/inbox/thread-menu-items";
+import type { HarborThreadMenuSubject } from "@/components/inbox/thread-menu-items";
 import {
   type ActiveFamilyContext,
   type HeaderBackTarget,
@@ -244,14 +242,22 @@ export function WorkspaceCompactTabBar({
           size="icon"
           aria-label={newChatLabel}
           className={cn(
-            "size-7 shrink-0 active:bg-state-active",
+            "shrink-0 active:bg-state-active",
             touchSized || isCoarsePointer
-              ? "text-muted-foreground [&_[data-icon-root]]:size-4"
-              : "text-subtle-foreground [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-4",
+              ? "size-8 text-muted-foreground [&_[data-icon-root]]:size-[18px]"
+              : "size-7 text-subtle-foreground [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:size-8 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-[18px]",
           )}
           onClick={onNewChat}
         >
-          <Icon name="Plus" aria-hidden />
+          <Icon
+            name="Plus"
+            className={
+              touchSized || isCoarsePointer
+                ? "size-[18px]"
+                : "size-3.5 [@media(pointer:coarse)]:size-[18px]"
+            }
+            aria-hidden
+          />
         </Button>
       ) : (
         <Button
@@ -260,28 +266,45 @@ export function WorkspaceCompactTabBar({
           size="icon"
           aria-label={`Back to ${resolvedBackTarget.kind === "captain" ? "Captain" : "parent"}: ${resolvedBackTarget.title}`}
           className={cn(
-            "size-7 shrink-0 text-foreground active:bg-state-active",
+            "shrink-0 text-foreground active:bg-state-active",
             touchSized || isCoarsePointer
-              ? "[&_[data-icon-root]]:size-4"
-              : "[&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-4",
+              ? "size-8 [&_[data-icon-root]]:size-[18px]"
+              : "size-7 [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:size-8 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-[18px]",
           )}
           onClick={() => onOpenThread?.(resolvedBackTarget.threadId)}
         >
-          <Icon name="ArrowLeft" aria-hidden />
+          <Icon
+            name="ArrowLeft"
+            className={
+              touchSized || isCoarsePointer
+                ? "size-[18px]"
+                : "size-3.5 [@media(pointer:coarse)]:size-[18px]"
+            }
+            aria-hidden
+          />
         </Button>
       )}
       {switcher}
       {hasTrailingCluster ? (
         <div
           data-harbor-compact-trailing=""
-          className="flex shrink-0 items-center gap-1"
+          className={cn(
+            "flex shrink-0 items-center",
+            touchSized || isCoarsePointer
+              ? "gap-1.5"
+              : "gap-1 [@media(pointer:coarse)]:gap-1.5",
+          )}
         >
           {showThreadActions ? (
-            <HarborThreadActionsButton
+            <CompactThreadActionsButton
               thread={activeThread}
               inline={activeThreadInline}
               label={`Thread actions for ${activeThreadTitle}`}
-              className="size-7"
+              className={
+                touchSized || isCoarsePointer
+                  ? "size-8"
+                  : "size-7 [@media(pointer:coarse)]:size-8"
+              }
             />
           ) : null}
           {trailing}
