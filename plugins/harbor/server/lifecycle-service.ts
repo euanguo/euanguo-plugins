@@ -306,6 +306,26 @@ export function createLifecycleService(input: {
       "Could not update snooze state.",
     );
 
+  /**
+   * Non-interactive un-settle for automated Captain wakes.
+   *
+   * Unarchives ONLY the captain thread itself (never reviving previously
+   * archived child threads), never opens `bb.ui.requestInput`, and leaves the
+   * `thread_lifecycle` row untouched if unarchiving fails so callers never
+   * suffer split-brain state.
+   */
+  const unsettleForWake = async (
+    threadId: string,
+    options?: { readonly publish?: boolean },
+  ): Promise<{ ok: boolean; unarchived: boolean; message: string | null }> => {
+    const failure = await unarchiveThreads([threadId]);
+    if (failure !== null) {
+      return { ok: false, unarchived: false, message: failure };
+    }
+    clear(threadId, options);
+    return { ok: true, unarchived: true, message: null };
+  };
+
   return {
     readAll,
     readOne,
@@ -317,6 +337,7 @@ export function createLifecycleService(input: {
     archivedIdsFor,
     settleThread,
     unsettleThread,
+    unsettleForWake,
     snoozeThread,
     batchSettle,
     batchSnooze,

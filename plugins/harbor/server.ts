@@ -38,6 +38,9 @@ import {
 } from "./lib/realtime-channels.ts";
 import { createRepoFactsCache, type WorkspaceProbe } from "./lib/stores/repo-facts.ts";
 import { createAgentAccessStore } from "./lib/stores/agent-access-store.ts";
+import { CAPTAIN_MIGRATIONS } from "./lib/stores/captain-store.ts";
+import { featureRootParent } from "./lib/domain/feature-root.ts";
+import { normalizeFeaturePath } from "./lib/domain/features.ts";
 import {
   SIDEBAR_INDEX_MIGRATION,
   createSidebarIndexCache,
@@ -85,6 +88,8 @@ const migrations = [
   // Appended: live feature state — notes, questions, planned tasks, the event
   // journal (state version) and per-thread dispatch intents.
   ...FEATURE_STATE_MIGRATIONS,
+  // Appended: Harbor Captain orchestration tables and indexes.
+  ...CAPTAIN_MIGRATIONS,
 ];
 
 export const HARBOR_MIGRATIONS: readonly string[] = migrations;
@@ -111,6 +116,7 @@ import {
   FEATURE_THREAD_LINK_MIGRATION,
 } from "./lib/stores/feature-store.ts";
 import { registerStartupPrimeService } from "./server/startup-prime.ts";
+import { wireCaptain } from "./server/captain/wiring.ts";
 import { wireFeatures } from "./server/feature/wiring.ts";
 import { createAppearanceStore } from "./lib/stores/appearance-store.ts";
 import { createSidebarPresetStore } from "./lib/stores/sidebar-preset-store.ts";
@@ -231,6 +237,10 @@ export default function plugin(bb: BbPluginApi) {
   }) => Promise<unknown> = async () => null;
 
   const { projectSource } = workspaceService;
+  let captainCleanupRef: {
+    readonly handleFeatureArchived: (featureId: string) => void;
+    readonly handleFeatureDeleted: (featureId: string) => void;
+  } | null = null;
   const featureWiring = wireFeatures({
     db,
     bb,
@@ -239,7 +249,39 @@ export default function plugin(bb: BbPluginApi) {
     lifecycle: lifecycleService,
     getSidebarIndex: () => sidebarIndex.read(),
     refreshSidebarIndex: (options) => refreshSidebarIndexRef(options),
+    onFeatureArchived: (featureId) => captainCleanupRef?.handleFeatureArchived(featureId),
+    onFeatureDeleted: (featureId) => captainCleanupRef?.handleFeatureDeleted(featureId),
   });
+
+  const captainWiring = wireCaptain({
+    bb,
+    db,
+    getTier: () => agentAccess.current(),
+    lifecycle: lifecycleService,
+    features: {
+      findFeature: (featureId) => {
+        const snap = featureWiring.service.snapshot();
+        const feature = snap.features.find((candidate) => candidate.id === featureId);
+        if (feature === undefined) return null;
+        return {
+          feature,
+          members: snap.members.filter((member) => member.featureId === featureId),
+        };
+      },
+      locateForThread: (context) => featureWiring.service.locateForThread(context),
+      linkThread: (args) => featureWiring.service.linkThread(args),
+      homeProjectId: async (feature) => {
+        if (feature.rootPath === null) return null;
+        const containerPath = normalizeFeaturePath(featureRootParent(feature.rootPath));
+        return featureWiring.service.snapshot().homeProjects[containerPath] ?? null;
+      },
+    },
+    spawnPort: {
+      spawn: (args) => featureWiring.spawnPort.spawn(args),
+      environment: (environmentId) => featureWiring.spawnPort.environment(environmentId),
+    },
+  });
+  captainCleanupRef = captainWiring.service;
 
   /**
    * The sidebar's own state, written down where a synchronous callback can read it.
@@ -334,6 +376,7 @@ export default function plugin(bb: BbPluginApi) {
       threads: threadReader,
       listVisibleThreadRows: () => threadReader.listVisibleThreadRows(),
       featureService: featureWiring.service,
+      captainSnapshot: () => captainWiring.service.snapshot(),
       signal: disposeController.signal,
     }),
     ...settingsHandlers({
@@ -384,6 +427,7 @@ export default function plugin(bb: BbPluginApi) {
       signal: disposeController.signal,
     }),
     ...featureWiring.handlers,
+    ...captainWiring.handlers,
   });
 
   // A deleted thread must not leave a row behind that would park a future
@@ -391,6 +435,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.deleted", ({ thread }) => {
     clear(thread.id);
     featureWiring.service.unlinkThread(thread.id);
+    captainWiring.service.handleThreadDeleted(thread.id);
     void featureWiring.service.cleanupRetiredDraftRoots();
   });
 
@@ -413,6 +458,7 @@ export default function plugin(bb: BbPluginApi) {
   bb.events.on("thread.failed", onThreadActivity);
   bb.onDispose(() => {
     disposeController.abort(new Error("plugin disposed"));
+    captainWiring.dispose();
     featureWiring.service.dispose();
   });
 
@@ -429,6 +475,7 @@ export default function plugin(bb: BbPluginApi) {
     deps: agentDeps,
     features: featureWiring.agentPort,
     spawn: featureWiring.spawnPort,
+    captain: captainWiring.agentPort,
   });
 
   /**

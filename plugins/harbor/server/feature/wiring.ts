@@ -49,8 +49,19 @@ export function wireFeatures(input: {
   readonly refreshSidebarIndex?: (options?: {
     readonly afterWrite?: boolean;
   }) => Promise<unknown>;
+  readonly onFeatureArchived?: (featureId: string) => void;
+  readonly onFeatureDeleted?: (featureId: string) => void;
 }) {
-  const { db, bb, worktreeHost, projectSource, getSidebarIndex, refreshSidebarIndex } = input;
+  const {
+    db,
+    bb,
+    worktreeHost,
+    projectSource,
+    getSidebarIndex,
+    refreshSidebarIndex,
+    onFeatureArchived,
+    onFeatureDeleted,
+  } = input;
   const store = createFeatureStore(db);
   const metaStore = createFeatureMetaStore(db);
   const stateStore = createFeatureStateStore(db);
@@ -63,7 +74,7 @@ export function wireFeatures(input: {
     store,
     dispatchStore,
   );
-  const service = createFeatureService({
+  const rawService = createFeatureService({
     bb,
     store,
     metaStore,
@@ -73,6 +84,21 @@ export function wireFeatures(input: {
     host: worktreeHost,
     projectSource,
   });
+  const service: typeof rawService = {
+    ...rawService,
+    finish: async (...args) => {
+      const result = await rawService.finish(...args);
+      onFeatureArchived?.(args[0]);
+      return result;
+    },
+    remove: async (args) => {
+      const result = await rawService.remove(args);
+      if (result.leftovers.length === 0) {
+        onFeatureDeleted?.(args.featureId);
+      }
+      return result;
+    },
+  };
 
   registerHarborEnvironmentProvider({
     bb,
@@ -350,6 +376,9 @@ export function wireFeatures(input: {
         ...(args.parentThreadId === undefined
           ? {}
           : { parentThreadId: args.parentThreadId }),
+        ...(args.parentNotifications === undefined
+          ? {}
+          : { parentNotifications: args.parentNotifications }),
         ...(resolved.environment === undefined
           ? {}
           : { environment: resolved.environment }),

@@ -3,6 +3,7 @@
  */
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type Database from "better-sqlite3";
+import type { CaptainSnapshot } from "../../lib/domain/captain.ts";
 import type { AgentAccessStore } from "../../lib/stores/agent-access-store.ts";
 import type { AppearanceStore } from "../../lib/stores/appearance-store.ts";
 import { inspectNestMigration } from "../../lib/stores/nest-migration.ts";
@@ -41,6 +42,7 @@ export interface BootstrapHandlerDeps {
   readonly threads: ThreadReader;
   readonly listVisibleThreadRows: () => Promise<ThreadPage>;
   readonly featureService: FeatureService;
+  readonly captainSnapshot?: () => CaptainSnapshot;
   readonly signal?: AbortSignal;
   readonly retry?: Omit<RetryOptions, "callerSignal" | "disposeSignal">;
 }
@@ -153,6 +155,10 @@ export function bootstrapHandlers(
             };
           }),
         );
+      }
+
+      if (requested.has("captain") && deps.captainSnapshot !== undefined) {
+        result.captain = deps.captainSnapshot();
       }
 
       await Promise.all(tasks);

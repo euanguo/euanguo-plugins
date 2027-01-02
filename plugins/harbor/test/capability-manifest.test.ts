@@ -15,6 +15,7 @@ import { harborRpcContract } from "../server/contract.ts";
 const RPC_METHODS = [
   "agentAccess",
   "bulkDeleteThreads",
+  "captain",
   "featureGit",
   "featureLifecycle",
   "featureMeta",

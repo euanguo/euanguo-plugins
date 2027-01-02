@@ -11,7 +11,8 @@ export type SidebarRealtimeScope =
   | "pinned"
   | "lifecycle"
   | "colors"
-  | "icons";
+  | "icons"
+  | "captain";
 
 export type ConfigRealtimeScope =
   | "appearance"

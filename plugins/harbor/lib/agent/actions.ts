@@ -30,6 +30,8 @@ export interface SpawnThreadInput {
   readonly title?: string;
   /** The calling thread's id, when the new thread should be its worker. */
   readonly parentThreadId?: string;
+  /** Notification policy for the spawned child thread reporting back to its parent. */
+  readonly parentNotifications?: "auto" | "stuck" | "off";
   readonly environment?: SpawnEnvironment;
   readonly providerId?: string;
   readonly model?: string;

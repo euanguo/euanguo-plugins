@@ -24,8 +24,10 @@ import {
 export function createFeatureRemoval(input: {
   readonly core: FeatureServiceCore;
   readonly refresh: () => Promise<FeatureSnapshot>;
+  readonly onFeatureArchived?: (featureId: string) => void;
+  readonly onFeatureDeleted?: (featureId: string) => void;
 }) {
-  const { core, refresh } = input;
+  const { core, refresh, onFeatureArchived, onFeatureDeleted } = input;
   const {
     bb,
     store,
@@ -190,6 +192,7 @@ export function createFeatureRemoval(input: {
     if (options?.skipPublish !== true) {
       publish();
     }
+    onFeatureArchived?.(featureId);
     return {
       archivedThreads: archived.archived,
       removedWorktrees: removed,
@@ -298,6 +301,7 @@ export function createFeatureRemoval(input: {
       ).catch(() => ({ status: "kept" }));
     }
     repository.remove(args.featureId);
+    onFeatureDeleted?.(args.featureId);
     if (args.skipRefresh !== true) {
       await refresh();
     }

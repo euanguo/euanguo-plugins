@@ -40,14 +40,25 @@ interface ThreadSessionContext {
   readonly insideFeature: boolean;
 }
 
+export interface CaptainAgentPort {
+  registerTools(bb: BbPluginApi): void;
+  isEnabled(): boolean;
+  isActiveCaptain(threadId: string): boolean;
+  toolNamesFor(threadId: string, tier: AgentAccessTier): readonly string[];
+  instructionsFor(threadId: string, tier: AgentAccessTier): string | null;
+}
+
+const MAX_CONFIGURE_INSTRUCTIONS_CHARS = 32_768;
+
 export function wireAgentTools(input: {
   readonly bb: BbPluginApi;
   readonly getTier: () => AgentAccessTier;
   readonly deps: AgentToolDeps;
   readonly features: FeatureAgentPort;
   readonly spawn: ThreadSpawnPort;
+  readonly captain?: CaptainAgentPort;
 }): AgentToolRegistry {
-  const { bb, getTier, deps, features, spawn } = input;
+  const { bb, getTier, deps, features, spawn, captain } = input;
   const registry = createAgentToolRegistry({ bb, getTier });
   registerReadTools(registry, deps);
   registerWriteTools(registry, deps);
@@ -55,6 +66,7 @@ export function wireAgentTools(input: {
   registerSpawnTool(registry, spawn);
   registerFeatureTools(registry, features);
   registerFeatureCockpitTools(registry, features);
+  captain?.registerTools(bb);
 
   // Remember each thread's `environmentId` and `insideFeature` resolved in
   // `configure` so synchronous `contributeInstructions` calls agree 100%.
@@ -96,7 +108,17 @@ export function wireAgentTools(input: {
       insideFeature,
     });
 
-    const visibleTools = [...toolsForAccessTier(tier, { insideFeature })];
+    const isCaptain =
+      captain !== undefined &&
+      captain.isEnabled() &&
+      captain.isActiveCaptain(context.thread.id);
+    const captainTools = isCaptain
+      ? captain.toolNamesFor(context.thread.id, tier)
+      : [];
+    const visibleTools = [
+      ...toolsForAccessTier(tier, { insideFeature }),
+      ...captainTools,
+    ];
     const workspace =
       insideFeature || env === null
         ? null
@@ -119,19 +141,31 @@ export function wireAgentTools(input: {
           }
         : undefined;
 
+    const baseInstructions =
+      located !== null
+        ? featureInstructions(located, {
+            tier,
+            ...(state === undefined ? {} : { state }),
+          })
+        : workspace;
+    const captainInstructions = isCaptain
+      ? captain.instructionsFor(context.thread.id, tier)
+      : null;
+    const combinedInstructions =
+      baseInstructions && captainInstructions
+        ? `${baseInstructions}\n\n${captainInstructions}`
+        : (baseInstructions ?? captainInstructions ?? null);
+    const instructions =
+      combinedInstructions === null
+        ? null
+        : combinedInstructions.length <= MAX_CONFIGURE_INSTRUCTIONS_CHARS
+          ? combinedInstructions
+          : `${combinedInstructions.slice(0, MAX_CONFIGURE_INSTRUCTIONS_CHARS - 1)}…`;
+
     return {
       tools: visibleTools,
       skills: insideFeature ? [FEATURE_SKILL] : [],
-      ...(located !== null
-        ? {
-            instructions: featureInstructions(located, {
-              tier,
-              ...(state === undefined ? {} : { state }),
-            }),
-          }
-        : workspace === null
-          ? {}
-          : { instructions: workspace }),
+      ...(instructions === null ? {} : { instructions }),
     };
   });
 

@@ -757,4 +757,105 @@ describe("wireAgentTools tier synchronization and prompt budget", () => {
     assert.deepEqual(cfg.skills, []);
     assert.equal("instructions" in cfg, false);
   });
+
+  it("appends optional captain tools and instructions without disturbing ordinary threads", () => {
+    let tier: AgentAccessTier = "read-only";
+    let registeredCount = 0;
+    const fake = makeFakeBb();
+    const registry = wireAgentTools({
+      bb: fake.bb,
+      getTier: () => tier,
+      deps: stubDeps(sampleIndex()),
+      features: stubFeatures(false),
+      spawn: stubSpawn(),
+      captain: {
+        registerTools: () => {
+          registeredCount += 1;
+        },
+        isEnabled: () => true,
+        isActiveCaptain: (threadId) => threadId === "thr_captain",
+        toolNamesFor: (_threadId, currentTier) =>
+          currentTier === "read-only"
+            ? ["harbor_captain_roster", "harbor_captain_status"]
+            : currentTier === "full"
+              ? [
+                  "harbor_captain_roster",
+                  "harbor_captain_dispatch",
+                  "harbor_captain_control",
+                  "harbor_captain_status",
+                ]
+              : [],
+        instructionsFor: (_threadId, currentTier) =>
+          currentTier === "off" ? null : "[Harbor Captain Role] test",
+      },
+    });
+
+    assert.equal(registeredCount, 1);
+    assert.equal(registry.tools.length, 14);
+
+    const ordinary = fake.configure({
+      thread: { id: "thr_ordinary", title: null, parentThreadId: null, sourceThreadId: null },
+      project: { id: "proj_main", kind: "standard", name: "acme-web", gitRemoteUrl: null },
+      environment: {
+        id: "env_main",
+        name: null,
+        path: "/Users/example/Code/acme-web",
+        branchName: "main",
+        workspaceProvisionType: null,
+      },
+      host: { id: "host_1", name: "Host" },
+      provider: { id: "p", model: "m", capabilities: { supportsNativeUserQuestion: true } },
+      origin: { kind: null, pluginId: null },
+      pluginMetadata: {},
+    });
+    assert.deepEqual(ordinary.tools, [...toolsForAccessTier("read-only", { insideFeature: false })]);
+    assert.equal(ordinary.instructions?.includes("Harbor Captain Role"), false);
+
+    const captainReadOnly = fake.configure({
+      thread: { id: "thr_captain", title: null, parentThreadId: null, sourceThreadId: null },
+      project: { id: "proj_main", kind: "standard", name: "acme-web", gitRemoteUrl: null },
+      environment: {
+        id: "env_main",
+        name: null,
+        path: "/Users/example/Code/acme-web",
+        branchName: "main",
+        workspaceProvisionType: null,
+      },
+      host: { id: "host_1", name: "Host" },
+      provider: { id: "p", model: "m", capabilities: { supportsNativeUserQuestion: true } },
+      origin: { kind: null, pluginId: null },
+      pluginMetadata: {},
+    });
+    assert.deepEqual(captainReadOnly.tools, [
+      ...toolsForAccessTier("read-only", { insideFeature: false }),
+      "harbor_captain_roster",
+      "harbor_captain_status",
+    ]);
+    assert.match(captainReadOnly.instructions ?? "", /acme-web/u);
+    assert.match(captainReadOnly.instructions ?? "", /\[Harbor Captain Role\] test/u);
+
+    tier = "full";
+    const captainFull = fake.configure({
+      thread: { id: "thr_captain", title: null, parentThreadId: null, sourceThreadId: null },
+      project: { id: "proj_main", kind: "standard", name: "acme-web", gitRemoteUrl: null },
+      environment: {
+        id: "env_main",
+        name: null,
+        path: "/Users/example/Code/acme-web",
+        branchName: "main",
+        workspaceProvisionType: null,
+      },
+      host: { id: "host_1", name: "Host" },
+      provider: { id: "p", model: "m", capabilities: { supportsNativeUserQuestion: true } },
+      origin: { kind: null, pluginId: null },
+      pluginMetadata: {},
+    });
+    assert.deepEqual(captainFull.tools, [
+      ...toolsForAccessTier("full", { insideFeature: false }),
+      "harbor_captain_roster",
+      "harbor_captain_dispatch",
+      "harbor_captain_control",
+      "harbor_captain_status",
+    ]);
+  });
 });

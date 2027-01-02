@@ -139,7 +139,7 @@ function createFakeServerHarness() {
 }
 
 describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", () => {
-  it("runs all 39 append-only migrations idempotently without bb.settings.define", async () => {
+  it("runs all 47 append-only migrations idempotently without bb.settings.define", async () => {
     const harness = createFakeServerHarness();
     plugin(harness.bb);
 
@@ -148,14 +148,17 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(harness.migratedBatches.length, 1);
 
       const statements = harness.migratedBatches[0] ?? [];
-      assert.equal(statements.length, 39);
+      assert.equal(statements.length, 47);
       assert.match(statements[0] ?? "", /CREATE TABLE IF NOT EXISTS thread_lifecycle/u);
       assert.match(statements[9] ?? "", /CREATE TABLE IF NOT EXISTS sidebar_index/u);
       assert.match(statements[10] ?? "", /CREATE TABLE IF NOT EXISTS features/u);
       assert.match(statements[27] ?? "", /ALTER TABLE project_icons ADD COLUMN source_mtime/u);
       assert.match(statements[30] ?? "", /CREATE TABLE IF NOT EXISTS feature_dispatch_policies/u);
-      assert.match(statements.at(-7) ?? "", /ALTER TABLE features ADD COLUMN draft_root_path/u);
-      assert.match(statements.at(-1) ?? "", /CREATE TABLE IF NOT EXISTS feature_thread_intents/u);
+      assert.match(statements.at(-15) ?? "", /ALTER TABLE features ADD COLUMN draft_root_path/u);
+      assert.match(statements.at(-9) ?? "", /CREATE TABLE IF NOT EXISTS feature_thread_intents/u);
+      assert.match(statements.at(-8) ?? "", /CREATE TABLE IF NOT EXISTS captains/u);
+      assert.match(statements.at(-7) ?? "", /CREATE UNIQUE INDEX IF NOT EXISTS captains_active_feature_idx/u);
+      assert.match(statements.at(-1) ?? "", /CREATE INDEX IF NOT EXISTS captain_wake_log_captain_idx/u);
 
       // All CREATE TABLE / CREATE INDEX statements remain safe to re-execute idempotently.
       for (const sql of statements) {
@@ -196,6 +199,10 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
         "feature_tasks",
         "feature_events",
         "feature_thread_intents",
+        "captains",
+        "captain_members",
+        "captain_inbox",
+        "captain_wake_log",
       ]) {
         assert.equal(tables.has(expected), true, `missing expected table ${expected}`);
       }
@@ -422,7 +429,7 @@ describe("server plugin wiring, migrations, RPC surface, and lifecycle smoke", (
       assert.equal(parsedCli.tools.length, 14);
       assert.deepEqual(
         harness.registeredServices.map((entry) => entry.name),
-        ["prime-features", "prime-sidebar-index"],
+        ["prime-features", "prime-captain", "prime-sidebar-index"],
       );
     } finally {
       for (const dispose of harness.disposeCallbacks) dispose();

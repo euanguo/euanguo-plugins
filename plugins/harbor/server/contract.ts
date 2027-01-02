@@ -27,7 +27,9 @@ import {
   MAX_PROJECT_COLOR_ROWS,
   MAX_PROJECT_ICON_ROWS,
 } from "../lib/domain/constants.ts";
+import { captainContract } from "./contract-captain.ts";
 import { featureMetaContract } from "./contract-feature-meta.ts";
+import { captainSnapshotSchema } from "../lib/schemas/captain.ts";
 import {
   diffFileEntrySchema,
   featureDispatchPolicyInputSchema,
@@ -112,6 +114,7 @@ export const BOOTSTRAP_SCOPES = [
   "features",
   "nestMigration",
   "agentAccess",
+  "captain",
 ] as const;
 
 export const bootstrapScopeSchema = z.enum(BOOTSTRAP_SCOPES);
@@ -200,6 +203,7 @@ export const harborRpcContract = defineRpcContract({
       features: featureSnapshotOutputSchema.optional(),
       nestMigration: nestMigrationPreviewSchema.optional(),
       agentAccess: z.object({ tier: agentAccessTierSchema }).optional(),
+      captain: captainSnapshotSchema.optional(),
     }),
   },
 
@@ -735,6 +739,7 @@ export const harborRpcContract = defineRpcContract({
   },
 
   featureMeta: featureMetaContract,
+  captain: captainContract,
 
   featurePresets: {
     input: z.discriminatedUnion("action", [
