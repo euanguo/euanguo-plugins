@@ -5,6 +5,7 @@ import {
   definePluginApp,
   experimental_THREAD_ACTION_GROUPS,
   experimental_lazy,
+  type ExperimentalThreadHeaderTitleProps,
 } from "@get-bb/plugin-sdk/app";
 import "@/components/ui/semantic-tones.css";
 import { ThreadInbox } from "@/components/inbox/thread-inbox";
@@ -38,6 +39,16 @@ import {
   buildCaptainRoleThreadAction,
   useCaptainThreadActionData,
 } from "@/components/captain/captain-thread-actions";
+import {
+  buildHarborCopyIdThreadAction,
+  buildHarborFeatureHubThreadAction,
+  buildHarborFeatureLinkThreadAction,
+  buildHarborSettleThreadAction,
+  buildHarborSnoozeThreadAction,
+  buildHarborWakeThreadAction,
+  useConsumePendingFeatureHubOpen,
+  useHarborThreadActionData,
+} from "@/components/inbox/harbor-thread-actions";
 import { getHarborStore } from "@/lib/ui/harbor-store";
 
 const NewChatPage = experimental_lazy(() =>
@@ -93,6 +104,11 @@ const CaptainInfoRow = experimental_lazy(() =>
     default: m.CaptainInfoRow,
   })),
 );
+
+function HarborThreadHeaderTitle(props: ExperimentalThreadHeaderTitleProps) {
+  useConsumePendingFeatureHubOpen(props.threadId);
+  return <WorkspaceBreadcrumb {...props} />;
+}
 
 export default definePluginApp((app) => {
   /**
@@ -164,7 +180,7 @@ export default definePluginApp((app) => {
   });
   app.slots.experimental_threadHeaderTitle({
     id: "workspace-breadcrumb",
-    component: WorkspaceBreadcrumb,
+    component: HarborThreadHeaderTitle,
   });
 
   // The plus on the strip opens this page rather than bb's composer, so the
@@ -263,6 +279,84 @@ export default definePluginApp((app) => {
     group: "harbor",
     order: 2,
     component: CaptainInfoRow,
+  });
+
+  app.slots.experimental_threadAction({
+    id: "harbor-copy-id",
+    title: "Copy thread ID",
+    icon: "Copy",
+    group: experimental_THREAD_ACTION_GROUPS.open,
+    order: 30,
+    useData: useHarborThreadActionData,
+    item: ({ thread, data }) =>
+      buildHarborCopyIdThreadAction({ thread, data }),
+  });
+
+  app.slots.experimental_threadAction({
+    id: "harbor-feature-hub",
+    title: "Open Feature Hub",
+    icon: "Layers",
+    group: experimental_THREAD_ACTION_GROUPS.organize,
+    order: 10,
+    useData: useHarborThreadActionData,
+    item: ({ thread, data, panel, navigate }) =>
+      buildHarborFeatureHubThreadAction({
+        thread,
+        data,
+        navigateToThread: navigate?.toThread,
+        openFeatureHubTab:
+          panel?.openTab === undefined
+            ? undefined
+            : () =>
+                panel.openTab({
+                  tab: FEATURE_HUB_TAB_REF,
+                  target: { section: "threads", directory: null },
+                }),
+      }),
+  });
+
+  app.slots.experimental_threadAction({
+    id: "harbor-feature-link",
+    title: "Feature link",
+    icon: "Layers",
+    group: experimental_THREAD_ACTION_GROUPS.organize,
+    order: 11,
+    useData: useHarborThreadActionData,
+    item: ({ thread, data }) =>
+      buildHarborFeatureLinkThreadAction({ thread, data }),
+  });
+
+  app.slots.experimental_threadAction({
+    id: "harbor-snooze-tomorrow",
+    title: "Snooze until tomorrow",
+    icon: "Clock",
+    group: experimental_THREAD_ACTION_GROUPS.lifecycle,
+    order: 10,
+    useData: useHarborThreadActionData,
+    item: ({ thread, data }) =>
+      buildHarborSnoozeThreadAction({ thread, data }),
+  });
+
+  app.slots.experimental_threadAction({
+    id: "harbor-settle",
+    title: "Settle thread",
+    icon: "Archive",
+    group: experimental_THREAD_ACTION_GROUPS.lifecycle,
+    order: 11,
+    useData: useHarborThreadActionData,
+    item: ({ thread, data }) =>
+      buildHarborSettleThreadAction({ thread, data }),
+  });
+
+  app.slots.experimental_threadAction({
+    id: "harbor-wake",
+    title: "Wake thread",
+    icon: "ArchiveRestore",
+    group: experimental_THREAD_ACTION_GROUPS.lifecycle,
+    order: 12,
+    useData: useHarborThreadActionData,
+    item: ({ thread, data }) =>
+      buildHarborWakeThreadAction({ thread, data }),
   });
 
   app.slots.experimental_threadAction({

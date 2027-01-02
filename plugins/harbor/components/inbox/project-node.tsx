@@ -195,7 +195,7 @@ export const ProjectNode = memo(function ProjectNode({
       items={projectMenu.items}
       dialog={projectMenu.dialog}
     >
-      <div className="group/project relative flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/60">
+      <div className="group/project relative flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/60 [@media(pointer:coarse)]:h-auto [@media(pointer:coarse)]:min-h-10 [@media(pointer:coarse)]:py-1">
         <button
           type="button"
           draggable={projectReorder.enabled}

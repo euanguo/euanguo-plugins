@@ -104,7 +104,7 @@ export function GroupSection({
           onRename={(name) => treeActions.onRenameGroup(editableGroupId ?? "", name)}
           onRemove={() => treeActions.onRemoveGroup(editableGroupId ?? "")}
         >
-          <div className="group/group flex h-6.5 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/50">
+          <div className="group/group flex h-6.5 w-full items-center gap-1.5 rounded-md px-1.5 hover:bg-sidebar-accent/50 [@media(pointer:coarse)]:h-auto [@media(pointer:coarse)]:min-h-10 [@media(pointer:coarse)]:py-1">
             <button
               type="button"
               aria-expanded={expanded}
