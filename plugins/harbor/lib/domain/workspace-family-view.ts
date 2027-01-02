@@ -108,6 +108,13 @@ export interface ResolvedWorkspaceFamily {
   readonly externalParent: PluginSidebarThread | null;
   /** Live cross-workspace and cross-project descendants in DFS newest-first order. */
   readonly externalDescendants: readonly ResolvedExternalDescendant[];
+  /**
+   * Live same-workspace descendants promoted to their own root tabs across
+   * non-live intermediate nodes (plus their live same-workspace subtrees).
+   * Never included in `descendants` or `status` (strict I1 isolation), but
+   * tracked so cascade-archiving settles cannot bury active promoted subtrees.
+   */
+  readonly promotedLocalDescendants: readonly PluginSidebarThread[];
 }
 
 export interface LandingCandidateFamily {
@@ -463,6 +470,20 @@ export function resolveWorkspaceFamilies(
     visitLocal(root.id);
 
     const externalDescendants: ResolvedExternalDescendant[] = [];
+    const promotedLocalDescendants: PluginSidebarThread[] = [];
+    const promotedVisited = new Set<string>([root.id]);
+    const collectPromotedLocalSubtree = (start: PluginSidebarThread) => {
+      if (promotedVisited.has(start.id)) return;
+      promotedVisited.add(start.id);
+      if (liveById.has(start.id) && !sameWorkspaceSeen.has(start.id)) {
+        promotedLocalDescendants.push(start);
+      }
+      const subtreeChildren = allByParent.get(start.id);
+      if (subtreeChildren === undefined) return;
+      for (const child of subtreeChildren) {
+        collectPromotedLocalSubtree(child);
+      }
+    };
     const rootOwnerProjectId = ownerProjectIdForThread(root, ownership);
     const externalVisited = new Set<string>([root.id]);
     const visitExternal = (parentId: string, depth: number) => {
@@ -475,17 +496,20 @@ export function resolveWorkspaceFamilies(
         if (threadMatchesWorkspaceKey(candidate, workspaceKey, index)) {
           if (sameWorkspaceSeen.has(candidate.id)) {
             visitExternal(candidate.id, depth + 1);
-          } else if (!liveById.has(candidate.id)) {
+          } else if (liveById.has(candidate.id)) {
+            // Promoted same-workspace root reached across an inactive or
+            // external bridge: record its live local subtree for cascade-safe
+            // settle protection without duplicating it into I1 or external list.
+            collectPromotedLocalSubtree(candidate);
+          } else {
             // Bridge across intermediate settled/snoozed/archived/hidden
-            // same-workspace nodes without emitting them or stealing another
-            // promoted live root family's subtree in this workspace.
+            // same-workspace nodes without emitting them.
             visitExternal(candidate.id, depth + 1);
           }
           continue;
         }
         const isLiveExternal =
-          (!candidate.isArchived ||
-            (shelfFor !== undefined && parkedThreadIds.has(candidate.id))) &&
+          (!candidate.isArchived || parkedThreadIds.has(candidate.id)) &&
           (shelfFor === undefined || shelfFor(candidate) === "active") &&
           shouldSurfaceThread(candidate, currentThreadId);
         if (isLiveExternal) {
@@ -538,6 +562,7 @@ export function resolveWorkspaceFamilies(
       orphanReason,
       externalParent,
       externalDescendants,
+      promotedLocalDescendants,
     });
   }
 

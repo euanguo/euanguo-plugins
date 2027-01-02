@@ -342,6 +342,22 @@ export function workspaceTabs(
     });
   };
 
+  const computeDepthFromRoot = (
+    rootId: string,
+    thread: PluginSidebarThread,
+  ): number => {
+    let depth = 0;
+    const seen = new Set<string>([thread.id]);
+    let parentId = thread.parentThreadId;
+    while (parentId !== null && !seen.has(parentId)) {
+      depth += 1;
+      if (parentId === rootId) return depth;
+      seen.add(parentId);
+      parentId = allById.get(parentId)?.parentThreadId ?? null;
+    }
+    return Math.max(1, depth);
+  };
+
   return families
     .map(
       ({
@@ -350,8 +366,23 @@ export function workspaceTabs(
         orphanReason,
         externalParent,
         externalDescendants,
+        promotedLocalDescendants,
       }): WorkspaceTab => {
         const children = buildChildren(root.id, descendants);
+        const promotedChildren: WorkspaceTabChild[] =
+          promotedLocalDescendants.map((descendant) => {
+            const parentId = descendant.parentThreadId;
+            return {
+              thread: descendant,
+              status: familyStatus([descendant], now),
+              depth: computeDepthFromRoot(root.id, descendant),
+              immediateParentId: parentId,
+              immediateParentTitle:
+                parentId === null
+                  ? null
+                  : (allById.get(parentId)?.displayTitle ?? null),
+            };
+          });
         const externalChildren: WorkspaceTabExternalChild[] =
           externalDescendants.map((entry) => ({
             ...entry,
@@ -393,6 +424,7 @@ export function workspaceTabs(
           totalChildCount: children.length + externalChildren.length,
           externalChildrenStatus,
           allChildrenStatus,
+          promotedLocalDescendants: promotedChildren,
         };
       },
     )

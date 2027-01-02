@@ -58,6 +58,12 @@ export interface WorkspaceTab {
   readonly externalChildrenStatus?: FamilyStatusPresentation | null;
   /** Worst status across local and external descendants; null when none exist. */
   readonly allChildrenStatus?: FamilyStatusPresentation | null;
+  /**
+   * Live same-workspace descendants promoted to their own root tabs across
+   * non-live intermediate nodes (used only for cascade-safe settle guards,
+   * never folded into `children`, `childCount`, or `status`).
+   */
+  readonly promotedLocalDescendants?: readonly WorkspaceTabChild[];
 }
 
 /**
@@ -169,40 +175,63 @@ export function tabContainsThread(
   );
 }
 
+function isThreadParkable(
+  thread: PluginSidebarThread,
+  canPark: (thread: PluginSidebarThread) => boolean,
+): boolean {
+  return thread.indicator !== "waiting-for-input" && canPark(thread);
+}
+
 /**
- * True only when the root AND every live descendant across same-workspace and
+ * True only when the root AND every live descendant across same-workspace
+ * (including promoted local grandchildren across non-live bridges) and
  * external scopes may be parked, because `bb.sdk.threads.archive` cascades to
  * all descendants regardless of workspace.
  */
 export function canSettleWorkspaceTab(
-  tab: Pick<WorkspaceTab, "thread" | "children" | "externalChildren">,
+  tab: Pick<
+    WorkspaceTab,
+    "thread" | "children" | "externalChildren" | "promotedLocalDescendants"
+  >,
   canPark: (thread: PluginSidebarThread) => boolean,
 ): boolean {
   return (
-    canPark(tab.thread) &&
-    (tab.children ?? []).every((child) => canPark(child.thread)) &&
-    (tab.externalChildren ?? []).every((child) => canPark(child.thread))
+    isThreadParkable(tab.thread, canPark) &&
+    (tab.children ?? []).every((child) =>
+      isThreadParkable(child.thread, canPark),
+    ) &&
+    (tab.promotedLocalDescendants ?? []).every((child) =>
+      isThreadParkable(child.thread, canPark),
+    ) &&
+    (tab.externalChildren ?? []).every((child) =>
+      isThreadParkable(child.thread, canPark),
+    )
   );
 }
 
 /**
- * True when the root and its same-workspace descendants may be snoozed.
+ * True when the root and its direct same-workspace family may be snoozed.
  * Snoozing lives purely in Harbor's lifecycle table without archiving in bb, so
- * live external descendants stay active and promote cleanly in their workspace.
+ * live external descendants and already-promoted local grandchildren stay open.
  */
 export function canSnoozeWorkspaceTab(
   tab: Pick<WorkspaceTab, "thread" | "children">,
   canPark: (thread: PluginSidebarThread) => boolean,
 ): boolean {
   return (
-    canPark(tab.thread) &&
-    (tab.children ?? []).every((child) => canPark(child.thread))
+    isThreadParkable(tab.thread, canPark) &&
+    (tab.children ?? []).every((child) =>
+      isThreadParkable(child.thread, canPark),
+    )
   );
 }
 
 /** Cascade-safe parking predicate shared by settle and bulk-close guards. */
 export function canParkWorkspaceTab(
-  tab: Pick<WorkspaceTab, "thread" | "children" | "externalChildren">,
+  tab: Pick<
+    WorkspaceTab,
+    "thread" | "children" | "externalChildren" | "promotedLocalDescendants"
+  >,
   canPark: (thread: PluginSidebarThread) => boolean,
 ): boolean {
   return canSettleWorkspaceTab(tab, canPark);
@@ -210,18 +239,24 @@ export function canParkWorkspaceTab(
 
 /** Explains why settle or snooze is disabled on a workspace tab with exact 2nd-line copy. */
 export function explainWorkspaceTabParkBlocker(
-  tab: Pick<WorkspaceTab, "thread" | "children" | "externalChildren">,
+  tab: Pick<
+    WorkspaceTab,
+    "thread" | "children" | "externalChildren" | "promotedLocalDescendants"
+  >,
   options: {
     readonly closable: boolean;
     readonly canPark: (thread: PluginSidebarThread) => boolean;
   },
 ): WorkspaceTabParkBlocker {
-  const selfParkable = options.canPark(tab.thread);
+  const selfParkable = isThreadParkable(tab.thread, options.canPark);
   const localChildrenParkable = (tab.children ?? []).every((child) =>
-    options.canPark(child.thread),
+    isThreadParkable(child.thread, options.canPark),
+  );
+  const promotedLocalParkable = (tab.promotedLocalDescendants ?? []).every(
+    (child) => isThreadParkable(child.thread, options.canPark),
   );
   const externalChildrenParkable = (tab.externalChildren ?? []).every((child) =>
-    options.canPark(child.thread),
+    isThreadParkable(child.thread, options.canPark),
   );
 
   const canSnooze = selfParkable && localChildrenParkable;
@@ -231,17 +266,19 @@ export function explainWorkspaceTabParkBlocker(
       ? "Active subthread is working or waiting"
       : null;
 
+  const sameWorkspaceSettleParkable =
+    localChildrenParkable && promotedLocalParkable;
   const canSettle =
     options.closable &&
     !tab.thread.isPinned &&
     selfParkable &&
-    localChildrenParkable &&
+    sameWorkspaceSettleParkable &&
     externalChildrenParkable;
   const settleBlockedDetail = tab.thread.isPinned
     ? "Pinned conversations stay open"
     : !selfParkable
       ? "Thread is working or waiting"
-      : !localChildrenParkable
+      : !sameWorkspaceSettleParkable
         ? "Active subthread is working or waiting"
         : !externalChildrenParkable
           ? "Active subthread in another workspace is working or waiting"
@@ -270,8 +307,8 @@ function isIdleOrStaleStatus(kind: FamilyStatusPresentation["kind"]): boolean {
 
 /**
  * Returns non-pinned, non-active idle or stale root tab IDs eligible for batch
- * settle without cascade-archiving any working, waiting, failed, or unread
- * cross-workspace descendant.
+ * settle without cascade-archiving any working, waiting, failed, unread, or
+ * active promoted local / cross-workspace descendant.
  */
 export function idleSettleableTabIds(
   tabs: readonly WorkspaceTab[],
@@ -283,6 +320,18 @@ export function idleSettleableTabIds(
       if (tab.thread.isPinned) return false;
       if (tabContainsThread(tab, activeThreadId)) return false;
       if (!isIdleOrStaleStatus(tab.status.kind)) return false;
+      const promotedLocal = tab.promotedLocalDescendants ?? [];
+      if (
+        activeThreadId !== null &&
+        promotedLocal.some((child) => child.thread.id === activeThreadId)
+      ) {
+        return false;
+      }
+      if (
+        !promotedLocal.every((child) => isIdleOrStaleStatus(child.status.kind))
+      ) {
+        return false;
+      }
       const externalChildren = tab.externalChildren ?? [];
       if (
         activeThreadId !== null &&
@@ -410,6 +459,9 @@ export function resolveHeaderBackTarget(input: {
     };
   }
   if (
+    activeFamily.kind === "attached" &&
+    !activeFamily.isChild &&
+    activeFamily.activeThread.parentThreadId === null &&
     captainMember !== undefined &&
     captainMember !== null &&
     captainMember.origin === "adopted" &&
@@ -500,12 +552,15 @@ function collectMatchedAncestors(
 function matchesExternalChild(
   entry: WorkspaceTabExternalChild,
   normalizedQuery: string,
+  skipRootParentTitleId?: string,
 ): boolean {
   return (
     entry.thread.displayTitle.toLowerCase().includes(normalizedQuery) ||
-    (entry.immediateParentTitle?.toLowerCase().includes(normalizedQuery) ??
-      false) ||
-    entry.scopeLabel.toLowerCase().includes(normalizedQuery)
+    entry.scopeLabel.toLowerCase().includes(normalizedQuery) ||
+    ((skipRootParentTitleId === undefined ||
+      entry.immediateParentId !== skipRootParentTitleId) &&
+      (entry.immediateParentTitle?.toLowerCase().includes(normalizedQuery) ??
+        false))
   );
 }
 
@@ -628,7 +683,13 @@ export function filterWorkspaceTabFamilies(
         externalChild.thread.id,
         externalChild.immediateParentId ?? externalChild.thread.parentThreadId,
       );
-      if (matchesExternalChild(externalChild, normalized)) {
+      if (
+        matchesExternalChild(
+          externalChild,
+          normalized,
+          matchedSelf ? tab.thread.id : undefined,
+        )
+      ) {
         directMatches.add(externalChild.thread.id);
       }
     }

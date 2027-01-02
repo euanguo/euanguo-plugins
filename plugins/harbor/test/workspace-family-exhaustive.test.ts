@@ -6,8 +6,10 @@ import type {
 } from "@get-bb/plugin-sdk/app";
 
 import { BOT_PROVIDER_ID } from "../lib/domain/bots.ts";
+import { threadIsWorking } from "../lib/domain/inbox.ts";
 import { buildInboxView } from "../lib/domain/inbox-view.ts";
 import {
+  canPark,
   resolveShelf,
   type ThreadLifecycleRow,
   type ThreadShelf,
@@ -148,18 +150,10 @@ function makeShelfFor(
     resolveShelf(
       rows.get(thread.id),
       {
-        hasPendingInteraction: thread.hasPendingInteraction,
-        isWorking:
-          thread.indicator === "runtime" ||
-          thread.indicator === "workflow" ||
-          thread.indicator === "background-agent" ||
-          thread.indicator === "background-command" ||
-          thread.indicator === "plan-mode" ||
-          thread.indicator === "working-draft" ||
-          thread.activity.workflows > 0 ||
-          thread.activity.backgroundAgents > 0 ||
-          thread.activity.backgroundCommands > 0 ||
-          thread.activity.planMode > 0,
+        hasPendingInteraction:
+          thread.hasPendingInteraction ||
+          thread.indicator === "waiting-for-input",
+        isWorking: threadIsWorking(thread),
         isUnread: thread.isUnread,
         latestAttentionAt: thread.latestAttentionAt,
       },
@@ -167,20 +161,14 @@ function makeShelfFor(
     );
 }
 
+/** Matches production `hooks/use-harbor-state.ts` `canPark(signalsFor(thread))`. */
 function threadCanPark(thread: PluginSidebarThread): boolean {
-  return (
-    !thread.hasPendingInteraction &&
-    thread.indicator !== "runtime" &&
-    thread.indicator !== "workflow" &&
-    thread.indicator !== "background-agent" &&
-    thread.indicator !== "background-command" &&
-    thread.indicator !== "plan-mode" &&
-    thread.indicator !== "waiting-for-input" &&
-    thread.activity.workflows === 0 &&
-    thread.activity.backgroundAgents === 0 &&
-    thread.activity.backgroundCommands === 0 &&
-    thread.activity.planMode === 0
-  );
+  return canPark({
+    hasPendingInteraction: thread.hasPendingInteraction,
+    isWorking: threadIsWorking(thread),
+    isUnread: thread.isUnread,
+    latestAttentionAt: thread.latestAttentionAt,
+  });
 }
 
 const ENVIRONMENTS: Readonly<Record<string, WorkspaceEnvironmentDescriptor>> = {
@@ -1588,6 +1576,372 @@ describe("Axis E: cascade-safe settle vs snooze, idle batch guard, and park bloc
         settleBlockedDetail: null,
         snoozeBlockedDetail: null,
       },
+    );
+  });
+
+  it("R2-P1: blocks cascade settle and idle cleanup across settled/snoozed/archived/hidden bridges when promoted local grandchild is active, waiting-for-input, or focused, while allowing snooze and preserving I1", () => {
+    const bridgeKinds = ["settled", "snoozed", "archived", "hidden"] as const;
+
+    for (const kind of bridgeKinds) {
+      const activeFocus = makeThread(
+        `thr_focus_${kind}`,
+        "proj_sample0001",
+        "env_checkout",
+        { createdAt: 1 },
+      );
+      const root = makeThread(
+        `thr_root_p1_${kind}`,
+        "proj_sample0001",
+        "env_checkout",
+        { createdAt: 2 },
+      );
+      const bridge = makeThread(
+        `thr_bridge_p1_${kind}`,
+        "proj_sample0001",
+        "env_checkout",
+        {
+          parentThreadId: root.id,
+          createdAt: 3,
+          isArchived: kind === "archived" || kind === "settled",
+          isHidden: kind === "hidden",
+        },
+      );
+      const grandWorking = makeThread(
+        `thr_grand_work_${kind}`,
+        "proj_sample0001",
+        "env_checkout",
+        {
+          parentThreadId: bridge.id,
+          createdAt: 4,
+          indicator: kind === "hidden" ? "waiting-for-input" : "runtime",
+        },
+      );
+      const grandIdle = makeThread(
+        `thr_grand_idle_${kind}`,
+        "proj_sample0001",
+        "env_checkout",
+        {
+          parentThreadId: bridge.id,
+          createdAt: 5,
+        },
+      );
+      const greatChildWaiting = makeThread(
+        `thr_great_wait_${kind}`,
+        "proj_sample0001",
+        "env_checkout",
+        {
+          parentThreadId: grandIdle.id,
+          createdAt: 6,
+          indicator: "waiting-for-input",
+        },
+      );
+      const rows = new Map<string, ThreadLifecycleRow>();
+      if (kind === "settled") {
+        rows.set(bridge.id, {
+          threadId: bridge.id,
+          settledAt: NOW - 5_000,
+          snoozedUntil: null,
+          snoozedAt: null,
+        });
+      } else if (kind === "snoozed") {
+        rows.set(bridge.id, {
+          threadId: bridge.id,
+          settledAt: null,
+          snoozedUntil: NOW + 60_000,
+          snoozedAt: NOW - 5_000,
+        });
+      }
+      const opts = {
+        parkedThreadIds: new Set(rows.keys()),
+        shelfFor: makeShelfFor(rows, NOW),
+      };
+
+      // Case A: working or waiting-for-input promoted local grandchild blocks settle & idle cleanup, allows snooze, keeps I1 inactive.
+      const threadsA = [activeFocus, root, bridge, grandWorking];
+      const tabsA = workspaceTabs(threadsA, KEY_APP, activeFocus.id, INDEX, NOW, opts);
+      const rootTabA = tabsA.find((entry) => entry.thread.id === root.id);
+      assert.ok(rootTabA);
+      assert.equal(rootTabA.status.kind, "inactive");
+      assert.equal(rootTabA.childCount, 0);
+      assert.equal(rootTabA.externalChildCount, 0);
+      assert.deepEqual(
+        rootTabA.promotedLocalDescendants?.map((entry) => entry.thread.id),
+        [grandWorking.id],
+      );
+      assert.equal(canSnoozeWorkspaceTab(rootTabA, threadCanPark), true);
+      assert.equal(canSettleWorkspaceTab(rootTabA, threadCanPark), false);
+      assert.equal(canParkWorkspaceTab(rootTabA, threadCanPark), false);
+      assert.deepEqual(
+        explainWorkspaceTabParkBlocker(rootTabA, {
+          closable: true,
+          canPark: threadCanPark,
+        }),
+        {
+          canSettle: false,
+          canSnooze: true,
+          settleBlockedDetail: "Active subthread is working or waiting",
+          snoozeBlockedDetail: null,
+        },
+      );
+      assert.deepEqual(idleSettleableTabIds(tabsA, activeFocus.id, threadCanPark), []);
+
+      // Case B: idle promoted local grandchild is focused (activeThreadId === grandIdle.id) -> excludes root from idleSettleableTabIds!
+      const threadsFocus = [activeFocus, root, bridge, grandIdle];
+      const tabsFocus = workspaceTabs(
+        threadsFocus,
+        KEY_APP,
+        grandIdle.id,
+        INDEX,
+        NOW,
+        opts,
+      );
+      assert.deepEqual(
+        idleSettleableTabIds(tabsFocus, grandIdle.id, threadCanPark),
+        [activeFocus.id],
+      );
+
+      // Case C: idle promoted local grandchild with a waiting-for-input local great-grandchild blocks settle (even with raw production canPark).
+      const threadsDeep = [activeFocus, root, bridge, grandIdle, greatChildWaiting];
+      const tabsDeep = workspaceTabs(
+        threadsDeep,
+        KEY_APP,
+        activeFocus.id,
+        INDEX,
+        NOW,
+        opts,
+      );
+      const rootTabDeep = tabsDeep.find((entry) => entry.thread.id === root.id);
+      assert.ok(rootTabDeep);
+      assert.deepEqual(
+        rootTabDeep.promotedLocalDescendants?.map((entry) => entry.thread.id),
+        [grandIdle.id, greatChildWaiting.id],
+      );
+      assert.equal(canSettleWorkspaceTab(rootTabDeep, threadCanPark), false);
+      assert.equal(canSnoozeWorkspaceTab(rootTabDeep, threadCanPark), true);
+      assert.equal(
+        explainWorkspaceTabParkBlocker(rootTabDeep, {
+          closable: true,
+          canPark: threadCanPark,
+        }).settleBlockedDetail,
+        "Active subthread is working or waiting",
+      );
+      assert.deepEqual(
+        idleSettleableTabIds(tabsDeep, activeFocus.id, threadCanPark),
+        [],
+      );
+    }
+
+    // Precedence check: SameWorkspace promotedLocalDescendants beats External blocker, while Pinned beats all.
+    const rootPrec = makeThread("thr_prec_root", "proj_sample0001", "env_checkout", {
+      createdAt: 1,
+    });
+    const bridgePrec = makeThread(
+      "thr_prec_bridge",
+      "proj_sample0001",
+      "env_checkout",
+      {
+        parentThreadId: rootPrec.id,
+        isArchived: true,
+        createdAt: 2,
+      },
+    );
+    const grandPrec = makeThread("thr_prec_grand", "proj_sample0001", "env_checkout", {
+      parentThreadId: bridgePrec.id,
+      indicator: "waiting-for-input",
+      createdAt: 3,
+    });
+    const extPrec = makeThread("thr_prec_ext", "proj_sample0001", "env_wt_checkout", {
+      parentThreadId: rootPrec.id,
+      indicator: "runtime",
+      createdAt: 4,
+    });
+    const precTab = workspaceTabs(
+      [rootPrec, bridgePrec, grandPrec, extPrec],
+      KEY_APP,
+      rootPrec.id,
+      INDEX,
+      NOW,
+    ).find((entry) => entry.thread.id === rootPrec.id);
+    assert.ok(precTab);
+    assert.equal(
+      explainWorkspaceTabParkBlocker(precTab, {
+        closable: true,
+        canPark: threadCanPark,
+      }).settleBlockedDetail,
+      "Active subthread is working or waiting",
+    );
+  });
+
+  it("R2-P2-1: keeps all local children when searching a root title that matches direct external immediateParentTitle", () => {
+    const root = makeThread("thr_rel_root", "proj_sample0001", "env_checkout", {
+      displayTitle: "Release Plan",
+      createdAt: 1,
+    });
+    const localBackend = makeThread(
+      "thr_rel_backend",
+      "proj_sample0001",
+      "env_checkout",
+      {
+        parentThreadId: root.id,
+        displayTitle: "Backend Task",
+        createdAt: 2,
+      },
+    );
+    const externalUi = makeThread(
+      "thr_rel_ui",
+      "proj_sample0001",
+      "env_wt_checkout",
+      {
+        parentThreadId: root.id,
+        displayTitle: "UI Branch",
+        createdAt: 3,
+      },
+    );
+    const tabs = workspaceTabs(
+      [root, localBackend, externalUi],
+      KEY_APP,
+      root.id,
+      INDEX,
+      NOW,
+      { projectNames: PROJECT_NAMES },
+    );
+
+    const rootSearch = filterWorkspaceTabFamilies(tabs, "release");
+    assert.equal(rootSearch.length, 1);
+    assert.equal(rootSearch[0]?.matchedSelf, true);
+    assert.equal(rootSearch[0]?.forceExpand, false);
+    assert.deepEqual(
+      rootSearch[0]?.visibleChildren.map((entry) => entry.thread.id),
+      [localBackend.id],
+    );
+    assert.deepEqual(
+      rootSearch[0]?.visibleExternalChildren?.map((entry) => entry.thread.id),
+      [externalUi.id],
+    );
+
+    // Direct match on external displayTitle still filters and force-expands cleanly.
+    const extSearch = filterWorkspaceTabFamilies(tabs, "ui branch");
+    assert.equal(extSearch.length, 1);
+    assert.equal(extSearch[0]?.matchedSelf, false);
+    assert.equal(extSearch[0]?.forceExpand, true);
+    assert.deepEqual(extSearch[0]?.visibleChildren, []);
+    assert.deepEqual(
+      extSearch[0]?.visibleExternalChildren?.map((entry) => entry.thread.id),
+      [externalUi.id],
+    );
+  });
+
+  it("R2-P2-2: returns null instead of falling back to adopted Captain when orphanReason is missing", () => {
+    const captainMember = {
+      captainThreadId: "thr_captain_adopted",
+      captainTitle: "Captain Main",
+      origin: "adopted" as const,
+    };
+    const standaloneMissing = makeThread(
+      "thr_missing_solo",
+      "proj_sample0001",
+      "env_checkout",
+      {
+        parentThreadId: "thr_deleted_parent",
+        displayTitle: "Missing Solo",
+        createdAt: 1,
+      },
+    );
+    const extUnderMissing = makeThread(
+      "thr_missing_ext",
+      "proj_sample0001",
+      "env_wt_checkout",
+      {
+        parentThreadId: standaloneMissing.id,
+        displayTitle: "Ext Under Missing",
+        createdAt: 2,
+      },
+    );
+
+    // Standalone orphan-child with missing parent -> strictly null.
+    const soloTabs = workspaceTabs(
+      [standaloneMissing],
+      KEY_APP,
+      standaloneMissing.id,
+      INDEX,
+      NOW,
+    );
+    assert.equal(
+      resolveHeaderBackTarget({
+        activeFamily: resolveActiveFamily(
+          soloTabs,
+          [standaloneMissing],
+          standaloneMissing.id,
+        ),
+        activeThreadId: standaloneMissing.id,
+        captainMember,
+      }),
+      null,
+    );
+
+    // Compound attached orphan with missing parent (parentThreadId !== null) -> strictly null.
+    const compoundThreads = [standaloneMissing, extUnderMissing];
+    const compoundTabs = workspaceTabs(
+      compoundThreads,
+      KEY_APP,
+      standaloneMissing.id,
+      INDEX,
+      NOW,
+    );
+    const compoundActive = resolveActiveFamily(
+      compoundTabs,
+      compoundThreads,
+      standaloneMissing.id,
+    );
+    assert.equal(compoundActive.kind, "attached");
+    assert.equal(
+      resolveHeaderBackTarget({
+        activeFamily: compoundActive,
+        activeThreadId: standaloneMissing.id,
+        captainMember,
+      }),
+      null,
+    );
+  });
+
+  it("R2-P3-1: aligns visitExternal parkedThreadIds handling with liveInWorkspace when shelfFor is omitted", () => {
+    const root = makeThread("thr_p3_root", "proj_sample0001", "env_checkout", {
+      createdAt: 1,
+    });
+    const parkedArchivedExt = makeThread(
+      "thr_p3_parked_ext",
+      "proj_sample0001",
+      "env_wt_checkout",
+      {
+        parentThreadId: root.id,
+        isArchived: true,
+        createdAt: 2,
+      },
+    );
+    const unparkedArchivedExt = makeThread(
+      "thr_p3_plain_arch_ext",
+      "proj_sample0001",
+      "env_wt_notify",
+      {
+        parentThreadId: root.id,
+        isArchived: true,
+        createdAt: 3,
+      },
+    );
+
+    const tabs = workspaceTabs(
+      [root, parkedArchivedExt, unparkedArchivedExt],
+      KEY_APP,
+      root.id,
+      INDEX,
+      NOW,
+      {
+        parkedThreadIds: new Set([parkedArchivedExt.id]),
+      },
+    );
+    assert.deepEqual(
+      tabs[0]?.externalChildren?.map((entry) => entry.thread.id),
+      [parkedArchivedExt.id],
     );
   });
 });
