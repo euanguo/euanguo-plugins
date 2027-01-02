@@ -199,72 +199,110 @@ plus bounded `TabShapeMemory` stores (keyed by `scopeKey`, `stripLeft`, and
 horizontal and vertical split panes.
 
 Sidebar rollups, title-bar attention chips, and header tabs share one pure
-visible-family resolver (`lib/domain/workspace-family-view.ts` —
-`resolveWorkspaceFamilies`, `shouldSurfaceThread`, `visibleRootOf`,
-`resolveLandingThreadId`) plus `useEffectiveWorkspaceOwnership()` (gating
+visible-family resolver (`lib/domain/workspace-family-view.ts` and
+`lib/domain/workspace-family-nav.ts` — `resolveWorkspaceFamilies`,
+`shouldSurfaceThread`, `visibleRootOf`, `resolveLandingThreadId`,
+`resolveHeaderBackTarget`) plus `useEffectiveWorkspaceOwnership()` (gating
 `repoFacts.workspaceOwnership` strictly on `workspaceOwnership === "filesystem"`)
 and `mergeSettledThreads` (keeping settled archived parents addressable for
 `Back to parent`). Both sides apply per-thread shelf filtering before upward
 promotion (keeping the opened `currentThreadId` visible so parked views stay
 intact), surface `isHidden` threads only when opened or carrying an actionable
-signal (`failed` / `needs-you` / `working` / `unread`), resolve dirty parent
-cycles deterministically without double-counting, and split families whenever
-the parent is archived, settled, snoozed, quiet-hidden, missing, or in another
-project/workspace (`orphanReason` + optional `externalParent`). `tree.ts`
-backfills `refsByKey` from `workspaceIndex.byKey` when two projects share one
-physical directory in `claimed` mode so no family drops silently. `canParkWorkspaceTab`
-blocks close/settle/snooze whenever any live descendant is unparkable.
+signal (`failed` / `needs-you` / `working` / `unread`), resolve both
+same-workspace and cross-workspace parent cycles deterministically at the
+lexicographically smallest thread ID (`findParentCycleAnchors`), and split
+families whenever the parent is archived, settled, snoozed, quiet-hidden,
+missing, or in another project/workspace (`orphanReason` + optional
+`externalParent`). To keep strict `I1` parity between sidebar rollups and
+header tabs, `tab.children`, `tab.status`, `computeHiddenAttention`, and the
+`All (N)` workspace dot aggregate only same-workspace `[root, ...children]`,
+while `resolveWorkspaceFamilies` additionally walks full `allByParent`
+(bridging across intermediate settled, snoozed, archived, or hidden nodes) to
+populate optional cross-workspace and cross-project `externalChildren` (with
+human-readable `projectNames` labels), `totalChildCount`, and
+`allChildrenStatus`. `tree.ts` backfills `refsByKey` from `workspaceIndex.byKey`
+when two projects share one physical directory in `claimed` mode so no family
+drops silently. Because `bb.sdk.threads.archive` cascades across all
+descendants regardless of workspace, `canSettleWorkspaceTab` and
+`idleSettleableTabIds` guard root + same-workspace + promoted local +
+`externalChildren` (whereas `canSnoozeWorkspaceTab` guards only root + direct
+same-workspace children), and `explainWorkspaceTabParkBlocker` shares its five
+blocker copy constants with `harbor-thread-action-builders.ts`.
 The desktop strip keeps pinned tabs left-fixed by `pinSortKey` (numeric
 `pinnedAt` fallback) and sorts unpinned tabs strictly `created-desc` (tie-break
 `id` ascending) so clicking or reading a tab never reshuffles the strip
-(`safeLastReadAt` guards any `0` read timestamps); already-pinned orphan roots
-remain unpinnable. Workspace landing targets (`workspaceOpenTarget`,
-`workspaceSwitchTarget`, `untitledCloseTarget`) share one priority order:
-`failed` lead → `needs-you` lead → valid `lastActiveId` (including promoted
-orphan roots and descendants) → `working` lead → `tabs[0]` (newest visible).
-When actionable tabs scroll outside `<ScrollStrip>`, a pinned
-`OverflowAttentionPill` (`@bb-ui/button` + `HarborTooltip` +
-`FamilyStatusIcon`) appears beside `All (N)` to jump and reveal them, and
-`All (N)` carries a matching status dot whenever the workspace is active.
+(`safeLastReadAt` guards any `0` read timestamps); all real root tabs,
+including promoted orphan roots, may be pinned (`canPinWorkspaceTab`).
+Workspace landing targets (`workspaceOpenTarget`, `workspaceSwitchTarget`,
+`untitledCloseTarget`) share one priority order: `failed` lead → `needs-you`
+lead → valid `lastActiveId` (including promoted orphan roots and descendants) →
+`working` lead → `tabs[0]` (newest visible). When actionable tabs scroll
+outside `<ScrollStrip>`, a pinned `OverflowAttentionPill` (`@bb-ui/button` +
+`HarborTooltip` + `FamilyStatusIcon`) appears beside `All (N)` to jump and
+reveal them, and `All (N)` carries a matching status dot whenever the workspace
+is active.
 
-The header is a family tree, never a flat duplicate list. The main desktop strip
-locks to visible root tabs (including promoted orphan roots, marked with a
-`CornerUpLeft` origin indicator and never pinnable, while still showing their
-own `Workflow N` pill and contextual sub-bar if they have same-workspace
-children). A status-tinted
-`Workflow N` pill opens the whole tree as a native BB menu, while the active
-family gets a 32px contextual sub-bar directly beneath the strip; the tab-shape
-hook measures only the 36px tab row, so the cutout still blends into the
-sub-bar's `bg-background` surface. The sub-bar pins a compact `Main` pill
-outside its horizontally scrollable (including vertical-wheel-to-horizontal
-translation) `ScrollStrip`, orders sibling descendants newest-first in DFS tree
-order so newly spawned subthreads stay visible up front, and adds an `All N`
-overflow trigger pinned on the right for families with five or more children. An
-orphan root whose parent is archived, settled, snoozed, missing, or
-in another project/workspace shows a direct **Back to parent** affordance (and
-keeps its own `Main` + child pills when it owns same-workspace descendants). Compact panes and phones keep one
-`h-9`/`min-h-12` bar: the left control uses `@bb-ui/button` (`variant="ghost" size="icon"`)
-so `+` and monochrome **Back** match the rest of the host header's square icon chrome,
-and a split pill offers the full workspace switcher plus a 48×40px `Workflow N`
-trigger. On phones both halves of the split pill drive one shared touch bottom
-drawer (`AllConversationsMenu`) with single-sheet drill-down: Level 1 stays a
-clean root list (with one muted `↳` active-child line under the active family,
-a lightweight `⑂ N ›` drill control, and a compact trailing `⋯` toggle on touch
-that expands a single-row labeled `Pin / Snooze / Settle` action bar inside the
-same card without nested borders so mobile keeps full parity with desktop hover
-actions), while tapping `⑂ N ›` or the right
-`Workflow N` half switches that same sheet in place to Level 2
-(`FamilyDrilldownBody`) — a `‹ All conversations` back header, a framed `Main`
-parent card, a dedicated `Children (N)` list using pure Tailwind depth classes
-(`pl-2`–`pl-11`) because compact drawer rows strip inline styles, and a family
-search box above eight children. Global search in Level 1 covers roots and
-children using the total live thread count and groups matching children in a
-tinted nested block under each matched root. Whenever Harbor's workspace header strip is visible
-for the active thread, Harbor's composer-row `FamilySegment` automatically
-yields so the screen never shows duplicate Harbor family chips; it reappears
-only when the header strip is disabled or unavailable. `Alt+ArrowUp` /
-`Alt+ArrowLeft` / `Alt+ArrowRight` move through the family only when focus is
-outside inputs and overlays.
+The header is a family tree driven by a three-axis responsive layout hook
+(`components/header/use-workspace-header-layout.ts`: `isCompactViewport`
+`<= 767px`, `isNarrowPane` `520/560px` container hysteresis, and
+`isCoarsePointer` `(pointer: coarse)` across all widths including `768×1024`
+tablets). Desktop narrow split panes (`isNarrowPane && !isCompactViewport &&
+!isCoarsePointer`) collapse into the compact switcher pill while preserving
+fine-pointer `28px` buttons and floating Radix menus, whereas coarse tablets
+and phones keep `36×36` (`[@media(pointer:coarse)]:size-9`) icon controls and
+`gap-2` (`8px`) clearance. The main desktop strip locks to visible root tabs
+(including promoted orphan roots marked with a `CornerUpLeft` origin indicator
+and pinnable like any other root). Every root tab wraps in
+`<HarborThreadContextMenu>` with tab-local `Close others / left / right`
+(`inline`, carrying explainable disabled `detail` copy), renders a
+`Workflow <totalChildCount>` pill tinted by `allChildrenStatus` whenever local
+or external children exist, and on coarse pointers renders a dedicated
+non-overlapping status slot plus an active-tab-only `size-7` inline `X` close
+button separated by `[@media(pointer:coarse)]:gap-2` (inactive coarse tabs omit
+inline `X` to prevent accidental closes). Beneath the strip, the contextual
+`WorkspaceFamilySubbar` renders when `totalTabChildCount > 0` or an orphan root
+has an `externalParent`: it pins `Main` outside `<ScrollStrip>`, wraps `Main`,
+every local child pill (`depth >= 2` with `ChevronRight` and `via <parent>`
+tooltip), and every dashed/tinted cross-workspace/cross-project external child
+pill (`ArrowUpRight` + monospace `scopeLabel`) in `<HarborThreadContextMenu>`,
+and pins an `All N` overflow menu on the right at `totalChildCount >= 4` or
+horizontal scroll overflow.
+
+Compact panes and phones use the `H3` single bar (`min-h-12 gap-2 px-2 py-1`):
+a `@bb-ui/button` (`variant="ghost" size="icon"`) leading `+` or monochrome
+`ArrowLeft` Back button resolved by `resolveHeaderBackTarget` (covering native
+parents, promoted orphan `externalParent`, and `adopted` Captain crew), a
+center split pill (`WorkspaceTabSwitcher`) with two-line subtitle (`◎ <Captain>`,
+`↑ <parent> · <reason>`, or `Parent unavailable`) and right `Workflow N`
+(`totalChildCount`) trigger, and a `gap-2` trailing cluster of at most two
+buttons: `[Thread ⋯]` (`<HarborThreadActionsButton>`, omitted on `untitled`
+`NewChatPage`) + `<WorkspaceMenu>` (`FolderGit` for git repos/worktrees or
+`Folder` otherwise — never `MoreHorizontal` — consolidating `New conversation
+in workspace`, `Open Feature Hub`, `Open Captain (N pending)`, and `All changes`
+at the top with pending/changes badges; wide desktop `WorkspaceMenu` omits
+those inline duplicates; virtual `__bots__` / `__no_workspace__` scopes render
+`Captain` beside `[Thread ⋯]`). Both halves of the mobile split pill drive one
+shared three-level single-sheet drawer (`AllConversationsMenu` +
+`all-conversations-row.tsx` + `all-conversations-actions.tsx` +
+`workspace-family-menu.tsx`): Level 1 (`Conversations` + count + `+ New chat`
+button, `min-h-11` primary rows, `min-h-9` `mr-2` family drill chips, and
+`size-9` trailing `⋯` buttons on every root and search-expanded local/external
+child row), Level 2 (`FamilyDrilldownBody`: `Back to parent` or `Parent
+unavailable`, `Main` card, `Children (M)` with pure Tailwind depth classes
+`pl-2`–`pl-11` and `↳ <immediateParent>` subtitles, `In other workspaces (K)`
+with `ArrowUpRight` + monospace `scopeLabel`, and per-row `⋯`), and Level 3
+(`ThreadActionDrilldownBody` backed by `experimental_useThreadActions` +
+tab-local `Close others / left / right`, grouped separators, 2nd-line disabled
+`detail`, inline `choices` sub-step, and `<RenameDialog>` hoisted above `<Menu>`
+so closing the menu never unmounts rename dialogs). `WorkspaceBreadcrumb`
+supports coarse-pointer tap-to-rename when no sibling workspaces exist.
+Whenever Harbor's workspace header strip renders at least one tab for the
+active thread (including virtual `__bots__` and `__no_workspace__:<projectId>`
+scopes via `resolveFamilySegmentVisibility`), Harbor's composer-row
+`FamilySegment` yields so the screen never duplicates family chips.
+`Alt+ArrowUp` follows `resolveHeaderBackTarget` (including adopted Captain
+crew), and `Alt+ArrowLeft` / `Alt+ArrowRight` cycle attached family members
+when focus is outside inputs and overlays.
 
 **Feature Hub** is the single multi-repo orchestration workbench with three
 focused tabs: **Threads** (feature thread board with urgent `Needs you` and
@@ -394,17 +432,33 @@ than a parallel custom UI kit:
   third-party theme selectors (`data-radix-*`, `[data-tab-pill]`,
   `ResponsiveDrawerShell`).
 - Host-delegated thread menus and machine glyphs:
-  - Sidebar thread rows (`ThreadRowMenu` in
-    `components/inbox/thread-menu-items.tsx`) wrap host
-    `experimental_ThreadActionsContextMenu` (preserving built-in Open, Split,
-    Copy link, Mark read, Pin, Rename, Archive, Delete, third-party
-    `threadActions`, and multi-row `experimental_bulkThreads` bulk menus) while
-    attaching Harbor-only items (`Toggle children`, `Copy thread ID`, Feature
-    Hub link/unlink, `Snooze`, `Settle`, `Un-settle thread`) via `inline` and keeping
-    `overlayCoordinator` mutual exclusion, `dragging` suppression, and Harbor's
-    `RenameDialog`. Feature Hub thread cards (`FeatureThreadCard`) add a `⋯`
-    button powered by `experimental_ThreadActionsMenu` (pointer-events-disabled
-    when hidden on desktop; inline-visible on coarse touch devices).
+  - Harbor registers six universal `app.slots.experimental_threadAction` items
+    (`harbor-copy-id`, `harbor-feature-hub`, `harbor-feature-link`,
+    `harbor-snooze-tomorrow`, `harbor-settle`, `harbor-wake`) in `app.tsx`
+    backed by `useHarborThreadActionData` (`components/inbox/harbor-thread-actions.ts`)
+    and pure `harbor-thread-action-builders.ts` alongside W4's `captain-role`
+    and `captain-crew`. `WorkspaceTabs` registers its active-pane root-tab
+    settle guard and neighbour-first handoff via
+    `registerWorkspaceSettleInterceptor` (`lib/ui/workspace-settle-handoff.ts`)
+    so settling a root tab from any menu enforces pinned / sole-tab /
+    cascade-safe descendant guards and switches to the neighbour before
+    settling, and both `HarborThreadHeaderTitle` and `WorkspaceTabs` invoke
+    `useConsumePendingFeatureHubOpen` so cross-thread Feature Hub opens land
+    reliably even if another plugin owns `experimental_threadHeaderTitle`.
+  - `<HarborThreadContextMenu>` (`components/inbox/thread-menu-items.tsx`,
+    wrapping host `experimental_ThreadActionsContextMenu` + sibling
+    `RenameDialog` + `overlayCoordinator`) backs sidebar rows (`ThreadRowMenu`,
+    passing only tree-row-local `harbor-toggle-children` via `inline`),
+    desktop `WorkspaceTabItem` tabs, and `WorkspaceFamilySubbar` pills;
+    `<HarborThreadActionsButton>` (`experimental_ThreadActionsMenu` + sibling
+    `RenameDialog`) backs surfaces outside `<Menu>` such as the compact header
+    `[Thread ⋯]` button, while menus inside `<Menu>` (`AllConversationsMenu`
+    and `WorkspaceFamilyMenu`) transition in-place to Level-3
+    `ThreadActionDrilldownBody` (`experimental_useThreadActions`) to prevent
+    nested overlay self-destruction. Feature Hub thread cards
+    (`FeatureThreadCard`) keep a `⋯` button powered by
+    `experimental_ThreadActionsMenu` (pointer-events-disabled when hidden on
+    desktop; inline-visible on coarse touch devices).
   - Host device pills (`HostDeviceBadge` in `components/inbox/row-metadata.tsx`)
     render `experimental_Icon` using `thread.host.experimental_icon` or
     `WorkspaceHostDescriptor.icon` (derived server-side in

@@ -24,18 +24,25 @@ import {
 } from "../../lib/domain/lifecycle.ts";
 import { threadHasAttentionSignal } from "../../lib/domain/rollup.ts";
 import {
+  PARK_BLOCK_EXTERNAL_SUBTHREAD,
+  PARK_BLOCK_LOCAL_SUBTHREAD,
+  PARK_BLOCK_SELF,
+  SETTLE_BLOCK_PINNED,
+  SETTLE_BLOCK_SOLE_TAB,
+} from "../../lib/domain/workspace-family-nav.ts";
+import {
   openTabWithRetry,
   type OpenTabRetryOptions,
 } from "../captain/captain-thread-action-builders.ts";
 import { resolveThreadFeature } from "../feature-hub/hub-tab-ref.ts";
 
-export const SETTLE_BLOCK_PINNED = "Pinned conversations stay open";
-export const SETTLE_BLOCK_SOLE_TAB = "Keep at least one conversation open";
-export const PARK_BLOCK_SELF = "Thread is working or waiting";
-export const PARK_BLOCK_LOCAL_SUBTHREAD =
-  "Active subthread is working or waiting";
-export const PARK_BLOCK_EXTERNAL_SUBTHREAD =
-  "Active subthread in another workspace is working or waiting";
+export {
+  PARK_BLOCK_EXTERNAL_SUBTHREAD,
+  PARK_BLOCK_LOCAL_SUBTHREAD,
+  PARK_BLOCK_SELF,
+  SETTLE_BLOCK_PINNED,
+  SETTLE_BLOCK_SOLE_TAB,
+};
 
 export const FEATURE_HUB_PENDING_OPEN_TTL_MS = 3_000;
 

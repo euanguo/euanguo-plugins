@@ -1,5 +1,25 @@
-import { experimental_useProviders as useProviders } from "@get-bb/plugin-sdk/app";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@bb-ui/button";
+import { Icon } from "@bb-ui/icon";
+import {
+  type PluginSidebarThread,
+  experimental_useProviders as useProviders,
+} from "@get-bb/plugin-sdk/app";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+
+import { WorkspaceTabShape } from "@/components/header/WorkspaceTabShape";
+import { buildWorkspaceTabLocalInlineActions } from "@/components/header/all-conversations-actions";
+import {
+  type WorkspaceHeaderLayout,
+  useWorkspaceHeaderLayout,
+} from "@/components/header/use-workspace-header-layout";
 import {
   WorkspaceCompactTabBar,
   WorkspaceTabSwitcher,
@@ -8,29 +28,27 @@ import { WorkspaceFamilySubbar } from "@/components/header/workspace-family-subb
 import {
   ACTIVE_TAB_CLASS,
   CLOSE_CLASS,
+  COARSE_CLOSE_CLASS,
   TAB_CLASS,
   WorkspaceTabItem,
 } from "@/components/header/workspace-tab-item";
-import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
-import { WorkspaceTabShape } from "@/components/header/WorkspaceTabShape";
 import {
   FamilyStatusIcon,
   familyStatusColor,
   familyStatusNeedsIcon,
 } from "@/components/inbox/family-status";
+import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
+import { ScrollStrip } from "@/components/ui/scroll-strip";
 import { HarborTooltip } from "@/components/ui/tooltip";
 import type { TabShapeController } from "@/hooks/tab-strip-motion";
 import { useTabStripScroll } from "@/hooks/use-tab-strip-scroll";
-import { useNarrowPane } from "@/hooks/use-narrow-pane";
-import { Button } from "@bb-ui/button";
-import { useMediaQuery } from "@bb-ui/hooks/use-media-query";
-import { Icon } from "@bb-ui/icon";
-import { ScrollStrip } from "@/components/ui/scroll-strip";
 import { familyStatusPresentation } from "@/lib/domain/family-status";
 import { rollupSummary } from "@/lib/domain/rollup";
-import type {
-  ActiveFamilyContext,
-  WorkspaceTab,
+import {
+  type ActiveFamilyContext,
+  type HeaderBackTarget,
+  type WorkspaceTab,
+  totalTabChildCount,
 } from "@/lib/domain/workspace-tabs";
 import { cn } from "@/lib/ui/utils";
 
@@ -58,6 +76,8 @@ export function WorkspaceTabStrip({
   activeThreadId,
   activeTabId = null,
   activeFamily = { kind: "none" },
+  backTarget,
+  allThreadsById,
   scopeKey = null,
   now = 0,
   untitled,
@@ -67,18 +87,23 @@ export function WorkspaceTabStrip({
   onCloseTab,
   onCloseUntitled,
   onTogglePin,
-  onSnooze,
   onCloseTabs,
   onBatchSettleIdle,
   onOpenThread,
   captainThreadIds,
   canParkTab,
+  canParkThread,
   trailing,
 }: {
   tabs: readonly WorkspaceTab[];
   activeThreadId: string | null;
   activeTabId?: string | null;
   activeFamily?: ActiveFamilyContext;
+  backTarget?: HeaderBackTarget | null;
+  allThreadsById?: ReadonlyMap<
+    string,
+    Pick<PluginSidebarThread, "parentThreadId">
+  >;
   scopeKey?: string | null;
   now?: number;
   untitled: boolean;
@@ -88,18 +113,23 @@ export function WorkspaceTabStrip({
   onCloseTab?(tab: WorkspaceTab): void;
   onCloseUntitled?(): void;
   onTogglePin?(tab: WorkspaceTab): void;
-  onSnooze?(tab: WorkspaceTab): void;
   onCloseTabs?(tabs: readonly WorkspaceTab[]): void;
   onBatchSettleIdle?(threadIds: readonly string[]): void;
   onOpenThread?(threadId: string): void;
   captainThreadIds?: ReadonlySet<string>;
   canParkTab?(tab: WorkspaceTab): boolean;
-  trailing?: ReactNode;
+  canParkThread?(thread: PluginSidebarThread): boolean;
+  trailing?: ReactNode | ((layout: WorkspaceHeaderLayout) => ReactNode);
 }) {
   const closable = tabs.length + (untitled ? 1 : 0) > 1;
-  const compactViewport = useMediaQuery("(width <= 767px)");
-  const { ref: stripRef, narrow: narrowPane } = useNarrowPane();
-  const compact = compactViewport || narrowPane;
+  const layout = useWorkspaceHeaderLayout();
+  const {
+    ref: stripRef,
+    isCompactViewport,
+    isCompactBar: compact,
+    isCoarsePointer,
+    useTouchChrome,
+  } = layout;
   const rowElRef = useRef<HTMLDivElement | null>(null);
   const setRowRef = useCallback(
     (node: HTMLDivElement | null) => {
@@ -113,7 +143,9 @@ export function WorkspaceTabStrip({
     cancelled: boolean;
     timerId: ReturnType<typeof setTimeout> | null;
   } | null>(null);
-  const [optimisticThreadId, setOptimisticThreadId] = useState<string | null>(null);
+  const [optimisticThreadId, setOptimisticThreadId] = useState<string | null>(
+    null,
+  );
   const { providers } = useProviders();
   const providerInfoById = useMemo<ReadonlyMap<string, ProviderGlyphInfo>>(
     () =>
@@ -157,7 +189,7 @@ export function WorkspaceTabStrip({
   const hasDesktopSubbar =
     !compact &&
     (activeFamily.kind === "attached"
-      ? activeFamily.rootTab.childCount > 0
+      ? totalTabChildCount(activeFamily.rootTab) > 0
       : activeFamily.kind === "orphan-child" &&
         activeFamily.externalParent !== null);
 
@@ -202,7 +234,8 @@ export function WorkspaceTabStrip({
           cancelPendingNav();
           if (!compact && tab.thread.id !== effectiveActiveId) {
             prepareClickScroll(tab.thread.id);
-            const ready = shapeControllerRef.current?.slideToTab(tab.thread.id) ?? null;
+            const ready =
+              shapeControllerRef.current?.slideToTab(tab.thread.id) ?? null;
             setOptimisticThreadId(tab.thread.id);
             if (ready !== null) {
               const token: {
@@ -214,7 +247,9 @@ export function WorkspaceTabStrip({
                 if (token.cancelled) return;
                 token.cancelled = true;
                 if (token.timerId !== null) clearTimeout(token.timerId);
-                if (pendingNavRef.current === token) pendingNavRef.current = null;
+                if (pendingNavRef.current === token) {
+                  pendingNavRef.current = null;
+                }
                 onOpenTab(tab);
               };
               token.timerId = setTimeout(fire, 50);
@@ -224,6 +259,31 @@ export function WorkspaceTabStrip({
           }
           onOpenTab(tab);
         };
+
+  const activeThread = useMemo(() => {
+    if (untitled || activeThreadId === null) return null;
+    if (activeFamily.kind === "attached") return activeFamily.activeThread;
+    if (activeFamily.kind === "orphan-child") {
+      return activeFamily.fallbackTab.thread;
+    }
+    return tabs.find((entry) => entry.thread.id === activeThreadId)?.thread ?? null;
+  }, [activeFamily, activeThreadId, tabs, untitled]);
+
+  const activeThreadInline = useMemo(() => {
+    if (activeThread === null) return undefined;
+    const rootTab = tabs.find((entry) => entry.thread.id === activeThread.id);
+    if (rootTab === undefined) return undefined;
+    const items = buildWorkspaceTabLocalInlineActions({
+      tab: rootTab,
+      tabs,
+      canParkTab,
+      onCloseTabs,
+    });
+    return items.length > 0 ? items : undefined;
+  }, [activeThread, canParkTab, onCloseTabs, tabs]);
+
+  const resolvedTrailing =
+    typeof trailing === "function" ? trailing(layout) : trailing;
 
   const overflowAttentionStatus =
     hiddenAttention === null
@@ -248,7 +308,9 @@ export function WorkspaceTabStrip({
             if (!compact) {
               prepareClickScroll(hiddenAttention.leadTabId);
               if (hiddenAttention.leadTabId !== effectiveActiveId) {
-                shapeControllerRef.current?.slideToTab(hiddenAttention.leadTabId);
+                shapeControllerRef.current?.slideToTab(
+                  hiddenAttention.leadTabId,
+                );
                 setOptimisticThreadId(hiddenAttention.leadTabId);
               }
             } else {
@@ -268,7 +330,9 @@ export function WorkspaceTabStrip({
         >
           <FamilyStatusIcon
             status={overflowAttentionStatus}
-            variant={familyStatusNeedsIcon(overflowAttentionStatus) ? "icon" : "dot"}
+            variant={
+              familyStatusNeedsIcon(overflowAttentionStatus) ? "icon" : "dot"
+            }
             className="size-3.5"
           />
           <span>{hiddenAttention.label}</span>
@@ -283,17 +347,18 @@ export function WorkspaceTabStrip({
         activeThreadId={untitled ? "__untitled__" : activeThreadId}
         activeRootId={activeRootId}
         activeFamily={activeFamily}
+        backTarget={backTarget}
+        allThreadsById={allThreadsById}
         untitled={untitled}
         compact={compact}
-        touchSized={compactViewport}
+        touchSized={useTouchChrome}
         providerInfoById={providerInfoById}
-        closable={closable}
         canParkTab={canParkTab}
+        canParkThread={canParkThread}
+        onNewChat={onNewChat}
         onOpenTab={handleOpenTab}
         onOpenThread={onOpenThread}
-        onCloseTab={onCloseTab}
-        onSnooze={onSnooze}
-        onTogglePin={onTogglePin}
+        onCloseTabs={onCloseTabs}
         onBatchSettleIdle={onBatchSettleIdle}
       />
     );
@@ -306,6 +371,7 @@ export function WorkspaceTabStrip({
       active={tab.thread.id === effectiveActiveId}
       activeThreadId={activeThreadId}
       isCaptain={captainThreadIds?.has(tab.thread.id) === true}
+      isCoarsePointer={isCoarsePointer}
       closable={closable}
       singleScrollingTab={singleScrollingTab}
       providerInfoById={providerInfoById}
@@ -314,7 +380,6 @@ export function WorkspaceTabStrip({
       onOpenThread={onOpenThread}
       onCloseTab={onCloseTab}
       onTogglePin={onTogglePin}
-      onSnooze={onSnooze}
       onCloseTabs={onCloseTabs}
     />
   );
@@ -328,99 +393,122 @@ export function WorkspaceTabStrip({
         data-has-subbar={hasDesktopSubbar ? "true" : undefined}
         className={cn(
           "relative flex w-full min-w-0 shrink-0 items-center border-b border-border-hairline",
-          compactViewport
-            ? "min-h-12 gap-1 px-1.5 py-1"
-            : "h-9 gap-1 px-2 [@media(pointer:coarse)]:h-10",
+          isCompactViewport
+            ? "min-h-12 gap-2 px-2 py-1"
+            : "h-9 gap-1 px-2 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:gap-2",
         )}
       >
         {compact ? (
-        <WorkspaceCompactTabBar
-          newChatLabel={newChatLabel}
-          switcher={switcher}
-          trailing={trailing}
-          activeFamily={activeFamily}
-          touchSized={compactViewport}
-          onNewChat={onNewChat}
-          onOpenThread={onOpenThread}
-        />
-      ) : (
-        <>
-          <TabStripScrollAnchorSync onSync={syncScrollOnLayout} />
-          <WorkspaceTabShape
-            scopeKey={scopeKey}
-            activeTabId={effectiveActiveId}
-            controllerRef={shapeControllerRef}
+          <WorkspaceCompactTabBar
+            newChatLabel={newChatLabel}
+            switcher={switcher}
+            trailing={resolvedTrailing}
+            activeFamily={activeFamily}
+            backTarget={backTarget}
+            activeThread={activeThread}
+            activeThreadInline={activeThreadInline}
+            untitled={untitled}
+            touchSized={useTouchChrome}
+            isCoarsePointer={isCoarsePointer}
+            onNewChat={onNewChat}
+            onOpenThread={onOpenThread}
           />
-          <button
-            type="button"
-            aria-label={newChatLabel}
-            title={newChatLabel}
-            className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-state-hover hover:text-foreground"
-            onClick={onNewChat}
-          >
-            <Icon name="Plus" className="size-3.5" />
-          </button>
-          <div
-            role="tablist"
-            aria-label="Conversations in this workspace"
-            className="flex min-w-0 flex-1 items-center gap-1"
-          >
-            {pinnedTabs.length === 0 ? null : (
-              <>
-                <div className="flex shrink-0 items-center gap-1 pl-1.5">
-                  {pinnedTabs.map(renderTab)}
-                </div>
-                {scrollingTabs.length === 0 ? null : (
-                  <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-sidebar-border" />
-                )}
-              </>
-            )}
-            {untitled ? (
-              <div
-                className={cn(TAB_CLASS, ACTIVE_TAB_CLASS, "shrink-0")}
-                data-tab-pill=""
-                data-tab-id="__untitled__"
-                data-active="true"
-              >
-                <span
-                  role="tab"
-                  tabIndex={0}
-                  aria-selected={true}
-                  className="min-w-0 truncate outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        ) : (
+          <>
+            <TabStripScrollAnchorSync onSync={syncScrollOnLayout} />
+            <WorkspaceTabShape
+              scopeKey={scopeKey}
+              activeTabId={effectiveActiveId}
+              controllerRef={shapeControllerRef}
+            />
+            <button
+              type="button"
+              aria-label={newChatLabel}
+              title={newChatLabel}
+              className="relative inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-subtle-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-9"
+              onClick={onNewChat}
+            >
+              <Icon
+                name="Plus"
+                className="size-3.5 [@media(pointer:coarse)]:size-5"
+              />
+            </button>
+            <div
+              role="tablist"
+              aria-label="Conversations in this workspace"
+              className="flex min-w-0 flex-1 items-center gap-1"
+            >
+              {pinnedTabs.length === 0 ? null : (
+                <>
+                  <div className="flex shrink-0 items-center gap-1 pl-1.5">
+                    {pinnedTabs.map(renderTab)}
+                  </div>
+                  {scrollingTabs.length === 0 ? null : (
+                    <span
+                      aria-hidden="true"
+                      className="mx-0.5 h-4 w-px shrink-0 bg-sidebar-border"
+                    />
+                  )}
+                </>
+              )}
+              {untitled ? (
+                <div
+                  className={cn(TAB_CLASS, ACTIVE_TAB_CLASS, "shrink-0")}
+                  data-tab-pill=""
+                  data-tab-id="__untitled__"
+                  data-active="true"
                 >
-                  Untitled
-                </span>
-                {closable && onCloseUntitled !== undefined ? (
-                  <button
-                    type="button"
-                    aria-label="Close Untitled"
-                    className={CLOSE_CLASS}
-                    onClick={onCloseUntitled}
+                  <span
+                    role="tab"
+                    tabIndex={0}
+                    aria-selected={true}
+                    className="min-w-0 truncate outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
-                    <Icon name="X" className="size-3" />
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-            <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scroll-padding-inline:10px]">
-              {scrollingTabs.map(renderTab)}
-            </ScrollStrip>
-          </div>
-          {trailing === undefined && switcher === null && overflowAttentionPill === null ? null : (
-            <div className="relative flex shrink-0 items-center gap-1">
-              {overflowAttentionPill}
-              {switcher}
-              {trailing}
+                    Untitled
+                  </span>
+                  {closable && onCloseUntitled !== undefined ? (
+                    <button
+                      type="button"
+                      aria-label="Close Untitled"
+                      className={isCoarsePointer ? COARSE_CLOSE_CLASS : CLOSE_CLASS}
+                      onClick={onCloseUntitled}
+                    >
+                      <Icon name="X" className="size-3" />
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scroll-padding-inline:10px]">
+                {scrollingTabs.map(renderTab)}
+              </ScrollStrip>
             </div>
-          )}
-        </>
-      )}
+            {resolvedTrailing === undefined &&
+            switcher === null &&
+            overflowAttentionPill === null ? null : (
+              <div
+                className={cn(
+                  "relative flex shrink-0 items-center",
+                  isCoarsePointer
+                    ? "gap-2"
+                    : "gap-1 [@media(pointer:coarse)]:gap-2",
+                )}
+              >
+                {overflowAttentionPill}
+                {switcher}
+                {resolvedTrailing}
+              </div>
+            )}
+          </>
+        )}
       </div>
       {compact ? null : (
         <WorkspaceFamilySubbar
           compact={false}
           activeFamily={activeFamily}
+          tabs={tabs}
           providerInfoById={providerInfoById}
+          canParkTab={canParkTab}
+          onCloseTabs={onCloseTabs}
           onOpenThread={(threadId) => onOpenThread?.(threadId)}
         />
       )}

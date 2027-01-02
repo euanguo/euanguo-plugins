@@ -1,14 +1,25 @@
-import { useState, type ReactNode } from "react";
+import { Button } from "@bb-ui/button";
+import { Icon } from "@bb-ui/icon";
+import type {
+  PluginSidebarThread,
+  PluginThreadActionsInlineItem,
+} from "@get-bb/plugin-sdk/app";
+import { type ReactNode, useState } from "react";
 
 import { AllConversationsMenu } from "@/components/header/AllConversationsMenu";
 import { WorkspaceFamilyMenu } from "@/components/header/workspace-family-menu";
 import { familyStatusColor } from "@/components/inbox/family-status";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
-import { Button } from "@bb-ui/button";
-import { Icon } from "@bb-ui/icon";
-import type {
-  ActiveFamilyContext,
-  WorkspaceTab,
+import {
+  HarborThreadActionsButton,
+  type HarborThreadMenuSubject,
+} from "@/components/inbox/thread-menu-items";
+import {
+  type ActiveFamilyContext,
+  type HeaderBackTarget,
+  type WorkspaceTab,
+  resolveHeaderBackTarget,
+  totalTabChildCount,
 } from "@/lib/domain/workspace-tabs";
 import { cn } from "@/lib/ui/utils";
 
@@ -17,34 +28,39 @@ export function WorkspaceTabSwitcher({
   activeThreadId,
   activeRootId = null,
   activeFamily = { kind: "none" },
+  backTarget,
+  allThreadsById,
   untitled,
   compact,
   touchSized,
-  closable,
   providerInfoById,
   canParkTab,
+  canParkThread,
+  onNewChat,
   onOpenTab,
   onOpenThread,
-  onCloseTab,
-  onSnooze,
-  onTogglePin,
+  onCloseTabs,
   onBatchSettleIdle,
 }: {
   tabs: readonly WorkspaceTab[];
   activeThreadId: string | null;
   activeRootId?: string | null;
   activeFamily?: ActiveFamilyContext;
+  backTarget?: HeaderBackTarget | null;
+  allThreadsById?: ReadonlyMap<
+    string,
+    Pick<PluginSidebarThread, "parentThreadId">
+  >;
   untitled: boolean;
   compact: boolean;
   touchSized?: boolean;
-  closable: boolean;
   providerInfoById: ReadonlyMap<string, ProviderGlyphInfo>;
   canParkTab?: (tab: WorkspaceTab) => boolean;
+  canParkThread?: (thread: PluginSidebarThread) => boolean;
+  onNewChat?: () => void;
   onOpenTab: (tab: WorkspaceTab) => void;
   onOpenThread?: (threadId: string) => void;
-  onCloseTab?: (tab: WorkspaceTab) => void;
-  onSnooze?: (tab: WorkspaceTab) => void;
-  onTogglePin?: (tab: WorkspaceTab) => void;
+  onCloseTabs?: (tabs: readonly WorkspaceTab[]) => void;
   onBatchSettleIdle?: (threadIds: readonly string[]) => void;
 }) {
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -58,9 +74,11 @@ export function WorkspaceTabSwitcher({
   const familyTab =
     compact &&
     activeFamily.kind === "attached" &&
-    activeFamily.rootTab.childCount > 0
+    totalTabChildCount(activeFamily.rootTab) > 0
       ? activeFamily.rootTab
       : null;
+  const familyTotalChildren =
+    familyTab === null ? 0 : totalTabChildCount(familyTab);
   const menu = (
     <AllConversationsMenu
       tabs={tabs}
@@ -70,8 +88,14 @@ export function WorkspaceTabSwitcher({
       touchSized={touchSized}
       activeFamily={activeFamily}
       activeRootId={rootId}
+      backTarget={backTarget}
+      allThreadsById={allThreadsById}
       providerInfoById={providerInfoById}
+      onNewChat={onNewChat}
       onOpenThread={onOpenThread}
+      onCloseTabs={onCloseTabs}
+      canParkTab={canParkTab}
+      canParkThread={canParkThread}
       splitPill={compact}
       hasFamilyTrigger={familyTab !== null}
       open={sharedSingleSheet ? sheetOpen : undefined}
@@ -85,47 +109,18 @@ export function WorkspaceTabSwitcher({
       }
       drillRootId={sharedSingleSheet ? drillRootId : undefined}
       onDrillRootIdChange={sharedSingleSheet ? setDrillRootId : undefined}
-      canSettleTab={(tab) =>
-        closable && !tab.thread.isPinned && (!canParkTab || canParkTab(tab))
-      }
-      canSnoozeTab={(tab) => !canParkTab || canParkTab(tab)}
       onOpen={(threadId) => {
         const tab = tabs.find((entry) => entry.thread.id === threadId);
         if (tab !== undefined) onOpenTab(tab);
       }}
-      onSettle={
-        onCloseTab === undefined
-          ? undefined
-          : (threadId) => {
-              const tab = tabs.find((entry) => entry.thread.id === threadId);
-              if (
-                tab !== undefined &&
-                closable &&
-                !tab.thread.isPinned &&
-                (!canParkTab || canParkTab(tab))
-              ) {
-                onCloseTab(tab);
-              }
-            }
-      }
-      onSnooze={
-        onSnooze === undefined
-          ? undefined
-          : (threadId) => {
-              const tab = tabs.find((entry) => entry.thread.id === threadId);
-              if (tab !== undefined && (!canParkTab || canParkTab(tab))) {
-                onSnooze(tab);
-              }
-            }
-      }
-      onTogglePin={onTogglePin}
       onBatchSettleIdle={onBatchSettleIdle}
     />
   );
 
   if (!compact) return menu;
 
-  const childrenStatus = familyTab?.childrenStatus ?? null;
+  const childrenStatus =
+    familyTab?.allChildrenStatus ?? familyTab?.childrenStatus ?? null;
   const alertWash =
     childrenStatus !== null &&
     (childrenStatus.kind === "failed" || childrenStatus.kind === "needs-you");
@@ -162,7 +157,7 @@ export function WorkspaceTabSwitcher({
         <button
           type="button"
           data-harbor-compact-family-trigger=""
-          aria-label={`Show workflow with ${familyTab.childCount} ${familyTab.childCount === 1 ? "child thread" : "child threads"}`}
+          aria-label={`Show workflow with ${familyTotalChildren} ${familyTotalChildren === 1 ? "child thread" : "child threads"}`}
           className={workflowTriggerClassName}
           style={workflowTriggerStyle}
           onClick={() => {
@@ -171,13 +166,16 @@ export function WorkspaceTabSwitcher({
           }}
         >
           <Icon name="Workflow" className="size-3.5 shrink-0" aria-hidden />
-          {familyTab.childCount}
+          {familyTotalChildren}
         </button>
       ) : (
         <WorkspaceFamilyMenu
           tab={familyTab}
+          tabs={tabs}
           activeThreadId={activeThreadId}
           providerInfoById={providerInfoById}
+          canParkTab={canParkTab}
+          onCloseTabs={onCloseTabs}
           onOpenThread={(threadId) => onOpenThread?.(threadId)}
           touchSized={touchSized}
           align="end"
@@ -185,7 +183,7 @@ export function WorkspaceTabSwitcher({
             <button
               type="button"
               data-harbor-compact-family-trigger=""
-              aria-label={`Show workflow with ${familyTab.childCount} ${familyTab.childCount === 1 ? "child thread" : "child threads"}`}
+              aria-label={`Show workflow with ${familyTotalChildren} ${familyTotalChildren === 1 ? "child thread" : "child threads"}`}
               className={workflowTriggerClassName}
               style={workflowTriggerStyle}
             >
@@ -194,7 +192,7 @@ export function WorkspaceTabSwitcher({
                 className="size-3.5 shrink-0"
                 aria-hidden
               />
-              {familyTab.childCount}
+              {familyTotalChildren}
             </button>
           }
         />
@@ -208,7 +206,12 @@ export function WorkspaceCompactTabBar({
   switcher,
   trailing,
   activeFamily = { kind: "none" },
+  backTarget,
+  activeThread = null,
+  activeThreadInline,
+  untitled = false,
   touchSized = false,
+  isCoarsePointer = false,
   onNewChat,
   onOpenThread,
 }: {
@@ -216,32 +219,42 @@ export function WorkspaceCompactTabBar({
   switcher: ReactNode;
   trailing?: ReactNode;
   activeFamily?: ActiveFamilyContext;
+  backTarget?: HeaderBackTarget | null;
+  activeThread?: HarborThreadMenuSubject | null;
+  activeThreadInline?: readonly PluginThreadActionsInlineItem[];
+  untitled?: boolean;
   touchSized?: boolean;
+  isCoarsePointer?: boolean;
   onNewChat: () => void;
   onOpenThread?: (threadId: string) => void;
 }) {
-  const backTarget =
-    activeFamily.kind === "attached"
-      ? activeFamily.isChild
-        ? activeFamily.parentThread
-        : (activeFamily.externalParent ?? null)
-      : activeFamily.kind === "orphan-child"
-        ? activeFamily.externalParent
-        : null;
+  const resolvedBackTarget =
+    backTarget !== undefined
+      ? backTarget
+      : resolveHeaderBackTarget({
+          activeFamily,
+          activeThreadId: activeThread?.id ?? null,
+        });
+  const showThreadActions = !untitled && activeThread !== null;
+  const activeThreadTitle =
+    activeThread?.displayTitle?.trim() ||
+    activeThread?.title?.trim() ||
+    "conversation";
+  const hasTrailingCluster = showThreadActions || trailing !== undefined;
 
   return (
     <>
-      {backTarget === null ? (
+      {resolvedBackTarget === null ? (
         <Button
           type="button"
           variant="ghost"
           size="icon"
           aria-label={newChatLabel}
           className={cn(
-            "shrink-0 active:bg-state-active",
+            "shrink-0 active:bg-state-active [@media(pointer:coarse)]:size-9",
             touchSized
               ? "text-muted-foreground [&_[data-icon-root]]:size-5"
-              : "size-7 text-subtle-foreground [&_[data-icon-root]]:size-3.5",
+              : "size-7 text-subtle-foreground [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-5",
           )}
           onClick={onNewChat}
         >
@@ -252,22 +265,44 @@ export function WorkspaceCompactTabBar({
           type="button"
           variant="ghost"
           size="icon"
-          aria-label={`Back to parent: ${backTarget.displayTitle}`}
+          aria-label={`Back to ${resolvedBackTarget.kind === "captain" ? "Captain" : "parent"}: ${resolvedBackTarget.title}`}
           className={cn(
-            "shrink-0 text-foreground active:bg-state-active",
+            "shrink-0 text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9",
             touchSized
               ? "[&_[data-icon-root]]:size-5"
-              : "size-7 [&_[data-icon-root]]:size-3.5",
+              : "size-7 [&_[data-icon-root]]:size-3.5 [@media(pointer:coarse)]:[&_[data-icon-root]]:size-5",
           )}
-          onClick={() => onOpenThread?.(backTarget.id)}
+          onClick={() => onOpenThread?.(resolvedBackTarget.threadId)}
         >
           <Icon name="ArrowLeft" aria-hidden />
         </Button>
       )}
       {switcher}
-      {trailing === undefined ? null : (
-        <div className="flex shrink-0 items-center gap-0.5">{trailing}</div>
-      )}
+      {hasTrailingCluster ? (
+        <div
+          data-harbor-compact-trailing=""
+          className={cn(
+            "flex shrink-0 items-center",
+            touchSized || isCoarsePointer
+              ? "gap-2"
+              : "gap-1 [@media(pointer:coarse)]:gap-2",
+          )}
+        >
+          {showThreadActions ? (
+            <HarborThreadActionsButton
+              thread={activeThread}
+              inline={activeThreadInline}
+              label={`Thread actions for ${activeThreadTitle}`}
+              className={
+                touchSized
+                  ? "size-9"
+                  : "size-7 [@media(pointer:coarse)]:size-9"
+              }
+            />
+          ) : null}
+          {trailing}
+        </div>
+      ) : null}
     </>
   );
 }

@@ -6,6 +6,7 @@ import {
   ThreadTitle,
   useBbNavigate,
   useComposers,
+  useRpc,
   useSdk,
   experimental_useSidebarThreads as useSidebarThreads,
 } from "@get-bb/plugin-sdk/app";
@@ -34,7 +35,7 @@ import { isFeatureRoot } from "@/lib/domain/features";
 import { featureRootParent, normalizePath } from "@/lib/domain/feature-root";
 import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import {
-  canParkWorkspaceTab,
+  canSettleWorkspaceTab,
   untitledCloseTarget,
   workspaceTabs,
 } from "@/lib/domain/workspace-tabs";
@@ -44,6 +45,7 @@ import {
   publishActiveNewChat,
   type ActiveNewChatTarget,
 } from "@/lib/ui/workspace-index-store";
+import type { harborRpcContract } from "@/server/contract";
 import {
   draftKeyForTarget,
   parseNewChatSubPath,
@@ -129,13 +131,14 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
     target?.kind === "environment" ? target.environmentId : null;
   const targetFeatureId = target?.kind === "feature" ? target.featureId : null;
   const sdk = useSdk();
+  const rpc = useRpc<typeof harborRpcContract>();
   const navigate = useBbNavigate();
   const index = useWorkspaceIndex();
   const featuresApi = useFeatures();
   const shelves = useThreadShelves();
   const ownership = useEffectiveWorkspaceOwnership();
   const { threads: hostThreads, projects } = useSidebarThreads();
-  const { settle, snoozeUntilTomorrow } = useParkConversation();
+  const { settle } = useParkConversation();
   const actions = useThreadActions();
   const now = useMinuteClock();
   const { threads: settledThreads } = useSettledThreads(now);
@@ -231,13 +234,30 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
         fallbackEnv?.projectId ??
         null);
 
+  const projectNames = useMemo(
+    () =>
+      new Map(
+        projects.map((project) => [
+          project.id,
+          project.isPersonal ? "Personal" : project.name,
+        ]),
+      ),
+    [projects],
+  );
+
+  const allThreadsById = useMemo(
+    () => new Map(threads.map((entry) => [entry.id, entry])),
+    [threads],
+  );
+
   const familyOptions = useMemo(
     () => ({
       ownership,
       parkedThreadIds: shelves.parkedThreadIds,
       shelfFor: shelves.shelfFor,
+      projectNames,
     }),
-    [ownership, shelves.parkedThreadIds, shelves.shelfFor],
+    [ownership, projectNames, shelves.parkedThreadIds, shelves.shelfFor],
   );
 
   const tabs = useMemo(() => {
@@ -363,7 +383,7 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
     (feature === null || resolvedProjectId === null || environmentSeed === undefined);
 
   const canParkTab = (tab: (typeof tabs)[number]) =>
-    canParkWorkspaceTab(tab, shelves.canPark);
+    canSettleWorkspaceTab(tab, shelves.canPark);
 
   return (
     <div
@@ -375,10 +395,12 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
           tabs={tabs}
           activeThreadId={null}
           activeFamily={{ kind: "none" }}
+          allThreadsById={allThreadsById}
           scopeKey={workspace?.key ?? targetFeatureId ?? environmentId ?? null}
           now={now}
           untitled
           canParkTab={canParkTab}
+          canParkThread={shelves.canPark}
           newChatLabel={
             targetFeatureId !== null
               ? "New conversation in this feature"
@@ -397,15 +419,34 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
               toast.error("Could not change the pin."),
             );
           }}
-          onSnooze={(tab) => {
-            if (canParkTab(tab)) snoozeUntilTomorrow(tab.thread.id);
-          }}
           onCloseTabs={(list) => {
             for (const tab of list) {
               if (!tab.thread.isPinned && canParkTab(tab)) {
                 settle(tab.thread.id);
               }
             }
+          }}
+          onBatchSettleIdle={(threadIds) => {
+            void rpc
+              .call("mutateThreadLifecycle", {
+                action: "batchSettleIdle",
+                threadIds: [...threadIds],
+              })
+              .then((result) => {
+                const settled = result.settled ?? [];
+                const failed = result.failed ?? [];
+                if (settled.length > 0) {
+                  toast.success(`Settled ${settled.length} idle conversations.`);
+                }
+                if (failed.length > 0) {
+                  toast.error(
+                    `Could not settle ${failed.length} conversations.`,
+                  );
+                }
+              })
+              .catch(() =>
+                toast.error("Could not batch settle idle conversations."),
+              );
           }}
           onCloseUntitled={workspace === null ? undefined : closeUntitled}
           trailing={
@@ -414,7 +455,7 @@ export function NewChatPage({ subPath }: PluginNavPanelProps) {
                 type="button"
                 title="Open Feature Hub"
                 aria-label="Open Feature Hub"
-                className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-10 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
+                className="inline-flex h-7 shrink-0 items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:px-0"
                 onClick={() => setHubOpen(true)}
               >
                 <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />

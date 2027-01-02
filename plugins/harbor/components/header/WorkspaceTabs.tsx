@@ -1,13 +1,13 @@
+import { Icon } from "@bb-ui/icon";
 import {
   type ExperimentalThreadHeaderRowProps,
   experimental_useAppPanel as useAppPanel,
-  type PluginSidebarThread,
   useBbNavigate,
   experimental_usePanelTabs as usePanelTabs,
   useRpc,
   experimental_useSidebarThreads as useSidebarThreads,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
 import {
@@ -18,23 +18,25 @@ import {
   FEATURE_HUB_TAB_REF,
   hubDirectoryForWorkspace,
 } from "@/components/feature-hub/hub-tab-ref";
+import { WorkspaceMenu } from "@/components/header/WorkspaceMenu";
+import { WorkspaceTabStrip } from "@/components/header/WorkspaceTabStrip";
 import { useParkConversation } from "@/components/header/use-park-conversation";
+import type { WorkspaceHeaderLayout } from "@/components/header/use-workspace-header-layout";
+import { useConsumePendingFeatureHubOpen } from "@/components/inbox/harbor-thread-actions";
+import {
+  NewThreadDialog,
+  type NewThreadSeed,
+} from "@/components/inbox/new-thread-dialog";
+import { RemoveWorktreeDialog } from "@/components/inbox/remove-worktree-dialog";
+import { HarborTooltipProvider } from "@/components/ui/tooltip";
 import {
   useEffectiveWorkspaceOwnership,
   useSettledThreads,
   useThreadShelves,
 } from "@/hooks/use-harbor-state";
-import type { harborRpcContract } from "@/server/contract";
-import { WorkspaceMenu } from "@/components/header/WorkspaceMenu";
-import { WorkspaceTabStrip } from "@/components/header/WorkspaceTabStrip";
-import { NewThreadDialog, type NewThreadSeed } from "@/components/inbox/new-thread-dialog";
-import { RemoveWorktreeDialog } from "@/components/inbox/remove-worktree-dialog";
-import { HarborTooltipProvider } from "@/components/ui/tooltip";
-import { Icon } from "@bb-ui/icon";
-import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { useHarborStore } from "@/hooks/use-harbor-store";
+import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { useSidebarMode } from "@/hooks/use-sidebar-mode";
-import { useSharedHeaderWorkspaceTabsMode } from "@/lib/ui/workspace-index-store";
 import { useThreadActions } from "@/hooks/use-thread-actions";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
 import { BOT_PROVIDER_ID } from "@/lib/domain/bots";
@@ -42,12 +44,15 @@ import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import { formatLineCount } from "@/lib/domain/workspace";
 import {
   BOTS_VIRTUAL_WORKSPACE_KEY,
-  canParkWorkspaceTab,
+  type HeaderBackCaptainMember,
+  type WorkspaceTab,
+  canSettleWorkspaceTab,
   deferSettleUntilOpen,
   findDiffTabKey,
   isWorkspaceHeaderVisible,
   nextFamilyMember,
   resolveActiveFamily,
+  resolveHeaderBackTarget,
   tabAfterBulkClose,
   tabAfterClose,
   takePendingSettle,
@@ -57,26 +62,24 @@ import {
 import { recordLastActive } from "@/lib/ui/last-active";
 import { cn } from "@/lib/ui/utils";
 import { useWorkspaceChanges } from "@/lib/ui/workspace-change-counts";
+import { useSharedHeaderWorkspaceTabsMode } from "@/lib/ui/workspace-index-store";
+import { registerWorkspaceSettleInterceptor } from "@/lib/ui/workspace-settle-handoff";
+import type { harborRpcContract } from "@/server/contract";
 
 /**
  * The conversations in this workspace, above the timeline.
  *
  * One tab per visible top-level conversation — pinned ones first, then the
- * rest oldest first — plus the thread the pane is showing when it is a
- * subagent or a side chat. A tab carries the agent that runs it, the family's
- * state and its child count, and pins and unpins without leaving the strip. Closing a tab settles its conversation:
- * it lands on Harbor's Settled shelf, not in bb's archive, and closing the active
- * tab moves to its neighbour first so the pane never points at a thread that
- * is gone.
- *
- * Only the Workspaces mode draws the strip; Threads mode leaves the header to
- * bb. The last-active record is written in both, because the workspace row's
- * click target is the same conversation in either.
+ * rest newest first — backed by the unified family resolver. Registers the
+ * active-pane settle handoff interceptor so settling a root tab from any menu
+ * enforces pinned / sole-tab guards and navigates to the neighbour tab before
+ * settling.
  */
 export function WorkspaceTabs({
   threadId,
   environment,
 }: ExperimentalThreadHeaderRowProps) {
+  useConsumePendingFeatureHubOpen(threadId);
   const index = useWorkspaceIndex();
   const mode = useSidebarMode();
   const headerTabsMode = useSharedHeaderWorkspaceTabsMode() ?? "auto";
@@ -87,7 +90,7 @@ export function WorkspaceTabs({
   const shelves = useThreadShelves();
   const ownership = useEffectiveWorkspaceOwnership();
   const actions = useThreadActions();
-  const { settle, snoozeUntilTomorrow } = useParkConversation();
+  const { settle } = useParkConversation();
   const navigate = useBbNavigate();
   const panel = useAppPanel();
   const panelTabs = usePanelTabs();
@@ -162,13 +165,35 @@ export function WorkspaceTabs({
     return ids.size > 0 ? ids : undefined;
   }, [captainSlice.captains, captainSlice.settings.enabled]);
 
+  const projectNames = useMemo(
+    () =>
+      new Map(
+        projects.map((project) => [
+          project.id,
+          project.isPersonal ? "Personal" : project.name,
+        ]),
+      ),
+    [projects],
+  );
+
+  const threadTitleById = useMemo(
+    () => new Map(threads.map((entry) => [entry.id, entry.displayTitle])),
+    [threads],
+  );
+
+  const allThreadsById = useMemo(
+    () => new Map(threads.map((entry) => [entry.id, entry])),
+    [threads],
+  );
+
   const familyOptions = useMemo(
     () => ({
       ownership,
       parkedThreadIds: shelves.parkedThreadIds,
       shelfFor: shelves.shelfFor,
+      projectNames,
     }),
-    [ownership, shelves.parkedThreadIds, shelves.shelfFor],
+    [ownership, projectNames, shelves.parkedThreadIds, shelves.shelfFor],
   );
 
   const tabs = useMemo(
@@ -194,15 +219,108 @@ export function WorkspaceTabs({
   );
 
   useEffect(() => {
-    if (workspaceKey !== null) recordLastActive(workspaceKey, activeRootId ?? threadId);
+    if (workspaceKey !== null) {
+      recordLastActive(workspaceKey, activeRootId ?? threadId);
+    }
   }, [activeRootId, threadId, workspaceKey]);
-  const activeFamily = resolveActiveFamily(tabs, threads, threadId);
+
+  const activeFamily = useMemo(
+    () => resolveActiveFamily(tabs, threads, threadId),
+    [tabs, threadId, threads],
+  );
+
+  const captainMember = useMemo<HeaderBackCaptainMember | null>(() => {
+    if (!captainSlice.settings.enabled) return null;
+    const activeMember = captainSlice.members.find(
+      (entry) => entry.state === "active" && entry.crewThreadId === threadId,
+    );
+    if (activeMember === undefined) return null;
+    return {
+      captainThreadId: activeMember.captainThreadId,
+      captainTitle:
+        threadTitleById.get(activeMember.captainThreadId) ?? "Captain",
+      origin: activeMember.origin,
+    };
+  }, [
+    captainSlice.members,
+    captainSlice.settings.enabled,
+    threadId,
+    threadTitleById,
+  ]);
+
+  const backTarget = useMemo(
+    () =>
+      resolveHeaderBackTarget({
+        activeFamily,
+        activeThreadId: threadId,
+        captainMember,
+        threadTitleById,
+      }),
+    [activeFamily, captainMember, threadId, threadTitleById],
+  );
+
   const stripVisible =
     isWorkspaceHeaderVisible({
       headerTabsMode,
       sidebarMode: mode,
       hasWorkspace: workspaceKey !== null,
     }) && tabs.length > 0;
+
+  const activeTabThreadId = activeRootId ?? threadId;
+  const chats = useMemo(() => tabs.map((tab) => tab.thread), [tabs]);
+  const closable = tabs.length > 1;
+  const canParkTab = useCallback(
+    (tab: WorkspaceTab) => canSettleWorkspaceTab(tab, shelves.canPark),
+    [shelves.canPark],
+  );
+  const closeTab = useCallback(
+    (tab: WorkspaceTab) => {
+      if (tab.thread.isPinned || !canParkTab(tab) || tabs.length <= 1) {
+        return;
+      }
+      const next = tabAfterClose(chats, tab.thread.id);
+      if (tab.thread.id === activeTabThreadId && next !== null) {
+        deferSettleUntilOpen(tab.thread.id, next.id);
+        navigate.toThread(next.id);
+        return;
+      }
+      settle(tab.thread.id);
+    },
+    [activeTabThreadId, canParkTab, chats, navigate, settle, tabs.length],
+  );
+
+  const settleStateRef = useRef({ tabs, closable, closeTab });
+  settleStateRef.current = { tabs, closable, closeTab };
+  const settleGuardSignature = useMemo(
+    () =>
+      `${closable ? "1" : "0"}:${tabs.map((tab) => `${tab.thread.id}:${tab.thread.isPinned ? "1" : "0"}`).join("|")}`,
+    [closable, tabs],
+  );
+
+  useEffect(() => {
+    if (!stripVisible) return;
+    void settleGuardSignature;
+    return registerWorkspaceSettleInterceptor({
+      getTabGuard(candidateId) {
+        const { tabs: currentTabs, closable: currentClosable } =
+          settleStateRef.current;
+        const tab = currentTabs.find((entry) => entry.thread.id === candidateId);
+        if (tab === undefined) return null;
+        return {
+          isPinned: tab.thread.isPinned,
+          isSoleTab: !currentClosable,
+        };
+      },
+      settleThread(candidateId) {
+        const { tabs: currentTabs, closeTab: currentCloseTab } =
+          settleStateRef.current;
+        const tab = currentTabs.find((entry) => entry.thread.id === candidateId);
+        if (tab === undefined) return false;
+        currentCloseTab(tab);
+        return true;
+      },
+    });
+  }, [settleGuardSignature, stripVisible]);
 
   useEffect(() => {
     if (!stripVisible) return;
@@ -233,30 +351,24 @@ export function WorkspaceTabs({
       ) {
         return;
       }
-      let nextThread: PluginSidebarThread | null = null;
+      let nextThreadId: string | null = null;
       if (event.key === "ArrowUp") {
-        nextThread =
-          activeFamily.kind === "attached"
-            ? activeFamily.isChild
-              ? activeFamily.parentThread
-              : (activeFamily.externalParent ?? null)
-            : activeFamily.kind === "orphan-child"
-              ? activeFamily.externalParent
-              : null;
+        nextThreadId = backTarget?.threadId ?? null;
       } else if (activeFamily.kind === "attached") {
-        nextThread = nextFamilyMember(
-          activeFamily.members,
-          threadId,
-          event.key === "ArrowLeft" ? "prev" : "next",
-        );
+        nextThreadId =
+          nextFamilyMember(
+            activeFamily.members,
+            threadId,
+            event.key === "ArrowLeft" ? "prev" : "next",
+          )?.id ?? null;
       }
-      if (nextThread === null || nextThread.id === threadId) return;
+      if (nextThreadId === null || nextThreadId === threadId) return;
       event.preventDefault();
-      navigate.toThread(nextThread.id);
+      navigate.toThread(nextThreadId);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeFamily, navigate, stripVisible, threadId]);
+  }, [activeFamily, backTarget, navigate, stripVisible, threadId]);
 
   // The neighbour is open now, so the conversation the close named can go.
   useEffect(() => {
@@ -267,9 +379,8 @@ export function WorkspaceTabs({
 
   if (!stripVisible || workspaceKey === null) return null;
 
-  const activeTabThreadId = activeRootId ?? threadId;
-  const chats = tabs.map((tab) => tab.thread);
-  const diffTabKey = workspace === undefined ? null : findDiffTabKey(panelTabs.tabs);
+  const diffTabKey =
+    workspace === undefined ? null : findDiffTabKey(panelTabs.tabs);
   const targetEnvironmentId =
     workspace?.canonicalEnvironmentId ?? environmentId;
   const hubDirectory =
@@ -286,15 +397,46 @@ export function WorkspaceTabs({
           label: workspace.label,
           path: workspace.path,
         });
+
+  const handleNewChat = () => {
+    if (workspace !== undefined) {
+      navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
+        subPath: targetEnvironmentId ?? "",
+      });
+      return;
+    }
+    const isBotsScope = workspaceKey === BOTS_VIRTUAL_WORKSPACE_KEY;
+    const targetProject =
+      (isBotsScope
+        ? projects.find((entry) => entry.isPersonal)
+        : projects.find((entry) => entry.id === thread?.projectId)) ??
+      projects.find((entry) => entry.id === thread?.projectId) ??
+      projects[0];
+    if (targetProject === undefined) {
+      actions.openNewThread({ focusPrompt: true });
+      return;
+    }
+    setNewChatSeed({
+      projectId: targetProject.id,
+      projectName: targetProject.name,
+      originLabel: isBotsScope ? "Personal bot" : targetProject.name,
+      ...(isBotsScope
+        ? {
+            defaultProviderId: BOT_PROVIDER_ID,
+            title: "New Bot",
+            placeholder: "Give this Bot a role, goal, or first message…",
+          }
+        : {}),
+    });
+  };
+
   /**
    * Settle a run of conversations at once.
    *
    * Only the open one needs the neighbour-first handoff the single close uses;
    * the rest can settle straight away, because no pane is pointing at them.
    */
-  const canParkTab = (tab: (typeof tabs)[number]) =>
-    canParkWorkspaceTab(tab, shelves.canPark);
-  const closeTabs = (list: readonly (typeof tabs)[number][]) => {
+  const closeTabs = (list: readonly WorkspaceTab[]) => {
     const allowed = list.filter((tab) => !tab.thread.isPinned && canParkTab(tab));
     if (allowed.length === 0 || allowed.length >= tabs.length) return;
     const closingIds = new Set(allowed.map((tab) => tab.thread.id));
@@ -308,23 +450,26 @@ export function WorkspaceTabs({
       settle(tab.thread.id);
     }
   };
-  const togglePin = (tab: (typeof tabs)[number]) => {
+  const togglePin = (tab: WorkspaceTab) => {
     void actions.setPinned(tab.thread.id, !tab.thread.isPinned).catch(() =>
       toast.error("Could not change the pin."),
     );
   };
-  const closeTab = (tab: (typeof tabs)[number]) => {
-    if (tab.thread.isPinned || !canParkTab(tab) || tabs.length <= 1) {
-      return;
-    }
-    const next = tabAfterClose(chats, tab.thread.id);
-    if (tab.thread.id === activeTabThreadId && next !== null) {
-      deferSettleUntilOpen(tab.thread.id, next.id);
-      navigate.toThread(next.id);
-      return;
-    }
-    settle(tab.thread.id);
+
+  const openFeatureHub = () =>
+    panel.openTab({
+      tab: FEATURE_HUB_TAB_REF,
+      target: { directory: hubDirectory },
+    });
+  const openCaptain = () => panel.openTab({ tab: CAPTAIN_TAB_REF });
+  const openChanges = () => {
+    if (diffTabKey !== null) panel.selectTab(diffTabKey);
   };
+  const hasChanges =
+    changes !== null && (changes.insertions > 0 || changes.deletions > 0);
+  const changesSummary = hasChanges
+    ? `+${formatLineCount(changes.insertions)} -${formatLineCount(changes.deletions)}`
+    : null;
 
   const captainButton = !showCaptainButton ? null : (
     <button
@@ -344,21 +489,48 @@ export function WorkspaceTabs({
         "relative inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0",
         activeCaptainPending > 0 && "harbor-captain-text",
       )}
-      onClick={() => panel.openTab({ tab: CAPTAIN_TAB_REF })}
+      onClick={openCaptain}
     >
-      <Icon name="Compass" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-      <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Captain</span>
+      <Icon
+        name="Compass"
+        className="size-3.5 [@media(pointer:coarse)]:size-5"
+      />
+      <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">
+        Captain
+      </span>
       {activeCaptainPending > 0 ? (
-        <span className="rounded-full bg-background/90 px-1 text-[10px] font-semibold leading-[14px] tabular-nums [@media(pointer:coarse)]:absolute [@media(pointer:coarse)]:right-0.5 [@media(pointer:coarse)]:top-0.5 [@media(pointer:coarse)]:min-w-3.5 [@media(pointer:coarse)]:px-0.5">
+        <span className="rounded-full bg-background/90 px-1 text-[10px] font-semibold leading-[14px] tabular-nums [@media(pointer:coarse)]:absolute [@media(pointer:coarse)]:top-0.5 [@media(pointer:coarse)]:right-0.5 [@media(pointer:coarse)]:min-w-3.5 [@media(pointer:coarse)]:px-0.5">
           {activeCaptainPending}
         </span>
       ) : null}
     </button>
   );
-  const trailingContent =
-    workspace === undefined ? (
-      captainButton
-    ) : (
+
+  const renderTrailing = (layout: WorkspaceHeaderLayout) => {
+    if (workspace === undefined) {
+      return captainButton;
+    }
+    if (layout.isCompactBar) {
+      return (
+        <WorkspaceMenu
+          workspace={workspace}
+          environmentId={environmentId}
+          compactBar
+          touchSized={layout.useTouchChrome}
+          onNewChat={handleNewChat}
+          onOpenFeatureHub={
+            workspace.featureId !== null ? openFeatureHub : undefined
+          }
+          onOpenCaptain={showCaptainButton ? openCaptain : undefined}
+          pendingCount={activeCaptainPending}
+          onOpenChanges={diffTabKey !== null ? openChanges : undefined}
+          changesSummary={changesSummary}
+          hasChanges={hasChanges}
+          onRemoveWorktree={() => setRemoving(true)}
+        />
+      );
+    }
+    return (
       <>
         {workspace.featureId !== null ? (
           <button
@@ -366,15 +538,15 @@ export function WorkspaceTabs({
             title="Open Feature Hub"
             aria-label="Open Feature Hub"
             className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
-            onClick={() =>
-              panel.openTab({
-                tab: FEATURE_HUB_TAB_REF,
-                target: { directory: hubDirectory },
-              })
-            }
+            onClick={openFeatureHub}
           >
-            <Icon name="Layers" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-            <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">Hub</span>
+            <Icon
+              name="Layers"
+              className="size-3.5 [@media(pointer:coarse)]:size-5"
+            />
+            <span className="hidden lg:inline [@media(pointer:coarse)]:hidden">
+              Hub
+            </span>
           </button>
         ) : null}
         {captainButton}
@@ -384,14 +556,14 @@ export function WorkspaceTabs({
             title="All changes"
             aria-label="All changes"
             className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 self-center rounded-md px-2 text-xs text-muted-foreground hover:bg-state-hover hover:text-foreground active:bg-state-active [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:justify-center [@media(pointer:coarse)]:rounded-md [@media(pointer:coarse)]:px-0"
-            onClick={() => panel.selectTab(diffTabKey)}
+            onClick={openChanges}
           >
-            <Icon name="GitBranch" className="size-3.5 [@media(pointer:coarse)]:size-5" />
-            {/* A phone row spends its width on the conversation chip, so
-                the counts go and the icon keeps the meaning. */}
+            <Icon
+              name="GitBranch"
+              className="size-3.5 [@media(pointer:coarse)]:size-5"
+            />
             <span className="[@media(pointer:coarse)]:hidden">
-              {changes === null ||
-              (changes.insertions === 0 && changes.deletions === 0) ? (
+              {!hasChanges ? (
                 "Changes"
               ) : (
                 <span className="tabular-nums">
@@ -413,6 +585,7 @@ export function WorkspaceTabs({
         />
       </>
     );
+  };
 
   return (
     <HarborTooltipProvider>
@@ -421,49 +594,19 @@ export function WorkspaceTabs({
         activeThreadId={threadId}
         activeTabId={activeRootId ?? threadId}
         activeFamily={activeFamily}
+        backTarget={backTarget}
+        allThreadsById={allThreadsById}
         scopeKey={workspaceKey}
         now={now}
         untitled={false}
         captainThreadIds={captainThreadIds}
         canParkTab={canParkTab}
-        onNewChat={() => {
-          if (workspace !== undefined) {
-            navigate.toPluginPanel(NEW_CHAT_PANEL_PATH, {
-              subPath: targetEnvironmentId ?? "",
-            });
-            return;
-          }
-          const isBotsScope = workspaceKey === BOTS_VIRTUAL_WORKSPACE_KEY;
-          const targetProject =
-            (isBotsScope
-              ? projects.find((entry) => entry.isPersonal)
-              : projects.find((entry) => entry.id === thread?.projectId)) ??
-            projects.find((entry) => entry.id === thread?.projectId) ??
-            projects[0];
-          if (targetProject === undefined) {
-            actions.openNewThread({ focusPrompt: true });
-            return;
-          }
-          setNewChatSeed({
-            projectId: targetProject.id,
-            projectName: targetProject.name,
-            originLabel: isBotsScope ? "Personal bot" : targetProject.name,
-            ...(isBotsScope
-              ? {
-                  defaultProviderId: BOT_PROVIDER_ID,
-                  title: "New Bot",
-                  placeholder: "Give this Bot a role, goal, or first message…",
-                }
-              : {}),
-          });
-        }}
+        canParkThread={shelves.canPark}
+        onNewChat={handleNewChat}
         onCloseTab={closeTab}
         onOpenTab={(tab) => navigate.toThread(tab.thread.id)}
         onOpenThread={(id) => navigate.toThread(id)}
         onTogglePin={togglePin}
-        onSnooze={(tab) => {
-          if (canParkTab(tab)) snoozeUntilTomorrow(tab.thread.id);
-        }}
         onCloseTabs={closeTabs}
         onBatchSettleIdle={(threadIds) => {
           void rpc
@@ -481,9 +624,11 @@ export function WorkspaceTabs({
                 toast.error(`Could not settle ${failed.length} conversations.`);
               }
             })
-            .catch(() => toast.error("Could not batch settle idle conversations."));
+            .catch(() =>
+              toast.error("Could not batch settle idle conversations."),
+            );
         }}
-        trailing={trailingContent ?? undefined}
+        trailing={renderTrailing}
       />
       {workspace === undefined ? null : (
         <RemoveWorktreeDialog

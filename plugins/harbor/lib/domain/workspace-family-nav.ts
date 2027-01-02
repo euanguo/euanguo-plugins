@@ -132,6 +132,14 @@ export interface HeaderBackTarget {
   readonly reasonLabel: string | null;
 }
 
+export const SETTLE_BLOCK_PINNED = "Pinned conversations stay open";
+export const SETTLE_BLOCK_SOLE_TAB = "Keep at least one conversation open";
+export const PARK_BLOCK_SELF = "Thread is working or waiting";
+export const PARK_BLOCK_LOCAL_SUBTHREAD =
+  "Active subthread is working or waiting";
+export const PARK_BLOCK_EXTERNAL_SUBTHREAD =
+  "Active subthread in another workspace is working or waiting";
+
 /** Human-readable reason phrase for why a child thread promoted to a root tab. */
 export function orphanReasonLabel(
   reason: OrphanRootReason | null | undefined,
@@ -287,9 +295,9 @@ export function explainWorkspaceTabParkBlocker(
 
   const canSnooze = selfParkable && localChildrenParkable;
   const snoozeBlockedDetail = !selfParkable
-    ? "Thread is working or waiting"
+    ? PARK_BLOCK_SELF
     : !localChildrenParkable
-      ? "Active subthread is working or waiting"
+      ? PARK_BLOCK_LOCAL_SUBTHREAD
       : null;
 
   const sameWorkspaceSettleParkable =
@@ -301,15 +309,15 @@ export function explainWorkspaceTabParkBlocker(
     sameWorkspaceSettleParkable &&
     externalChildrenParkable;
   const settleBlockedDetail = tab.thread.isPinned
-    ? "Pinned conversations stay open"
+    ? SETTLE_BLOCK_PINNED
     : !selfParkable
-      ? "Thread is working or waiting"
+      ? PARK_BLOCK_SELF
       : !sameWorkspaceSettleParkable
-        ? "Active subthread is working or waiting"
+        ? PARK_BLOCK_LOCAL_SUBTHREAD
         : !externalChildrenParkable
-          ? "Active subthread in another workspace is working or waiting"
+          ? PARK_BLOCK_EXTERNAL_SUBTHREAD
           : !options.closable
-            ? "Keep at least one conversation open"
+            ? SETTLE_BLOCK_SOLE_TAB
             : null;
 
   return {

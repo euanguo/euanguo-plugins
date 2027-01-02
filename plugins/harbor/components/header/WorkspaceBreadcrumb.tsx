@@ -7,6 +7,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 
 import { Badge } from "@bb-ui/badge";
+import { usePointerCoarse } from "@bb-ui/hooks/use-pointer-coarse";
 import { Icon } from "@bb-ui/icon";
 import { resolveCaptainCrossProjectCount } from "@/components/header/captain-breadcrumb-helper";
 import { Menu, MenuItem, MenuLabel, MenuRow, MenuSeparator } from "@/components/ui/menu";
@@ -67,6 +68,7 @@ export function WorkspaceBreadcrumb({
   const navigate = useBbNavigate();
   const threadActions = useThreadActions();
   const captainState = useCaptainState();
+  const isCoarsePointer = usePointerCoarse();
   const [renaming, setRenaming] = useState(false);
   const thread = threads.find((entry) => entry.id === threadId);
   const threadProjectIds = useMemo(() => {
@@ -149,8 +151,9 @@ export function WorkspaceBreadcrumb({
           />
           <button
             type="button"
-            className="flex min-w-0 items-center bg-transparent text-left text-sm"
-            title="Double-click to rename"
+            className="flex min-w-0 items-center bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-8"
+            title={isCoarsePointer ? "Tap to rename" : "Double-click to rename"}
+            onClick={isCoarsePointer ? startRename : undefined}
             onDoubleClick={startRename}
             onKeyDown={(event) => {
               if (event.key === "F2") startRename();
@@ -171,8 +174,9 @@ export function WorkspaceBreadcrumb({
         <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
-            className="flex min-w-0 items-center bg-transparent text-left text-sm"
-            title="Double-click to rename"
+            className="flex min-w-0 items-center bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-8"
+            title={isCoarsePointer ? "Tap to rename" : "Double-click to rename"}
+            onClick={isCoarsePointer ? startRename : undefined}
             onDoubleClick={startRename}
             onKeyDown={(event) => {
               if (event.key === "F2") startRename();
@@ -248,8 +252,9 @@ export function WorkspaceBreadcrumb({
           <button
             type="button"
             data-harbor-breadcrumb=""
-            className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden bg-transparent text-left text-sm"
-            title="Double-click to rename"
+            className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-8"
+            title={isCoarsePointer ? "Tap to rename" : "Double-click to rename"}
+            onClick={isCoarsePointer ? startRename : undefined}
             onDoubleClick={startRename}
             onKeyDown={(event) => {
               if (event.key === "F2") startRename();
