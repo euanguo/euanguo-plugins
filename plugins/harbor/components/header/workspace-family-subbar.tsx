@@ -27,10 +27,10 @@ import {
 import { cn } from "@/lib/ui/utils";
 
 const BAR_CLASS =
-  "flex min-h-8 w-full min-w-0 shrink-0 items-center gap-1.5 border-b border-border-hairline bg-background px-2 [@media(pointer:coarse)]:min-h-10";
+  "flex min-h-8 w-full min-w-0 shrink-0 items-center gap-1.5 border-b border-border-hairline bg-background px-2 [@media(pointer:coarse)]:min-h-10 [@media(pointer:coarse)]:gap-2";
 
 const PILL_CLASS =
-  "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-transparent px-2 text-xs leading-none text-muted-foreground transition-colors duration-150 hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-8 [@media(pointer:coarse)]:px-2.5";
+  "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-transparent px-2 text-xs leading-none text-muted-foreground transition-colors duration-150 hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:px-2.5";
 
 const ACTIVE_PILL_CLASS =
   "border-border/80 bg-sidebar-accent font-medium text-foreground";
@@ -43,6 +43,7 @@ const ACTIVE_PILL_CLASS =
  */
 export function WorkspaceFamilySubbar({
   compact,
+  touchSized = false,
   activeFamily,
   tabs,
   providerInfoById,
@@ -51,6 +52,7 @@ export function WorkspaceFamilySubbar({
   onOpenThread,
 }: {
   readonly compact: boolean;
+  readonly touchSized?: boolean;
   readonly activeFamily: ActiveFamilyContext;
   readonly tabs?: readonly WorkspaceTab[];
   readonly providerInfoById: ReadonlyMap<string, ProviderGlyphInfo>;
@@ -230,7 +232,7 @@ export function WorkspaceFamilySubbar({
         </button>
       </HarborThreadContextMenu>
       <span aria-hidden className="h-3.5 w-px shrink-0 bg-border-hairline" />
-      <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 py-0.5 [scroll-padding-inline:8px]">
+      <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 py-0.5 [scroll-padding-inline:8px] [@media(pointer:coarse)]:gap-2">
         {rootTab.children.map((child) => {
           const childActive = child.thread.id === activeThread.id;
           const childTooltip =
@@ -327,6 +329,7 @@ export function WorkspaceFamilySubbar({
           canParkTab={canParkTab}
           onCloseTabs={onCloseTabs}
           onOpenThread={onOpenThread}
+          touchSized={touchSized}
           align="end"
           trigger={
             <button
@@ -334,7 +337,7 @@ export function WorkspaceFamilySubbar({
               aria-label={`Show all ${totalCount} children of ${rootTab.thread.displayTitle}`}
               title={`All ${totalCount} children`}
               className={cn(
-                "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-2xs font-medium leading-none tabular-nums transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-8 [@media(pointer:coarse)]:px-2.5",
+                "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border px-1.5 text-2xs font-medium leading-none tabular-nums transition-colors hover:bg-state-hover hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-9 [@media(pointer:coarse)]:px-2.5",
                 overflowTinted
                   ? "border-current/25 bg-current/[0.08]"
                   : "border-border/70 text-muted-foreground",

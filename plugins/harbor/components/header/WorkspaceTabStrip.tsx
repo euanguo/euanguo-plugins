@@ -393,7 +393,7 @@ export function WorkspaceTabStrip({
         data-has-subbar={hasDesktopSubbar ? "true" : undefined}
         className={cn(
           "relative flex w-full min-w-0 shrink-0 items-center border-b border-border-hairline",
-          isCompactViewport
+          isCompactViewport || (compact && useTouchChrome)
             ? "min-h-12 gap-2 px-2 py-1"
             : "h-9 gap-1 px-2 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:gap-2",
         )}
@@ -436,11 +436,11 @@ export function WorkspaceTabStrip({
             <div
               role="tablist"
               aria-label="Conversations in this workspace"
-              className="flex min-w-0 flex-1 items-center gap-1"
+              className="flex min-w-0 flex-1 items-center gap-1 [@media(pointer:coarse)]:gap-2"
             >
               {pinnedTabs.length === 0 ? null : (
                 <>
-                  <div className="flex shrink-0 items-center gap-1 pl-1.5">
+                  <div className="flex shrink-0 items-center gap-1 pl-1.5 [@media(pointer:coarse)]:gap-2">
                     {pinnedTabs.map(renderTab)}
                   </div>
                   {scrollingTabs.length === 0 ? null : (
@@ -478,7 +478,7 @@ export function WorkspaceTabStrip({
                   ) : null}
                 </div>
               ) : null}
-              <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scroll-padding-inline:10px]">
+              <ScrollStrip className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2 [scroll-padding-inline:10px] [@media(pointer:coarse)]:gap-2">
                 {scrollingTabs.map(renderTab)}
               </ScrollStrip>
             </div>
@@ -504,6 +504,7 @@ export function WorkspaceTabStrip({
       {compact ? null : (
         <WorkspaceFamilySubbar
           compact={false}
+          touchSized={useTouchChrome}
           activeFamily={activeFamily}
           tabs={tabs}
           providerInfoById={providerInfoById}

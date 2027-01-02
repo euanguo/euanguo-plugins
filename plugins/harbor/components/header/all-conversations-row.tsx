@@ -44,9 +44,9 @@ export interface RowActionTargetInput {
 /**
  * Level-1 root conversation row for `AllConversationsMenu`.
  *
- * Keeps primary tap area at >=44px on touch, separates the family drill chip
- * (`min-h-9`) by `8px` (`mr-2`) from the `36x36` (`size-9`) trailing `⋯`
- * trigger that transitions in-place to Level-3 `ThreadActionDrilldownBody`.
+ * Keeps primary tap area at >=44px on touch and separates `<MenuRow>`, the
+ * family drill chip (`min-h-9`), and the `36x36` (`size-9`) trailing `⋯`
+ * trigger uniformly via `gap-2` (`8px`).
  */
 export function AllConversationsRootRow({
   tab,
@@ -89,7 +89,7 @@ export function AllConversationsRootRow({
     <div
       className={cn(
         "group/row relative flex min-w-0 items-center transition-colors",
-        useTouchSizing ? "rounded-xl" : "rounded-md",
+        useTouchSizing ? "gap-2 rounded-xl" : "gap-1 rounded-md",
         isRootActive
           ? "bg-accent/65"
           : isActiveFamily && "bg-accent/35",
@@ -167,10 +167,10 @@ export function AllConversationsRootRow({
             "inline-flex shrink-0 cursor-pointer items-center font-medium leading-none tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             useTouchSizing
               ? cn(
-                  "mr-2 min-h-9 gap-1 rounded-full px-2.5 text-xs active:bg-foreground/[0.12]",
+                  "min-h-9 gap-1 rounded-full px-2.5 text-xs active:bg-foreground/[0.12]",
                   alertWash ? "bg-current/[0.12]" : "bg-foreground/[0.06]",
                 )
-              : "mr-1 h-6 gap-0.5 rounded-md px-1.5 text-2xs hover:bg-state-hover hover:text-foreground",
+              : "h-6 gap-0.5 rounded-md px-1.5 text-2xs hover:bg-state-hover hover:text-foreground",
             !alertTinted && "text-muted-foreground",
           )}
           style={
@@ -250,7 +250,7 @@ export function AllConversationsSearchChildren({
             key={child.thread.id}
             className={cn(
               "group/row relative flex min-w-0 items-center transition-colors",
-              useTouchSizing ? "rounded-xl" : "rounded-md",
+              useTouchSizing ? "gap-2 rounded-xl" : "gap-1 rounded-md",
               childActive && "bg-accent/60",
             )}
           >
@@ -317,7 +317,7 @@ export function AllConversationsSearchChildren({
             data-harbor-search-external-child={child.scopeKind}
             className={cn(
               "group/row relative flex min-w-0 items-center transition-colors",
-              useTouchSizing ? "rounded-xl" : "rounded-md",
+              useTouchSizing ? "gap-2 rounded-xl" : "gap-1 rounded-md",
               childActive && "bg-accent/60",
             )}
           >

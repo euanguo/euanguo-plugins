@@ -172,6 +172,7 @@ export function WorkspaceTabItem({
         canParkTab={canParkTab}
         onCloseTabs={onCloseTabs}
         onOpenThread={(threadId) => onOpenThread?.(threadId)}
+        touchSized={coarse}
         align="end"
         trigger={
           <button

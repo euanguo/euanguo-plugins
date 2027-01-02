@@ -151,7 +151,7 @@ export function WorkspaceBreadcrumb({
           />
           <button
             type="button"
-            className="flex min-w-0 items-center bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-8"
+            className="flex min-w-0 items-center bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-9"
             title={isCoarsePointer ? "Tap to rename" : "Double-click to rename"}
             onClick={isCoarsePointer ? startRename : undefined}
             onDoubleClick={startRename}
@@ -174,7 +174,7 @@ export function WorkspaceBreadcrumb({
         <div className="flex min-w-0 items-center gap-1.5">
           <button
             type="button"
-            className="flex min-w-0 items-center bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-8"
+            className="flex min-w-0 items-center bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-9"
             title={isCoarsePointer ? "Tap to rename" : "Double-click to rename"}
             onClick={isCoarsePointer ? startRename : undefined}
             onDoubleClick={startRename}
@@ -252,7 +252,7 @@ export function WorkspaceBreadcrumb({
           <button
             type="button"
             data-harbor-breadcrumb=""
-            className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-8"
+            className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden bg-transparent text-left text-sm [@media(pointer:coarse)]:min-h-9"
             title={isCoarsePointer ? "Tap to rename" : "Double-click to rename"}
             onClick={isCoarsePointer ? startRename : undefined}
             onDoubleClick={startRename}

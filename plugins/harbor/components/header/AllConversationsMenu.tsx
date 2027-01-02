@@ -378,7 +378,11 @@ export function AllConversationsMenu({
                   </span>
                 ) : (
                   <span className="min-w-0 flex-1 truncate">
-                    {resolvedBackTarget?.kind === "captain" ? "◎ " : "↳ "}
+                    {resolvedBackTarget !== null
+                      ? resolvedBackTarget.kind === "captain"
+                        ? "◎ "
+                        : "↳ "
+                      : ""}
                     {compactTitle}
                   </span>
                 )
@@ -502,7 +506,7 @@ export function AllConversationsMenu({
                           ? "Search conversations & children"
                           : `Search ${totalThreads} conversations`
                       }
-                      className="h-10 w-full rounded-xl border border-border/70 bg-transparent pr-9 pl-9 text-[15px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
+                      className="h-10 w-full rounded-xl border border-border/70 bg-transparent pr-11 pl-9 text-[15px] text-foreground shadow-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
                       onFocus={focus.onSearchFocus}
                       onChange={(event) => {
                         setQuery(event.currentTarget.value);
@@ -514,7 +518,7 @@ export function AllConversationsMenu({
                       <button
                         type="button"
                         aria-label="Clear search"
-                        className="absolute top-1/2 right-1.5 z-10 inline-flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-muted-foreground active:bg-foreground/[0.08]"
+                        className="absolute top-1/2 right-1 z-10 inline-flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-muted-foreground active:bg-foreground/[0.08]"
                         {...STOP}
                         onClick={(event) => {
                           stopClick(event);
@@ -580,7 +584,7 @@ export function AllConversationsMenu({
                   className={cn(
                     "flex w-full cursor-pointer items-center gap-2 text-left text-muted-foreground transition-colors hover:bg-state-hover hover:text-foreground active:bg-foreground/[0.08]",
                     useTouchSizing
-                      ? "min-h-10 rounded-xl px-2.5 text-[13px] font-medium"
+                      ? "min-h-11 rounded-xl px-2.5 text-[13px] font-medium"
                       : "rounded-sm px-2 py-1 text-2xs",
                   )}
                 >

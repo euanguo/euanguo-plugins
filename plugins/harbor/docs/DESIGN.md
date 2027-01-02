@@ -268,7 +268,8 @@ pill (`ArrowUpRight` + monospace `scopeLabel`) in `<HarborThreadContextMenu>`,
 and pins an `All N` overflow menu on the right at `totalChildCount >= 4` or
 horizontal scroll overflow.
 
-Compact panes and phones use the `H3` single bar (`min-h-12 gap-2 px-2 py-1`):
+Compact panes and phones use the `H3` single bar (`min-h-12 gap-2 px-2 py-1`
+whenever `isCompactViewport || (isCompactBar && useTouchChrome)`):
 a `@bb-ui/button` (`variant="ghost" size="icon"`) leading `+` or monochrome
 `ArrowLeft` Back button resolved by `resolveHeaderBackTarget` (covering native
 parents, promoted orphan `externalParent`, and `adopted` Captain crew), a
@@ -285,8 +286,8 @@ those inline duplicates; virtual `__bots__` / `__no_workspace__` scopes render
 shared three-level single-sheet drawer (`AllConversationsMenu` +
 `all-conversations-row.tsx` + `all-conversations-actions.tsx` +
 `workspace-family-menu.tsx`): Level 1 (`Conversations` + count + `+ New chat`
-button, `min-h-11` primary rows, `min-h-9` `mr-2` family drill chips, and
-`size-9` trailing `⋯` buttons on every root and search-expanded local/external
+button, `min-h-11` primary rows, `min-h-9` family drill chips, and
+`size-9` trailing `⋯` buttons separated by `gap-2` on every root and search-expanded local/external
 child row), Level 2 (`FamilyDrilldownBody`: `Back to parent` or `Parent
 unavailable`, `Main` card, `Children (M)` with pure Tailwind depth classes
 `pl-2`–`pl-11` and `↳ <immediateParent>` subtitles, `In other workspaces (K)`

@@ -235,10 +235,11 @@ export function WorkspaceTabs({
       (entry) => entry.state === "active" && entry.crewThreadId === threadId,
     );
     if (activeMember === undefined) return null;
+    const captainTitle = threadTitleById.get(activeMember.captainThreadId);
+    if (captainTitle === undefined) return null;
     return {
       captainThreadId: activeMember.captainThreadId,
-      captainTitle:
-        threadTitleById.get(activeMember.captainThreadId) ?? "Captain",
+      captainTitle,
       origin: activeMember.origin,
     };
   }, [

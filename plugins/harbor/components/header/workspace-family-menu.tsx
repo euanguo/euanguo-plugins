@@ -213,7 +213,7 @@ export function FamilyRowMoreButton({
         "inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         touchSized
           ? `${touchMarginClass} size-9 rounded-lg text-muted-foreground active:bg-foreground/[0.12]`
-          : "mr-1 size-6 rounded-md text-muted-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100",
+          : "mr-1 size-6 rounded-md text-muted-foreground opacity-0 hover:bg-state-hover hover:text-foreground group-hover/row:opacity-100 group-focus-within/row:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:size-9 [@media(pointer:coarse)]:rounded-lg [@media(pointer:coarse)]:opacity-100",
       )}
       {...STOP_POINTER}
       onClick={(event) => {
@@ -410,7 +410,7 @@ export function FamilyDrilldownBody({
             <div
               className={cn(
                 "group/row relative flex min-w-0 items-center border transition-colors",
-                touchSized ? "rounded-xl" : "rounded-lg",
+                touchSized ? "gap-2 rounded-xl" : "gap-1 rounded-lg",
                 tab.thread.id === activeThreadId
                   ? "border-border/70 bg-accent/65"
                   : "border-border/60 bg-muted/30",
@@ -471,7 +471,7 @@ export function FamilyDrilldownBody({
                     key={child.thread.id}
                     className={cn(
                       "group/row relative flex min-w-0 items-center transition-colors",
-                      touchSized ? "rounded-xl" : "rounded-md",
+                      touchSized ? "gap-2 rounded-xl" : "gap-1 rounded-md",
                       childActive && "bg-accent/65",
                     )}
                   >
@@ -549,7 +549,7 @@ export function FamilyDrilldownBody({
                     data-harbor-external-child-row={child.scopeKind}
                     className={cn(
                       "group/row relative flex min-w-0 items-center transition-colors",
-                      touchSized ? "rounded-xl" : "rounded-md",
+                      touchSized ? "gap-2 rounded-xl" : "gap-1 rounded-md",
                       childActive && "bg-accent/65",
                     )}
                   >
