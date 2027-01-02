@@ -8,6 +8,7 @@
 import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
 
 import type { FamilyStatusPresentation } from "./family-status.ts";
+import { threadHasAttentionSignal } from "./rollup.ts";
 import type {
   ExternalDescendantScopeKind,
   OrphanRootReason,
@@ -64,6 +65,12 @@ export interface WorkspaceTab {
    * never folded into `children`, `childCount`, or `status`).
    */
   readonly promotedLocalDescendants?: readonly WorkspaceTabChild[];
+  /**
+   * Live cross-workspace / cross-project descendants beneath promoted local
+   * roots (used only for cascade-safe settle guards, never rendered in
+   * `externalChildren` to avoid duplicating the promoted root's own subtree).
+   */
+  readonly promotedExternalDescendants?: readonly PluginSidebarThread[];
 }
 
 /**
@@ -191,7 +198,11 @@ function isThreadParkable(
 export function canSettleWorkspaceTab(
   tab: Pick<
     WorkspaceTab,
-    "thread" | "children" | "externalChildren" | "promotedLocalDescendants"
+    | "thread"
+    | "children"
+    | "externalChildren"
+    | "promotedLocalDescendants"
+    | "promotedExternalDescendants"
   >,
   canPark: (thread: PluginSidebarThread) => boolean,
 ): boolean {
@@ -205,6 +216,9 @@ export function canSettleWorkspaceTab(
     ) &&
     (tab.externalChildren ?? []).every((child) =>
       isThreadParkable(child.thread, canPark),
+    ) &&
+    (tab.promotedExternalDescendants ?? []).every((thread) =>
+      isThreadParkable(thread, canPark),
     )
   );
 }
@@ -230,7 +244,11 @@ export function canSnoozeWorkspaceTab(
 export function canParkWorkspaceTab(
   tab: Pick<
     WorkspaceTab,
-    "thread" | "children" | "externalChildren" | "promotedLocalDescendants"
+    | "thread"
+    | "children"
+    | "externalChildren"
+    | "promotedLocalDescendants"
+    | "promotedExternalDescendants"
   >,
   canPark: (thread: PluginSidebarThread) => boolean,
 ): boolean {
@@ -241,7 +259,11 @@ export function canParkWorkspaceTab(
 export function explainWorkspaceTabParkBlocker(
   tab: Pick<
     WorkspaceTab,
-    "thread" | "children" | "externalChildren" | "promotedLocalDescendants"
+    | "thread"
+    | "children"
+    | "externalChildren"
+    | "promotedLocalDescendants"
+    | "promotedExternalDescendants"
   >,
   options: {
     readonly closable: boolean;
@@ -255,9 +277,13 @@ export function explainWorkspaceTabParkBlocker(
   const promotedLocalParkable = (tab.promotedLocalDescendants ?? []).every(
     (child) => isThreadParkable(child.thread, options.canPark),
   );
-  const externalChildrenParkable = (tab.externalChildren ?? []).every((child) =>
-    isThreadParkable(child.thread, options.canPark),
-  );
+  const externalChildrenParkable =
+    (tab.externalChildren ?? []).every((child) =>
+      isThreadParkable(child.thread, options.canPark),
+    ) &&
+    (tab.promotedExternalDescendants ?? []).every((thread) =>
+      isThreadParkable(thread, options.canPark),
+    );
 
   const canSnooze = selfParkable && localChildrenParkable;
   const snoozeBlockedDetail = !selfParkable
@@ -344,6 +370,16 @@ export function idleSettleableTabIds(
           isIdleOrStaleStatus(child.status.kind),
         )
       ) {
+        return false;
+      }
+      const promotedExternal = tab.promotedExternalDescendants ?? [];
+      if (
+        activeThreadId !== null &&
+        promotedExternal.some((thread) => thread.id === activeThreadId)
+      ) {
+        return false;
+      }
+      if (promotedExternal.some((thread) => threadHasAttentionSignal(thread))) {
         return false;
       }
       return canPark === undefined || canSettleWorkspaceTab(tab, canPark);

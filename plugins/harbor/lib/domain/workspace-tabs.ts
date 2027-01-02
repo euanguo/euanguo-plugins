@@ -367,6 +367,7 @@ export function workspaceTabs(
         externalParent,
         externalDescendants,
         promotedLocalDescendants,
+        promotedExternalDescendants = [],
       }): WorkspaceTab => {
         const children = buildChildren(root.id, descendants);
         const promotedChildren: WorkspaceTabChild[] =
@@ -425,6 +426,7 @@ export function workspaceTabs(
           externalChildrenStatus,
           allChildrenStatus,
           promotedLocalDescendants: promotedChildren,
+          promotedExternalDescendants,
         };
       },
     )

@@ -1944,4 +1944,234 @@ describe("Axis E: cascade-safe settle vs snooze, idle batch guard, and park bloc
       [parkedArchivedExt.id],
     );
   });
+
+  it("R3: guards cascade settle and idle cleanup for external descendants beneath promoted local roots across local bridges and W1->W2->W1->W2 hops without duplicating externalChildren", () => {
+    for (const bridgeKind of ["settled", "snoozed"] as const) {
+      const focus = makeThread(
+        `thr_r3_focus_${bridgeKind}`,
+        "proj_sample0001",
+        "env_checkout",
+        { createdAt: 1 },
+      );
+      const root = makeThread(
+        `thr_r3_root_${bridgeKind}`,
+        "proj_sample0001",
+        "env_checkout",
+        { createdAt: 2 },
+      );
+      const mid = makeThread(
+        `thr_r3_mid_${bridgeKind}`,
+        "proj_sample0001",
+        "env_checkout",
+        {
+          parentThreadId: root.id,
+          isArchived: bridgeKind === "settled",
+          createdAt: 3,
+        },
+      );
+      const grandLocal = makeThread(
+        `thr_r3_grand_${bridgeKind}`,
+        "proj_sample0001",
+        "env_checkout",
+        {
+          parentThreadId: mid.id,
+          createdAt: 4,
+        },
+      );
+      const extWorking = makeThread(
+        `thr_r3_ext_work_${bridgeKind}`,
+        "proj_sample0001",
+        "env_wt_checkout",
+        {
+          parentThreadId: grandLocal.id,
+          indicator: bridgeKind === "settled" ? "runtime" : "waiting-for-input",
+          createdAt: 5,
+        },
+      );
+      const extFocused = makeThread(
+        `thr_r3_ext_focus_${bridgeKind}`,
+        "proj_sample0001",
+        "env_wt_checkout",
+        {
+          parentThreadId: grandLocal.id,
+          createdAt: 6,
+        },
+      );
+      const rows = new Map<string, ThreadLifecycleRow>([
+        [
+          mid.id,
+          bridgeKind === "settled"
+            ? {
+                threadId: mid.id,
+                settledAt: NOW - 5_000,
+                snoozedUntil: null,
+                snoozedAt: null,
+              }
+            : {
+                threadId: mid.id,
+                settledAt: null,
+                snoozedUntil: NOW + 60_000,
+                snoozedAt: NOW - 5_000,
+              },
+        ],
+      ]);
+      const opts = {
+        parkedThreadIds: new Set(rows.keys()),
+        shelfFor: makeShelfFor(rows, NOW),
+      };
+
+      // Case 1: R(W1,idle) -> M(W1,settled/snoozed) -> G(W1,idle) -> E(W2,working/waiting)
+      const tabsWorking = workspaceTabs(
+        [focus, root, mid, grandLocal, extWorking],
+        KEY_APP,
+        focus.id,
+        INDEX,
+        NOW,
+        opts,
+      );
+      const rootTab = tabsWorking.find((entry) => entry.thread.id === root.id);
+      const grandTab = tabsWorking.find(
+        (entry) => entry.thread.id === grandLocal.id,
+      );
+      assert.ok(rootTab && grandTab);
+
+      // UI & I1 isolation: E belongs ONLY to G.externalChildren, never duplicated in R.externalChildren.
+      assert.equal(rootTab.status.kind, "inactive");
+      assert.deepEqual(rootTab.externalChildren, []);
+      assert.deepEqual(
+        grandTab.externalChildren?.map((entry) => entry.thread.id),
+        [extWorking.id],
+      );
+      assert.deepEqual(
+        rootTab.promotedLocalDescendants?.map((entry) => entry.thread.id),
+        [grandLocal.id],
+      );
+      assert.deepEqual(
+        rootTab.promotedExternalDescendants?.map((entry) => entry.id),
+        [extWorking.id],
+      );
+
+      // Settle & idle cleanup blocked on R with external wording; snooze still allowed.
+      assert.equal(canSettleWorkspaceTab(rootTab, threadCanPark), false);
+      assert.equal(canParkWorkspaceTab(rootTab, threadCanPark), false);
+      assert.equal(canSnoozeWorkspaceTab(rootTab, threadCanPark), true);
+      assert.deepEqual(
+        explainWorkspaceTabParkBlocker(rootTab, {
+          closable: true,
+          canPark: threadCanPark,
+        }),
+        {
+          canSettle: false,
+          canSnooze: true,
+          settleBlockedDetail:
+            "Active subthread in another workspace is working or waiting",
+          snoozeBlockedDetail: null,
+        },
+      );
+      assert.deepEqual(idleSettleableTabIds(tabsWorking, focus.id), []);
+      assert.deepEqual(
+        idleSettleableTabIds(tabsWorking, focus.id, threadCanPark),
+        [],
+      );
+
+      // Case 2: R(W1,idle) -> M(W1,settled/snoozed) -> G(W1,idle) -> E(W2,idle & activeThreadId)
+      const tabsFocused = workspaceTabs(
+        [focus, root, mid, grandLocal, extFocused],
+        KEY_APP,
+        focus.id,
+        INDEX,
+        NOW,
+        opts,
+      );
+      assert.deepEqual(
+        idleSettleableTabIds(tabsFocused, extFocused.id, threadCanPark),
+        [focus.id],
+      );
+    }
+
+    // Case 3: Alternating cross-workspace bounce R(W1,idle) -> E1(W2,idle) -> G(W1,idle) -> E2(W2,working)
+    const bounceFocus = makeThread(
+      "thr_r3_bounce_focus",
+      "proj_sample0001",
+      "env_checkout",
+      { createdAt: 1 },
+    );
+    const bounceRoot = makeThread(
+      "thr_r3_bounce_root",
+      "proj_sample0001",
+      "env_checkout",
+      { createdAt: 2 },
+    );
+    const extHop1 = makeThread(
+      "thr_r3_bounce_e1",
+      "proj_sample0001",
+      "env_wt_checkout",
+      {
+        parentThreadId: bounceRoot.id,
+        createdAt: 3,
+      },
+    );
+    const localBounce = makeThread(
+      "thr_r3_bounce_g",
+      "proj_sample0001",
+      "env_checkout",
+      {
+        parentThreadId: extHop1.id,
+        createdAt: 4,
+      },
+    );
+    const extHop2Working = makeThread(
+      "thr_r3_bounce_e2",
+      "proj_sample0002",
+      "env_api_wt",
+      {
+        parentThreadId: localBounce.id,
+        indicator: "runtime",
+        createdAt: 5,
+      },
+    );
+    const bounceTabs = workspaceTabs(
+      [bounceFocus, bounceRoot, extHop1, localBounce, extHop2Working],
+      KEY_APP,
+      bounceFocus.id,
+      INDEX,
+      NOW,
+    );
+    const bounceRootTab = bounceTabs.find(
+      (entry) => entry.thread.id === bounceRoot.id,
+    );
+    const bounceGTab = bounceTabs.find(
+      (entry) => entry.thread.id === localBounce.id,
+    );
+    assert.ok(bounceRootTab && bounceGTab);
+    assert.deepEqual(
+      bounceRootTab.externalChildren?.map((entry) => entry.thread.id),
+      [extHop1.id],
+    );
+    assert.deepEqual(
+      bounceGTab.externalChildren?.map((entry) => entry.thread.id),
+      [extHop2Working.id],
+    );
+    assert.deepEqual(
+      bounceRootTab.promotedLocalDescendants?.map((entry) => entry.thread.id),
+      [localBounce.id],
+    );
+    assert.deepEqual(
+      bounceRootTab.promotedExternalDescendants?.map((entry) => entry.id),
+      [extHop2Working.id],
+    );
+    assert.equal(canSettleWorkspaceTab(bounceRootTab, threadCanPark), false);
+    assert.equal(canSnoozeWorkspaceTab(bounceRootTab, threadCanPark), true);
+    assert.equal(
+      explainWorkspaceTabParkBlocker(bounceRootTab, {
+        closable: true,
+        canPark: threadCanPark,
+      }).settleBlockedDetail,
+      "Active subthread in another workspace is working or waiting",
+    );
+    assert.deepEqual(
+      idleSettleableTabIds(bounceTabs, bounceFocus.id, threadCanPark),
+      [],
+    );
+  });
 });
