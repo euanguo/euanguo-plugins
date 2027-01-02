@@ -16,9 +16,13 @@ import type {
 import { threadIsWorking } from "../../lib/domain/inbox.ts";
 import {
   canPark,
+  parkedFromRow,
+  resolveShelf,
   resolveSnoozePresets,
+  type ThreadActivitySignals,
   type ThreadLifecycleRow,
 } from "../../lib/domain/lifecycle.ts";
+import { threadHasAttentionSignal } from "../../lib/domain/rollup.ts";
 import {
   openTabWithRetry,
   type OpenTabRetryOptions,
@@ -32,6 +36,21 @@ export const PARK_BLOCK_LOCAL_SUBTHREAD =
   "Active subthread is working or waiting";
 export const PARK_BLOCK_EXTERNAL_SUBTHREAD =
   "Active subthread in another workspace is working or waiting";
+
+export const FEATURE_HUB_PENDING_OPEN_TTL_MS = 3_000;
+
+export type OpenFeatureHubTabFn = () => boolean | Promise<boolean> | undefined;
+
+export interface PendingFeatureHubOpen {
+  readonly threadId: string;
+  readonly expiresAt: number;
+  readonly fallbackOpenTab?: OpenFeatureHubTabFn;
+}
+
+export interface WorkspaceSettleTabGuardView {
+  readonly isPinned: boolean;
+  readonly isSoleTab: boolean;
+}
 
 export interface HarborThreadActionTarget {
   readonly id: string;
@@ -75,7 +94,9 @@ export interface HarborThreadSnapshot extends HarborThreadWorkspaceSubject {
 }
 
 export interface HarborThreadActionData {
+  readonly hasBbContext: boolean;
   readonly focusedThreadId: string | null;
+  readonly now: number;
   readonly threadById: ReadonlyMap<string, HarborThreadSnapshot>;
   readonly allChildrenByParent: ReadonlyMap<
     string,
@@ -93,9 +114,15 @@ export interface HarborThreadActionData {
   readonly ownerProjectIdOfThread?: (
     thread: HarborThreadWorkspaceSubject,
   ) => string;
-  readonly settleBlockReason?: (threadId: string) => string | null;
+  readonly getWorkspaceTabGuard?: (
+    threadId: string,
+  ) => WorkspaceSettleTabGuardView | null;
   readonly copyThreadId: (threadId: string) => void;
   readonly navigateToThread: (threadId: string) => void;
+  readonly onScheduleFeatureHubOpen?: (
+    threadId: string,
+    fallbackOpenTab?: OpenFeatureHubTabFn,
+  ) => void;
   readonly onLinkThreadToFeature: (threadId: string, featureId: string) => void;
   readonly onUnlinkThreadFromFeature: (threadId: string) => void;
   readonly onSnoozeThread: (threadId: string, snoozedUntil: number) => void;
@@ -127,8 +154,42 @@ export interface HarborEvaluatedThreadAction {
 
 const NOOP_RUN = () => {};
 
-function isParkedLifecycleRow(row: ThreadLifecycleRow | undefined): boolean {
-  return row !== undefined && (row.snoozedUntil !== null || row.settledAt !== null);
+/**
+ * Indexes all threads by ID and parent ID without dropping ordinary archived
+ * intermediate nodes, so descendant traversal bridges across archived, settled,
+ * snoozed, and hidden middle nodes to reach live grandchildren.
+ */
+export function buildThreadActionLookupMaps<T extends HarborThreadSnapshot>(
+  threads: readonly T[],
+  _lifecycleRows?: ReadonlyMap<string, ThreadLifecycleRow>,
+): {
+  readonly threadById: Map<string, T>;
+  readonly allChildrenByParent: Map<string, T[]>;
+} {
+  const threadById = new Map<string, T>();
+  const allChildrenByParent = new Map<string, T[]>();
+  for (const thread of threads) {
+    threadById.set(thread.id, thread);
+    if (thread.parentThreadId === null) continue;
+    const bucket = allChildrenByParent.get(thread.parentThreadId);
+    if (bucket === undefined) {
+      allChildrenByParent.set(thread.parentThreadId, [thread]);
+    } else {
+      bucket.push(thread);
+    }
+  }
+  return { threadById, allChildrenByParent };
+}
+
+export function resolvePendingFeatureHubOpen(
+  pending: PendingFeatureHubOpen | null,
+  focusedThreadId: string | null,
+  now: number,
+): "idle" | "wait" | "open" | "expired" {
+  if (pending === null) return "idle";
+  if (now > pending.expiresAt) return "expired";
+  if (focusedThreadId === pending.threadId) return "open";
+  return "wait";
 }
 
 function defaultTomorrowSnooze(): number | null {
@@ -167,36 +228,70 @@ function resolveEnvironmentContext(
   return { environmentId, environmentPath };
 }
 
-function canParkSnapshot(snapshot: HarborThreadSnapshot): boolean {
-  return canPark({
-    hasPendingInteraction: snapshot.hasPendingInteraction,
+function isFallbackStatusWorking(status: string | undefined): boolean {
+  return status === "active" || status === "starting" || status === "stopping";
+}
+
+function signalsForSnapshot(
+  snapshot: HarborThreadSnapshot,
+): ThreadActivitySignals {
+  return {
+    hasPendingInteraction:
+      snapshot.hasPendingInteraction ||
+      snapshot.indicator === "waiting-for-input",
     isWorking: threadIsWorking(
       snapshot as Parameters<typeof threadIsWorking>[0],
     ),
     isUnread: snapshot.isUnread ?? false,
     latestAttentionAt: snapshot.latestAttentionAt ?? 0,
-  });
+  };
 }
 
-function isFallbackStatusWorking(status: string | undefined): boolean {
-  return status === "active" || status === "starting" || status === "stopping";
+function signalsForTarget(
+  thread: Pick<HarborThreadActionTarget, "id" | "status">,
+  data: Pick<HarborThreadActionData, "threadById">,
+): ThreadActivitySignals {
+  const snapshot = data.threadById.get(thread.id);
+  if (snapshot !== undefined) return signalsForSnapshot(snapshot);
+  return {
+    hasPendingInteraction: false,
+    isWorking: isFallbackStatusWorking(thread.status),
+    isUnread: false,
+    latestAttentionAt: 0,
+  };
 }
 
-function canParkTarget(
-  thread: HarborThreadActionTarget,
-  data: HarborThreadActionData,
+function isSurfacedSnapshot(
+  snapshot: HarborThreadSnapshot,
+  focusedThreadId: string | null,
 ): boolean {
-  const selfSnapshot = data.threadById.get(thread.id);
-  return selfSnapshot !== undefined
-    ? canParkSnapshot(selfSnapshot)
-    : !isFallbackStatusWorking(thread.status);
+  if (!snapshot.isHidden) return true;
+  if (focusedThreadId !== null && snapshot.id === focusedThreadId) return true;
+  return threadHasAttentionSignal({
+    indicator: snapshot.indicator,
+    hasPendingInteraction: snapshot.hasPendingInteraction,
+    isUnread: snapshot.isUnread ?? false,
+    activity: snapshot.activity,
+    updatedAt: 0,
+  } as Parameters<typeof threadHasAttentionSignal>[0]);
+}
+
+function disabledSettleAction(detail: string): HarborEvaluatedThreadAction {
+  return {
+    label: "Settle thread",
+    icon: "Archive",
+    disabled: true,
+    detail,
+    run: NOOP_RUN,
+  };
 }
 
 function inspectDescendantParkBlockers(
   thread: HarborThreadActionTarget,
   data: HarborThreadActionData,
 ): {
-  readonly hasSameWorkspaceBlocker: boolean;
+  readonly hasDirectSameWorkspaceBlocker: boolean;
+  readonly hasBridgedSameWorkspaceBlocker: boolean;
   readonly hasExternalWorkspaceBlocker: boolean;
 } {
   const workspaceKeyOf = data.workspaceKeyOfThread ?? defaultWorkspaceKey;
@@ -209,40 +304,66 @@ function inspectDescendantParkBlockers(
   const selfProjectId = projectIdOf(selfSubject);
 
   const visited = new Set<string>([thread.id]);
-  const stack: string[] = [thread.id];
-  let hasSameWorkspaceBlocker = false;
+  const stack: Array<{
+    readonly parentId: string;
+    readonly directLocalChain: boolean;
+  }> = [{ parentId: thread.id, directLocalChain: true }];
+  let hasDirectSameWorkspaceBlocker = false;
+  let hasBridgedSameWorkspaceBlocker = false;
   let hasExternalWorkspaceBlocker = false;
 
-  while (stack.length > 0 && !hasSameWorkspaceBlocker) {
-    const parentId = stack.pop();
-    if (parentId === undefined) continue;
-    const children = data.allChildrenByParent.get(parentId);
+  while (stack.length > 0 && !hasDirectSameWorkspaceBlocker) {
+    const frame = stack.pop();
+    if (frame === undefined) continue;
+    const children = data.allChildrenByParent.get(frame.parentId);
     if (children === undefined || children.length === 0) continue;
 
     for (const child of children) {
       if (visited.has(child.id)) continue;
       visited.add(child.id);
-      // Always traverse through intermediate settled, snoozed, hidden, or
-      // archived descendants so live grandchildren remain reachable.
-      stack.push(child.id);
 
-      const isOrdinaryArchived =
-        child.isArchived && !isParkedLifecycleRow(data.lifecycleRows.get(child.id));
-      if (isOrdinaryArchived) continue;
-      if (canParkSnapshot(child)) continue;
-
-      const sameWorkspace =
+      const childSameWorkspace =
         projectIdOf(child) === selfProjectId &&
         workspaceKeyOf(child) === selfWorkspaceKey;
-      if (sameWorkspace) {
-        hasSameWorkspaceBlocker = true;
-        break;
+      const childSignals = signalsForSnapshot(child);
+      const childLifecycleRow = data.lifecycleRows.get(child.id);
+      const childParked =
+        childLifecycleRow === undefined ? null : parkedFromRow(childLifecycleRow);
+      const childIsOrdinaryArchived = child.isArchived && childParked === null;
+      const childShelf = resolveShelf(childLifecycleRow, childSignals, data.now);
+      const childLiveDirectLocal =
+        frame.directLocalChain &&
+        childSameWorkspace &&
+        !child.isArchived &&
+        childShelf === "active" &&
+        isSurfacedSnapshot(child, data.focusedThreadId);
+
+      // Always traverse through intermediate settled, snoozed, hidden, or
+      // archived descendants so live grandchildren remain reachable.
+      stack.push({
+        parentId: child.id,
+        directLocalChain: childLiveDirectLocal,
+      });
+
+      if (childIsOrdinaryArchived || canPark(childSignals)) continue;
+
+      if (childSameWorkspace) {
+        if (frame.directLocalChain) {
+          hasDirectSameWorkspaceBlocker = true;
+          break;
+        }
+        hasBridgedSameWorkspaceBlocker = true;
+      } else {
+        hasExternalWorkspaceBlocker = true;
       }
-      hasExternalWorkspaceBlocker = true;
     }
   }
 
-  return { hasSameWorkspaceBlocker, hasExternalWorkspaceBlocker };
+  return {
+    hasDirectSameWorkspaceBlocker,
+    hasBridgedSameWorkspaceBlocker,
+    hasExternalWorkspaceBlocker,
+  };
 }
 
 export function buildHarborCopyIdThreadAction({
@@ -263,17 +384,18 @@ export function buildHarborFeatureHubThreadAction({
   thread,
   data,
   openFeatureHubTab,
+  navigateToThread,
   openTabRetryOptions,
 }: {
   readonly thread: HarborThreadActionTarget;
   readonly data: HarborThreadActionData;
-  readonly openFeatureHubTab?: () => boolean | Promise<boolean> | undefined;
+  readonly openFeatureHubTab?: OpenFeatureHubTabFn;
+  readonly navigateToThread?: (threadId: string) => void;
   readonly openTabRetryOptions?: OpenTabRetryOptions;
 }): HarborEvaluatedThreadAction | null {
-  if (
-    thread.archivedAt !== null &&
-    !isParkedLifecycleRow(data.lifecycleRows.get(thread.id))
-  ) {
+  const lifecycleRow = data.lifecycleRows.get(thread.id);
+  const isParked = lifecycleRow !== undefined && parkedFromRow(lifecycleRow) !== null;
+  if (thread.archivedAt !== null && !isParked) {
     return null;
   }
 
@@ -296,8 +418,12 @@ export function buildHarborFeatureHubThreadAction({
     label: `Open ${feature.name} Hub`,
     icon: "Layers",
     run: () => {
-      if (data.focusedThreadId !== null && data.focusedThreadId !== thread.id) {
-        data.navigateToThread(thread.id);
+      const needsNavigate =
+        data.hasBbContext && data.focusedThreadId !== thread.id;
+      if (needsNavigate) {
+        data.onScheduleFeatureHubOpen?.(thread.id, openFeatureHubTab);
+        (navigateToThread ?? data.navigateToThread)(thread.id);
+        return;
       }
       if (openFeatureHubTab !== undefined) {
         openTabWithRetry(openFeatureHubTab, openTabRetryOptions);
@@ -369,14 +495,17 @@ export function buildHarborSnoozeThreadAction({
   readonly thread: HarborThreadActionTarget;
   readonly data: HarborThreadActionData;
 }): HarborEvaluatedThreadAction | null {
-  if (
-    thread.archivedAt !== null ||
-    isParkedLifecycleRow(data.lifecycleRows.get(thread.id))
-  ) {
+  const signals = signalsForTarget(thread, data);
+  const shelf = resolveShelf(
+    data.lifecycleRows.get(thread.id),
+    signals,
+    data.now,
+  );
+  if (thread.archivedAt !== null || shelf !== "active") {
     return null;
   }
 
-  if (!canParkTarget(thread, data)) {
+  if (!canPark(signals)) {
     return {
       label: "Snooze until tomorrow",
       icon: "Clock",
@@ -386,11 +515,11 @@ export function buildHarborSnoozeThreadAction({
     };
   }
 
-  const { hasSameWorkspaceBlocker } = inspectDescendantParkBlockers(
+  const { hasDirectSameWorkspaceBlocker } = inspectDescendantParkBlockers(
     thread,
     data,
   );
-  if (hasSameWorkspaceBlocker) {
+  if (hasDirectSameWorkspaceBlocker) {
     return {
       label: "Snooze until tomorrow",
       icon: "Clock",
@@ -421,53 +550,39 @@ export function buildHarborSettleThreadAction({
   readonly thread: HarborThreadActionTarget;
   readonly data: HarborThreadActionData;
 }): HarborEvaluatedThreadAction | null {
-  if (
-    thread.archivedAt !== null ||
-    isParkedLifecycleRow(data.lifecycleRows.get(thread.id))
-  ) {
+  const signals = signalsForTarget(thread, data);
+  const shelf = resolveShelf(
+    data.lifecycleRows.get(thread.id),
+    signals,
+    data.now,
+  );
+  if (thread.archivedAt !== null || shelf !== "active") {
     return null;
   }
 
-  const workspaceBlock = data.settleBlockReason?.(thread.id) ?? null;
-  if (workspaceBlock !== null) {
-    return {
-      label: "Settle thread",
-      icon: "Archive",
-      disabled: true,
-      detail: workspaceBlock,
-      run: NOOP_RUN,
-    };
+  const tabGuard = data.getWorkspaceTabGuard?.(thread.id) ?? null;
+  if (tabGuard?.isPinned === true) {
+    return disabledSettleAction(SETTLE_BLOCK_PINNED);
   }
 
-  if (!canParkTarget(thread, data)) {
-    return {
-      label: "Settle thread",
-      icon: "Archive",
-      disabled: true,
-      detail: PARK_BLOCK_SELF,
-      run: NOOP_RUN,
-    };
+  if (!canPark(signals)) {
+    return disabledSettleAction(PARK_BLOCK_SELF);
   }
 
-  const { hasSameWorkspaceBlocker, hasExternalWorkspaceBlocker } =
-    inspectDescendantParkBlockers(thread, data);
-  if (hasSameWorkspaceBlocker) {
-    return {
-      label: "Settle thread",
-      icon: "Archive",
-      disabled: true,
-      detail: PARK_BLOCK_LOCAL_SUBTHREAD,
-      run: NOOP_RUN,
-    };
+  const {
+    hasDirectSameWorkspaceBlocker,
+    hasBridgedSameWorkspaceBlocker,
+    hasExternalWorkspaceBlocker,
+  } = inspectDescendantParkBlockers(thread, data);
+  if (hasDirectSameWorkspaceBlocker || hasBridgedSameWorkspaceBlocker) {
+    return disabledSettleAction(PARK_BLOCK_LOCAL_SUBTHREAD);
   }
   if (hasExternalWorkspaceBlocker) {
-    return {
-      label: "Settle thread",
-      icon: "Archive",
-      disabled: true,
-      detail: PARK_BLOCK_EXTERNAL_SUBTHREAD,
-      run: NOOP_RUN,
-    };
+    return disabledSettleAction(PARK_BLOCK_EXTERNAL_SUBTHREAD);
+  }
+
+  if (tabGuard?.isSoleTab === true) {
+    return disabledSettleAction(SETTLE_BLOCK_SOLE_TAB);
   }
 
   return {
@@ -481,27 +596,37 @@ export function buildHarborWakeThreadAction({
   thread,
   data,
 }: {
-  readonly thread: Pick<HarborThreadActionTarget, "id">;
+  readonly thread: Pick<HarborThreadActionTarget, "id" | "archivedAt" | "status">;
   readonly data: Pick<
     HarborThreadActionData,
-    "lifecycleRows" | "onUnsnoozeThread" | "onUnsettleThread"
+    | "lifecycleRows"
+    | "threadById"
+    | "now"
+    | "onUnsnoozeThread"
+    | "onUnsettleThread"
   >;
 }): HarborEvaluatedThreadAction | null {
   const row = data.lifecycleRows.get(thread.id);
   if (row === undefined) return null;
-  if (row.snoozedUntil !== null) {
+  const parked = parkedFromRow(row);
+  if (parked === null) return null;
+
+  const signals = signalsForTarget(thread, data);
+  const shelf = resolveShelf(row, signals, data.now);
+  if (shelf === "active" && thread.archivedAt === null) {
+    return null;
+  }
+
+  if (parked.kind === "snoozed") {
     return {
       label: "Wake thread",
       icon: "Clock",
       run: () => data.onUnsnoozeThread(thread.id),
     };
   }
-  if (row.settledAt !== null) {
-    return {
-      label: "Un-settle thread",
-      icon: "ArchiveRestore",
-      run: () => data.onUnsettleThread(thread.id),
-    };
-  }
-  return null;
+  return {
+    label: "Un-settle thread",
+    icon: "ArchiveRestore",
+    run: () => data.onUnsettleThread(thread.id),
+  };
 }

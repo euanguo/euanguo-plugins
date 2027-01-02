@@ -292,10 +292,11 @@ export default definePluginApp((app) => {
     group: experimental_THREAD_ACTION_GROUPS.organize,
     order: 10,
     useData: useHarborThreadActionData,
-    item: ({ thread, data, panel }) =>
+    item: ({ thread, data, panel, navigate }) =>
       buildHarborFeatureHubThreadAction({
         thread,
         data,
+        navigateToThread: navigate?.toThread,
         openFeatureHubTab:
           panel?.openTab === undefined
             ? undefined

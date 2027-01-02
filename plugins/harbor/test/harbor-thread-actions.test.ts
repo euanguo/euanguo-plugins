@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  FEATURE_HUB_PENDING_OPEN_TTL_MS,
   PARK_BLOCK_EXTERNAL_SUBTHREAD,
   PARK_BLOCK_LOCAL_SUBTHREAD,
   PARK_BLOCK_SELF,
@@ -16,6 +17,8 @@ import {
   buildHarborSettleThreadAction,
   buildHarborSnoozeThreadAction,
   buildHarborWakeThreadAction,
+  buildThreadActionLookupMaps,
+  resolvePendingFeatureHubOpen,
   type HarborThreadActionData,
   type HarborThreadActionTarget,
   type HarborThreadSnapshot,
@@ -28,6 +31,15 @@ import {
 } from "../lib/ui/workspace-settle-handoff.ts";
 
 const pluginRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
+const BASE_NOW = 1_750_000_000_000;
+const noopRename = () => {};
+
+const IDLE_ACTIVITY = {
+  workflows: 0,
+  backgroundAgents: 0,
+  backgroundCommands: 0,
+  planMode: 0,
+} as const;
 
 function readSource(relPath: string): string {
   return readFileSync(path.join(pluginRoot, relPath), "utf8");
@@ -39,8 +51,7 @@ function stripComments(src: string): string {
 
 function staticImportSpecifiers(src: string): string[] {
   const specs: string[] = [];
-  const code = stripComments(src);
-  for (const match of code.matchAll(
+  for (const match of stripComments(src).matchAll(
     /\bimport\s+(?:type\s+)?[\s\S]*?\bfrom\s*["']([^"']+)["']/g,
   )) {
     const full = match[0];
@@ -50,12 +61,17 @@ function staticImportSpecifiers(src: string): string[] {
   return specs;
 }
 
-const IDLE_ACTIVITY = {
-  workflows: 0,
-  backgroundAgents: 0,
-  backgroundCommands: 0,
-  planMode: 0,
-} as const;
+function makeSnoozeRow(
+  threadId: string,
+  snoozedUntil: number,
+  snoozedAt: number,
+): ThreadLifecycleRow {
+  return { threadId, settledAt: null, snoozedUntil, snoozedAt };
+}
+
+function makeSettleRow(threadId: string, settledAt: number): ThreadLifecycleRow {
+  return { threadId, settledAt, snoozedUntil: null, snoozedAt: null };
+}
 
 function makeTarget(
   overrides: Partial<HarborThreadActionTarget> = {},
@@ -66,10 +82,7 @@ function makeTarget(
     parentThreadId: null,
     archivedAt: null,
     status: "idle",
-    environment: {
-      id: "env_checkout",
-      path: "/work/acme-app",
-    },
+    environment: { id: "env_checkout", path: "/work/acme-app" },
     ...overrides,
   };
 }
@@ -89,10 +102,7 @@ function makeSnapshot(
     activity: IDLE_ACTIVITY,
     isUnread: false,
     latestAttentionAt: 0,
-    environment: {
-      id: "env_checkout",
-      path: "/work/acme-app",
-    },
+    environment: { id: "env_checkout", path: "/work/acme-app" },
     ...overrides,
   };
 }
@@ -126,62 +136,48 @@ function makeMember(overrides: Partial<FeatureMember> = {}): FeatureMember {
   };
 }
 
-function indexSnapshots(snapshots: readonly HarborThreadSnapshot[]) {
-  const threadById = new Map<string, HarborThreadSnapshot>();
-  const allChildrenByParent = new Map<string, HarborThreadSnapshot[]>();
-  for (const snapshot of snapshots) {
-    threadById.set(snapshot.id, snapshot);
-    if (snapshot.parentThreadId === null) continue;
-    const bucket = allChildrenByParent.get(snapshot.parentThreadId) ?? [];
-    bucket.push(snapshot);
-    allChildrenByParent.set(snapshot.parentThreadId, bucket);
-  }
-  return { threadById, allChildrenByParent };
-}
-
 function makeData(
   snapshots: readonly HarborThreadSnapshot[] = [makeSnapshot()],
   overrides: Partial<HarborThreadActionData> = {},
 ): { data: HarborThreadActionData; calls: string[] } {
   const calls: string[] = [];
-  const { threadById, allChildrenByParent } = indexSnapshots(snapshots);
+  const lifecycleRows = overrides.lifecycleRows ?? new Map<string, ThreadLifecycleRow>();
+  const { threadById, allChildrenByParent } = buildThreadActionLookupMaps(
+    snapshots,
+    lifecycleRows,
+  );
   const data: HarborThreadActionData = {
+    hasBbContext: true,
     focusedThreadId: "thr_sample0001",
+    now: BASE_NOW,
     threadById,
     allChildrenByParent,
-    lifecycleRows: new Map<string, ThreadLifecycleRow>(),
+    lifecycleRows,
     features: [],
     members: [],
     adoptions: {},
     threadLinks: {},
-    copyThreadId: (threadId) => calls.push(`copy:${threadId}`),
-    navigateToThread: (threadId) => calls.push(`navigate:${threadId}`),
-    onLinkThreadToFeature: (threadId, featureId) =>
-      calls.push(`link:${threadId}:${featureId}`),
-    onUnlinkThreadFromFeature: (threadId) => calls.push(`unlink:${threadId}`),
-    onSnoozeThread: (threadId, snoozedUntil) =>
-      calls.push(`snooze:${threadId}:${snoozedUntil}`),
-    onSettleThread: (threadId) => calls.push(`settle:${threadId}`),
-    onUnsnoozeThread: (threadId) => calls.push(`unsnooze:${threadId}`),
-    onUnsettleThread: (threadId) => calls.push(`unsettle:${threadId}`),
-    resolveTomorrowSnooze: () => 1_800_000_000_000,
+    copyThreadId: (id) => calls.push(`copy:${id}`),
+    navigateToThread: (id) => calls.push(`navigate:${id}`),
+    onScheduleFeatureHubOpen: (id) => calls.push(`scheduleHub:${id}`),
+    onLinkThreadToFeature: (id, featureId) => calls.push(`link:${id}:${featureId}`),
+    onUnlinkThreadFromFeature: (id) => calls.push(`unlink:${id}`),
+    onSnoozeThread: (id, until) => calls.push(`snooze:${id}:${until}`),
+    onSettleThread: (id) => calls.push(`settle:${id}`),
+    onUnsnoozeThread: (id) => calls.push(`unsnooze:${id}`),
+    onUnsettleThread: (id) => calls.push(`unsettle:${id}`),
+    resolveTomorrowSnooze: () => BASE_NOW + 86_400_000,
     ...overrides,
   };
   return { data, calls };
 }
 
-const noopRename = () => {};
-
-function lifecycleMap(...rows: ThreadLifecycleRow[]): Map<string, ThreadLifecycleRow> {
-  return new Map(rows.map((row) => [row.threadId, row]));
-}
-
 describe("Universal Harbor thread action builders", () => {
-  it("harbor-copy-id copies the thread id across active, parked, and archived threads", () => {
+  it("harbor-copy-id copies thread IDs across active and archived threads", () => {
     const { data, calls } = makeData();
     for (const thread of [
       makeTarget({ id: "thr_sample0001" }),
-      makeTarget({ id: "thr_sample0002", archivedAt: 1_700_000_000_000 }),
+      makeTarget({ id: "thr_sample0002", archivedAt: BASE_NOW - 10_000 }),
     ]) {
       const action = buildHarborCopyIdThreadAction({ thread, data });
       assert.equal(action.label, "Copy thread ID");
@@ -191,7 +187,7 @@ describe("Universal Harbor thread action builders", () => {
     assert.deepEqual(calls, ["copy:thr_sample0001", "copy:thr_sample0002"]);
   });
 
-  it("harbor-feature-hub resolves owned and linked features, gates archived threads, and navigates before retrying openTab for non-active threads", () => {
+  it("harbor-feature-hub navigates on non-thread pages and cross-thread clicks without synchronously hitting the stale panel", () => {
     const activeFeature = makeFeature();
     const archivedFeature = makeFeature({
       id: "feat_done",
@@ -202,137 +198,145 @@ describe("Universal Harbor thread action builders", () => {
     });
     const member = makeMember();
 
-    // Ordinary BB-archived thread -> hidden.
-    const ordinaryArchived = makeTarget({
-      id: "thr_sample0009",
-      archivedAt: 1_700_000_000_000,
-      environment: {
-        id: "env_feat",
-        path: "/work/harbor-features/alpha/acme-web",
-      },
-    });
+    // Ordinary BB-archived thread -> hidden; Harbor-settled thread -> shown; archived feature -> hidden.
     assert.equal(
       buildHarborFeatureHubThreadAction({
-        thread: ordinaryArchived,
-        data: makeData([], { features: [activeFeature], members: [member] })
-          .data,
+        thread: makeTarget({
+          id: "thr_arch_ordinary",
+          archivedAt: BASE_NOW - 1_000,
+          environment: { id: "env_feat", path: "/work/harbor-features/alpha/acme-web" },
+        }),
+        data: makeData([], { features: [activeFeature], members: [member] }).data,
       }),
       null,
     );
-
-    // Harbor-settled thread -> still shows Open <Feature> Hub.
-    const settledLinked = makeTarget({
-      id: "thr_sample0010",
-      archivedAt: 1_700_000_000_000,
-      environment: null,
-    });
     const settledHub = buildHarborFeatureHubThreadAction({
-      thread: settledLinked,
+      thread: makeTarget({ id: "thr_settled_linked", archivedAt: BASE_NOW - 1_000, environment: null }),
       data: makeData([], {
         features: [activeFeature],
-        threadLinks: { thr_sample0010: "feat_alpha" },
-        lifecycleRows: lifecycleMap({
-          threadId: "thr_sample0010",
-          settledAt: 1_700_000_000_000,
-          snoozedUntil: null,
-          snoozedAt: null,
-        }),
+        threadLinks: { thr_settled_linked: "feat_alpha" },
+        lifecycleRows: new Map([["thr_settled_linked", makeSettleRow("thr_settled_linked", BASE_NOW - 1_000)]]),
       }).data,
     });
-    assert.ok(settledHub);
-    assert.equal(settledHub.label, "Open Alpha Checkout Hub");
-    assert.equal(settledHub.icon, "Layers");
-
-    // Archived feature resolves null.
+    assert.equal(settledHub?.label, "Open Alpha Checkout Hub");
     assert.equal(
       buildHarborFeatureHubThreadAction({
-        thread: makeTarget({ id: "thr_sample0011", environment: null }),
+        thread: makeTarget({ id: "thr_arch_feat", environment: null }),
         data: makeData([], {
           features: [archivedFeature],
-          threadLinks: { thr_sample0011: "feat_done" },
+          threadLinks: { thr_arch_feat: "feat_done" },
         }).data,
       }),
       null,
     );
 
-    // Non-active owned thread (resolved via environmentPathById fallback):
-    // navigates first, then retries openFeatureHubTab on false.
-    const events: string[] = [];
-    const queue: Array<() => void> = [];
-    let attempts = 0;
-    const nonActive = makeTarget({
-      id: "thr_sample0002",
-      environment: { id: "env_member", path: null },
-    });
-    const { data: nonActiveData } = makeData([], {
-      focusedThreadId: "thr_sample0001",
+    // Non-thread page (hasBbContext: true, focusedThreadId: null): MUST navigate + schedule pending open, never sync openTab.
+    const nonThreadEvents: string[] = [];
+    const { data: settingsPageData } = makeData([], {
+      hasBbContext: true,
+      focusedThreadId: null,
       features: [activeFeature],
       members: [member],
-      environmentPathById: new Map([
-        ["env_member", "/work/harbor-features/alpha/acme-web"],
-      ]),
-      navigateToThread: (id) => events.push(`navigate:${id}`),
+      environmentPathById: new Map([["env_member", "/work/harbor-features/alpha/acme-web"]]),
+      onScheduleFeatureHubOpen: (id) => nonThreadEvents.push(`schedule:${id}`),
+      navigateToThread: (id) => nonThreadEvents.push(`navigate:${id}`),
     });
-    const nonActiveAction = buildHarborFeatureHubThreadAction({
-      thread: nonActive,
-      data: nonActiveData,
+    const fromNonThread = buildHarborFeatureHubThreadAction({
+      thread: makeTarget({ id: "thr_target_b", environment: { id: "env_member", path: null } }),
+      data: settingsPageData,
       openFeatureHubTab: () => {
-        attempts += 1;
-        events.push(`openTab:${attempts}`);
-        return attempts >= 2;
-      },
-      openTabRetryOptions: {
-        retryMs: 25,
-        schedule: (cb) => queue.push(cb),
+        nonThreadEvents.push("syncOpenTab");
+        return true;
       },
     });
-    assert.ok(nonActiveAction);
-    assert.equal(nonActiveAction.label, "Open Alpha Checkout Hub");
-    nonActiveAction.run({ requestRename: noopRename });
-    while (queue.length > 0) queue.shift()?.();
-    assert.deepEqual(events, [
-      "navigate:thr_sample0002",
-      "openTab:1",
-      "openTab:2",
-    ]);
+    assert.ok(fromNonThread);
+    fromNonThread.run({ requestRename: noopRename });
+    assert.deepEqual(nonThreadEvents, ["schedule:thr_target_b", "navigate:thr_target_b"]);
 
-    // Focused thread: does not call navigateToThread.
-    const focusedEvents: string[] = [];
+    // Cross-Feature switch (focusedThreadId === "thr_feat_a" !== "thr_target_b"):
+    // schedules pending open + navigates without touching old thread's panel synchronously.
+    const crossFeatureEvents: string[] = [];
+    const { data: crossFeatureData } = makeData([], {
+      hasBbContext: true,
+      focusedThreadId: "thr_feat_a",
+      features: [activeFeature],
+      threadLinks: { thr_target_b: "feat_alpha" },
+      onScheduleFeatureHubOpen: (id) => crossFeatureEvents.push(`schedule:${id}`),
+      navigateToThread: (id) => crossFeatureEvents.push(`navigate:${id}`),
+    });
+    const crossFeatureAction = buildHarborFeatureHubThreadAction({
+      thread: makeTarget({ id: "thr_target_b", environment: null }),
+      data: crossFeatureData,
+      openFeatureHubTab: () => {
+        crossFeatureEvents.push("staleOpenTab");
+        return true;
+      },
+    });
+    assert.ok(crossFeatureAction);
+    crossFeatureAction.run({ requestRename: noopRename });
+    assert.deepEqual(crossFeatureEvents, ["schedule:thr_target_b", "navigate:thr_target_b"]);
+
+    // Pending open state machine: wait -> open -> expired.
+    const pending = {
+      threadId: "thr_target_b",
+      expiresAt: BASE_NOW + FEATURE_HUB_PENDING_OPEN_TTL_MS,
+    };
+    assert.equal(resolvePendingFeatureHubOpen(null, "thr_target_b", BASE_NOW), "idle");
+    assert.equal(resolvePendingFeatureHubOpen(pending, "thr_feat_a", BASE_NOW + 100), "wait");
+    assert.equal(resolvePendingFeatureHubOpen(pending, null, BASE_NOW + 100), "wait");
+    assert.equal(resolvePendingFeatureHubOpen(pending, "thr_target_b", BASE_NOW + 100), "open");
+    assert.equal(
+      resolvePendingFeatureHubOpen(
+        pending,
+        "thr_target_b",
+        BASE_NOW + FEATURE_HUB_PENDING_OPEN_TTL_MS + 1,
+      ),
+      "expired",
+    );
+
+    // Focused thread OR missing useBbContext stub (hasBbContext: false): opens in-place with retry and swallows errors.
+    const retryQueue: Array<() => void> = [];
+    const inPlaceEvents: string[] = [];
+    let attempts = 0;
     const { data: focusedData } = makeData([], {
+      hasBbContext: true,
       focusedThreadId: "thr_sample0001",
       features: [activeFeature],
       threadLinks: { thr_sample0001: "feat_alpha" },
-      navigateToThread: (id) => focusedEvents.push(`navigate:${id}`),
+      navigateToThread: (id) => inPlaceEvents.push(`navigate:${id}`),
     });
     const focusedAction = buildHarborFeatureHubThreadAction({
       thread: makeTarget({ id: "thr_sample0001", environment: null }),
       data: focusedData,
       openFeatureHubTab: () => {
-        focusedEvents.push("openTab");
-        return true;
+        attempts += 1;
+        inPlaceEvents.push(`openTab:${attempts}`);
+        return attempts >= 2;
       },
+      openTabRetryOptions: { retryMs: 25, schedule: (cb) => retryQueue.push(cb) },
     });
     assert.ok(focusedAction);
     focusedAction.run({ requestRename: noopRename });
-    assert.deepEqual(focusedEvents, ["openTab"]);
+    while (retryQueue.length > 0) retryQueue.shift()?.();
+    assert.deepEqual(inPlaceEvents, ["openTab:1", "openTab:2"]);
 
-    // Unknown focus (null) skips navigation and swallows sync/async openTab errors.
-    const unknownFocusAction = buildHarborFeatureHubThreadAction({
+    const noContextAction = buildHarborFeatureHubThreadAction({
       thread: makeTarget({ id: "thr_sample0001", environment: null }),
       data: makeData([], {
+        hasBbContext: false,
         focusedThreadId: null,
         features: [activeFeature],
         threadLinks: { thr_sample0001: "feat_alpha" },
         navigateToThread: () => {
-          throw new Error("should not navigate when focusedThreadId is null");
+          throw new Error("must not navigate when useBbContext is absent");
         },
       }).data,
       openFeatureHubTab: () => {
         throw new Error("no panel");
       },
     });
-    assert.ok(unknownFocusAction);
-    unknownFocusAction.run({ requestRename: noopRename });
+    assert.ok(noContextAction);
+    noContextAction.run({ requestRename: noopRename });
   });
 
   it("harbor-feature-link distinguishes owned vs linked vs unlinked threads and hides on archived threads", () => {
@@ -353,23 +357,17 @@ describe("Universal Harbor thread action builders", () => {
     });
     const features = [activeFeature, parkedFeature, archivedFeature];
 
-    // Archived thread -> hidden.
     assert.equal(
       buildHarborFeatureLinkThreadAction({
-        thread: makeTarget({ archivedAt: 1_700_000_000_000 }),
+        thread: makeTarget({ archivedAt: BASE_NOW - 1_000 }),
         data: makeData([], { features }).data,
       }),
       null,
     );
-
-    // Path-owned thread -> hidden (cannot unlink owned threads).
     assert.equal(
       buildHarborFeatureLinkThreadAction({
         thread: makeTarget({
-          environment: {
-            id: "env_member",
-            path: "/work/harbor-features/alpha/acme-web",
-          },
+          environment: { id: "env_member", path: "/work/harbor-features/alpha/acme-web" },
         }),
         data: makeData([], {
           features,
@@ -379,22 +377,14 @@ describe("Universal Harbor thread action builders", () => {
       }),
       null,
     );
-
-    // Adopted environment thread -> hidden.
     assert.equal(
       buildHarborFeatureLinkThreadAction({
-        thread: makeTarget({
-          environment: { id: "env_adopted", path: "/work/acme-sdk" },
-        }),
-        data: makeData([], {
-          features,
-          adoptions: { env_adopted: "feat_alpha" },
-        }).data,
+        thread: makeTarget({ environment: { id: "env_adopted", path: "/work/acme-sdk" } }),
+        data: makeData([], { features, adoptions: { env_adopted: "feat_alpha" } }).data,
       }),
       null,
     );
 
-    // Explicitly linked thread -> Unlink from <Feature>.
     const { data: linkedData, calls: linkedCalls } = makeData([], {
       features,
       threadLinks: { thr_sample0001: "feat_alpha" },
@@ -403,35 +393,28 @@ describe("Universal Harbor thread action builders", () => {
       thread: makeTarget(),
       data: linkedData,
     });
-    assert.ok(unlinkAction);
-    assert.equal(unlinkAction.label, "Unlink from Alpha Checkout");
-    assert.equal(unlinkAction.icon, "CircleX");
-    unlinkAction.run({ requestRename: noopRename });
+    assert.equal(unlinkAction?.label, "Unlink from Alpha Checkout");
+    assert.equal(unlinkAction?.icon, "CircleX");
+    unlinkAction?.run({ requestRename: noopRename });
     assert.deepEqual(linkedCalls, ["unlink:thr_sample0001"]);
 
-    // Unlinked thread -> Link to Feature choices (excluding archived features).
-    const { data: unlinkedData, calls: unlinkedCalls } = makeData([], {
-      features,
-    });
+    const { data: unlinkedData, calls: unlinkedCalls } = makeData([], { features });
     const linkAction = buildHarborFeatureLinkThreadAction({
       thread: makeTarget(),
       data: unlinkedData,
     });
-    assert.ok(linkAction);
-    assert.equal(linkAction.label, "Link to Feature");
-    assert.equal(linkAction.icon, "Layers");
-    assert.deepEqual(linkAction.choices, {
+    assert.equal(linkAction?.label, "Link to Feature");
+    assert.deepEqual(linkAction?.choices, {
       heading: "Link to Feature",
       items: [
         { id: "feat_alpha", label: "Alpha Checkout", icon: "Layers" },
         { id: "feat_beta", label: "Beta Billing", icon: "Layers" },
       ],
     });
-    linkAction.run({ requestRename: noopRename });
-    linkAction.run({ value: "feat_beta", requestRename: noopRename });
+    linkAction?.run({ requestRename: noopRename });
+    linkAction?.run({ value: "feat_beta", requestRename: noopRename });
     assert.deepEqual(unlinkedCalls, ["link:thr_sample0001:feat_beta"]);
 
-    // Unlinked with only archived features -> hidden.
     assert.equal(
       buildHarborFeatureLinkThreadAction({
         thread: makeTarget(),
@@ -441,179 +424,265 @@ describe("Universal Harbor thread action builders", () => {
     );
   });
 
-  it("harbor-snooze-tomorrow blocks on self and same-workspace descendants (bridging settled/hidden/cycles) while allowing cross-workspace active children", () => {
-    // Hidden on archived or already-parked thread.
-    assert.equal(
-      buildHarborSnoozeThreadAction({
-        thread: makeTarget({ archivedAt: 1_700_000_000_000 }),
-        data: makeData().data,
-      }),
-      null,
+  it("buildThreadActionLookupMaps preserves ordinary archived middle nodes and resolveShelf handles expired and activity-woken snoozes", () => {
+    // Ordinary archived intermediate node stays indexed in allChildrenByParent.
+    const lookup = buildThreadActionLookupMaps([
+      makeSnapshot({ id: "thr_root" }),
+      makeSnapshot({ id: "thr_arch_mid", parentThreadId: "thr_root", isArchived: true }),
+      makeSnapshot({ id: "thr_live_leaf", parentThreadId: "thr_arch_mid", indicator: "runtime" }),
+    ]);
+    assert.deepEqual(
+      lookup.allChildrenByParent.get("thr_root")?.map((t) => t.id),
+      ["thr_arch_mid"],
     );
+    assert.deepEqual(
+      lookup.allChildrenByParent.get("thr_arch_mid")?.map((t) => t.id),
+      ["thr_live_leaf"],
+    );
+
+    // 1. Expired snooze (snoozedUntil <= now): back on active shelf -> snooze & settle shown, wake hidden.
+    const expiredData = makeData([makeSnapshot()], {
+      now: BASE_NOW,
+      lifecycleRows: new Map([["thr_sample0001", makeSnoozeRow("thr_sample0001", BASE_NOW - 1, BASE_NOW - 60_000)]]),
+    }).data;
+    assert.equal(buildHarborSnoozeThreadAction({ thread: makeTarget(), data: expiredData })?.disabled, undefined);
+    assert.equal(buildHarborSettleThreadAction({ thread: makeTarget(), data: expiredData })?.disabled, undefined);
+    assert.equal(buildHarborWakeThreadAction({ thread: makeTarget(), data: expiredData }), null);
+
+    // 2. Message-woken snooze (latestAttentionAt > snoozedAt while snoozedUntil > now): back on active shelf.
+    const msgWokenData = makeData(
+      [makeSnapshot({ latestAttentionAt: BASE_NOW - 5_000 })],
+      {
+        now: BASE_NOW,
+        lifecycleRows: new Map([["thr_sample0001", makeSnoozeRow("thr_sample0001", BASE_NOW + 3_600_000, BASE_NOW - 10_000)]]),
+      },
+    ).data;
+    assert.ok(buildHarborSnoozeThreadAction({ thread: makeTarget(), data: msgWokenData }));
+    assert.ok(buildHarborSettleThreadAction({ thread: makeTarget(), data: msgWokenData }));
+    assert.equal(buildHarborWakeThreadAction({ thread: makeTarget(), data: msgWokenData }), null);
+
+    // 3. Work/waiting-woken snooze (indicator: "waiting-for-input"): back on active shelf as disabled, wake hidden.
+    const waitWokenData = makeData(
+      [makeSnapshot({ hasPendingInteraction: false, indicator: "waiting-for-input" })],
+      {
+        now: BASE_NOW,
+        lifecycleRows: new Map([["thr_sample0001", makeSnoozeRow("thr_sample0001", BASE_NOW + 3_600_000, BASE_NOW - 10_000)]]),
+      },
+    ).data;
+    const waitSnooze = buildHarborSnoozeThreadAction({ thread: makeTarget(), data: waitWokenData });
+    const waitSettle = buildHarborSettleThreadAction({ thread: makeTarget(), data: waitWokenData });
+    assert.equal(waitSnooze?.disabled, true);
+    assert.equal(waitSnooze?.detail, PARK_BLOCK_SELF);
+    assert.equal(waitSettle?.disabled, true);
+    assert.equal(waitSettle?.detail, PARK_BLOCK_SELF);
+    assert.equal(buildHarborWakeThreadAction({ thread: makeTarget(), data: waitWokenData }), null);
+
+    // 4. Settled thread with new activity while still archived in BB (archivedAt !== null): wake stays visible as fallback.
+    const settledStillArchived = makeData(
+      [makeSnapshot({ isArchived: true, latestAttentionAt: BASE_NOW })],
+      {
+        now: BASE_NOW,
+        lifecycleRows: new Map([["thr_sample0001", makeSettleRow("thr_sample0001", BASE_NOW - 10_000)]]),
+      },
+    ).data;
+    const archivedTarget = makeTarget({ archivedAt: BASE_NOW - 10_000 });
+    assert.equal(buildHarborSnoozeThreadAction({ thread: archivedTarget, data: settledStillArchived }), null);
+    assert.equal(buildHarborSettleThreadAction({ thread: archivedTarget, data: settledStillArchived }), null);
+    assert.equal(
+      buildHarborWakeThreadAction({ thread: archivedTarget, data: settledStillArchived })?.label,
+      "Un-settle thread",
+    );
+  });
+
+  it("harbor-snooze-tomorrow blocks direct local descendants (incl. waiting-for-input) while allowing promoted/bridged and cross-workspace children", () => {
+    // Active snooze stays hidden from snooze action.
     assert.equal(
       buildHarborSnoozeThreadAction({
         thread: makeTarget(),
         data: makeData([makeSnapshot()], {
-          lifecycleRows: lifecycleMap({
-            threadId: "thr_sample0001",
-            settledAt: null,
-            snoozedUntil: 1_800_000_000_000,
-            snoozedAt: 1_700_000_000_000,
-          }),
+          lifecycleRows: new Map([["thr_sample0001", makeSnoozeRow("thr_sample0001", BASE_NOW + 3_600_000, BASE_NOW - 10_000)]]),
         }).data,
       }),
       null,
     );
 
-    // Self working / waiting -> disabled with exact detail.
-    const selfWaiting = buildHarborSnoozeThreadAction({
+    // Direct local live chain R -> active local M -> waiting-for-input local G blocks snooze.
+    const directLocal = buildHarborSnoozeThreadAction({
       thread: makeTarget(),
-      data: makeData([makeSnapshot({ hasPendingInteraction: true })]).data,
+      data: makeData([
+        makeSnapshot({ id: "thr_sample0001" }),
+        makeSnapshot({ id: "thr_mid_live", parentThreadId: "thr_sample0001" }),
+        makeSnapshot({
+          id: "thr_grand_wait",
+          parentThreadId: "thr_mid_live",
+          indicator: "waiting-for-input",
+        }),
+      ]).data,
     });
-    assert.ok(selfWaiting);
-    assert.equal(selfWaiting.disabled, true);
-    assert.equal(selfWaiting.detail, PARK_BLOCK_SELF);
+    assert.equal(directLocal?.disabled, true);
+    assert.equal(directLocal?.detail, PARK_BLOCK_LOCAL_SUBTHREAD);
 
-    // Intermediate settled + hidden child bridging to same-workspace working grandchild -> blocked.
-    const bridgedSameWorkspace = buildHarborSnoozeThreadAction({
+    // Bridged local grandchild under settled / snoozed / quiet-hidden / archived middle node:
+    // already promoted to independent orphan root -> snooze ALLOWED, settle BLOCKED.
+    const bridgedCases: Array<{
+      readonly name: string;
+      readonly mid: HarborThreadSnapshot;
+      readonly rows?: ThreadLifecycleRow[];
+    }> = [
+      {
+        name: "settled-mid",
+        mid: makeSnapshot({ id: "thr_mid", parentThreadId: "thr_sample0001", isArchived: true }),
+        rows: [makeSettleRow("thr_mid", BASE_NOW - 1_000)],
+      },
+      {
+        name: "snoozed-mid",
+        mid: makeSnapshot({ id: "thr_mid", parentThreadId: "thr_sample0001" }),
+        rows: [makeSnoozeRow("thr_mid", BASE_NOW + 3_600_000, BASE_NOW - 1_000)],
+      },
+      {
+        name: "quiet-hidden-mid",
+        mid: makeSnapshot({ id: "thr_mid", parentThreadId: "thr_sample0001", isHidden: true }),
+      },
+      {
+        name: "ordinary-archived-mid",
+        mid: makeSnapshot({ id: "thr_mid", parentThreadId: "thr_sample0001", isArchived: true }),
+      },
+    ];
+    for (const tc of bridgedCases) {
+      const { data, calls } = makeData(
+        [
+          makeSnapshot({ id: "thr_sample0001" }),
+          tc.mid,
+          makeSnapshot({
+            id: "thr_grand_local",
+            parentThreadId: "thr_mid",
+            indicator: "runtime",
+          }),
+        ],
+        tc.rows ? { lifecycleRows: new Map(tc.rows.map((r) => [r.threadId, r])) } : {},
+      );
+      const snooze = buildHarborSnoozeThreadAction({ thread: makeTarget(), data });
+      const settle = buildHarborSettleThreadAction({ thread: makeTarget(), data });
+      assert.equal(snooze?.disabled, undefined, `${tc.name}: snooze must be allowed`);
+      assert.equal(settle?.disabled, true, `${tc.name}: settle must be blocked`);
+      assert.equal(settle?.detail, PARK_BLOCK_LOCAL_SUBTHREAD, `${tc.name}: exact settle detail`);
+      snooze?.run({ requestRename: noopRename });
+      assert.deepEqual(calls, [`snooze:thr_sample0001:${BASE_NOW + 86_400_000}`]);
+    }
+
+    // Cross-workspace active child does NOT block snooze; cycles terminate safely.
+    const { data: cycleData, calls: cycleCalls } = makeData([
+      makeSnapshot({ id: "thr_sample0001", parentThreadId: "thr_cycle_b" }),
+      makeSnapshot({ id: "thr_cycle_b", parentThreadId: "thr_sample0001" }),
+      makeSnapshot({
+        id: "thr_ext_child",
+        parentThreadId: "thr_sample0001",
+        environment: { id: "env_wt2", path: "/work/acme-app/wt-2" },
+        indicator: "runtime",
+      }),
+    ]);
+    const snoozeOk = buildHarborSnoozeThreadAction({
+      thread: makeTarget({ parentThreadId: "thr_cycle_b" }),
+      data: cycleData,
+    });
+    assert.equal(snoozeOk?.disabled, undefined);
+    snoozeOk?.run({ requestRename: noopRename });
+    assert.deepEqual(cycleCalls, [`snooze:thr_sample0001:${BASE_NOW + 86_400_000}`]);
+  });
+
+  it("harbor-settle enforces the exact 5-tier blocker priority and cascade-safe descendant checks", () => {
+    // Tier 1: Pinned beats working self + active subthreads + soleTab.
+    const tier1 = buildHarborSettleThreadAction({
+      thread: makeTarget(),
+      data: makeData([makeSnapshot({ indicator: "runtime" })], {
+        getWorkspaceTabGuard: () => ({ isPinned: true, isSoleTab: true }),
+      }).data,
+    });
+    assert.equal(tier1?.disabled, true);
+    assert.equal(tier1?.detail, SETTLE_BLOCK_PINNED);
+
+    // Tier 2: Working/waiting self beats active subthreads AND soleTab!
+    const tier2 = buildHarborSettleThreadAction({
+      thread: makeTarget(),
+      data: makeData(
+        [
+          makeSnapshot({ id: "thr_sample0001", indicator: "waiting-for-input" }),
+          makeSnapshot({ id: "thr_local_busy", parentThreadId: "thr_sample0001", indicator: "runtime" }),
+        ],
+        { getWorkspaceTabGuard: () => ({ isPinned: false, isSoleTab: true }) },
+      ).data,
+    });
+    assert.equal(tier2?.disabled, true);
+    assert.equal(tier2?.detail, PARK_BLOCK_SELF);
+
+    // Tier 3: Local subthread (direct or bridged) beats external subthread AND soleTab.
+    const tier3 = buildHarborSettleThreadAction({
       thread: makeTarget(),
       data: makeData(
         [
           makeSnapshot({ id: "thr_sample0001" }),
           makeSnapshot({
-            id: "thr_mid_settled",
+            id: "thr_ext_busy",
             parentThreadId: "thr_sample0001",
-            isArchived: true,
-            isHidden: true,
+            environment: { id: "env_wt2", path: "/work/acme-app/wt-2" },
+            indicator: "runtime",
           }),
           makeSnapshot({
-            id: "thr_grand_local",
-            parentThreadId: "thr_mid_settled",
+            id: "thr_local_busy",
+            parentThreadId: "thr_sample0001",
             indicator: "runtime",
           }),
         ],
-        {
-          lifecycleRows: lifecycleMap({
-            threadId: "thr_mid_settled",
-            settledAt: 1_700_000_000_000,
-            snoozedUntil: null,
-            snoozedAt: null,
-          }),
-        },
+        { getWorkspaceTabGuard: () => ({ isPinned: false, isSoleTab: true }) },
       ).data,
     });
-    assert.ok(bridgedSameWorkspace);
-    assert.equal(bridgedSameWorkspace.disabled, true);
-    assert.equal(bridgedSameWorkspace.detail, PARK_BLOCK_LOCAL_SUBTHREAD);
+    assert.equal(tier3?.disabled, true);
+    assert.equal(tier3?.detail, PARK_BLOCK_LOCAL_SUBTHREAD);
 
-    // Cross-workspace active child does NOT block snooze.
-    const { data: crossWsData, calls: crossWsCalls } = makeData([
-      makeSnapshot({ id: "thr_sample0001" }),
-      makeSnapshot({
-        id: "thr_ext_child",
-        parentThreadId: "thr_sample0001",
-        environment: { id: "env_other", path: "/work/acme-app/wt-2" },
-        indicator: "runtime",
-      }),
-    ]);
-    const crossWsSnooze = buildHarborSnoozeThreadAction({
+    // Tier 4: External subthread (bridged across ordinary archived middle node) beats soleTab.
+    const tier4 = buildHarborSettleThreadAction({
       thread: makeTarget(),
-      data: crossWsData,
+      data: makeData(
+        [
+          makeSnapshot({ id: "thr_sample0001" }),
+          makeSnapshot({
+            id: "thr_mid_archived",
+            parentThreadId: "thr_sample0001",
+            isArchived: true,
+            indicator: "runtime",
+          }),
+          makeSnapshot({
+            id: "thr_ext_grandchild",
+            parentThreadId: "thr_mid_archived",
+            projectId: "proj_sample0002",
+            environment: { id: "env_other", path: "/work/sample-portal" },
+            hasPendingInteraction: true,
+          }),
+        ],
+        { getWorkspaceTabGuard: () => ({ isPinned: false, isSoleTab: true }) },
+      ).data,
     });
-    assert.ok(crossWsSnooze);
-    assert.equal(crossWsSnooze.disabled, undefined);
-    crossWsSnooze.run({ requestRename: noopRename });
-    assert.deepEqual(crossWsCalls, ["snooze:thr_sample0001:1800000000000"]);
+    assert.equal(tier4?.disabled, true);
+    assert.equal(tier4?.detail, PARK_BLOCK_EXTERNAL_SUBTHREAD);
 
-    // Cycle safety: A -> B -> A terminates cleanly and allows idle snooze.
-    const { data: cycleData, calls: cycleCalls } = makeData([
-      makeSnapshot({ id: "thr_sample0001", parentThreadId: "thr_cycle_b" }),
-      makeSnapshot({ id: "thr_cycle_b", parentThreadId: "thr_sample0001" }),
-    ]);
-    const cycleSnooze = buildHarborSnoozeThreadAction({
-      thread: makeTarget({ parentThreadId: "thr_cycle_b" }),
-      data: cycleData,
-    });
-    assert.ok(cycleSnooze);
-    assert.equal(cycleSnooze.disabled, undefined);
-    cycleSnooze.run({ requestRename: noopRename });
-    assert.deepEqual(cycleCalls, ["snooze:thr_sample0001:1800000000000"]);
-  });
-
-  it("harbor-settle enforces workspace policy, self/local/external descendant cascade guards, bridging, and cycle safety", () => {
-    // Hidden on archived or already-parked thread.
-    assert.equal(
-      buildHarborSettleThreadAction({
-        thread: makeTarget({ archivedAt: 1_700_000_000_000 }),
-        data: makeData().data,
-      }),
-      null,
-    );
-
-    // Pinned and sole-tab blocks from workspace settle policy.
-    const pinnedBlocked = buildHarborSettleThreadAction({
+    // Tier 5: Idle sole tab with no active subthreads returns soleTab detail.
+    const tier5 = buildHarborSettleThreadAction({
       thread: makeTarget(),
       data: makeData([makeSnapshot()], {
-        settleBlockReason: () => SETTLE_BLOCK_PINNED,
+        getWorkspaceTabGuard: () => ({ isPinned: false, isSoleTab: true }),
       }).data,
     });
-    assert.equal(pinnedBlocked?.disabled, true);
-    assert.equal(pinnedBlocked?.detail, SETTLE_BLOCK_PINNED);
+    assert.equal(tier5?.disabled, true);
+    assert.equal(tier5?.detail, SETTLE_BLOCK_SOLE_TAB);
 
-    const soleTabBlocked = buildHarborSettleThreadAction({
-      thread: makeTarget(),
-      data: makeData([makeSnapshot()], {
-        settleBlockReason: () => SETTLE_BLOCK_SOLE_TAB,
-      }).data,
-    });
-    assert.equal(soleTabBlocked?.disabled, true);
-    assert.equal(soleTabBlocked?.detail, SETTLE_BLOCK_SOLE_TAB);
-
-    // Self working via backgroundAgents signal.
-    const selfBusy = buildHarborSettleThreadAction({
-      thread: makeTarget(),
-      data: makeData([
-        makeSnapshot({
-          activity: { ...IDLE_ACTIVITY, backgroundAgents: 1 },
-        }),
-      ]).data,
-    });
-    assert.equal(selfBusy?.disabled, true);
-    assert.equal(selfBusy?.detail, PARK_BLOCK_SELF);
-
-    // Fallback status when snapshot not yet in threadById.
+    // Ordinary archived child alone does not block settle; fallback active status blocks self.
     const fallbackBusy = buildHarborSettleThreadAction({
       thread: makeTarget({ status: "active" }),
       data: makeData([]).data,
     });
-    assert.equal(fallbackBusy?.disabled, true);
     assert.equal(fallbackBusy?.detail, PARK_BLOCK_SELF);
 
-    // Cross-workspace active grandchild bridged across an intermediate snoozed + archived node.
-    const crossWsBlocked = buildHarborSettleThreadAction({
-      thread: makeTarget(),
-      data: makeData([
-        makeSnapshot({ id: "thr_sample0001" }),
-        makeSnapshot({
-          id: "thr_mid_archived",
-          parentThreadId: "thr_sample0001",
-          isArchived: true,
-          indicator: "runtime", // ordinary archived node itself does not block
-        }),
-        makeSnapshot({
-          id: "thr_ext_grandchild",
-          parentThreadId: "thr_mid_archived",
-          projectId: "proj_sample0002",
-          environment: { id: "env_other", path: "/work/sample-portal" },
-          hasPendingInteraction: true,
-        }),
-      ]).data,
-    });
-    assert.equal(crossWsBlocked?.disabled, true);
-    assert.equal(crossWsBlocked?.detail, PARK_BLOCK_EXTERNAL_SUBTHREAD);
-
-    // Ordinary archived child alone (no active grandchild) does NOT block settle.
-    const { data: archivedChildOnly, calls: archivedCalls } = makeData([
+    const { data: allowData, calls: allowCalls } = makeData([
       makeSnapshot({ id: "thr_sample0001" }),
       makeSnapshot({
         id: "thr_archived_only",
@@ -622,117 +691,64 @@ describe("Universal Harbor thread action builders", () => {
         indicator: "runtime",
       }),
     ]);
-    const allowedWithArchivedChild = buildHarborSettleThreadAction({
-      thread: makeTarget(),
-      data: archivedChildOnly,
-    });
-    assert.ok(allowedWithArchivedChild);
-    assert.equal(allowedWithArchivedChild.disabled, undefined);
-    allowedWithArchivedChild.run({ requestRename: noopRename });
-    assert.deepEqual(archivedCalls, ["settle:thr_sample0001"]);
-
-    // Same-workspace blocker wins over external-workspace blocker when both exist.
-    const bothBlockers = buildHarborSettleThreadAction({
-      thread: makeTarget(),
-      data: makeData([
-        makeSnapshot({ id: "thr_sample0001" }),
-        makeSnapshot({
-          id: "thr_ext_busy",
-          parentThreadId: "thr_sample0001",
-          environment: { id: "env_wt2", path: "/work/acme-app/wt-2" },
-          indicator: "runtime",
-        }),
-        makeSnapshot({
-          id: "thr_local_busy",
-          parentThreadId: "thr_sample0001",
-          environment: { id: "env_checkout", path: "/work/acme-app" },
-          indicator: "runtime",
-        }),
-      ]).data,
-    });
-    assert.equal(bothBlockers?.disabled, true);
-    assert.equal(bothBlockers?.detail, PARK_BLOCK_LOCAL_SUBTHREAD);
+    const allowed = buildHarborSettleThreadAction({ thread: makeTarget(), data: allowData });
+    assert.equal(allowed?.disabled, undefined);
+    allowed?.run({ requestRename: noopRename });
+    assert.deepEqual(allowCalls, ["settle:thr_sample0001"]);
   });
 
   it("harbor-wake strictly gates on Harbor lifecycleRows and never appears on ordinary BB-archived threads", () => {
-    const { data: ordinaryData } = makeData();
     assert.equal(
       buildHarborWakeThreadAction({
-        thread: makeTarget({ archivedAt: 1_700_000_000_000 }),
-        data: ordinaryData,
+        thread: makeTarget({ archivedAt: BASE_NOW - 1_000 }),
+        data: makeData().data,
       }),
       null,
     );
-
-    // Defensive null/null row returns null.
     assert.equal(
       buildHarborWakeThreadAction({
         thread: makeTarget(),
         data: makeData([], {
-          lifecycleRows: lifecycleMap({
-            threadId: "thr_sample0001",
-            settledAt: null,
-            snoozedUntil: null,
-            snoozedAt: null,
-          }),
+          lifecycleRows: new Map([
+            ["thr_sample0001", { threadId: "thr_sample0001", settledAt: null, snoozedUntil: null, snoozedAt: null }],
+          ]),
         }).data,
       }),
       null,
     );
 
-    // Snoozed row -> Wake thread (Clock) -> onUnsnoozeThread.
-    const { data: snoozedData, calls: snoozedCalls } = makeData([], {
-      lifecycleRows: lifecycleMap({
-        threadId: "thr_sample0001",
-        settledAt: null,
-        snoozedUntil: 1_800_000_000_000,
-        snoozedAt: 1_700_000_000_000,
-      }),
+    const { data: snoozedData, calls: snoozedCalls } = makeData([makeSnapshot()], {
+      lifecycleRows: new Map([["thr_sample0001", makeSnoozeRow("thr_sample0001", BASE_NOW + 3_600_000, BASE_NOW - 10_000)]]),
     });
-    const wakeAction = buildHarborWakeThreadAction({
-      thread: makeTarget(),
-      data: snoozedData,
-    });
-    assert.ok(wakeAction);
-    assert.equal(wakeAction.label, "Wake thread");
-    assert.equal(wakeAction.icon, "Clock");
-    wakeAction.run({ requestRename: noopRename });
+    const wake = buildHarborWakeThreadAction({ thread: makeTarget(), data: snoozedData });
+    assert.equal(wake?.label, "Wake thread");
+    assert.equal(wake?.icon, "Clock");
+    wake?.run({ requestRename: noopRename });
     assert.deepEqual(snoozedCalls, ["unsnooze:thr_sample0001"]);
 
-    // Settled row -> Un-settle thread (ArchiveRestore) -> onUnsettleThread.
-    const { data: settledData, calls: settledCalls } = makeData([], {
-      lifecycleRows: lifecycleMap({
-        threadId: "thr_sample0001",
-        settledAt: 1_700_000_000_000,
-        snoozedUntil: null,
-        snoozedAt: null,
-      }),
+    const { data: settledData, calls: settledCalls } = makeData([makeSnapshot({ isArchived: true })], {
+      lifecycleRows: new Map([["thr_sample0001", makeSettleRow("thr_sample0001", BASE_NOW - 10_000)]]),
     });
-    const unsettleAction = buildHarborWakeThreadAction({
-      thread: makeTarget({ archivedAt: 1_700_000_000_000 }),
+    const unsettle = buildHarborWakeThreadAction({
+      thread: makeTarget({ archivedAt: BASE_NOW - 10_000 }),
       data: settledData,
     });
-    assert.ok(unsettleAction);
-    assert.equal(unsettleAction.label, "Un-settle thread");
-    assert.equal(unsettleAction.icon, "ArchiveRestore");
-    unsettleAction.run({ requestRename: noopRename });
+    assert.equal(unsettle?.label, "Un-settle thread");
+    assert.equal(unsettle?.icon, "ArchiveRestore");
+    unsettle?.run({ requestRename: noopRename });
     assert.deepEqual(settledCalls, ["unsettle:thr_sample0001"]);
   });
 
-  it("workspace-settle-handoff registry handles empty fallback, single/multi-pane interceptors, and clean teardown", () => {
-    assert.equal(
-      getWorkspaceSettlePolicy().settleBlockReason("thr_sample0001"),
-      null,
-    );
-    assert.equal(
-      getWorkspaceSettlePolicy().settleThread("thr_sample0001"),
-      false,
-    );
+  it("workspace-settle-handoff registry aggregates structured tab guards and handoffs across panes", () => {
+    assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_sample0001"), {
+      isPinned: false,
+      isSoleTab: false,
+    });
+    assert.equal(getWorkspaceSettlePolicy().settleThread("thr_sample0001"), false);
 
     const handled: string[] = [];
     const unregisterA = registerWorkspaceSettleInterceptor({
-      settleBlockReason: (id) =>
-        id === "thr_pinned" ? SETTLE_BLOCK_PINNED : null,
+      getTabGuard: (id) => (id === "thr_pinned" ? { isPinned: true, isSoleTab: false } : null),
       settleThread: (id) => {
         if (id !== "thr_pane_a") return false;
         handled.push(`paneA:${id}`);
@@ -740,8 +756,10 @@ describe("Universal Harbor thread action builders", () => {
       },
     });
     const unregisterB = registerWorkspaceSettleInterceptor({
-      settleBlockReason: (id) =>
-        id === "thr_sole" ? SETTLE_BLOCK_SOLE_TAB : null,
+      getTabGuard: (id) =>
+        id === "thr_sole" || id === "thr_pinned"
+          ? { isPinned: false, isSoleTab: true }
+          : null,
       settleThread: (id) => {
         if (id !== "thr_pane_b") return false;
         handled.push(`paneB:${id}`);
@@ -751,20 +769,19 @@ describe("Universal Harbor thread action builders", () => {
 
     try {
       const policy = getWorkspaceSettlePolicy();
-      assert.equal(policy.settleBlockReason("thr_pinned"), SETTLE_BLOCK_PINNED);
-      assert.equal(policy.settleBlockReason("thr_sole"), SETTLE_BLOCK_SOLE_TAB);
-      assert.equal(policy.settleBlockReason("thr_other"), null);
+      assert.deepEqual(policy.getTabGuard("thr_pinned"), { isPinned: true, isSoleTab: true });
+      assert.deepEqual(policy.getTabGuard("thr_sole"), { isPinned: false, isSoleTab: true });
+      assert.deepEqual(policy.getTabGuard("thr_other"), { isPinned: false, isSoleTab: false });
       assert.equal(policy.settleThread("thr_pane_a"), true);
       assert.equal(policy.settleThread("thr_pane_b"), true);
       assert.equal(policy.settleThread("thr_other"), false);
       assert.deepEqual(handled, ["paneA:thr_pane_a", "paneB:thr_pane_b"]);
 
       unregisterA();
-      assert.equal(getWorkspaceSettlePolicy().settleBlockReason("thr_pinned"), null);
-      assert.equal(
-        getWorkspaceSettlePolicy().settleBlockReason("thr_sole"),
-        SETTLE_BLOCK_SOLE_TAB,
-      );
+      assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_pinned"), {
+        isPinned: false,
+        isSoleTab: true,
+      });
       assert.equal(getWorkspaceSettlePolicy().settleThread("thr_pane_a"), false);
       assert.equal(getWorkspaceSettlePolicy().settleThread("thr_pane_b"), true);
     } finally {
@@ -772,19 +789,17 @@ describe("Universal Harbor thread action builders", () => {
       unregisterB();
     }
 
-    assert.equal(getWorkspaceSettlePolicy().settleBlockReason("thr_sole"), null);
+    assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_sole"), {
+      isPinned: false,
+      isSoleTab: false,
+    });
     assert.equal(getWorkspaceSettlePolicy().settleThread("thr_pane_b"), false);
   });
 
-  it("enforces app registration, lightweight import boundaries, menu deduplication, and sidebar coarse touch targets", () => {
+  it("enforces app registration, lightweight import boundaries, menu deduplication, toast feedback, and sidebar coarse touch targets", () => {
     const appSrc = readSource("app.tsx");
     const appStatic = staticImportSpecifiers(appSrc);
-    for (const forbidden of [
-      "rename-dialog",
-      "feature-hub-panel",
-      "captain-panel",
-      "zod",
-    ]) {
+    for (const forbidden of ["rename-dialog", "feature-hub-panel", "captain-panel", "zod"]) {
       assert.equal(
         appStatic.some((spec) => spec.includes(forbidden)),
         false,
@@ -810,12 +825,7 @@ describe("Universal Harbor thread action builders", () => {
 
     const actionsHookSrc = readSource("components/inbox/harbor-thread-actions.ts");
     const actionsHookStatic = staticImportSpecifiers(actionsHookSrc);
-    for (const forbidden of [
-      "rename-dialog",
-      "feature-hub-panel",
-      "captain-panel",
-      "zod",
-    ]) {
+    for (const forbidden of ["rename-dialog", "feature-hub-panel", "captain-panel", "zod"]) {
       assert.equal(
         actionsHookStatic.some((spec) => spec.includes(forbidden)),
         false,
@@ -823,10 +833,13 @@ describe("Universal Harbor thread action builders", () => {
       );
     }
     assert.match(actionsHookSrc, /typeof pluginSdkApp\.useBbContext === "function"/);
+    assert.match(actionsHookSrc, /typeof pluginSdkApp\.experimental_useAppPanel === "function"/);
+    assert.match(actionsHookSrc, /buildThreadActionLookupMaps\(/);
+    assert.match(actionsHookSrc, /resolvePendingFeatureHubOpen\(/);
+    assert.match(actionsHookSrc, /toast\.error\(warning\)/);
+    assert.match(actionsHookSrc, /toast\.error\(fallbackAnnouncement\)/);
 
-    const builderSrc = readSource(
-      "components/inbox/harbor-thread-action-builders.ts",
-    );
+    const builderSrc = readSource("components/inbox/harbor-thread-action-builders.ts");
     assert.equal(builderSrc.includes("navigator.clipboard"), false);
     for (const spec of staticImportSpecifiers(builderSrc)) {
       assert.equal(spec.startsWith("@/"), false, `builder must not use @/ alias: ${spec}`);
@@ -842,10 +855,7 @@ describe("Universal Harbor thread action builders", () => {
     assert.match(menuSrc, /export function buildTreeRowLocalInlineActions/);
     assert.match(menuSrc, /export function HarborThreadContextMenu/);
     assert.match(menuSrc, /export function HarborThreadActionsButton/);
-    assert.match(
-      menuSrc,
-      /export function ThreadRowMenu[\s\S]*?buildTreeRowLocalInlineActions\(/,
-    );
+    assert.match(menuSrc, /export function ThreadRowMenu[\s\S]*?buildTreeRowLocalInlineActions\(/);
 
     const rowActionsSrc = readSource("components/inbox/row-actions.tsx");
     assert.match(

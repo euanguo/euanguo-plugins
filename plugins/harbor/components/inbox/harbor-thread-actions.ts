@@ -6,18 +6,25 @@
  * `FeatureHubPanel`, `CaptainPanel`) and runtime `zod` imports while keeping
  * cold-start RPCs strictly at 2 (`getSidebarBootstrap` + `getWorkspaceState`).
  */
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import * as pluginSdkApp from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
+import { openTabWithRetry } from "@/components/captain/captain-thread-action-builders";
+import { FEATURE_HUB_TAB_REF } from "@/components/feature-hub/hub-tab-ref";
 import {
+  FEATURE_HUB_PENDING_OPEN_TTL_MS,
   buildHarborCopyIdThreadAction,
   buildHarborFeatureHubThreadAction,
   buildHarborFeatureLinkThreadAction,
   buildHarborSettleThreadAction,
   buildHarborSnoozeThreadAction,
   buildHarborWakeThreadAction,
+  buildThreadActionLookupMaps,
+  resolvePendingFeatureHubOpen,
   type HarborThreadActionData,
   type HarborThreadWorkspaceSubject,
+  type OpenFeatureHubTabFn,
+  type PendingFeatureHubOpen,
 } from "@/components/inbox/harbor-thread-action-builders";
 import {
   useEffectiveWorkspaceOwnership,
@@ -26,6 +33,7 @@ import {
 import { useHarborStore } from "@/hooks/use-harbor-store";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
 import { useWorkspaceIndex } from "@/hooks/use-workspace-index";
+import { nextWakeDelayMs } from "@/lib/domain/lifecycle";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import { mergeSettledThreads } from "@/lib/domain/settled-threads";
 import { virtualWorkspaceKeyOfThread } from "@/lib/domain/workspace-family-view";
@@ -51,20 +59,22 @@ export {
 
 const EMPTY_BB_CONTEXT = { threadId: null as string | null };
 const EMPTY_THREADS: readonly pluginSdkApp.PluginSidebarThread[] = [];
+const HAS_BB_CONTEXT = typeof pluginSdkApp.useBbContext === "function";
 
 const useSafeBbContext: () => { readonly threadId: string | null } =
-  typeof pluginSdkApp.useBbContext === "function"
-    ? pluginSdkApp.useBbContext
-    : () => EMPTY_BB_CONTEXT;
+  HAS_BB_CONTEXT ? pluginSdkApp.useBbContext : () => EMPTY_BB_CONTEXT;
+
+const useSafeAppPanel: () => pluginSdkApp.ExperimentalPanelController | null =
+  typeof pluginSdkApp.experimental_useAppPanel === "function"
+    ? pluginSdkApp.experimental_useAppPanel
+    : () => null;
 
 export function useHarborThreadActionData(
   _input?: pluginSdkApp.PluginThreadActionDataInput,
 ): HarborThreadActionData {
   const { threads: hostThreads } = pluginSdkApp.experimental_useSidebarThreads();
-  const now = useMinuteClock();
-  const { threads: rawSettledThreads } = useSettledThreads(now);
-  const settledThreads =
-    rawSettledThreads.length === 0 ? EMPTY_THREADS : rawSettledThreads;
+  const minuteNow = useMinuteClock();
+  const [wakeTick, setWakeTick] = useState(() => Date.now());
   const lifecycleRows = useHarborStore((s) => s.lifecycleRows);
   const features = useHarborStore((s) => s.features);
   const workspacePaths = useHarborStore((s) => s.workspacePaths);
@@ -73,30 +83,78 @@ export function useHarborThreadActionData(
   const settlePolicy = useWorkspaceSettlePolicy();
   const rpc = pluginSdkApp.useRpc<typeof harborRpcContract>();
   const navigate = pluginSdkApp.useBbNavigate();
+  const appPanel = useSafeAppPanel();
   const bbContext = useSafeBbContext();
   const focusedThreadId = bbContext?.threadId ?? null;
+  const [pendingFeatureHubOpen, setPendingFeatureHubOpen] =
+    useState<PendingFeatureHubOpen | null>(null);
+
+  useEffect(() => {
+    const armedAt = Date.now();
+    const snoozedUntilValues: number[] = [];
+    for (const row of lifecycleRows.values()) {
+      if (row.snoozedUntil !== null) snoozedUntilValues.push(row.snoozedUntil);
+    }
+    const delay = nextWakeDelayMs(snoozedUntilValues, armedAt);
+    if (delay === null) return;
+    const timer = setTimeout(() => setWakeTick(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [lifecycleRows, wakeTick]);
+
+  const now = Math.max(minuteNow, wakeTick);
+  const { threads: rawSettledThreads } = useSettledThreads(now);
+  const settledThreads =
+    rawSettledThreads.length === 0 ? EMPTY_THREADS : rawSettledThreads;
+
+  useEffect(() => {
+    const decision = resolvePendingFeatureHubOpen(
+      pendingFeatureHubOpen,
+      focusedThreadId,
+      Date.now(),
+    );
+    if (decision === "idle") return;
+    if (decision === "expired") {
+      setPendingFeatureHubOpen(null);
+      return;
+    }
+    if (decision === "wait") {
+      const remainingMs = Math.max(
+        0,
+        (pendingFeatureHubOpen?.expiresAt ?? 0) - Date.now(),
+      );
+      const timer = setTimeout(() => {
+        setPendingFeatureHubOpen((current) =>
+          current === pendingFeatureHubOpen ? null : current,
+        );
+      }, remainingMs + 1);
+      return () => clearTimeout(timer);
+    }
+
+    const fallbackOpenTab = pendingFeatureHubOpen?.fallbackOpenTab;
+    setPendingFeatureHubOpen(null);
+    const openTab =
+      appPanel?.openTab !== undefined
+        ? () =>
+            appPanel.openTab({
+              tab: FEATURE_HUB_TAB_REF,
+              target: { section: "threads", directory: null },
+            })
+        : fallbackOpenTab;
+    if (openTab !== undefined) {
+      openTabWithRetry(openTab);
+    }
+    return undefined;
+  }, [appPanel, focusedThreadId, pendingFeatureHubOpen]);
 
   const mergedThreads = useMemo(
     () => mergeSettledThreads(hostThreads, settledThreads),
     [hostThreads, settledThreads],
   );
 
-  const { threadById, allChildrenByParent } = useMemo(() => {
-    const byId = new Map<string, pluginSdkApp.PluginSidebarThread>();
-    const byParent = new Map<string, pluginSdkApp.PluginSidebarThread[]>();
-    for (const thread of mergedThreads) {
-      byId.set(thread.id, thread);
-      if (thread.parentThreadId === null) continue;
-      if (thread.isArchived && !lifecycleRows.has(thread.id)) continue;
-      const bucket = byParent.get(thread.parentThreadId);
-      if (bucket === undefined) {
-        byParent.set(thread.parentThreadId, [thread]);
-      } else {
-        bucket.push(thread);
-      }
-    }
-    return { threadById: byId, allChildrenByParent: byParent };
-  }, [lifecycleRows, mergedThreads]);
+  const { threadById, allChildrenByParent } = useMemo(
+    () => buildThreadActionLookupMaps(mergedThreads, lifecycleRows),
+    [lifecycleRows, mergedThreads],
+  );
 
   const environmentPathById = useMemo(() => {
     const map = new Map<string, string>();
@@ -156,6 +214,17 @@ export function useHarborThreadActionData(
     [navigate],
   );
 
+  const onScheduleFeatureHubOpen = useCallback(
+    (threadId: string, fallbackOpenTab?: OpenFeatureHubTabFn) => {
+      setPendingFeatureHubOpen({
+        threadId,
+        expiresAt: Date.now() + FEATURE_HUB_PENDING_OPEN_TTL_MS,
+        ...(fallbackOpenTab === undefined ? {} : { fallbackOpenTab }),
+      });
+    },
+    [],
+  );
+
   const onLinkThreadToFeature = useCallback(
     (threadId: string, featureId: string) => {
       const store = getHarborStore();
@@ -209,11 +278,15 @@ export function useHarborThreadActionData(
     (fallbackAnnouncement: string, exec: () => Promise<string | null>) => {
       void exec()
         .then((warning) => {
-          if (warning !== null) announceToSidebar(warning);
+          if (warning !== null) {
+            announceToSidebar(warning);
+            toast.error(warning);
+          }
           refreshLifecycle();
         })
         .catch(() => {
           announceToSidebar(fallbackAnnouncement);
+          toast.error(fallbackAnnouncement);
         });
     },
     [refreshLifecycle],
@@ -283,7 +356,9 @@ export function useHarborThreadActionData(
 
   return useMemo<HarborThreadActionData>(
     () => ({
+      hasBbContext: HAS_BB_CONTEXT,
       focusedThreadId,
+      now,
       threadById,
       allChildrenByParent,
       lifecycleRows,
@@ -294,9 +369,10 @@ export function useHarborThreadActionData(
       environmentPathById,
       workspaceKeyOfThread,
       ownerProjectIdOfThread,
-      settleBlockReason: settlePolicy.settleBlockReason,
+      getWorkspaceTabGuard: settlePolicy.getTabGuard,
       copyThreadId,
       navigateToThread,
+      onScheduleFeatureHubOpen,
       onLinkThreadToFeature,
       onUnlinkThreadFromFeature,
       onSnoozeThread,
@@ -315,14 +391,16 @@ export function useHarborThreadActionData(
       focusedThreadId,
       lifecycleRows,
       navigateToThread,
+      now,
       onLinkThreadToFeature,
+      onScheduleFeatureHubOpen,
       onSettleThread,
       onSnoozeThread,
       onUnlinkThreadFromFeature,
       onUnsettleThread,
       onUnsnoozeThread,
       ownerProjectIdOfThread,
-      settlePolicy.settleBlockReason,
+      settlePolicy.getTabGuard,
       threadById,
       workspaceKeyOfThread,
     ],

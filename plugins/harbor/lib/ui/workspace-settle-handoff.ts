@@ -1,22 +1,24 @@
 /** Active-header settle policy & handoff registry for mounted `WorkspaceTabs`. */
 import { useSyncExternalStore } from "react";
 
-export type WorkspaceSettleBlockDetail =
-  | "Pinned conversations stay open"
-  | "Keep at least one conversation open";
+export interface WorkspaceSettleTabGuard {
+  readonly isPinned: boolean;
+  readonly isSoleTab: boolean;
+}
 
 export interface WorkspaceSettleInterceptor {
-  readonly settleBlockReason: (threadId: string) => WorkspaceSettleBlockDetail | string | null;
+  readonly getTabGuard: (threadId: string) => WorkspaceSettleTabGuard | null;
   readonly settleThread: (threadId: string) => boolean;
 }
 
 export interface WorkspaceSettlePolicy {
-  readonly settleBlockReason: (threadId: string) => string | null;
+  readonly getTabGuard: (threadId: string) => WorkspaceSettleTabGuard;
   readonly settleThread: (threadId: string) => boolean;
 }
 
+const UNGUARDED: WorkspaceSettleTabGuard = { isPinned: false, isSoleTab: false };
 const EMPTY_POLICY: WorkspaceSettlePolicy = {
-  settleBlockReason: () => null,
+  getTabGuard: () => UNGUARDED,
   settleThread: () => false,
 };
 
@@ -30,18 +32,19 @@ function rebuildSnapshot(): void {
   } else {
     const active = [...interceptors];
     snapshot = {
-      settleBlockReason(threadId) {
+      getTabGuard(threadId) {
+        let isPinned = false;
+        let isSoleTab = false;
         for (const entry of active) {
-          const reason = entry.settleBlockReason(threadId);
-          if (reason !== null) return reason;
+          const guard = entry.getTabGuard(threadId);
+          if (guard === null) continue;
+          if (guard.isPinned) isPinned = true;
+          if (guard.isSoleTab) isSoleTab = true;
         }
-        return null;
+        return isPinned || isSoleTab ? { isPinned, isSoleTab } : UNGUARDED;
       },
       settleThread(threadId) {
-        for (const entry of active) {
-          if (entry.settleThread(threadId)) return true;
-        }
-        return false;
+        return active.some((entry) => entry.settleThread(threadId));
       },
     };
   }
@@ -50,9 +53,7 @@ function rebuildSnapshot(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return () => listeners.delete(listener);
 }
 
 export function getWorkspaceSettlePolicy(): WorkspaceSettlePolicy {
