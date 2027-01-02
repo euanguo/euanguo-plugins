@@ -289,7 +289,26 @@ describe("PickerProMenu", () => {
     assert.equal(doc.querySelectorAll(`[${TAB_ATTR}]`).length, 1);
   });
 
+  it("starts the native list at the top on every open, overriding BB's scroll to the selected model", async () => {
+    const listbox = doc.querySelector<HTMLElement>('[role="listbox"]')!;
+    // BB's ModelReasoningMenu layout effect scrolls the current model into view on open.
+    listbox.scrollTop = 640;
+    controller!.start();
+    assert.equal(listbox.scrollTop, 0);
+
+    // Close the picker, let BB scroll again on the next open, then reopen.
+    const popover = doc.querySelector<HTMLElement>(".model-picker-popover")!;
+    popover.setAttribute("hidden", "");
+    await flushRafs();
+    listbox.scrollTop = 640;
+    popover.removeAttribute("hidden");
+    await flushRafs();
+    assert.equal(listbox.scrollTop, 0);
+  });
+
   it("promotes recently used models to the top of the native provider list in MRU order", () => {
+    selection = { ...selection, model: "" };
+    state = { ...state, config: { ...state.config, autoOpenTab: false } };
     controller!.start();
 
     const listbox = doc.querySelector<HTMLElement>('[role="listbox"]')!;
@@ -315,6 +334,30 @@ describe("PickerProMenu", () => {
     assert.equal(recentHeader?.parentElement, listbox);
     // Native gutters are marked for single-slot alignment without metadata on unrouted rows
     assert.equal(gamma.querySelector(`[${GUTTER_ATTR}]`)?.hasAttribute(HAS_META_ATTR), false);
+  });
+
+  it("puts the selected native model above Recent without duplicating it", () => {
+    selection = { ...selection, model: "beta" };
+    controller!.start();
+
+    const beta = rowByText(doc, "beta");
+    const gamma = rowByText(doc, "gamma");
+    const input = doc.querySelector<HTMLInputElement>('input[placeholder="Search models"]')!;
+    const recent = doc.querySelector<HTMLElement>(`[${RECENT_HEADER_ATTR}]`)!;
+    assert.equal(beta.hasAttribute(RECENT_RANK_ATTR), false);
+    assert.equal(gamma.getAttribute(RECENT_RANK_ATTR), "0");
+    assert.equal(doc.querySelectorAll(`[${RECENT_RANK_ATTR}]`).length, 1);
+    assert.ok(Number(beta.style.order) < Number(gamma.style.order));
+    assert.equal(recent.textContent, "Recent");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    assert.equal(beta.getAttribute(KB_ACTIVE_ATTR), "true");
+
+    input.value = "gamma";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.equal(beta.style.order, "");
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    assert.ok(Number(beta.style.order) < Number(gamma.style.order));
   });
 
   it("respects master, favorites, and recent-first toggles dynamically", () => {
@@ -399,6 +442,8 @@ describe("PickerProMenu", () => {
   });
 
   it("follows visual MRU order on ArrowDown + Enter in the native provider list", () => {
+    selection = { ...selection, model: "" };
+    state = { ...state, config: { ...state.config, autoOpenTab: false } };
     controller!.start();
     const input = doc.querySelector<HTMLInputElement>('input[placeholder="Search models"]')!;
 
@@ -457,6 +502,87 @@ describe("PickerProMenu", () => {
       model: "gamma",
       reasoningLevel: "low",
     });
+  });
+
+  it("searches the Quick tab through the localized native model field", () => {
+    const input = doc.querySelector<HTMLInputElement>('input[placeholder="Search models"]')!;
+    const nativeList = doc.querySelector<HTMLElement>('[role="listbox"]')!;
+    nativeList.id = "native-models";
+    input.placeholder = "搜索模型";
+    input.setAttribute("aria-label", "搜索模型");
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-controls", nativeList.id);
+
+    controller!.start();
+    const tab = doc.querySelector<HTMLButtonElement>(`[${TAB_ATTR}]`)!;
+    tab.click();
+    const list = doc.querySelector<HTMLElement>(`[${LIST_ATTR}]`)!;
+    const models = () => Array.from(list.querySelectorAll<HTMLButtonElement>(`[${ROW_ATTR}]`), (row) => row.dataset.model);
+    const search = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    assert.equal(input.getAttribute("aria-controls"), list.id);
+    search("  ALPHA  ");
+    assert.deepEqual(models(), ["alpha"]);
+    search("gamma");
+    assert.deepEqual(models(), ["gamma"]);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    const activeId = input.getAttribute("aria-activedescendant");
+    assert.equal(doc.getElementById(activeId ?? "")?.dataset.model, "gamma");
+    search("no matching model");
+    assert.deepEqual(models(), []);
+    assert.match(list.textContent ?? "", /No models match this search/);
+    assert.equal(input.getAttribute("aria-activedescendant"), null);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    assert.deepEqual(setSelectionCalls, []);
+    search("");
+    assert.deepEqual(models(), ["alpha", "gamma", "beta"]);
+    tab.click();
+    assert.equal(input.getAttribute("aria-controls"), nativeList.id);
+    assert.equal(doc.querySelector(`[${LIST_ATTR}]`), null);
+  });
+
+  it("offers Quick search even when the native provider list has no search field", () => {
+    doc.querySelector('input[placeholder="Search models"]')!.remove();
+    controller!.start();
+    const tab = doc.querySelector<HTMLButtonElement>(`[${TAB_ATTR}]`)!;
+    tab.click();
+    const input = doc.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const list = doc.querySelector<HTMLElement>(`[${LIST_ATTR}]`)!;
+    input.value = "beta";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    controller!.refresh();
+    assert.deepEqual(Array.from(list.querySelectorAll<HTMLButtonElement>(`[${ROW_ATTR}]`), (row) => row.dataset.model), ["beta"]);
+    tab.click();
+    assert.equal(input.isConnected, false);
+  });
+
+  it("shows the live model above Recent without duplicating it or changing saved order", () => {
+    selection = { providerId: "provider-a", model: "beta", reasoningLevel: "low" };
+    controller!.start();
+    doc.querySelector<HTMLButtonElement>(`[${TAB_ATTR}]`)!.click();
+    const list = doc.querySelector<HTMLElement>(`[${LIST_ATTR}]`)!;
+    const sectionsAndModels = () => Array.from(list.children, (child) =>
+      (child as HTMLElement).dataset.model ?? child.textContent,
+    );
+    assert.deepEqual(sectionsAndModels(), ["Favorites", "alpha", "Current model", "beta", "Recent", "gamma"]);
+    let current = list.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    assert.equal(current?.dataset.model, "beta");
+    assert.equal(current?.querySelector(".bb-mpp-meta")?.textContent, "Low");
+
+    selection = { providerId: "provider-a", model: "delta", reasoningLevel: "high" };
+    controller!.refresh();
+    assert.deepEqual(sectionsAndModels(), ["Favorites", "alpha", "Current model", "delta", "Recent", "gamma", "beta"]);
+    current = list.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    assert.equal(current?.dataset.model, "delta");
+
+    selection = { providerId: "provider-a", model: "alpha", reasoningLevel: "high" };
+    controller!.refresh();
+    assert.deepEqual(sectionsAndModels(), ["Favorites", "alpha", "Recent", "gamma", "beta"]);
+    current = list.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+    assert.equal(current?.dataset.model, "alpha");
   });
 
   it("matches multi-route labels and falls back to visual spans when title holds disabledReason", () => {
@@ -819,6 +945,8 @@ describe("PickerProMenu", () => {
   });
 
   it("freezes native Recent order while open and applies updates only after reopen", async () => {
+    selection = { ...selection, model: "" };
+    state = { ...state, config: { ...state.config, autoOpenTab: false } };
     state = {
       ...state,
       config: { ...state.config, maxPinnedRecent: 2 },

@@ -18,6 +18,8 @@ Enhance BB's desktop and mobile model picker with **Favorites** starring, **most
   - Reads `<button title>` directly without touching injected star `[title]` attributes (eliminating 60Hz `MutationObserver` feedback loops).
   - Groups promoted native MRU models under a clean `Recent` section header above `Model` and aligns `✓` and `★` inside a single right-edge icon column across native and dedicated lists.
   - Keeps Favorites in stable `addedAt` order, toggles stars in place (`tabindex="-1"` to preserve clean Tab order), skips key hijacking during IME composition, and confirms destructive resets/clears in Settings.
+- **Search the Favorites & Recent tab** by model name or ID, provider, or reasoning level.
+- **Current model first**: The current model appears above Recent in the quick tab and, when available, in its provider's model list. If it is already in Favorites, it stays there without a second entry.
 
 ## Development & Verification
 

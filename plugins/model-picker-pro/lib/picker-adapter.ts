@@ -40,7 +40,9 @@ export const DEDICATED_ATTR = "data-mpp-dedicated";
 export const DRAWER_ATTR = "data-mpp-drawer";
 
 const ROW_SELECTOR = 'button[id*="-opt-"]';
-const SEARCH_SELECTOR = 'input[placeholder="Search models"]';
+const LEGACY_SEARCH_SELECTOR = 'input[placeholder="Search models"]:not([data-mpp-search])';
+const SEARCH_SELECTOR = `input[role="combobox"][aria-autocomplete="list"][aria-controls]:not([data-mpp-search]), ${LEGACY_SEARCH_SELECTOR}`;
+const DEDICATED_LIST_ID = "bb-mpp-quick-models";
 const TAB_SELECTOR = 'button[title][class*="border-b-2"]';
 const NATIVE_ROW_CLASS =
   "relative flex w-full cursor-default select-none items-center justify-between gap-3 rounded-sm px-2 text-xs outline-none hover:bg-state-hover hover:text-foreground transition-none data-[last-hovered]:bg-state-hover data-[last-hovered]:text-foreground focus-visible:bg-state-hover focus-visible:text-foreground py-[0.3125rem] max-md:pointer-coarse:py-2";
@@ -90,15 +92,24 @@ export function findOpenMenu(doc: Document = document): HTMLElement | null {
   for (const input of inputs) {
     if (!isMenuElementOpen(input)) continue;
     const root =
+      input.closest<HTMLElement>(".model-picker-popover") ??
       input.closest<HTMLElement>('[class*="min-h-0"][class*="flex-col"]') ??
       input.closest<HTMLElement>("[data-persistent-drawer-content]");
-    if (root && isMenuElementOpen(root)) return root;
+    if (
+      root &&
+      isMenuElementOpen(root) &&
+      (root.matches(".model-picker-popover") ||
+        root.querySelector(".model-picker-body") ||
+        input.matches(LEGACY_SEARCH_SELECTOR))
+    ) {
+      return root;
+    }
   }
   const byPopoverClass = doc.querySelector<HTMLElement>(".model-picker-popover");
   if (
     byPopoverClass &&
     isMenuElementOpen(byPopoverClass) &&
-    byPopoverClass.querySelector(ROW_SELECTOR)
+    byPopoverClass.querySelector(`.model-picker-body, ${ROW_SELECTOR}`)
   ) {
     return byPopoverClass;
   }
@@ -265,12 +276,15 @@ export function dedicatedTabTitle(state: PickerProState): string {
   return "Recent";
 }
 
-interface DedicatedSnapshotEntry {
+interface DedicatedEntry {
   key: string;
   providerId: string;
   model: string;
   reasoningLevel: string;
   serviceTier?: string;
+}
+
+interface DedicatedSnapshotEntry extends DedicatedEntry {
   section: "favorite" | "recent";
 }
 
@@ -321,9 +335,16 @@ export class PickerProMenu {
   private tab: HTMLButtonElement | null = null;
   private tabBar: HTMLElement | null = null;
   private list: HTMLElement | null = null;
+  private dedicatedSearch: {
+    input: HTMLInputElement;
+    fallback: HTMLElement | null;
+    nativeControls: string | null;
+    nativeActiveDescendant: string | null;
+  } | null = null;
   private dedicatedMode = false;
   private lastTrigger: HTMLElement | null = null;
   private openSessionDone = false;
+  private nativeScrollReset = false;
   private sessionSnapshot: SessionSnapshot | null = null;
   private panelSignature = "";
   private observer: MutationObserver | null = null;
@@ -500,6 +521,18 @@ export class PickerProMenu {
         }
       }
 
+      // BB scrolls the native list to the selected model on open. Start each
+      // open session at the top so the first rows are visible instead.
+      if (!this.nativeScrollReset) {
+        const nativeList = root.querySelector<HTMLElement>(
+          `[role="listbox"]:not([${LIST_ATTR}])`,
+        );
+        if (nativeList) {
+          nativeList.scrollTop = 0;
+          this.nativeScrollReset = true;
+        }
+      }
+
       if (this.dedicatedMode) {
         // Re-assert attributes/classes because React re-renders of PopoverContent
         // can overwrite `root.className` and mount a fresh native listbox underneath.
@@ -508,6 +541,7 @@ export class PickerProMenu {
         this.markMoreTrigger(root);
         this.setTabActive(true);
         this.list = this.ensureList(root);
+        this.syncDedicatedSearch(root, this.list);
         this.renderDedicatedList(state);
         return;
       }
@@ -555,6 +589,7 @@ export class PickerProMenu {
     this.provider = null;
     this.root = null;
     this.openSessionDone = false;
+    this.nativeScrollReset = false;
     this.sessionSnapshot = null;
     this.lastTrigger = null;
     this.searchTerm = "";
@@ -624,7 +659,9 @@ export class PickerProMenu {
     if (this.isReasoningSubviewOpen() || this.isMoreSubmenuOpen()) return;
 
     if (this.dedicatedMode && this.list) {
-      this.handleDedicatedKeyDown(event);
+      if (target === this.dedicatedSearch?.input) {
+        this.handleDedicatedKeyDown(event);
+      }
       return;
     }
 
@@ -638,42 +675,32 @@ export class PickerProMenu {
   };
 
   private handleDedicatedKeyDown(event: KeyboardEvent): void {
-    if (!this.list) return;
+    if (!this.list || event.altKey || event.ctrlKey || event.metaKey) return;
+    const { key } = event;
+    if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Enter") return;
+    // Even with no matches, do not let BB's hidden native list handle these keys.
+    event.preventDefault();
+    event.stopPropagation();
     const items = Array.from(
       this.list.querySelectorAll<HTMLButtonElement>(`button[${ROW_ATTR}]`),
     );
     if (items.length === 0) return;
 
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      event.stopPropagation();
-      this.dedicatedKbIndex =
-        this.dedicatedKbIndex >= items.length - 1 ? 0 : this.dedicatedKbIndex + 1;
-      this.syncDedicatedKbHighlight(items);
+    if (key === "Enter") {
+      (items[this.dedicatedKbIndex] ?? items[0])?.click();
       return;
     }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      this.dedicatedKbIndex =
-        this.dedicatedKbIndex <= 0 ? items.length - 1 : this.dedicatedKbIndex - 1;
-      this.syncDedicatedKbHighlight(items);
-      return;
-    }
-    if (event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      const picked =
-        items[this.dedicatedKbIndex] ?? items[0];
-      if (!picked) return;
-      event.preventDefault();
-      event.stopPropagation();
-      picked.click();
-    }
+    this.dedicatedKbIndex = key === "ArrowDown"
+      ? (this.dedicatedKbIndex + 1) % items.length
+      : this.dedicatedKbIndex <= 0 ? items.length - 1 : this.dedicatedKbIndex - 1;
+    this.syncDedicatedKbHighlight(items);
   }
 
   private syncDedicatedKbHighlight(items: readonly HTMLButtonElement[]): void {
     items.forEach((item, index) => {
       if (index === this.dedicatedKbIndex) {
         item.setAttribute(KB_ACTIVE_ATTR, "true");
+        this.dedicatedSearch?.input.setAttribute("aria-activedescendant", item.id);
         item.scrollIntoView?.({ block: "nearest" });
       } else {
         item.removeAttribute(KB_ACTIVE_ATTR);
@@ -772,16 +799,21 @@ export class PickerProMenu {
 
   private handleInput = (event: Event): void => {
     if (!this.root) return;
-    const input = searchInput(this.root);
+    const input = this.dedicatedMode
+      ? this.dedicatedSearch?.input
+      : searchInput(this.root);
     if (!input || event.target !== input) return;
+    if (this.dedicatedSearch) this.dedicatedSearch.nativeActiveDescendant = null;
     const nextSearch = input.value.trim();
     if (nextSearch === this.searchTerm) return;
     this.searchTerm = nextSearch;
     const state = this.options.getState();
     if (!state) return;
     if (this.dedicatedMode) {
-      this.dedicatedKbIndex = -1;
-      this.withMutedObserver(() => this.renderDedicatedList(state));
+      this.withMutedObserver(() => {
+        this.renderDedicatedList(state);
+        if (this.list) this.list.scrollTop = 0;
+      });
     } else if (state.config.recentFirstEnabled) {
       this.withMutedObserver(() => {
         if (this.searchTerm) {
@@ -976,14 +1008,21 @@ export class PickerProMenu {
       return;
     }
 
+    const selection = this.selection();
+    const selectedModel = selection?.providerId === provider.id ? selection.model : undefined;
     const nextOrdered = new Set<HTMLButtonElement>();
+    let currentRow: HTMLButtonElement | null = null;
     let lastPinnedRow: HTMLButtonElement | null = null;
     let lastPinnedRank = -1;
     let hasUnpinnedRow = false;
 
     for (const [row, model] of this.rows) {
       const rank = rankMap.get(model.id);
-      if (rank !== undefined && row.parentElement === listbox) {
+      if (row.parentElement === listbox && model.id === selectedModel) {
+        currentRow = row;
+        row.removeAttribute(RECENT_RANK_ATTR);
+        row.removeAttribute(RECENT_END_ATTR);
+      } else if (rank !== undefined && row.parentElement === listbox) {
         nextOrdered.add(row);
         row.setAttribute(RECENT_RANK_ATTR, String(rank));
         row.style.order = String(-500 + rank);
@@ -1000,8 +1039,15 @@ export class PickerProMenu {
     }
 
     if (nextOrdered.size === 0) {
+      if (currentRow?.style.order) currentRow.style.order = "";
       this.clearRecentOrder();
       return;
+    }
+
+    if (currentRow) {
+      // Move the native row once; don't also render it as Recent.
+      currentRow.style.order = "-700";
+      nextOrdered.add(currentRow);
     }
 
     if (this.orderedContainer && this.orderedContainer !== listbox) {
@@ -1020,11 +1066,10 @@ export class PickerProMenu {
       this.headerRow.removeAttribute(HEADER_ROW_ATTR);
     }
     this.headerRow = firstHeader;
-    if (hasUnpinnedRow) {
-      this.headerRow?.setAttribute(HEADER_ROW_ATTR, "below-recent");
+    this.headerRow?.setAttribute(HEADER_ROW_ATTR, hasUnpinnedRow ? "below-recent" : "top");
+    if (hasUnpinnedRow || (currentRow && selectedModel && !rankMap.has(selectedModel))) {
       this.ensureRecentHeader(listbox);
     } else {
-      this.headerRow?.setAttribute(HEADER_ROW_ATTR, "top");
       this.removeRecentHeader();
     }
 
@@ -1202,12 +1247,13 @@ export class PickerProMenu {
     const root = this.root;
     this.dedicatedMode = true;
     this.dedicatedKbIndex = -1;
-    this.searchTerm = searchInput(root)?.value.trim() ?? "";
     root.classList.add(MODE_CLASS);
     root.setAttribute(DEDICATED_ATTR, "true");
     this.markMoreTrigger(root);
     this.list = this.ensureList(root);
+    this.syncDedicatedSearch(root, this.list);
     this.renderDedicatedList(state);
+    if (this.list) this.list.scrollTop = 0;
     this.setTabActive(true);
   }
 
@@ -1216,6 +1262,7 @@ export class PickerProMenu {
     this.dedicatedKbIndex = -1;
     this.root?.classList.remove(MODE_CLASS);
     this.root?.removeAttribute(DEDICATED_ATTR);
+    this.clearDedicatedSearch();
     this.list?.remove();
     this.list = null;
     this.panelSignature = "";
@@ -1264,6 +1311,74 @@ export class PickerProMenu {
     }
   }
 
+  private syncDedicatedSearch(root: HTMLElement, list: HTMLElement): void {
+    if (this.isReasoningSubviewOpen()) {
+      this.clearDedicatedSearch();
+      return;
+    }
+    const native = searchInput(root);
+    const existing = this.dedicatedSearch;
+    if (!existing || (native ? existing.input !== native : !existing.fallback?.isConnected)) {
+      this.clearDedicatedSearch();
+      if (native) {
+        this.dedicatedSearch = {
+          input: native,
+          fallback: null,
+          nativeControls: native.getAttribute("aria-controls"),
+          nativeActiveDescendant: native.getAttribute("aria-activedescendant"),
+        };
+      } else {
+        // BB can omit the provider search field for short catalogs on desktop.
+        const fallback = this.doc.createElement("div");
+        fallback.className = "shrink-0 border-b border-border px-1.5 py-1";
+        const input = this.doc.createElement("input");
+        input.className = "h-7 w-full rounded-sm bg-transparent px-2 text-xs text-foreground placeholder:text-subtle-foreground";
+        input.setAttribute("data-mpp-search", "");
+        input.setAttribute("role", "combobox");
+        input.setAttribute("aria-expanded", "true");
+        input.setAttribute("aria-autocomplete", "list");
+        input.placeholder = "Search models";
+        input.setAttribute("aria-label", input.placeholder);
+        input.autocomplete = "off";
+        fallback.append(input);
+        root.insertBefore(fallback, this.rootChild(root, list));
+        this.dedicatedSearch = {
+          input,
+          fallback,
+          nativeControls: null,
+          nativeActiveDescendant: null,
+        };
+      }
+    }
+    const search = this.dedicatedSearch;
+    if (!search) return;
+    search.input.setAttribute("aria-controls", list.id);
+    const active = list.querySelector<HTMLElement>(`[${KB_ACTIVE_ATTR}]`);
+    if (active) search.input.setAttribute("aria-activedescendant", active.id);
+    else search.input.removeAttribute("aria-activedescendant");
+    this.searchTerm = search.input.value.trim();
+  }
+
+  private clearDedicatedSearch(): void {
+    const search = this.dedicatedSearch;
+    if (!search) return;
+    this.dedicatedSearch = null;
+    if (search.fallback) {
+      search.fallback.remove();
+      return;
+    }
+    if (search.nativeControls !== null) {
+      search.input.setAttribute("aria-controls", search.nativeControls);
+    } else {
+      search.input.removeAttribute("aria-controls");
+    }
+    if (search.nativeActiveDescendant) {
+      search.input.setAttribute("aria-activedescendant", search.nativeActiveDescendant);
+    } else {
+      search.input.removeAttribute("aria-activedescendant");
+    }
+  }
+
   /* --------------------------- dedicated list --------------------------- */
 
   private ensureList(root: HTMLElement): HTMLElement {
@@ -1281,6 +1396,7 @@ export class PickerProMenu {
     const list = this.doc.createElement("div");
     list.className =
       "bb-mpp-list min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-1 pb-1 pt-0";
+    list.id = DEDICATED_LIST_ID;
     list.setAttribute(LIST_ATTR, "");
     list.setAttribute("role", "listbox");
     list.setAttribute("aria-label", "Favorites & Recent models");
@@ -1331,7 +1447,7 @@ export class PickerProMenu {
     const order = Array.from(root.children);
     const input = searchInput(root);
     const tabs = providerTabs(root)[0];
-    for (const node of [input, tabs]) {
+    for (const node of [input, tabs, this.dedicatedSearch?.fallback]) {
       const child = this.rootChild(root, node ?? null);
       if (!child) continue;
       if (!anchor || order.indexOf(child) > order.indexOf(anchor)) {
@@ -1358,11 +1474,14 @@ export class PickerProMenu {
     const provider = state.providers.find((p) => p.id === entry.providerId);
     const model = this.modelFor(provider, entry.model);
     return [
-      provider?.displayName ?? entry.providerId,
-      model?.displayName ?? entry.model,
+      provider?.displayName,
+      entry.providerId,
+      model?.displayName,
       entry.model,
+      model?.routeProviderLabel,
+      model?.routeProviderId,
       formatReasoningLabel(entry.reasoningLevel, model),
-    ].some((part) => part.toLowerCase().includes(filter));
+    ].some((part) => part && normalizeLabelKey(part).includes(filter));
   }
 
   private captureDedicatedEntries(
@@ -1415,14 +1534,18 @@ export class PickerProMenu {
 
   private renderDedicatedList(state: PickerProState): void {
     if (!this.list || !this.root) return;
-    const filter = this.searchTerm.toLowerCase();
+    const filter = normalizeLabelKey(this.searchTerm);
     const selection = this.selection();
-    const selectedKey = selection?.model
-      ? modelComboKey({
-          providerId: selection.providerId ?? "",
+    const current: DedicatedEntry | null = selection?.providerId && selection.model
+      ? {
+          providerId: selection.providerId,
           model: selection.model,
-        })
-      : "";
+          reasoningLevel: selection.reasoningLevel ?? "",
+          serviceTier: selection.serviceTier,
+          key: modelComboKey({ providerId: selection.providerId, model: selection.model }),
+        }
+      : null;
+    const selectedKey = current?.key ?? "";
 
     const { favoritesEnabled, recentFirstEnabled } = state.config;
     const favoriteKeys = new Set(state.favorites.map(modelComboKey));
@@ -1431,21 +1554,30 @@ export class PickerProMenu {
       snapshot.dedicatedEntries = this.captureDedicatedEntries(state);
     }
 
-    const visibleEntries = snapshot.dedicatedEntries.filter((entry) =>
-      this.matchesFilter(entry, state, filter),
-    );
-    const visibleFavs = visibleEntries.filter((e) => e.section === "favorite");
-    const visibleRecents = visibleEntries.filter((e) => e.section === "recent");
+    const visibleFavs: DedicatedEntry[] = [];
+    const visibleRecents: DedicatedEntry[] = [];
+    for (const entry of snapshot.dedicatedEntries) {
+      if (entry.section === "recent" && entry.key === selectedKey) continue;
+      if (!this.matchesFilter(entry, state, filter)) continue;
+      (entry.section === "favorite" ? visibleFavs : visibleRecents).push(entry);
+    }
+    // A selected favorite is already above Recent and retains its saved settings.
+    const visibleCurrent = recentFirstEnabled && current &&
+      !visibleFavs.some((entry) => entry.key === selectedKey) &&
+      this.matchesFilter(current, state, filter)
+      ? current
+      : null;
 
-    // Structure signature omits live star/selection flips so toggling a star or
-    // picking a row updates state in place without jumping groups or scroll.
-    const structureSignature = [
-      favoritesEnabled ? "F1" : "F0",
-      recentFirstEnabled ? "R1" : "R0",
-      visibleFavs.map((f) => `${f.key}:${f.reasoningLevel}`).join("|"),
-      visibleRecents.map((r) => `${r.key}:${r.reasoningLevel}`).join("|"),
+    // Leave star state and the order of the session's saved rows untouched.
+    // Rebuild only when a filter or the live Current row changes the panel.
+    const structureSignature = JSON.stringify([
+      favoritesEnabled,
+      recentFirstEnabled,
+      visibleFavs,
+      visibleCurrent,
+      visibleRecents,
       filter,
-    ].join("#");
+    ]);
 
     if (structureSignature === this.panelSignature) {
       this.patchDedicatedRowStates(favoriteKeys, selectedKey);
@@ -1454,62 +1586,42 @@ export class PickerProMenu {
     this.panelSignature = structureSignature;
 
     const children: HTMLElement[] = [];
+    const appendRow = (entry: DedicatedEntry) => {
+      const row = this.buildDedicatedRow({
+        entry,
+        state,
+        isStarred: favoriteKeys.has(entry.key),
+        isSelected: entry.key === selectedKey,
+        showStarButton: favoritesEnabled,
+      });
+      row.id = `${DEDICATED_LIST_ID}-option-${children.length}`;
+      children.push(row);
+    };
 
-    if (favoritesEnabled) {
-      if (visibleFavs.length > 0) {
-        if (recentFirstEnabled) {
-          children.push(this.sectionHeader("Favorites"));
-        }
-        for (const fav of visibleFavs) {
-          children.push(
-            this.buildDedicatedRow({
-              entry: fav,
-              state,
-              isStarred: favoriteKeys.has(fav.key),
-              isSelected: fav.key === selectedKey,
-              showStarButton: true,
-            }),
-          );
-        }
-      } else if (!recentFirstEnabled) {
-        const hasAnyFav = snapshot.dedicatedEntries.some(
-          (entry) => entry.section === "favorite",
-        );
-        children.push(
-          this.emptyBox(
-            !hasAnyFav
-              ? "No favorites yet. Star a model in a provider tab."
-              : "No favorites match this search.",
-          ),
-        );
-      }
+    if (visibleFavs.length > 0) {
+      if (recentFirstEnabled) children.push(this.sectionHeader("Favorites"));
+      visibleFavs.forEach(appendRow);
     }
-
-    if (recentFirstEnabled) {
-      if (visibleRecents.length > 0) {
-        children.push(this.sectionHeader("Recent"));
-        for (const recent of visibleRecents) {
-          children.push(
-            this.buildDedicatedRow({
-              entry: recent,
-              state,
-              isStarred: favoriteKeys.has(recent.key),
-              isSelected: recent.key === selectedKey,
-              showStarButton: favoritesEnabled,
-            }),
-          );
-        }
-      } else if (!favoritesEnabled || visibleFavs.length === 0) {
-        children.push(
-          this.emptyBox(
-            snapshot.dedicatedEntries.length === 0
+    if (visibleCurrent) {
+      children.push(this.sectionHeader("Current model"));
+      appendRow(visibleCurrent);
+    }
+    if (visibleRecents.length > 0) {
+      children.push(this.sectionHeader("Recent"));
+      visibleRecents.forEach(appendRow);
+    }
+    if (children.length === 0) {
+      children.push(this.emptyBox(
+        filter
+          ? (recentFirstEnabled ? "No models match this search." : "No favorites match this search.")
+          : (recentFirstEnabled
               ? "No models used or starred yet. Send a message or star a model to start."
-              : "No models match this search.",
-          ),
-        );
-      }
+              : "No favorites yet. Star a model in a provider tab."),
+      ));
     }
 
+    this.dedicatedKbIndex = -1;
+    this.dedicatedSearch?.input.removeAttribute("aria-activedescendant");
     this.list.replaceChildren(...children);
   }
 
