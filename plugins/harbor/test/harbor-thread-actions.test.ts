@@ -18,7 +18,11 @@ import {
   buildHarborSnoozeThreadAction,
   buildHarborWakeThreadAction,
   buildThreadActionLookupMaps,
-  resolvePendingFeatureHubOpen,
+  clearPendingFeatureHubOpen,
+  consumePendingFeatureHubOpen,
+  getPendingFeatureHubOpen,
+  requestPendingFeatureHubOpen,
+  subscribePendingFeatureHubOpen,
   type HarborThreadActionData,
   type HarborThreadActionTarget,
   type HarborThreadSnapshot,
@@ -34,74 +38,39 @@ const pluginRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const BASE_NOW = 1_750_000_000_000;
 const noopRename = () => {};
 
-const IDLE_ACTIVITY = {
-  workflows: 0,
-  backgroundAgents: 0,
-  backgroundCommands: 0,
-  planMode: 0,
-} as const;
-
-function readSource(relPath: string): string {
-  return readFileSync(path.join(pluginRoot, relPath), "utf8");
-}
-
-function stripComments(src: string): string {
-  return src.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, "");
-}
+const IDLE_ACTIVITY = { workflows: 0, backgroundAgents: 0, backgroundCommands: 0, planMode: 0 } as const;
+const readSource = (relPath: string) => readFileSync(path.join(pluginRoot, relPath), "utf8");
+const stripComments = (src: string) => src.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, "");
 
 function staticImportSpecifiers(src: string): string[] {
   const specs: string[] = [];
-  for (const match of stripComments(src).matchAll(
-    /\bimport\s+(?:type\s+)?[\s\S]*?\bfrom\s*["']([^"']+)["']/g,
-  )) {
-    const full = match[0];
-    const spec = match[1];
-    if (!full.startsWith("import type") && spec !== undefined) specs.push(spec);
+  for (const match of stripComments(src).matchAll(/\bimport\s+(?:type\s+)?[\s\S]*?\bfrom\s*["']([^"']+)["']/g)) {
+    const [full, spec] = match;
+    if (full !== undefined && !full.startsWith("import type") && spec !== undefined) specs.push(spec);
   }
   return specs;
 }
 
-function makeSnoozeRow(
-  threadId: string,
-  snoozedUntil: number,
-  snoozedAt: number,
-): ThreadLifecycleRow {
-  return { threadId, settledAt: null, snoozedUntil, snoozedAt };
-}
+const makeSnoozeRow = (threadId: string, snoozedUntil: number, snoozedAt: number): ThreadLifecycleRow => ({
+  threadId, settledAt: null, snoozedUntil, snoozedAt,
+});
+const makeSettleRow = (threadId: string, settledAt: number): ThreadLifecycleRow => ({
+  threadId, settledAt, snoozedUntil: null, snoozedAt: null,
+});
 
-function makeSettleRow(threadId: string, settledAt: number): ThreadLifecycleRow {
-  return { threadId, settledAt, snoozedUntil: null, snoozedAt: null };
-}
-
-function makeTarget(
-  overrides: Partial<HarborThreadActionTarget> = {},
-): HarborThreadActionTarget {
+function makeTarget(overrides: Partial<HarborThreadActionTarget> = {}): HarborThreadActionTarget {
   return {
-    id: "thr_sample0001",
-    projectId: "proj_sample0001",
-    parentThreadId: null,
-    archivedAt: null,
-    status: "idle",
-    environment: { id: "env_checkout", path: "/work/acme-app" },
+    id: "thr_sample0001", projectId: "proj_sample0001", parentThreadId: null,
+    archivedAt: null, status: "idle", environment: { id: "env_checkout", path: "/work/acme-app" },
     ...overrides,
   };
 }
 
-function makeSnapshot(
-  overrides: Partial<HarborThreadSnapshot> = {},
-): HarborThreadSnapshot {
+function makeSnapshot(overrides: Partial<HarborThreadSnapshot> = {}): HarborThreadSnapshot {
   return {
-    id: "thr_sample0001",
-    projectId: "proj_sample0001",
-    parentThreadId: null,
-    providerId: "claude-code",
-    isArchived: false,
-    isHidden: false,
-    hasPendingInteraction: false,
-    indicator: "none",
-    activity: IDLE_ACTIVITY,
-    isUnread: false,
-    latestAttentionAt: 0,
+    id: "thr_sample0001", projectId: "proj_sample0001", parentThreadId: null, providerId: "claude-code",
+    isArchived: false, isHidden: false, hasPendingInteraction: false, indicator: "none",
+    activity: IDLE_ACTIVITY, isUnread: false, latestAttentionAt: 0,
     environment: { id: "env_checkout", path: "/work/acme-app" },
     ...overrides,
   };
@@ -109,29 +78,16 @@ function makeSnapshot(
 
 function makeFeature(overrides: Partial<Feature> = {}): Feature {
   return {
-    id: "feat_alpha",
-    slug: "alpha",
-    name: "Alpha Checkout",
-    rootPath: "/work/harbor-features/alpha",
-    phase: "materialized",
-    draftRootPath: null,
-    state: "active",
-    position: 0,
-    hostId: "host_local",
+    id: "feat_alpha", slug: "alpha", name: "Alpha Checkout", rootPath: "/work/harbor-features/alpha",
+    phase: "materialized", draftRootPath: null, state: "active", position: 0, hostId: "host_local",
     ...overrides,
   };
 }
 
 function makeMember(overrides: Partial<FeatureMember> = {}): FeatureMember {
   return {
-    featureId: "feat_alpha",
-    directory: "acme-web",
-    repository: "acme-web",
-    repositoryPath: "/work/acme-web",
-    path: "/work/harbor-features/alpha/acme-web",
-    branch: "feat/alpha",
-    hostId: "host_local",
-    role: "worktree",
+    featureId: "feat_alpha", directory: "acme-web", repository: "acme-web", repositoryPath: "/work/acme-web",
+    path: "/work/harbor-features/alpha/acme-web", branch: "feat/alpha", hostId: "host_local", role: "worktree",
     ...overrides,
   };
 }
@@ -230,69 +186,84 @@ describe("Universal Harbor thread action builders", () => {
       null,
     );
 
-    // Non-thread page (hasBbContext: true, focusedThreadId: null): MUST navigate + schedule pending open, never sync openTab.
-    const nonThreadEvents: string[] = [];
-    const { data: settingsPageData } = makeData([], {
-      hasBbContext: true,
-      focusedThreadId: null,
-      features: [activeFeature],
-      members: [member],
-      environmentPathById: new Map([["env_member", "/work/harbor-features/alpha/acme-web"]]),
-      onScheduleFeatureHubOpen: (id) => nonThreadEvents.push(`schedule:${id}`),
-      navigateToThread: (id) => nonThreadEvents.push(`navigate:${id}`),
+    // Non-thread page (hasBbContext: true, focusedThreadId: null) and cross-Feature switch:
+    // use the real module pending-open store, skip stale sync openTab, leave unrelated panes
+    // unmatched, and let only the target thread pane consume + open its own Feature Hub tab.
+    clearPendingFeatureHubOpen();
+    let notifications = 0;
+    const unsubscribe = subscribePendingFeatureHubOpen(() => {
+      notifications += 1;
     });
-    const fromNonThread = buildHarborFeatureHubThreadAction({
-      thread: makeTarget({ id: "thr_target_b", environment: { id: "env_member", path: null } }),
-      data: settingsPageData,
-      openFeatureHubTab: () => {
-        nonThreadEvents.push("syncOpenTab");
-        return true;
-      },
-    });
-    assert.ok(fromNonThread);
-    fromNonThread.run({ requestRename: noopRename });
-    assert.deepEqual(nonThreadEvents, ["schedule:thr_target_b", "navigate:thr_target_b"]);
+    try {
+      const nonThreadEvents: string[] = [];
+      const { data: settingsPageData } = makeData([], {
+        hasBbContext: true,
+        focusedThreadId: null,
+        features: [activeFeature],
+        members: [member],
+        environmentPathById: new Map([["env_member", "/work/harbor-features/alpha/acme-web"]]),
+        onScheduleFeatureHubOpen: (id) => {
+          requestPendingFeatureHubOpen(id, BASE_NOW);
+          nonThreadEvents.push(`schedule:${id}`);
+        },
+        navigateToThread: (id) => nonThreadEvents.push(`navigate:${id}`),
+      });
+      const fromNonThread = buildHarborFeatureHubThreadAction({
+        thread: makeTarget({ id: "thr_target_b", environment: { id: "env_member", path: null } }),
+        data: settingsPageData,
+        openFeatureHubTab: () => {
+          nonThreadEvents.push("syncOpenTab");
+          return true;
+        },
+      });
+      assert.ok(fromNonThread);
+      fromNonThread.run({ requestRename: noopRename });
+      assert.deepEqual(nonThreadEvents, ["schedule:thr_target_b", "navigate:thr_target_b"]);
+      assert.equal(getPendingFeatureHubOpen()?.threadId, "thr_target_b");
+      // Another mounted pane must NOT consume thr_target_b's pending open.
+      assert.equal(consumePendingFeatureHubOpen("thr_feat_a", BASE_NOW + 50), "unmatched");
+      assert.equal(getPendingFeatureHubOpen()?.threadId, "thr_target_b");
+      // Target thread pane consumes atomically; a second pane sees "idle".
+      assert.equal(consumePendingFeatureHubOpen("thr_target_b", BASE_NOW + 100), "consumed");
+      assert.equal(getPendingFeatureHubOpen(), null);
+      assert.equal(consumePendingFeatureHubOpen("thr_target_b", BASE_NOW + 120), "idle");
 
-    // Cross-Feature switch (focusedThreadId === "thr_feat_a" !== "thr_target_b"):
-    // schedules pending open + navigates without touching old thread's panel synchronously.
-    const crossFeatureEvents: string[] = [];
-    const { data: crossFeatureData } = makeData([], {
-      hasBbContext: true,
-      focusedThreadId: "thr_feat_a",
-      features: [activeFeature],
-      threadLinks: { thr_target_b: "feat_alpha" },
-      onScheduleFeatureHubOpen: (id) => crossFeatureEvents.push(`schedule:${id}`),
-      navigateToThread: (id) => crossFeatureEvents.push(`navigate:${id}`),
-    });
-    const crossFeatureAction = buildHarborFeatureHubThreadAction({
-      thread: makeTarget({ id: "thr_target_b", environment: null }),
-      data: crossFeatureData,
-      openFeatureHubTab: () => {
-        crossFeatureEvents.push("staleOpenTab");
-        return true;
-      },
-    });
-    assert.ok(crossFeatureAction);
-    crossFeatureAction.run({ requestRename: noopRename });
-    assert.deepEqual(crossFeatureEvents, ["schedule:thr_target_b", "navigate:thr_target_b"]);
-
-    // Pending open state machine: wait -> open -> expired.
-    const pending = {
-      threadId: "thr_target_b",
-      expiresAt: BASE_NOW + FEATURE_HUB_PENDING_OPEN_TTL_MS,
-    };
-    assert.equal(resolvePendingFeatureHubOpen(null, "thr_target_b", BASE_NOW), "idle");
-    assert.equal(resolvePendingFeatureHubOpen(pending, "thr_feat_a", BASE_NOW + 100), "wait");
-    assert.equal(resolvePendingFeatureHubOpen(pending, null, BASE_NOW + 100), "wait");
-    assert.equal(resolvePendingFeatureHubOpen(pending, "thr_target_b", BASE_NOW + 100), "open");
-    assert.equal(
-      resolvePendingFeatureHubOpen(
-        pending,
-        "thr_target_b",
-        BASE_NOW + FEATURE_HUB_PENDING_OPEN_TTL_MS + 1,
-      ),
-      "expired",
-    );
+      // Cross-Feature switch (focusedThreadId === "thr_feat_a" !== "thr_target_c"):
+      // default store wiring (onScheduleFeatureHubOpen omitted) writes directly to module store;
+      // expired requests are dropped cleanly without opening Feature Hub.
+      const crossEvents: string[] = [];
+      const { data: crossFeatureData } = makeData([], {
+        hasBbContext: true,
+        focusedThreadId: "thr_feat_a",
+        features: [activeFeature],
+        threadLinks: { thr_target_c: "feat_alpha" },
+        onScheduleFeatureHubOpen: undefined,
+        navigateToThread: (id) => crossEvents.push(`navigate:${id}`),
+      });
+      const crossAction = buildHarborFeatureHubThreadAction({
+        thread: makeTarget({ id: "thr_target_c", environment: null }),
+        data: crossFeatureData,
+        openFeatureHubTab: () => {
+          crossEvents.push("staleOpenTab");
+          return true;
+        },
+      });
+      assert.ok(crossAction);
+      crossAction.run({ requestRename: noopRename });
+      assert.deepEqual(crossEvents, ["navigate:thr_target_c"]);
+      const created = getPendingFeatureHubOpen();
+      assert.equal(created?.threadId, "thr_target_c");
+      assert.equal(
+        consumePendingFeatureHubOpen("thr_target_c", (created?.expiresAt ?? 0) + 1),
+        "expired",
+      );
+      assert.equal(getPendingFeatureHubOpen(), null);
+      assert.ok(notifications >= 4);
+      assert.equal(FEATURE_HUB_PENDING_OPEN_TTL_MS, 3_000);
+    } finally {
+      unsubscribe();
+      clearPendingFeatureHubOpen();
+    }
 
     // Focused thread OR missing useBbContext stub (hasBbContext: false): opens in-place with retry and swallows errors.
     const retryQueue: Array<() => void> = [];
@@ -506,7 +477,8 @@ describe("Universal Harbor thread action builders", () => {
       null,
     );
 
-    // Direct local live chain R -> active local M -> waiting-for-input local G blocks snooze.
+    // Direct local live chain R -> active local M -> waiting-for-input local G blocks snooze,
+    // including when M is a recently woken settled thread not yet unarchived by BB.
     const directLocal = buildHarborSnoozeThreadAction({
       thread: makeTarget(),
       data: makeData([
@@ -521,6 +493,29 @@ describe("Universal Harbor thread action builders", () => {
     });
     assert.equal(directLocal?.disabled, true);
     assert.equal(directLocal?.detail, PARK_BLOCK_LOCAL_SUBTHREAD);
+
+    const wokenSettledMid = buildHarborSnoozeThreadAction({
+      thread: makeTarget(),
+      data: makeData(
+        [
+          makeSnapshot({ id: "thr_sample0001" }),
+          makeSnapshot({
+            id: "thr_mid_woken",
+            parentThreadId: "thr_sample0001",
+            isArchived: true,
+            latestAttentionAt: BASE_NOW,
+          }),
+          makeSnapshot({
+            id: "thr_grand_busy",
+            parentThreadId: "thr_mid_woken",
+            indicator: "runtime",
+          }),
+        ],
+        { lifecycleRows: new Map([["thr_mid_woken", makeSettleRow("thr_mid_woken", BASE_NOW - 10_000)]]) },
+      ).data,
+    });
+    assert.equal(wokenSettledMid?.disabled, true);
+    assert.equal(wokenSettledMid?.detail, PARK_BLOCK_LOCAL_SUBTHREAD);
 
     // Bridged local grandchild under settled / snoozed / quiet-hidden / archived middle node:
     // already promoted to independent orphan root -> snooze ALLOWED, settle BLOCKED.
@@ -740,10 +735,7 @@ describe("Universal Harbor thread action builders", () => {
   });
 
   it("workspace-settle-handoff registry aggregates structured tab guards and handoffs across panes", () => {
-    assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_sample0001"), {
-      isPinned: false,
-      isSoleTab: false,
-    });
+    assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_sample0001"), { isPinned: false, isSoleTab: false });
     assert.equal(getWorkspaceSettlePolicy().settleThread("thr_sample0001"), false);
 
     const handled: string[] = [];
@@ -756,10 +748,7 @@ describe("Universal Harbor thread action builders", () => {
       },
     });
     const unregisterB = registerWorkspaceSettleInterceptor({
-      getTabGuard: (id) =>
-        id === "thr_sole" || id === "thr_pinned"
-          ? { isPinned: false, isSoleTab: true }
-          : null,
+      getTabGuard: (id) => (id === "thr_sole" || id === "thr_pinned" ? { isPinned: false, isSoleTab: true } : null),
       settleThread: (id) => {
         if (id !== "thr_pane_b") return false;
         handled.push(`paneB:${id}`);
@@ -778,10 +767,7 @@ describe("Universal Harbor thread action builders", () => {
       assert.deepEqual(handled, ["paneA:thr_pane_a", "paneB:thr_pane_b"]);
 
       unregisterA();
-      assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_pinned"), {
-        isPinned: false,
-        isSoleTab: true,
-      });
+      assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_pinned"), { isPinned: false, isSoleTab: true });
       assert.equal(getWorkspaceSettlePolicy().settleThread("thr_pane_a"), false);
       assert.equal(getWorkspaceSettlePolicy().settleThread("thr_pane_b"), true);
     } finally {
@@ -789,10 +775,7 @@ describe("Universal Harbor thread action builders", () => {
       unregisterB();
     }
 
-    assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_sole"), {
-      isPinned: false,
-      isSoleTab: false,
-    });
+    assert.deepEqual(getWorkspaceSettlePolicy().getTabGuard("thr_sole"), { isPinned: false, isSoleTab: false });
     assert.equal(getWorkspaceSettlePolicy().settleThread("thr_pane_b"), false);
   });
 
@@ -834,10 +817,25 @@ describe("Universal Harbor thread action builders", () => {
     }
     assert.match(actionsHookSrc, /typeof pluginSdkApp\.useBbContext === "function"/);
     assert.match(actionsHookSrc, /typeof pluginSdkApp\.experimental_useAppPanel === "function"/);
+    assert.match(actionsHookSrc, /export function useConsumePendingFeatureHubOpen/);
+    const useDataBody = actionsHookSrc.slice(
+      actionsHookSrc.indexOf("export function useHarborThreadActionData"),
+    );
+    assert.equal(
+      useDataBody.includes("useSafeAppPanel") ||
+        useDataBody.includes("experimental_useAppPanel"),
+      false,
+      "useHarborThreadActionData runs at app root and must never call experimental_useAppPanel",
+    );
     assert.match(actionsHookSrc, /buildThreadActionLookupMaps\(/);
-    assert.match(actionsHookSrc, /resolvePendingFeatureHubOpen\(/);
+    assert.match(actionsHookSrc, /consumePendingFeatureHubOpen\(/);
     assert.match(actionsHookSrc, /toast\.error\(warning\)/);
     assert.match(actionsHookSrc, /toast\.error\(fallbackAnnouncement\)/);
+    assert.match(appSrc, /useConsumePendingFeatureHubOpen\(props\.threadId\)/);
+    assert.match(
+      appSrc,
+      /app\.slots\.experimental_threadHeaderTitle\(\{[\s\S]*?component:\s*HarborThreadHeaderTitle/,
+    );
 
     const builderSrc = readSource("components/inbox/harbor-thread-action-builders.ts");
     assert.equal(builderSrc.includes("navigator.clipboard"), false);

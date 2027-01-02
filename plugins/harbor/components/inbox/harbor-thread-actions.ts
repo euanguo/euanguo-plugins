@@ -6,13 +6,18 @@
  * `FeatureHubPanel`, `CaptainPanel`) and runtime `zod` imports while keeping
  * cold-start RPCs strictly at 2 (`getSidebarBootstrap` + `getWorkspaceState`).
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import * as pluginSdkApp from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { openTabWithRetry } from "@/components/captain/captain-thread-action-builders";
 import { FEATURE_HUB_TAB_REF } from "@/components/feature-hub/hub-tab-ref";
 import {
-  FEATURE_HUB_PENDING_OPEN_TTL_MS,
   buildHarborCopyIdThreadAction,
   buildHarborFeatureHubThreadAction,
   buildHarborFeatureLinkThreadAction,
@@ -20,11 +25,12 @@ import {
   buildHarborSnoozeThreadAction,
   buildHarborWakeThreadAction,
   buildThreadActionLookupMaps,
-  resolvePendingFeatureHubOpen,
+  consumePendingFeatureHubOpen,
+  getPendingFeatureHubOpen,
+  requestPendingFeatureHubOpen,
+  subscribePendingFeatureHubOpen,
   type HarborThreadActionData,
   type HarborThreadWorkspaceSubject,
-  type OpenFeatureHubTabFn,
-  type PendingFeatureHubOpen,
 } from "@/components/inbox/harbor-thread-action-builders";
 import {
   useEffectiveWorkspaceOwnership,
@@ -69,6 +75,36 @@ const useSafeAppPanel: () => pluginSdkApp.ExperimentalPanelController | null =
     ? pluginSdkApp.experimental_useAppPanel
     : () => null;
 
+/**
+ * Mounted inside a thread pane slot (such as `experimental_threadHeaderTitle`)
+ * so `experimental_useAppPanel()` binds to the target thread's real side panel
+ * rather than the app root. Atomically consumes any matching pending Feature
+ * Hub open request once the target thread mounts.
+ */
+export function useConsumePendingFeatureHubOpen(threadId: string): void {
+  const appPanel = useSafeAppPanel();
+  const pending = useSyncExternalStore(
+    subscribePendingFeatureHubOpen,
+    getPendingFeatureHubOpen,
+    getPendingFeatureHubOpen,
+  );
+
+  useEffect(() => {
+    if (pending === null) return;
+    if (consumePendingFeatureHubOpen(threadId, Date.now()) !== "consumed") {
+      return;
+    }
+    if (appPanel?.openTab !== undefined) {
+      openTabWithRetry(() =>
+        appPanel.openTab({
+          tab: FEATURE_HUB_TAB_REF,
+          target: { section: "threads", directory: null },
+        }),
+      );
+    }
+  }, [appPanel, pending, threadId]);
+}
+
 export function useHarborThreadActionData(
   _input?: pluginSdkApp.PluginThreadActionDataInput,
 ): HarborThreadActionData {
@@ -83,11 +119,8 @@ export function useHarborThreadActionData(
   const settlePolicy = useWorkspaceSettlePolicy();
   const rpc = pluginSdkApp.useRpc<typeof harborRpcContract>();
   const navigate = pluginSdkApp.useBbNavigate();
-  const appPanel = useSafeAppPanel();
   const bbContext = useSafeBbContext();
   const focusedThreadId = bbContext?.threadId ?? null;
-  const [pendingFeatureHubOpen, setPendingFeatureHubOpen] =
-    useState<PendingFeatureHubOpen | null>(null);
 
   useEffect(() => {
     const armedAt = Date.now();
@@ -105,46 +138,6 @@ export function useHarborThreadActionData(
   const { threads: rawSettledThreads } = useSettledThreads(now);
   const settledThreads =
     rawSettledThreads.length === 0 ? EMPTY_THREADS : rawSettledThreads;
-
-  useEffect(() => {
-    const decision = resolvePendingFeatureHubOpen(
-      pendingFeatureHubOpen,
-      focusedThreadId,
-      Date.now(),
-    );
-    if (decision === "idle") return;
-    if (decision === "expired") {
-      setPendingFeatureHubOpen(null);
-      return;
-    }
-    if (decision === "wait") {
-      const remainingMs = Math.max(
-        0,
-        (pendingFeatureHubOpen?.expiresAt ?? 0) - Date.now(),
-      );
-      const timer = setTimeout(() => {
-        setPendingFeatureHubOpen((current) =>
-          current === pendingFeatureHubOpen ? null : current,
-        );
-      }, remainingMs + 1);
-      return () => clearTimeout(timer);
-    }
-
-    const fallbackOpenTab = pendingFeatureHubOpen?.fallbackOpenTab;
-    setPendingFeatureHubOpen(null);
-    const openTab =
-      appPanel?.openTab !== undefined
-        ? () =>
-            appPanel.openTab({
-              tab: FEATURE_HUB_TAB_REF,
-              target: { section: "threads", directory: null },
-            })
-        : fallbackOpenTab;
-    if (openTab !== undefined) {
-      openTabWithRetry(openTab);
-    }
-    return undefined;
-  }, [appPanel, focusedThreadId, pendingFeatureHubOpen]);
 
   const mergedThreads = useMemo(
     () => mergeSettledThreads(hostThreads, settledThreads),
@@ -214,16 +207,9 @@ export function useHarborThreadActionData(
     [navigate],
   );
 
-  const onScheduleFeatureHubOpen = useCallback(
-    (threadId: string, fallbackOpenTab?: OpenFeatureHubTabFn) => {
-      setPendingFeatureHubOpen({
-        threadId,
-        expiresAt: Date.now() + FEATURE_HUB_PENDING_OPEN_TTL_MS,
-        ...(fallbackOpenTab === undefined ? {} : { fallbackOpenTab }),
-      });
-    },
-    [],
-  );
+  const onScheduleFeatureHubOpen = useCallback((threadId: string) => {
+    requestPendingFeatureHubOpen(threadId);
+  }, []);
 
   const onLinkThreadToFeature = useCallback(
     (threadId: string, featureId: string) => {

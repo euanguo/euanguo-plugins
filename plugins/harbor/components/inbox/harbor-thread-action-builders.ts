@@ -44,7 +44,6 @@ export type OpenFeatureHubTabFn = () => boolean | Promise<boolean> | undefined;
 export interface PendingFeatureHubOpen {
   readonly threadId: string;
   readonly expiresAt: number;
-  readonly fallbackOpenTab?: OpenFeatureHubTabFn;
 }
 
 export interface WorkspaceSettleTabGuardView {
@@ -119,10 +118,7 @@ export interface HarborThreadActionData {
   ) => WorkspaceSettleTabGuardView | null;
   readonly copyThreadId: (threadId: string) => void;
   readonly navigateToThread: (threadId: string) => void;
-  readonly onScheduleFeatureHubOpen?: (
-    threadId: string,
-    fallbackOpenTab?: OpenFeatureHubTabFn,
-  ) => void;
+  readonly onScheduleFeatureHubOpen?: (threadId: string) => void;
   readonly onLinkThreadToFeature: (threadId: string, featureId: string) => void;
   readonly onUnlinkThreadFromFeature: (threadId: string) => void;
   readonly onSnoozeThread: (threadId: string, snoozedUntil: number) => void;
@@ -181,15 +177,68 @@ export function buildThreadActionLookupMaps<T extends HarborThreadSnapshot>(
   return { threadById, allChildrenByParent };
 }
 
-export function resolvePendingFeatureHubOpen(
-  pending: PendingFeatureHubOpen | null,
-  focusedThreadId: string | null,
-  now: number,
-): "idle" | "wait" | "open" | "expired" {
+let pendingFeatureHubOpenState: PendingFeatureHubOpen | null = null;
+const pendingFeatureHubListeners = new Set<() => void>();
+
+function notifyPendingFeatureHubListeners(): void {
+  for (const listener of pendingFeatureHubListeners) listener();
+}
+
+export function getPendingFeatureHubOpen(): PendingFeatureHubOpen | null {
+  return pendingFeatureHubOpenState;
+}
+
+export function subscribePendingFeatureHubOpen(
+  listener: () => void,
+): () => void {
+  pendingFeatureHubListeners.add(listener);
+  return () => {
+    pendingFeatureHubListeners.delete(listener);
+  };
+}
+
+export function requestPendingFeatureHubOpen(
+  threadId: string,
+  now: number = Date.now(),
+  ttlMs: number = FEATURE_HUB_PENDING_OPEN_TTL_MS,
+): PendingFeatureHubOpen {
+  const next: PendingFeatureHubOpen = { threadId, expiresAt: now + ttlMs };
+  pendingFeatureHubOpenState = next;
+  notifyPendingFeatureHubListeners();
+  return next;
+}
+
+/**
+ * Atomically inspects and consumes the pending Feature Hub open request when
+ * `threadId` matches and the TTL has not elapsed. Unmatched panes leave the
+ * pending request intact so only the target thread pane consumes it.
+ */
+export function consumePendingFeatureHubOpen(
+  threadId: string,
+  now: number = Date.now(),
+): "idle" | "unmatched" | "expired" | "consumed" {
+  const pending = pendingFeatureHubOpenState;
   if (pending === null) return "idle";
-  if (now > pending.expiresAt) return "expired";
-  if (focusedThreadId === pending.threadId) return "open";
-  return "wait";
+  if (now > pending.expiresAt) {
+    pendingFeatureHubOpenState = null;
+    notifyPendingFeatureHubListeners();
+    return "expired";
+  }
+  if (pending.threadId !== threadId) {
+    return "unmatched";
+  }
+  pendingFeatureHubOpenState = null;
+  notifyPendingFeatureHubListeners();
+  return "consumed";
+}
+
+export function clearPendingFeatureHubOpen(
+  expected?: PendingFeatureHubOpen,
+): void {
+  if (pendingFeatureHubOpenState === null) return;
+  if (expected !== undefined && pendingFeatureHubOpenState !== expected) return;
+  pendingFeatureHubOpenState = null;
+  notifyPendingFeatureHubListeners();
 }
 
 function defaultTomorrowSnooze(): number | null {
@@ -334,7 +383,7 @@ function inspectDescendantParkBlockers(
       const childLiveDirectLocal =
         frame.directLocalChain &&
         childSameWorkspace &&
-        !child.isArchived &&
+        !childIsOrdinaryArchived &&
         childShelf === "active" &&
         isSurfacedSnapshot(child, data.focusedThreadId);
 
@@ -421,7 +470,9 @@ export function buildHarborFeatureHubThreadAction({
       const needsNavigate =
         data.hasBbContext && data.focusedThreadId !== thread.id;
       if (needsNavigate) {
-        data.onScheduleFeatureHubOpen?.(thread.id, openFeatureHubTab);
+        (data.onScheduleFeatureHubOpen ?? requestPendingFeatureHubOpen)(
+          thread.id,
+        );
         (navigateToThread ?? data.navigateToThread)(thread.id);
         return;
       }

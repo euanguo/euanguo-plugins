@@ -5,6 +5,7 @@ import {
   definePluginApp,
   experimental_THREAD_ACTION_GROUPS,
   experimental_lazy,
+  type ExperimentalThreadHeaderTitleProps,
 } from "@get-bb/plugin-sdk/app";
 import "@/components/ui/semantic-tones.css";
 import { ThreadInbox } from "@/components/inbox/thread-inbox";
@@ -45,6 +46,7 @@ import {
   buildHarborSettleThreadAction,
   buildHarborSnoozeThreadAction,
   buildHarborWakeThreadAction,
+  useConsumePendingFeatureHubOpen,
   useHarborThreadActionData,
 } from "@/components/inbox/harbor-thread-actions";
 import { getHarborStore } from "@/lib/ui/harbor-store";
@@ -102,6 +104,11 @@ const CaptainInfoRow = experimental_lazy(() =>
     default: m.CaptainInfoRow,
   })),
 );
+
+function HarborThreadHeaderTitle(props: ExperimentalThreadHeaderTitleProps) {
+  useConsumePendingFeatureHubOpen(props.threadId);
+  return <WorkspaceBreadcrumb {...props} />;
+}
 
 export default definePluginApp((app) => {
   /**
@@ -173,7 +180,7 @@ export default definePluginApp((app) => {
   });
   app.slots.experimental_threadHeaderTitle({
     id: "workspace-breadcrumb",
-    component: WorkspaceBreadcrumb,
+    component: HarborThreadHeaderTitle,
   });
 
   // The plus on the strip opens this page rather than bb's composer, so the
