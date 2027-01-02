@@ -1218,6 +1218,123 @@ describe("captain runtime state machine, coalescing, and guards", () => {
     }
   });
 
+  it("clears pendingCounts on settled completed, failed, and cancelled without thread.active and skips untracked crew", async () => {
+    let listCalls: number = 0;
+    const h = makeRuntimeHarness({
+      interactionListImpl: async () => {
+        listCalls += 1;
+        return [];
+      },
+    });
+    try {
+      await h.settingsStore.set({
+        enabled: true,
+        wakeMode: "coalesced",
+        maxConcurrency: 6,
+        moveSettleMs: 10,
+        turnCoalesceMs: 10,
+        breakerWindowMs: 60_000,
+        breakerMaxWakes: 6,
+      });
+      await h.service.promote({ threadId: "thr_cap", scopeKind: "standalone" });
+      h.service.adoptThreads({ captainThreadId: "thr_cap", crewThreadIds: ["thr_crew_1"] });
+
+      // Untracked crew skips interactions.list on all three settled outcomes.
+      h.emit("experimental_thread.settled", {
+        outcome: "completed",
+        thread: { id: "thr_crew_1", title: "Crew 1", updatedAt: 10 },
+        lastAssistantText: "done",
+      });
+      h.emit("experimental_thread.settled", {
+        outcome: "failed",
+        thread: { id: "thr_crew_1", title: "Crew 1", updatedAt: 11 },
+        error: "boom",
+      });
+      h.emit("experimental_thread.settled", {
+        outcome: "cancelled",
+        thread: { id: "thr_crew_1", title: "Crew 1", updatedAt: 12 },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(listCalls, 0);
+
+      for (const [idx, outcome] of (["completed", "failed", "cancelled"] as const).entries()) {
+        h.emit("interaction.pending", {
+          thread: { id: "thr_crew_1", title: "Crew 1" },
+          interaction: {
+            id: `int_settled_${outcome}`,
+            createdAt: 1_000_100 + idx,
+            status: "pending",
+            payload: {
+              kind: "approval",
+              reason: "Confirm",
+              availableDecisions: ["allow_once", "deny"],
+              subject: { kind: "command", itemId: `i_${idx}`, command: "echo ok", cwd: null, actions: [], sessionGrant: null },
+            },
+          },
+        });
+        assert.equal(h.reactor.getPendingCounts().thr_cap, 1);
+
+        const publishBefore = h.getPublishCount();
+        const listBefore: number = listCalls;
+        if (outcome === "completed") {
+          h.emit("experimental_thread.settled", {
+            outcome,
+            thread: { id: "thr_crew_1", title: "Crew 1", updatedAt: 200 + idx },
+            lastAssistantText: "stopped",
+          });
+        } else if (outcome === "failed") {
+          h.emit("experimental_thread.settled", {
+            outcome,
+            thread: { id: "thr_crew_1", title: "Crew 1", updatedAt: 200 + idx },
+            error: "interrupted",
+          });
+        } else {
+          h.emit("experimental_thread.settled", {
+            outcome,
+            thread: { id: "thr_crew_1", title: "Crew 1", updatedAt: 200 + idx },
+          });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(listCalls, listBefore + 1);
+        assert.equal(h.reactor.getPendingCounts().thr_cap ?? 0, 0);
+        assert.ok(h.getPublishCount() > publishBefore);
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("notifies onStateChange when wake coalescer logs skipped_stopped or skipped_paused", async () => {
+    const h = makeRuntimeHarness();
+    try {
+      await h.settingsStore.set({
+        enabled: true,
+        wakeMode: "coalesced",
+        maxConcurrency: 6,
+        moveSettleMs: 10,
+        turnCoalesceMs: 10,
+        breakerWindowMs: 60_000,
+        breakerMaxWakes: 6,
+      });
+      await h.service.promote({ threadId: "thr_cap", scopeKind: "standalone" });
+
+      h.service.pause("thr_cap", "manual");
+      const beforePaused = h.getPublishCount();
+      await h.coalescer.flushNow("thr_cap");
+      assert.ok(h.getPublishCount() > beforePaused);
+      assert.equal(h.store.listWakeLogs("thr_cap")[0]?.outcome, "skipped_paused");
+
+      h.service.resume("thr_cap");
+      await h.service.stopAll("thr_cap");
+      const beforeStopped = h.getPublishCount();
+      await h.coalescer.flushNow("thr_cap");
+      assert.ok(h.getPublishCount() > beforeStopped);
+      assert.equal(h.store.listWakeLogs("thr_cap")[0]?.outcome, "skipped_stopped");
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it("chunks reconcileOnStartup at limit: 200 with includeHidden, releases omitted deleted IDs, ignores failed chunks, and skips when disabled", async () => {
     const h = makeRuntimeHarness();
     const db2 = new Database(":memory:");

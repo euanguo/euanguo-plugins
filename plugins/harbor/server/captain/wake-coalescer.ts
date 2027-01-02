@@ -189,6 +189,7 @@ export function createCaptainWakeCoalescer(input: {
           outcome: "skipped_stopped",
           detail: captain.pausedReason ?? "user_stopped",
         });
+        onStateChange?.();
         return;
       }
       if (captain.state === "paused") {
@@ -199,6 +200,7 @@ export function createCaptainWakeCoalescer(input: {
           outcome: "skipped_paused",
           detail: captain.pausedReason ?? "paused",
         });
+        onStateChange?.();
         return;
       }
 

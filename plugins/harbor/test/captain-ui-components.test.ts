@@ -302,8 +302,8 @@ const [
   { CaptainWorkerBannerView },
   { CaptainHeaderStripView },
   {
-    resolveCaptainDispatchProjects,
-    resolveEffectiveProjectId,
+    resolveCaptainDispatchTargets,
+    resolveEffectiveDispatchTarget,
   },
   {
     CREW_GROUP_ORDER,
@@ -847,33 +847,138 @@ describe("Harbor Captain store slice, realtime routing, and UI component kit", (
     assert.equal(parseBoundedCaptainInt("12ms", 6, 1, 20), 6);
     assert.equal(parseBoundedCaptainInt("-1", 6, 1, 20), 6);
 
-    // Feature Captain dispatch restricts targets to bound Feature repos; deleted IDs fall back.
+    // Standalone lists all projects; Feature resolves normalized container path,
+    // exposes Feature root + writable members with `directory`, excludes `ref`.
     const allProjects = [
       { id: "proj_web", name: "acme-web" },
       { id: "proj_api", name: "acme-api" },
     ];
     assert.deepEqual(
-      resolveCaptainDispatchProjects({
-        captain: { scopeKind: "feature", featureId: "feat_1" },
+      resolveCaptainDispatchTargets({
+        captain: { scopeKind: "standalone", featureId: null },
         projects: allProjects,
-        homeProjects: { feat_1: "proj_web" },
-        featureMembers: [],
-        environmentPaths: {},
-      }),
-      [{ id: "proj_web", name: "acme-web" }],
-    );
-    assert.deepEqual(
-      resolveCaptainDispatchProjects({
-        captain: { scopeKind: "feature", featureId: "feat_missing" },
-        projects: allProjects,
+        features: [],
         homeProjects: {},
         featureMembers: [],
-        environmentPaths: {},
+      }),
+      [
+        { key: "project:proj_web", label: "acme-web", projectId: "proj_web", directory: undefined },
+        { key: "project:proj_api", label: "acme-api", projectId: "proj_api", directory: undefined },
+      ],
+    );
+
+    const featureTargets = resolveCaptainDispatchTargets({
+      captain: { scopeKind: "feature", featureId: "feat_1" },
+      projects: allProjects,
+      features: [
+        {
+          id: "feat_1",
+          rootPath: "/repos/features/checkout-flow/",
+          draftRootPath: null,
+        },
+      ],
+      homeProjects: { "/repos/features": "proj_features" },
+      featureMembers: [
+        { featureId: "feat_1", role: "worktree", directory: "acme-web" },
+        { featureId: "feat_1", role: "ref", directory: "acme-ref" },
+        { featureId: "feat_other", role: "worktree", directory: "other-app" },
+      ],
+    });
+    assert.deepEqual(featureTargets, [
+      {
+        key: "feature-root",
+        label: "All repos (Feature root)",
+        projectId: "proj_features",
+        directory: undefined,
+      },
+      {
+        key: "dir:acme-web",
+        label: "acme-web",
+        projectId: "proj_features",
+        directory: "acme-web",
+      },
+    ]);
+
+    // Draft fallback resolves homeProjectId via draftRootPath container.
+    assert.deepEqual(
+      resolveCaptainDispatchTargets({
+        captain: { scopeKind: "feature", featureId: "feat_draft" },
+        projects: allProjects,
+        features: [
+          {
+            id: "feat_draft",
+            rootPath: null,
+            draftRootPath: "/repos/drafts/checkout-draft",
+          },
+        ],
+        homeProjects: { "/repos/drafts": "proj_features" },
+        featureMembers: [],
+      }),
+      [
+        {
+          key: "feature-root",
+          label: "All repos (Feature root)",
+          projectId: "proj_features",
+          directory: undefined,
+        },
+      ],
+    );
+
+    // When rootPath exists before client homeProjects hydrates, omit projectId
+    // so server resolves homeProjectId instead of locking the picker.
+    assert.deepEqual(
+      resolveCaptainDispatchTargets({
+        captain: { scopeKind: "feature", featureId: "feat_1" },
+        projects: allProjects,
+        features: [{ id: "feat_1", rootPath: "/repos/features/checkout-flow", draftRootPath: null }],
+        homeProjects: {},
+        featureMembers: [{ featureId: "feat_1", role: "worktree", directory: "acme-web" }],
+      }),
+      [
+        {
+          key: "feature-root",
+          label: "All repos (Feature root)",
+          projectId: undefined,
+          directory: undefined,
+        },
+        {
+          key: "dir:acme-web",
+          label: "acme-web",
+          projectId: undefined,
+          directory: "acme-web",
+        },
+      ],
+    );
+
+    assert.deepEqual(
+      resolveCaptainDispatchTargets({
+        captain: { scopeKind: "feature", featureId: "feat_missing" },
+        projects: allProjects,
+        features: [],
+        homeProjects: {},
+        featureMembers: [],
       }),
       [],
     );
-    assert.equal(resolveEffectiveProjectId("proj_deleted", allProjects), "proj_web");
-    assert.equal(resolveEffectiveProjectId("proj_api", allProjects), "proj_api");
+    assert.deepEqual(
+      resolveCaptainDispatchTargets({
+        captain: { scopeKind: "feature", featureId: "feat_empty" },
+        projects: allProjects,
+        features: [{ id: "feat_empty", rootPath: null, draftRootPath: null }],
+        homeProjects: {},
+        featureMembers: [],
+      }),
+      [],
+    );
+    assert.equal(
+      resolveEffectiveDispatchTarget("dir:deleted", featureTargets)?.key,
+      "feature-root",
+    );
+    assert.equal(
+      resolveEffectiveDispatchTarget("dir:acme-web", featureTargets)?.directory,
+      "acme-web",
+    );
+    assert.equal(resolveEffectiveDispatchTarget("dir:acme-web", []), undefined);
 
     const globalStore = getHarborStore();
     const prevCaptain = globalStore.getState().captain;

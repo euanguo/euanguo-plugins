@@ -1,5 +1,5 @@
 /**
- * Consolidated domain-oriented RPC contract (23 procedures).
+ * Consolidated domain-oriented RPC contract (25 procedures).
  *
  * Replaces 87 granular endpoints with domain dispatch actions while keeping
  * full Zod input/output validation on the server and zero runtime `zod` weight

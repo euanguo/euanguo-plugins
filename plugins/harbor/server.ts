@@ -271,8 +271,9 @@ export default function plugin(bb: BbPluginApi) {
       locateForThread: (context) => featureWiring.service.locateForThread(context),
       linkThread: (args) => featureWiring.service.linkThread(args),
       homeProjectId: async (feature) => {
-        if (feature.rootPath === null) return null;
-        const containerPath = normalizeFeaturePath(featureRootParent(feature.rootPath));
+        const rootPath = feature.rootPath ?? feature.draftRootPath ?? null;
+        if (rootPath === null) return null;
+        const containerPath = normalizeFeaturePath(featureRootParent(rootPath));
         return featureWiring.service.snapshot().homeProjects[containerPath] ?? null;
       },
     },

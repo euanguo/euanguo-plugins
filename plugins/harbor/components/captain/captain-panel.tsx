@@ -3,7 +3,7 @@
  * `CaptainHeaderStrip`, `+ Adopt` picker, `+ Dispatch` inline form,
  * `CrewBoardView`, and `CaptainHandoffDialog`.
  */
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import {
   experimental_useSidebarThreads as useSidebarThreads,
   type ExperimentalThreadTabProps,
@@ -30,7 +30,8 @@ import { Textarea } from "@bb-ui/textarea";
 import { useCaptainMutations, useCaptainState } from "@/hooks/use-captain";
 import { useHarborStore } from "@/hooks/use-harbor-store";
 import type { CaptainRecord } from "@/lib/domain/captain";
-import type { FeatureMember } from "@/lib/domain/features";
+import { featureRootParent, normalizePath } from "@/lib/domain/feature-root";
+import type { Feature, FeatureMember } from "@/lib/domain/features";
 import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { errorMessage } from "@/lib/domain/rpc-error";
 
@@ -39,42 +40,72 @@ export interface DispatchProjectOption {
   readonly name: string;
 }
 
-/**
- * Restricts Feature Captain dispatch targets to the bound Feature's home
- * project (or writable member repository projects) so the picker matches
- * server-side `assertFeatureSpawnScope`. Standalone Captains see all projects.
- */
-export function resolveCaptainDispatchProjects<T extends DispatchProjectOption>(input: {
-  readonly captain: Pick<CaptainRecord, "scopeKind" | "featureId">;
-  readonly projects: readonly T[];
-  readonly homeProjects: Readonly<Record<string, string>>;
-  readonly featureMembers: readonly Pick<FeatureMember, "featureId" | "role" | "path">[];
-  readonly environmentPaths: Readonly<Record<string, { readonly path?: string | null; readonly projectId: string }>>;
-}): readonly T[] {
-  if (input.captain.scopeKind !== "feature" || input.captain.featureId === null) {
-    return input.projects;
-  }
-  const allowedIds = new Set<string>();
-  const homeProjectId = input.homeProjects[input.captain.featureId];
-  if (homeProjectId) allowedIds.add(homeProjectId);
-  for (const member of input.featureMembers) {
-    if (member.featureId !== input.captain.featureId || member.role === "ref") continue;
-    for (const env of Object.values(input.environmentPaths)) {
-      if (env.path === member.path) allowedIds.add(env.projectId);
-    }
-  }
-  if (allowedIds.size === 0) return [];
-  return input.projects.filter((project) => allowedIds.has(project.id));
+export interface CaptainDispatchTarget {
+  readonly key: string;
+  readonly label: string;
+  readonly projectId: string | undefined;
+  readonly directory: string | undefined;
 }
 
-export function resolveEffectiveProjectId(
-  selectedProjectId: string,
-  candidates: readonly DispatchProjectOption[],
-): string {
-  if (candidates.some((project) => project.id === selectedProjectId)) {
-    return selectedProjectId;
+/**
+ * Resolves valid dispatch targets for a Captain:
+ * - Standalone Captains list all projects (`project:<id>`).
+ * - Feature Captains look up `homeProjectId` by normalized container path
+ *   (`feature.rootPath ?? feature.draftRootPath`), offering the Feature root
+ *   plus writable member directories (excluding read-only `ref` members) so
+ *   targets align with `server/captain/service.ts` `assertFeatureSpawnScope`.
+ */
+export function resolveCaptainDispatchTargets(input: {
+  readonly captain: Pick<CaptainRecord, "scopeKind" | "featureId">;
+  readonly projects: readonly DispatchProjectOption[];
+  readonly features: readonly Pick<Feature, "id" | "rootPath" | "draftRootPath">[];
+  readonly homeProjects: Readonly<Record<string, string>>;
+  readonly featureMembers: readonly Pick<FeatureMember, "featureId" | "role" | "directory">[];
+}): readonly CaptainDispatchTarget[] {
+  if (input.captain.scopeKind !== "feature" || input.captain.featureId === null) {
+    return input.projects.map((project) => ({
+      key: `project:${project.id}`,
+      label: project.name,
+      projectId: project.id,
+      directory: undefined,
+    }));
   }
-  return candidates[0]?.id ?? "";
+
+  const boundFeature = input.features.find((feature) => feature.id === input.captain.featureId);
+  if (boundFeature === undefined) return [];
+
+  const rootForHome = boundFeature.rootPath ?? boundFeature.draftRootPath ?? null;
+  const homeProjectId =
+    rootForHome === null
+      ? undefined
+      : input.homeProjects[normalizePath(featureRootParent(rootForHome))];
+
+  const targets: CaptainDispatchTarget[] = [];
+  if (boundFeature.rootPath !== null || homeProjectId !== undefined) {
+    targets.push({
+      key: "feature-root",
+      label: "All repos (Feature root)",
+      projectId: homeProjectId,
+      directory: undefined,
+    });
+  }
+  for (const member of input.featureMembers) {
+    if (member.featureId !== input.captain.featureId || member.role === "ref") continue;
+    targets.push({
+      key: `dir:${member.directory}`,
+      label: member.directory,
+      projectId: homeProjectId,
+      directory: member.directory,
+    });
+  }
+  return targets;
+}
+
+export function resolveEffectiveDispatchTarget(
+  selectedKey: string,
+  candidates: readonly CaptainDispatchTarget[],
+): CaptainDispatchTarget | undefined {
+  return candidates.find((target) => target.key === selectedKey) ?? candidates[0];
 }
 
 export {
@@ -101,10 +132,20 @@ export function CaptainPanel({ threadId }: ExperimentalThreadTabProps) {
   const [adoptQuery, setAdoptQuery] = useState("");
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
 
-  const [dispatchProjectId, setDispatchProjectId] = useState(projects[0]?.id ?? "");
+  const [dispatchTargetKey, setDispatchTargetKey] = useState("");
   const [dispatchTitle, setDispatchTitle] = useState("");
   const [dispatchPrompt, setDispatchPrompt] = useState("");
   const [dispatching, setDispatching] = useState(false);
+
+  useEffect(() => {
+    setAdoptOpen(false);
+    setDispatchOpen(false);
+    setHandoffOpen(false);
+    setAdoptQuery("");
+    setDispatchTitle("");
+    setDispatchPrompt("");
+    setDispatchTargetKey("");
+  }, [threadId]);
 
   const captain = captainState.captainOfThread(threadId);
   const crewMembers = captainState.crewOfCaptain(threadId);
@@ -163,18 +204,18 @@ export function CaptainPanel({ threadId }: ExperimentalThreadTabProps) {
       .slice(0, 15);
   }, [adoptQuery, captainState.activeCaptains, captainState.members, projectNameById, threadId, threads]);
 
-  const dispatchProjects = useMemo(
+  const dispatchTargets = useMemo(
     () =>
       captain === undefined
-        ? projects
-        : resolveCaptainDispatchProjects({
+        ? []
+        : resolveCaptainDispatchTargets({
             captain,
             projects,
+            features: featuresSlice.features,
             homeProjects: featuresSlice.homeProjects,
             featureMembers: featuresSlice.members,
-            environmentPaths: workspacePaths.environments,
           }),
-    [captain, featuresSlice.homeProjects, featuresSlice.members, projects, workspacePaths.environments],
+    [captain, featuresSlice.features, featuresSlice.homeProjects, featuresSlice.members, projects],
   );
 
   if (!captainState.settings.enabled || captain === undefined) {
@@ -188,7 +229,7 @@ export function CaptainPanel({ threadId }: ExperimentalThreadTabProps) {
     );
   }
 
-  const effectiveProjectId = resolveEffectiveProjectId(dispatchProjectId, dispatchProjects);
+  const effectiveTarget = resolveEffectiveDispatchTarget(dispatchTargetKey, dispatchTargets);
 
   const handleAdopt = async (crewThreadId: string, label: string) => {
     if (adoptingId !== null) return;
@@ -212,15 +253,20 @@ export function CaptainPanel({ threadId }: ExperimentalThreadTabProps) {
 
   const handleDispatch = async () => {
     const prompt = dispatchPrompt.trim();
-    if (!prompt || !effectiveProjectId || dispatching) return;
+    if (!prompt || effectiveTarget === undefined || dispatching) return;
     setDispatching(true);
     try {
       await mutations.dispatch({
         captainThreadId: captain.threadId,
         mode: "spawn",
-        projectId: effectiveProjectId,
         prompt,
         title: dispatchTitle.trim() || undefined,
+        ...(effectiveTarget.projectId === undefined
+          ? {}
+          : { projectId: effectiveTarget.projectId }),
+        ...(effectiveTarget.directory === undefined
+          ? {}
+          : { directory: effectiveTarget.directory }),
       });
       setDispatchPrompt("");
       setDispatchTitle("");
@@ -359,25 +405,37 @@ export function CaptainPanel({ threadId }: ExperimentalThreadTabProps) {
             onKeyDown={onDispatchKeyDown}
             className="space-y-2 rounded-md border border-border bg-muted/20 p-2.5"
           >
-            {dispatchProjects.length === 0 ? (
+            {dispatchTargets.length === 0 ? (
               <p className="rounded-md border border-dashed border-border p-2 text-xs text-muted-foreground">
                 {captain.scopeKind === "feature"
                   ? "Bound feature repository is unavailable right now."
                   : "No projects available to dispatch into."}
               </p>
             ) : (
-              <Select value={effectiveProjectId} onValueChange={setDispatchProjectId}>
-                <SelectTrigger aria-label="Target project for dispatched crew">
-                  <SelectValue placeholder="Choose target project…" />
+              <Select value={effectiveTarget?.key ?? ""} onValueChange={setDispatchTargetKey}>
+                <SelectTrigger
+                  aria-label={
+                    captain.scopeKind === "feature"
+                      ? "Target repository for dispatched crew"
+                      : "Target project for dispatched crew"
+                  }
+                >
+                  <SelectValue
+                    placeholder={
+                      captain.scopeKind === "feature"
+                        ? "Choose target repository…"
+                        : "Choose target project…"
+                    }
+                  />
                 </SelectTrigger>
                 <SelectContent
                   data-harbor-overlay="dialog-popover"
                   data-radix-select-content=""
                   className={Z_DIALOG_POPOVER}
                 >
-                  {dispatchProjects.map((project) => (
-                    <SelectItem key={project.id} value={project.id} className="text-xs">
-                      {project.name}
+                  {dispatchTargets.map((target) => (
+                    <SelectItem key={target.key} value={target.key} className="text-xs">
+                      {target.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -408,7 +466,7 @@ export function CaptainPanel({ threadId }: ExperimentalThreadTabProps) {
               <Button
                 type="submit"
                 size="sm"
-                disabled={dispatching || !dispatchPrompt.trim() || !effectiveProjectId}
+                disabled={dispatching || !dispatchPrompt.trim() || effectiveTarget === undefined}
               >
                 {dispatching ? "Dispatching…" : "Dispatch"}
               </Button>

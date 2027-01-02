@@ -278,6 +278,11 @@ export function createCaptainReactor(input: {
     return captainLifecycle.archivedThreadIds.includes(crewThreadId);
   };
 
+  const refreshPendingIfTracked = (captainThreadId: string, crewThreadId: string): void => {
+    if (!pendingByCaptainCrew.get(captainThreadId)?.has(crewThreadId)) return;
+    void refreshPendingCountForCrew(captainThreadId, crewThreadId);
+  };
+
   const handleSettled = (event: PluginThreadEventPayloads["experimental_thread.settled"]): void => {
     if (!settingsStore.current().enabled) return;
     const threadId = event.thread.id;
@@ -289,6 +294,7 @@ export function createCaptainReactor(input: {
         stagedInlineByCrew.delete(threadId);
         const member = store.getMember(threadId);
         if (member === undefined || member.state !== "active") return;
+        refreshPendingIfTracked(member.captainThreadId, threadId);
         const preview = event.lastAssistantText ? sanitizeCaptainText(event.lastAssistantText) : null;
         if (
           enqueueAndWake({
@@ -310,6 +316,7 @@ export function createCaptainReactor(input: {
         stagedInlineByCrew.delete(threadId);
         const member = store.getMember(threadId);
         if (member === undefined || member.state !== "active") return;
+        refreshPendingIfTracked(member.captainThreadId, threadId);
         const safeError = event.error ? sanitizeCaptainText(event.error) : null;
         if (
           enqueueAndWake({
@@ -326,8 +333,14 @@ export function createCaptainReactor(input: {
         }
         return;
       }
-      case "cancelled":
+      case "cancelled": {
+        if (!activeCrewSet.has(threadId)) return;
+        stagedInlineByCrew.delete(threadId);
+        const member = store.getMember(threadId);
+        if (member === undefined || member.state !== "active") return;
+        refreshPendingIfTracked(member.captainThreadId, threadId);
         return;
+      }
       case "archived": {
         const asCaptain = store.getCaptain(threadId);
         if (asCaptain !== undefined && asCaptain.state !== "demoted") {
