@@ -26,6 +26,12 @@ Harbor replaces BB's flat scrolling thread list with a project-first sidebar and
 - Live feature context (notes, questions, planned tasks, event journal) flows via a per-thread Feature Context Card and incremental `harbor_feature_brief` (`since_version`).
 - Ephemeral review snapshots are isolated under one `ephemeral-snapshot-residue` diagnostic per project while protecting project checkouts and git worktrees.
 
+## Harbor Captain (Experimental)
+
+- Off by default under **Settings → Agent & Features → Captain mode**; when disabled, zero Captain subscriptions, tools, or UI chunks load.
+- Promote any top-level thread to a **Feature Captain** (paired with Feature Hub → Threads) or a **Standalone Captain** (dedicated right-panel **Captain** tab for cross-project orchestration across repositories like `acme-web` and `acme-api`).
+- Hand off existing threads via right-click menus (single or multi-select with undo toast) or drag directly onto the center zone of any Captain row (including pinned Captains) while keeping edge drops for reordering.
+
 ## Requirements
 
 - **BB**: `0.51` or newer

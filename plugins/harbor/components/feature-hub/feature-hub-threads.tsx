@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   experimental_useSidebarThreads as useSidebarThreads,
   useBbContext,
@@ -17,6 +17,7 @@ import {
 import { useThreadSummaries } from "@/components/feature-hub/use-thread-summaries";
 import { Button } from "@bb-ui/button";
 import { Icon } from "@bb-ui/icon";
+import { useCaptainState } from "@/hooks/use-captain";
 import type { FeaturesApi } from "@/hooks/use-harbor-mutations";
 import { useMinuteClock } from "@/hooks/use-minute-clock";
 import type { FeatureMetaSummary } from "@/lib/domain/feature-meta";
@@ -31,6 +32,17 @@ import { threadDisplayTitle } from "@/lib/domain/inbox";
 import { errorMessage } from "@/lib/domain/rpc-error";
 import { cn } from "@/lib/ui/utils";
 import type { harborRpcContract } from "@/server/contract";
+
+const LazyCaptainHeaderStrip = lazy(() =>
+  import("@/components/captain/captain-header-strip").then((m) => ({
+    default: m.CaptainHeaderStrip,
+  })),
+);
+const LazyCaptainHandoffDialog = lazy(() =>
+  import("@/components/captain/captain-handoff-dialog").then((m) => ({
+    default: m.CaptainHandoffDialog,
+  })),
+);
 
 export function FeatureHubThreads({
   feature,
@@ -79,6 +91,24 @@ export function FeatureHubThreads({
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [cardBusyId, setCardBusyId] = useState<string | null>(null);
+  const [captainHandoffOpen, setCaptainHandoffOpen] = useState(false);
+
+  const captainState = useCaptainState();
+  const featureCaptain = captainState.settings.enabled
+    ? captainState.captainForFeature(feature.id)
+    : undefined;
+  const featureCaptainMembers = featureCaptain
+    ? captainState.crewOfCaptain(featureCaptain.threadId)
+    : [];
+  const featureCaptainTitle = useMemo(() => {
+    if (featureCaptain === undefined) return "Captain";
+    const row = threads.find((t) => t.id === featureCaptain.threadId);
+    return row ? threadDisplayTitle(row) : `${feature.name} Captain`;
+  }, [feature.name, featureCaptain, threads]);
+
+  useEffect(() => {
+    setCaptainHandoffOpen(false);
+  }, [feature.id]);
 
   const writableMembers = useMemo(
     () => members.filter((member) => member.role !== "ref"),
@@ -215,6 +245,26 @@ export function FeatureHubThreads({
       data-harbor-feature-threads={feature.id}
       className="flex min-h-0 flex-1 flex-col text-xs"
     >
+      {featureCaptain === undefined ? null : (
+        <Suspense fallback={null}>
+          <LazyCaptainHeaderStrip
+            key={featureCaptain.threadId}
+            captain={featureCaptain}
+            captainTitle={featureCaptainTitle}
+            memberCount={featureCaptainMembers.length}
+            compact
+            onHandoff={() => setCaptainHandoffOpen(true)}
+          />
+          {captainHandoffOpen ? (
+            <LazyCaptainHandoffDialog
+              open
+              captain={featureCaptain}
+              members={featureCaptainMembers}
+              onClose={() => setCaptainHandoffOpen(false)}
+            />
+          ) : null}
+        </Suspense>
+      )}
       {/* Compact toolbar */}
       <div className="flex shrink-0 flex-col gap-1.5 border-b border-border px-3 py-2">
         <fieldset

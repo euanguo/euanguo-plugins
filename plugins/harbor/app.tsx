@@ -22,6 +22,16 @@ import { UNARCHIVE_RETRY_RENDERER_ID } from "@/lib/domain/unarchive-retry";
 import { mountHarborRowStatus } from "@/lib/ui/row-status-mount";
 import { FEATURE_HUB_TAB_REF } from "@/components/feature-hub/hub-tab-ref";
 import { useFeatureHubVisible } from "@/components/feature-hub/use-thread-feature";
+import {
+  CaptainRequestsComposerBanner,
+  CaptainWorkerComposerBanner,
+} from "@/components/captain/captain-composer-banners";
+import {
+  CAPTAIN_TAB_REF,
+  isCaptainPanelVisible,
+  useCaptainPanelVisible,
+} from "@/components/captain/captain-tab-ref";
+import { getHarborStore } from "@/lib/ui/harbor-store";
 
 const NewChatPage = experimental_lazy(() =>
   import("@/app/new-chat/NewChatPage").then((m) => ({ default: m.NewChatPage })),
@@ -59,6 +69,21 @@ const FeatureContextCardSummaryRow = experimental_lazy(() =>
 const FeatureInfoSummaryRow = experimental_lazy(() =>
   import("@/components/thread-context/feature-context-card").then((m) => ({
     default: m.FeatureInfoSummaryRow,
+  })),
+);
+const CaptainPanel = experimental_lazy(() =>
+  import("@/components/captain/captain-panel").then((m) => ({
+    default: m.CaptainPanel,
+  })),
+);
+const CaptainContextCardRow = experimental_lazy(() =>
+  import("@/components/captain/captain-context-row").then((m) => ({
+    default: m.CaptainContextCardRow,
+  })),
+);
+const CaptainInfoRow = experimental_lazy(() =>
+  import("@/components/captain/captain-context-row").then((m) => ({
+    default: m.CaptainInfoRow,
   })),
 );
 
@@ -191,6 +216,48 @@ export default definePluginApp((app) => {
     component: FeatureInfoSummaryRow,
   });
 
+  app.composer.customize({
+    id: "harbor-captain",
+    scopes: ["thread"],
+    banners: [
+      {
+        id: "captain-requests",
+        chrome: "bare",
+        component: CaptainRequestsComposerBanner,
+      },
+      {
+        id: "captain-worker",
+        chrome: "bare",
+        component: CaptainWorkerComposerBanner,
+      },
+    ],
+  });
+
+  app.slots.experimental_tab({
+    id: CAPTAIN_TAB_REF.id,
+    context: CAPTAIN_TAB_REF.context,
+    availability: CAPTAIN_TAB_REF.availability,
+    title: "Captain",
+    icon: "Compass",
+    layout: "flush",
+    useVisible: useCaptainPanelVisible,
+    component: CaptainPanel,
+  });
+
+  app.slots.experimental_threadContextCardRow({
+    id: "harbor-captain-summary",
+    group: "harbor",
+    order: 2,
+    component: CaptainContextCardRow,
+  });
+
+  app.slots.experimental_threadInfoRow({
+    id: "harbor-captain-info",
+    group: "harbor",
+    order: 2,
+    component: CaptainInfoRow,
+  });
+
   // The view menu can change filtering and ordering, but the display settings
   // (density, row layout, which metadata shows) are `bb.settings`, which the
   // frontend can read but not write. Rather than keep a second copy of them,
@@ -273,6 +340,39 @@ export default definePluginApp((app) => {
         tab: FEATURE_HUB_TAB_REF,
         target: { directory: null },
       });
+    },
+  });
+
+  app.slots.commandPaletteAction({
+    id: "open-captain",
+    title: "Harbor: open Captain",
+    isAvailable: ({ threadId }) => {
+      if (threadId === null) return false;
+      const state = getHarborStore().getState();
+      if (!state.captain.settings.enabled) return false;
+      const captain = state.captain.captains.find(
+        (entry) =>
+          entry.threadId === threadId &&
+          (entry.state === "active" || entry.state === "paused"),
+      );
+      if (captain === undefined) return false;
+      const hasFeatureHub =
+        captain.scopeKind === "feature" &&
+        captain.featureId !== null &&
+        state.features.features.some(
+          (feature) =>
+            feature.id === captain.featureId &&
+            (feature.state === "active" || feature.state === "parked"),
+        );
+      return isCaptainPanelVisible({
+        enabled: state.captain.settings.enabled,
+        captains: state.captain.captains,
+        threadId,
+        hasFeatureHub,
+      });
+    },
+    run: ({ panel }) => {
+      panel.openTab({ tab: CAPTAIN_TAB_REF });
     },
   });
 });

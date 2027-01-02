@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { BadgeSwatch } from "@/components/ui/badge-swatch";
 import { Button } from "@bb-ui/button";
 import { Icon, type IconName } from "@bb-ui/icon";
@@ -36,6 +36,12 @@ import { automaticProjectColor } from "@/lib/domain/project-colors";
 import { cn, formatHomePathForDisplay } from "@/lib/ui/utils";
 
 export type { AgentAccessTier };
+
+const LazyCaptainSettingsSection = lazy(() =>
+  import("@/components/captain/captain-settings-section").then((m) => ({
+    default: m.CaptainSettingsSection,
+  })),
+);
 
 export interface AgentAccessSectionProps {
   tier: AgentAccessTier;
@@ -302,6 +308,10 @@ export function AgentFeaturesPanel({
         error={agentError}
         onChangeTier={onChangeAgentTier}
       />
+
+      <Suspense fallback={null}>
+        <LazyCaptainSettingsSection agentTier={agentTier} />
+      </Suspense>
 
       <section className="space-y-2 border-t border-border/60 pt-6">
         <div>

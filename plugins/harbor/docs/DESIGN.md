@@ -428,9 +428,10 @@ Harbor converges client initialization, realtime transport, and browser
 packaging around a strict backend/frontend split:
 
 - **Converged RPC & realtime surface**: `server/contract.ts` consolidates
-  domain operations into 24 top-level RPC endpoints (down from 87), including
+  domain operations into 25 top-level RPC endpoints (including
   `featureThreads` for thread link/unlink, dispatch, and dispatch policy
-  updates, and `lib/realtime-channels.ts` broadcasts over 3 coarse domain
+  updates, and `captain` for Harbor Captain lifecycle/crew/wake operations),
+  and `lib/realtime-channels.ts` broadcasts over 3 coarse domain
   channels (`harbor:sidebar`, `harbor:config`, `harbor:features`) instead of 11
   separate channels.
 - **Single cold-start store & leader election**: `useHarborStore`
@@ -532,3 +533,72 @@ All destructive actions (`harbor_admin_delete`, `harbor_feature_lifecycle`
 delete, and `harbor_feature_repos` remove) enforce two-step confirmation
 (`acknowledged: true` after preview, plus `expected_name` for project
 deletion). List reordering is never exposed to agents.
+
+## Harbor Captain (Experimental)
+
+Harbor Captain adds optional multi-thread coordination on top of the existing
+sidebar, Feature Hub, and agent runtime without adding baseline overhead when
+disabled.
+
+- **Dual-mode scope**: A root thread (`parentThreadId === null`) can be promoted
+  to either a **Feature Captain** (bound to one active Feature, enforced by the
+  partial unique active-feature index `captains_active_feature_idx`) or a
+  **Standalone Captain** (cross-project coordinator across repositories such as
+  `acme-web` and `acme-api`).
+- **Default-off gating**: Settings persist under KV key `captainSettings:v1`
+  with `enabled: false` by default (`wakeMode: "coalesced" | "manual"`,
+  `maxConcurrency`, `moveSettleMs`, `turnCoalesceMs`, `breakerWindowMs`,
+  `breakerMaxWakes`). When off, Captain registers zero active session tools,
+  renders zero extra composer/header DOM, and fetches zero lazy UI chunks.
+- **Hybrid crew ownership**: Newly dispatched crew threads (`origin: "spawned"`)
+  set `parentThreadId` to the Captain thread and `parentNotifications: "off"` so
+  BB's native single-event parent pings do not compete with Harbor's coalescer.
+  Existing threads handed off from elsewhere (`origin: "adopted"`, e.g.
+  `thr_sample0001`) are recorded exclusively in `captain_members` so their
+  original thread trees and filesystem ownership remain untouched.
+- **SQLite schema (migrations `39 -> 47`)**: `CAPTAIN_MIGRATIONS` appends 4
+  tables and 4 indexes (`captains` + `captains_active_feature_idx`,
+  `captain_members` + `captain_members_captain_idx`, `captain_inbox` +
+  `captain_inbox_pending_idx`, and `captain_wake_log` +
+  `captain_wake_log_captain_idx`), bringing `HARBOR_MIGRATIONS.length` to 47.
+- **Consolidated RPC & independent ACI tools**: `server/contract-captain.ts`
+  registers 1 top-level `captain` RPC endpoint (`25` total in
+  `server/contract.ts`), broadcasting invalidations over `harbor:sidebar`
+  (`{ scopes: ["captain"] }`, keeping realtime channels at 3). Four Captain ACI
+  tools (`harbor_captain_roster`, `harbor_captain_dispatch`,
+  `harbor_captain_control`, `harbor_captain_status`) register directly via
+  `bb.agents.registerTool` in `server/captain/tools.ts`, leaving
+  `HARBOR_AGENT_TOOL_SPECS.length` strictly at `14`.
+- **Coalesced wake state machine & safety**: `server/captain/wake-coalescer.ts`
+  and `server/captain/reactor.ts` debounce routine updates, wake immediately for
+  `needs_you` and `failed` events, use atomic claim/release/deliver leases,
+  apply exponential backoff to transient send errors (excluded from circuit
+  breaker counts), pause automatically if the wake breaker trips, suppress
+  cascading wakes during `stopAll` / `isSettling`, and resurface settled
+  Captains when fresh urgent events arrive after `settledAt`.
+- **UI mounting slots & lazy boundaries**:
+  - `app.tsx` statically imports only lightweight
+    `components/captain/captain-tab-ref.ts` (`CAPTAIN_TAB_REF`,
+    `useCaptainPanelVisible`) and the zero-overhead composer gate wrappers in
+    `components/captain/captain-composer-banners.tsx`, while loading
+    `CaptainPanel`, `CaptainContextCardRow`, and `CaptainInfoRow` via
+    `experimental_lazy`.
+  - Composer banners mount via `app.composer.customize({ id: "harbor-captain", scopes: ["thread"], banners: [{ id: "captain-requests", chrome: "bare" }, { id: "captain-worker", chrome: "bare" }] })`.
+  - Command palette action `open-captain` opens `CAPTAIN_TAB_REF` only when
+    Captain mode is enabled and the thread is an active/paused standalone
+    Captain (or a Feature Captain not currently surfaced by Feature Hub).
+  - `AgentFeaturesPanel` mounts `CaptainSettingsSection` via `React.lazy`.
+  - `FeatureHubThreads` mounts `CaptainHeaderStrip` and `CaptainHandoffDialog`
+    via `React.lazy` above status filters only when the Feature has an active
+    Captain.
+  - `WorkspaceBreadcrumb` displays a `Cross-project (N)` `@bb-ui/badge` across
+    both default `threads` and main breadcrumb branches when a Captain's active
+    crew spans multiple projects.
+  - Inbox context menus (`components/inbox/thread-menu-items.tsx`) receive pure
+    `TreeActions.captain` callbacks from `hooks/use-captain-tree-actions.ts`
+    (zero direct `use-harbor-store` or `use-captain` imports in menu modules),
+    keeping bulk menus `[]` when Captain is off.
+  - `ThreadCard` renders compact Captain / adopted-crew micro-badges and uses
+    `components/inbox/captain-row-helpers.ts` for 25% / 50% / 25% drag zones
+    (top/bottom reorder, middle adopt), running adopt checks before `pinned`
+    guards and ignoring unrelated MIME types.

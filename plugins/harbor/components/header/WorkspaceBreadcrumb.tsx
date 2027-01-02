@@ -6,10 +6,13 @@ import {
   type ExperimentalThreadHeaderTitleProps,
 } from "@get-bb/plugin-sdk/app";
 
+import { Badge } from "@bb-ui/badge";
 import { Icon } from "@bb-ui/icon";
+import { resolveCaptainCrossProjectCount } from "@/components/header/captain-breadcrumb-helper";
 import { Menu, MenuItem, MenuLabel, MenuRow, MenuSeparator } from "@/components/ui/menu";
 import { RenameDialog } from "@/components/inbox/rename-dialog";
 import { NEW_CHAT_PANEL_PATH } from "@/app/new-chat/route";
+import { useCaptainState } from "@/hooks/use-captain";
 import {
   useEffectiveWorkspaceOwnership,
   useSettledThreads,
@@ -43,6 +46,8 @@ import {
  * Rendered across both modes for Features (so single-repo/root cross-repo
  * switching is always one click away), and in Workspaces mode for Projects.
  */
+export { resolveCaptainCrossProjectCount };
+
 export function WorkspaceBreadcrumb({
   threadId,
   projectId,
@@ -61,8 +66,47 @@ export function WorkspaceBreadcrumb({
   );
   const navigate = useBbNavigate();
   const threadActions = useThreadActions();
+  const captainState = useCaptainState();
   const [renaming, setRenaming] = useState(false);
   const thread = threads.find((entry) => entry.id === threadId);
+  const threadProjectIds = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of threads) {
+      map.set(entry.id, entry.projectId);
+    }
+    return map;
+  }, [threads]);
+  const resolvedProjectId = projectId || thread?.projectId || "";
+  const isCaptain = captainState.captainOfThread(threadId) !== undefined;
+  const crossProjectCount = useMemo(
+    () =>
+      resolveCaptainCrossProjectCount({
+        enabled: captainState.settings.enabled,
+        captainThreadId: threadId,
+        captainProjectId: resolvedProjectId || null,
+        isCaptain,
+        members: captainState.members,
+        threadProjectIds,
+      }),
+    [
+      captainState.members,
+      captainState.settings.enabled,
+      isCaptain,
+      resolvedProjectId,
+      threadId,
+      threadProjectIds,
+    ],
+  );
+  const crossProjectBadge =
+    crossProjectCount === null ? null : (
+      <Badge
+        variant="outline"
+        data-harbor-captain-cross-project={crossProjectCount}
+        className="harbor-captain-badge shrink-0"
+      >
+        Cross-project ({crossProjectCount})
+      </Badge>
+    );
   // The host may omit the environment prop; the thread row still carries it.
   const environmentId = environment?.id ?? thread?.environment?.id ?? null;
   const key =
@@ -72,7 +116,6 @@ export function WorkspaceBreadcrumb({
     (thread === undefined
       ? undefined
       : (index.workspaceOfThread(thread) ?? undefined));
-  const resolvedProjectId = projectId || thread?.projectId || "";
   const project = projects.find((entry) => entry.id === resolvedProjectId);
   const startRename = () => {
     if (thread !== undefined) setRenaming(true);
@@ -124,17 +167,20 @@ export function WorkspaceBreadcrumb({
   if (workspace === undefined || (mode !== "workspaces" && workspace.featureId === null)) {
     return (
       <>
-        <button
-          type="button"
-          className="flex min-w-0 items-center bg-transparent text-left text-sm"
-          title="Double-click to rename"
-          onDoubleClick={startRename}
-          onKeyDown={(event) => {
-            if (event.key === "F2") startRename();
-          }}
-        >
-          <ThreadTitle threadId={threadId} />
-        </button>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            className="flex min-w-0 items-center bg-transparent text-left text-sm"
+            title="Double-click to rename"
+            onDoubleClick={startRename}
+            onKeyDown={(event) => {
+              if (event.key === "F2") startRename();
+            }}
+          >
+            <ThreadTitle threadId={threadId} />
+          </button>
+          {crossProjectBadge}
+        </div>
         {renameDialog}
       </>
     );
@@ -197,18 +243,21 @@ export function WorkspaceBreadcrumb({
   if (siblings.length === 0) {
     return (
       <>
-        <button
-          type="button"
-          data-harbor-breadcrumb=""
-          className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden bg-transparent text-left text-sm"
-          title="Double-click to rename"
-          onDoubleClick={startRename}
-          onKeyDown={(event) => {
-            if (event.key === "F2") startRename();
-          }}
-        >
-          {content}
-        </button>
+        <div className="flex min-w-0 max-w-full items-center gap-1.5">
+          <button
+            type="button"
+            data-harbor-breadcrumb=""
+            className="flex min-w-0 max-w-full items-center gap-1.5 overflow-hidden bg-transparent text-left text-sm"
+            title="Double-click to rename"
+            onDoubleClick={startRename}
+            onKeyDown={(event) => {
+              if (event.key === "F2") startRename();
+            }}
+          >
+            {content}
+          </button>
+          {crossProjectBadge}
+        </div>
         {renameDialog}
       </>
     );
@@ -216,6 +265,7 @@ export function WorkspaceBreadcrumb({
 
   return (
     <>
+      <div className="flex min-w-0 max-w-full items-center gap-1.5">
       <Menu
         label={
           isFeature
@@ -283,6 +333,8 @@ export function WorkspaceBreadcrumb({
           </>
         )}
       </Menu>
+      {crossProjectBadge}
+      </div>
       {renameDialog}
     </>
   );

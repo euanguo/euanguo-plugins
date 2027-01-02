@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { projectBadgePresentation } from "@/lib/domain/project-colors";
 import type { ProjectRowIdentity, TreeActions, TreeLiveState } from "@/components/inbox/tree-row-types";
+import { useCaptainTreeActions } from "@/hooks/use-captain-tree-actions";
 import type { InboxActions } from "@/hooks/use-inbox-actions";
 import type { useInboxSources } from "@/hooks/use-inbox-sources";
 import type { useInboxTreeModel } from "@/hooks/use-inbox-tree-model";
@@ -78,6 +79,8 @@ export function useInboxTreeContexts({
     return map;
   }, [sources.projectColorOverrides, sources.projectIcons, sources.projects]);
 
+  const captainTreeActions = useCaptainTreeActions({ threads: sources.threads });
+
   const treeActions: TreeActions = useMemo(
     () => ({
       firstLevel: treeModel.firstLevel,
@@ -112,6 +115,7 @@ export function useInboxTreeContexts({
       onSetFeatureRowIcon: inboxActions.setFeatureRowIcon,
       onResetFeatureRowIcons: inboxActions.resetFeatureRowIcons,
       onPatchAppearance: inboxActions.patchAppearance,
+      captain: captainTreeActions,
       ...featureSurface.workspaceHandlers,
     }),
     [
@@ -147,6 +151,7 @@ export function useInboxTreeContexts({
       inboxActions.setFeatureRowIcon,
       inboxActions.resetFeatureRowIcons,
       inboxActions.patchAppearance,
+      captainTreeActions,
       featureSurface.workspaceHandlers,
     ],
   );

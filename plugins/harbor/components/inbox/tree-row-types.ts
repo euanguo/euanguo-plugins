@@ -4,6 +4,11 @@ import type { FeatureHubSection } from "@/components/feature-hub/hub-tab-ref";
 import type { ProviderGlyphInfo } from "@/components/inbox/provider-glyph";
 import type { LifecycleApi } from "@/hooks/use-harbor-state";
 import type { AppearanceKey } from "@/lib/domain/appearance";
+import type {
+  CaptainMemberOrigin,
+  CaptainScopeKind,
+  CaptainState,
+} from "@/lib/domain/captain";
 import type { HostSummary } from "@/lib/domain/host-identity";
 import type { SidebarMode } from "@/lib/domain/organization";
 import type { ProjectIcon } from "@/lib/domain/project-icons";
@@ -36,6 +41,44 @@ export interface ProjectRowIdentity {
   readonly name: string;
   readonly color: string;
   readonly icon?: ProjectIcon;
+}
+
+export interface CaptainMenuTarget {
+  readonly threadId: string;
+  readonly title: string;
+  readonly scopeKind: CaptainScopeKind;
+  readonly featureId: string | null;
+  readonly state: CaptainState;
+  readonly memberCount: number;
+  readonly pendingCount: number;
+  readonly statusText: string | null;
+}
+
+export interface CaptainMemberLinkInfo {
+  readonly captainThreadId: string;
+  readonly captainTitle: string;
+  readonly origin: CaptainMemberOrigin;
+}
+
+export interface CaptainTreeActions {
+  readonly enabled: boolean;
+  readonly activeCaptains: readonly CaptainMenuTarget[];
+  readonly captainOfThread: (threadId: string) => CaptainMenuTarget | undefined;
+  readonly memberOfThread: (threadId: string) => CaptainMemberLinkInfo | undefined;
+  readonly onPromoteCaptain: (input: {
+    readonly threadId: string;
+    readonly scopeKind: CaptainScopeKind;
+    readonly featureId?: string | null;
+  }) => void;
+  readonly onDemoteCaptain: (threadId: string) => void;
+  readonly onAdoptToCaptain: (
+    captainThreadId: string,
+    crewThreadIds: readonly string[],
+  ) => void;
+  readonly onReleaseFromCaptain: (
+    captainThreadId: string,
+    crewThreadId: string,
+  ) => void;
 }
 
 /** Stable callbacks and presentation metadata for the inbox tree. */
@@ -140,6 +183,8 @@ export interface TreeActions {
   readonly onPatchAppearance?: (
     patch: Partial<Record<AppearanceKey, unknown>>,
   ) => void;
+  /** Pure Captain state and callbacks injected by the inbox without leaking store hooks into menu modules. */
+  readonly captain?: CaptainTreeActions;
 }
 
 /** Frequently-changing live state read by rows across the inbox tree. */

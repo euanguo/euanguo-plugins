@@ -13,7 +13,6 @@ import { toast } from "sonner";
 import { CaptainHandoffDialog } from "@/components/captain/captain-handoff-dialog";
 import { CaptainHeaderStrip } from "@/components/captain/captain-header-strip";
 import { CrewBoardView } from "@/components/captain/crew-board-view";
-import { useThreadFeature } from "@/components/feature-hub/use-thread-feature";
 import { Z_DIALOG_POPOVER } from "@/components/ui/overlay-layers";
 import { Button } from "@bb-ui/button";
 import { EmptyState } from "@bb-ui/empty-state";
@@ -78,35 +77,12 @@ export function resolveEffectiveProjectId(
   return candidates[0]?.id ?? "";
 }
 
-export const CAPTAIN_TAB_ID = "captain";
-
-export const CAPTAIN_TAB_REF = {
-  id: CAPTAIN_TAB_ID,
-  context: { kind: "thread" as const },
-  availability: "fixed" as const,
-};
-
-/**
- * Visible when Captain mode is enabled and the thread is an active/paused
- * Captain that is either `standalone` or a `feature` Captain not currently
- * surfaced by Feature Hub.
- */
-export function useCaptainPanelVisible({
-  threadId,
-  environment,
-}: ExperimentalThreadTabProps): boolean {
-  const captainSlice = useHarborStore((s) => s.captain);
-  const { feature } = useThreadFeature(environment, threadId);
-
-  if (!captainSlice.settings.enabled) return false;
-  const captain = captainSlice.captains.find(
-    (entry) =>
-      entry.threadId === threadId &&
-      (entry.state === "active" || entry.state === "paused"),
-  );
-  if (captain === undefined) return false;
-  return captain.scopeKind === "standalone" || feature === null;
-}
+export {
+  CAPTAIN_TAB_ID,
+  CAPTAIN_TAB_REF,
+  isCaptainPanelVisible,
+  useCaptainPanelVisible,
+} from "@/components/captain/captain-tab-ref";
 
 export function CaptainPanel({ threadId }: ExperimentalThreadTabProps) {
   const captainState = useCaptainState();

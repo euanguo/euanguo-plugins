@@ -2,10 +2,22 @@ import { type DragEvent, memo, useRef, useState } from "react";
 import { experimental_useSidebarThreadSplit as useSidebarThreadSplit } from "@get-bb/plugin-sdk/app";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
+import {
+  CAPTAIN_CREW_DRAG_TYPE,
+  canAcceptCaptainDrop,
+  clearActiveCaptainDragSource,
+  encodeDraggedCaptainCrew,
+  formatCaptainRowBadgeLabel,
+  getActiveCaptainDragSource,
+  hasDataTransferType,
+  parseDraggedCaptainCrew,
+  resolveCaptainDragIds,
+  resolveCaptainDropZone,
+  setActiveCaptainDragSource,
+} from "@/components/inbox/captain-row-helpers";
 import { DiscCluster } from "@/components/inbox/disc";
 import {
   clearDropIndicator,
-  dropEdgePosition,
   parseDraggedFamily,
   setDropIndicator,
 } from "@/components/inbox/drop-indicator";
@@ -111,6 +123,30 @@ export const ThreadCard = memo(function ThreadCard({
   const changes = envIds.length === 0 ? null : changeCountFor(workspaceChanges, envIds);
   const hasConflict = envIds.some((id) => activeConflictEnvIds.has(id));
   const [isDragging, setIsDragging] = useState(false);
+  const [captainDropTarget, setCaptainDropTarget] = useState(false);
+  const captain = treeActions.captain;
+  const captainEnabled = captain?.enabled === true;
+  const captainTarget = captainEnabled ? captain.captainOfThread(thread.id) : undefined;
+  const isCaptainRow = captainTarget !== undefined;
+  const memberInfo = captainEnabled ? captain.memberOfThread(thread.id) : undefined;
+  const adoptedCaptainInfo = memberInfo?.origin === "adopted" ? memberInfo : null;
+  const captainDragEnabled =
+    captainEnabled &&
+    captain.activeCaptains.length > 0 &&
+    !thread.isArchived &&
+    !isCaptainRow;
+  const writeCaptainDragPayload = (event: DragEvent<HTMLElement>) => {
+    if (!captainDragEnabled || !captain) return;
+    const crewIds = resolveCaptainDragIds({
+      threadId: thread.id,
+      selectionMode,
+      selectedRootIds,
+      isCaptainThread: (id) => captain.captainOfThread(id) !== undefined,
+    });
+    if (crewIds.length === 0) return;
+    event.dataTransfer.setData(CAPTAIN_CREW_DRAG_TYPE, encodeDraggedCaptainCrew(crewIds));
+    setActiveCaptainDragSource(crewIds);
+  };
   const projectIdentity = projectById?.get(projectId);
   const resolvedHostName =
     thread.host?.name ??
@@ -131,12 +167,16 @@ export const ThreadCard = memo(function ThreadCard({
       "dragend",
       () => {
         setIsDragging(false);
+        setCaptainDropTarget(false);
+        clearActiveCaptainDragSource();
         clearDropIndicator("family");
       },
       {
         once: true,
       },
     );
+    writeCaptainDragPayload(event);
+    if (!reorderEnabled) return;
     if (pinned) {
       event.dataTransfer.setData(PINNED_DRAG_TYPE, encodeDraggedPinned(thread.id));
       return;
@@ -146,22 +186,95 @@ export const ThreadCard = memo(function ThreadCard({
       JSON.stringify({ projectId, rootId: thread.id }),
     );
   };
+  const onRowDragStart = (event: DragEvent<HTMLLIElement>) => {
+    if (!captainDragEnabled) return;
+    if (hasDataTransferType(event.dataTransfer.types, CAPTAIN_CREW_DRAG_TYPE)) return;
+    writeCaptainDragPayload(event);
+    window.addEventListener(
+      "dragend",
+      () => {
+        setCaptainDropTarget(false);
+        clearActiveCaptainDragSource();
+      },
+      { once: true },
+    );
+  };
   const onReorderDragOver = (event: DragEvent<HTMLLIElement>) => {
+    const types = event.dataTransfer.types;
     const expectedType = pinned ? PINNED_DRAG_TYPE : "application/x-harbor-family";
-    if (!reorderEnabled || !event.dataTransfer.types.includes(expectedType)) return;
+    const zone = resolveCaptainDropZone(
+      event.currentTarget.getBoundingClientRect(),
+      event.clientY,
+      isCaptainRow,
+    );
+    if (captainEnabled && isCaptainRow && zone === "adopt") {
+      const sourceIds = getActiveCaptainDragSource();
+      const allSelfOrMember =
+        sourceIds?.every(
+          (id) =>
+            id === thread.id ||
+            captain?.memberOfThread(id)?.captainThreadId === thread.id,
+        ) ?? false;
+      if (canAcceptCaptainDrop(types, isCaptainRow, allSelfOrMember)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = "move";
+        clearDropIndicator("family");
+        if (!captainDropTarget) setCaptainDropTarget(true);
+        return;
+      }
+    }
+    if (captainDropTarget) setCaptainDropTarget(false);
+    if (!reorderEnabled || !hasDataTransferType(types, expectedType)) return;
     if (!pinned) {
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
     }
-    setDropIndicator(
-      "family",
-      event.currentTarget,
-      dropEdgePosition(event.currentTarget, event.clientY),
-    );
+    setDropIndicator("family", event.currentTarget, zone === "before" ? "before" : "after");
+  };
+  const onReorderDragLeave = (event: DragEvent<HTMLLIElement>) => {
+    if (
+      captainDropTarget &&
+      !(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+    ) {
+      setCaptainDropTarget(false);
+    }
   };
   const onReorderDrop = (event: DragEvent<HTMLLIElement>) => {
     clearDropIndicator("family");
+    setCaptainDropTarget(false);
+    clearActiveCaptainDragSource();
+    const zone = resolveCaptainDropZone(
+      event.currentTarget.getBoundingClientRect(),
+      event.clientY,
+      isCaptainRow,
+    );
+    if (
+      captainEnabled &&
+      isCaptainRow &&
+      zone === "adopt" &&
+      hasDataTransferType(event.dataTransfer.types, CAPTAIN_CREW_DRAG_TYPE)
+    ) {
+      const draggedIds = parseDraggedCaptainCrew(
+        event.dataTransfer.getData(CAPTAIN_CREW_DRAG_TYPE),
+      );
+      if (draggedIds !== null && captain) {
+        const eligibleIds = draggedIds.filter(
+          (id) =>
+            id !== thread.id &&
+            captain.captainOfThread(id) === undefined &&
+            captain.memberOfThread(id)?.captainThreadId !== thread.id,
+        );
+        if (eligibleIds.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          captain.onAdoptToCaptain(thread.id, eligibleIds);
+        }
+      }
+      return;
+    }
     if (pinned) return;
+    if (!hasDataTransferType(event.dataTransfer.types, "application/x-harbor-family")) return;
     event.preventDefault();
     event.stopPropagation();
     const dragged = parseDraggedFamily(event.dataTransfer.getData("application/x-harbor-family"));
@@ -171,7 +284,7 @@ export const ThreadCard = memo(function ThreadCard({
       sourceRootId: dragged.rootId,
       targetProjectId: projectId,
       targetRootId: thread.id,
-      position: dropEdgePosition(event.currentTarget, event.clientY),
+      position: zone === "before" ? "before" : "after",
     });
   };
 
@@ -302,17 +415,20 @@ export const ThreadCard = memo(function ThreadCard({
     statusDisplay !== "off";
   const titleBotAvatar = botStatusOnAvatar ? null : botAvatar;
 
+  const statusDraggable = reorderEnabled || captainDragEnabled;
   const slots: ThreadRowTokenSlots = {
     status: selectionMode ? null : (
       <FamilyStatusIcon
         status={familyState}
         variant={statusDisplay}
         avatar={botStatusOnAvatar ? botAvatar : undefined}
-        draggable={reorderEnabled}
+        draggable={statusDraggable}
         reorderHelp={
           reorderEnabled
             ? "Drag this status marker to reorder. Press Alt+Up or Alt+Down to move the family."
-            : (reorderDisabledReason ?? "Reordering is unavailable.")
+            : captainDragEnabled
+              ? "Drag to hand off this thread to a Captain."
+              : (reorderDisabledReason ?? "Reordering is unavailable.")
         }
         onClick={(event) => {
           actions.open(thread.id, { split: event.metaKey || event.ctrlKey });
@@ -320,7 +436,7 @@ export const ThreadCard = memo(function ThreadCard({
         }}
         onDragStart={(event) => {
           event.stopPropagation();
-          if (!reorderEnabled) {
+          if (!statusDraggable) {
             event.preventDefault();
             return;
           }
@@ -343,7 +459,10 @@ export const ThreadCard = memo(function ThreadCard({
         </span>
       ) : null,
     title:
-      linkedFeature === null && titleBotAvatar === null ? (
+      linkedFeature === null &&
+      titleBotAvatar === null &&
+      captainTarget === undefined &&
+      adoptedCaptainInfo === null ? (
         <span
           title={title}
           className={cn(
@@ -367,6 +486,26 @@ export const ThreadCard = memo(function ThreadCard({
           >
             {title}
           </span>
+          {captainTarget === undefined ? null : (
+            <span
+              data-harbor-captain-badge={captainTarget.state}
+              title={captainTarget.statusText ?? formatCaptainRowBadgeLabel(captainTarget)}
+              className="harbor-captain-badge inline-flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-0 text-[10px] font-medium tabular-nums"
+            >
+              <Icon name="Compass" className="size-2.5 shrink-0" aria-hidden />
+              <span>{formatCaptainRowBadgeLabel(captainTarget)}</span>
+            </span>
+          )}
+          {adoptedCaptainInfo === null ? null : (
+            <span
+              data-harbor-captain-crew="adopted"
+              title={`Adopted crew of Captain "${adoptedCaptainInfo.captainTitle}"`}
+              className="inline-flex max-w-[7rem] shrink-0 items-center gap-0.5 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
+            >
+              <Icon name="Compass" className="size-2.5 shrink-0 opacity-75" aria-hidden />
+              <span className="truncate">Captain · {adoptedCaptainInfo.captainTitle}</span>
+            </span>
+          )}
           {linkedFeature === null ? null : (
             <button
               type="button"
@@ -591,7 +730,10 @@ export const ThreadCard = memo(function ThreadCard({
       <li
         className="list-none"
         data-harbor-family={thread.id}
+        data-captain-drop-target={captainDropTarget ? "true" : undefined}
+        onDragStart={onRowDragStart}
         onDragOver={onReorderDragOver}
+        onDragLeave={onReorderDragLeave}
         onDrop={onReorderDrop}
       >
         <div
@@ -603,11 +745,13 @@ export const ThreadCard = memo(function ThreadCard({
             compactRow ? "min-h-6.5 py-0.5" : "min-h-[2.625rem] py-1",
             rootIsActive ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
             !rootIsActive && layout !== null && "bg-sidebar-accent/30",
+            captainDropTarget && "harbor-captain-drop",
           )}
         >
           {selectionMode ? (
             <button
               type="button"
+              draggable={captainDragEnabled && selected}
               data-harbor-selection-target={thread.id}
               aria-label={
                 selectionDisabledReason === null
