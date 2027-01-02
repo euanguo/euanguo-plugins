@@ -106,7 +106,7 @@ export function WorkspaceBreadcrumb({
           />
           <button
             type="button"
-            className="flex min-w-0 items-center bg-transparent text-left text-sm"
+            className="flex min-w-0 max-w-full items-center overflow-hidden bg-transparent text-left text-sm"
             title="Double-click to rename"
             onDoubleClick={startRename}
             onKeyDown={(event) => {
@@ -126,7 +126,7 @@ export function WorkspaceBreadcrumb({
       <>
         <button
           type="button"
-          className="flex min-w-0 items-center bg-transparent text-left text-sm"
+          className="flex min-w-0 max-w-full items-center overflow-hidden bg-transparent text-left text-sm"
           title="Double-click to rename"
           onDoubleClick={startRename}
           onKeyDown={(event) => {
