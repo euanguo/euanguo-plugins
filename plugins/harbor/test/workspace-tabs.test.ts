@@ -10,10 +10,15 @@ import type { WorkspaceEnvironmentDescriptor } from "../lib/domain/workspace.ts"
 import {
   WORKSPACE_TAB_STRIP_COLLAPSE_WIDTH,
   WORKSPACE_TAB_STRIP_EXPAND_WIDTH,
+  canParkWorkspaceTab,
+  canPinWorkspaceTab,
+  canSettleWorkspaceTab,
+  canSnoozeWorkspaceTab,
   countWorkspaceThreads,
   deferSettleUntilOpen,
   familyDescendants,
   featureTitle,
+  filterExternalFamilyChildren,
   filterFamilyChildren,
   filterWorkspaceTabFamilies,
   filterWorkspaceTabs,
@@ -22,15 +27,18 @@ import {
   isWorkspaceHeaderVisible,
   nextFamilyMember,
   nextWorkspaceTabStripCompact,
+  orphanReasonLabel,
   resolveActiveFamily,
   resolveRootInWorkspace,
   shouldShowWorkspaceSearch,
+  summarizeAllTabChildren,
   summarizeFamilyChildren,
   siblingWorkspaces,
   tabAfterBulkClose,
   tabAfterClose,
   tabsToClose,
   takePendingSettle,
+  totalTabChildCount,
   untitledCloseTarget,
   workspaceChats,
   workspaceSwitchTarget,
@@ -962,5 +970,111 @@ describe("large family menu helpers", () => {
     );
     assert.equal(filterFamilyChildren(children, "").length, 4);
     assert.equal(filterFamilyChildren(children, "nothing").length, 0);
+  });
+
+  it("tracks immediate parent lineage, combined child counts, and external family search", () => {
+    const crossThreads = [
+      thread("thr_root", "env_a", { createdAt: 1, displayTitle: "Root plan" }),
+      thread("thr_local", "env_a", {
+        parentThreadId: "thr_root",
+        createdAt: 2,
+        displayTitle: "Local backend",
+        indicator: "runtime",
+      }),
+      thread("thr_ext_wt", "env_b", {
+        parentThreadId: "thr_local",
+        createdAt: 3,
+        displayTitle: "Cross worktree UI",
+        hasPendingInteraction: true,
+      }),
+      thread("thr_ext_proj", "env_checkout", {
+        projectId: "p2",
+        parentThreadId: "thr_root",
+        createdAt: 4,
+        displayTitle: "SDK contract",
+        indicator: "unread-error",
+      }),
+    ];
+    const tabs = workspaceTabs(crossThreads, keyA, "thr_root", index, NOW, {
+      projectNames: new Map([
+        ["p1", "acme-app"],
+        ["p2", "acme-sdk"],
+      ]),
+    });
+    const rootTab = tabs.find((entry) => entry.thread.id === "thr_root");
+    assert.ok(rootTab);
+    assert.equal(rootTab.childCount, 1);
+    assert.equal(rootTab.externalChildCount, 2);
+    assert.equal(rootTab.totalChildCount, 3);
+    assert.equal(totalTabChildCount(rootTab), 3);
+    assert.equal(countWorkspaceThreads(tabs), 4);
+    assert.equal(rootTab.children[0]?.immediateParentId, "thr_root");
+    assert.equal(rootTab.children[0]?.immediateParentTitle, "Root plan");
+
+    // I1 strict isolation: tab.status sees only local root+localChild (working),
+    // while allChildrenStatus sees the failed cross-project descendant.
+    assert.equal(rootTab.status.kind, "working");
+    assert.equal(rootTab.childrenStatus?.kind, "working");
+    assert.equal(rootTab.externalChildrenStatus?.kind, "failed");
+    assert.equal(rootTab.allChildrenStatus?.kind, "failed");
+
+    assert.deepEqual(summarizeFamilyChildren(rootTab.children), {
+      failed: 0,
+      needsYou: 0,
+      working: 1,
+      unread: 0,
+    });
+    assert.deepEqual(summarizeAllTabChildren(rootTab), {
+      failed: 1,
+      needsYou: 1,
+      working: 1,
+      unread: 0,
+    });
+
+    const extOnly = filterExternalFamilyChildren(
+      rootTab.externalChildren ?? [],
+      "acme-sdk",
+    );
+    assert.deepEqual(
+      extOnly.map((entry) => entry.thread.id),
+      ["thr_ext_proj"],
+    );
+
+    const familyMatches = filterWorkspaceTabFamilies(tabs, "cross worktree");
+    assert.equal(familyMatches.length, 1);
+    assert.equal(familyMatches[0]?.forceExpand, true);
+    assert.deepEqual(
+      familyMatches[0]?.visibleChildren.map((entry) => entry.thread.id),
+      ["thr_local"],
+    );
+    assert.deepEqual(
+      familyMatches[0]?.visibleExternalChildren?.map((entry) => entry.thread.id),
+      ["thr_ext_wt"],
+    );
+
+    const canPark = (candidate: PluginSidebarThread) =>
+      !candidate.hasPendingInteraction && candidate.indicator !== "runtime";
+    const quietRootWithBusyExt = workspaceTabs(
+      [
+        thread("thr_q_root", "env_a", { createdAt: 1 }),
+        thread("thr_q_ext", "env_b", {
+          parentThreadId: "thr_q_root",
+          createdAt: 2,
+          indicator: "runtime",
+        }),
+      ],
+      keyA,
+      "",
+      index,
+      NOW,
+    )[0];
+    assert.ok(quietRootWithBusyExt);
+    assert.equal(canSnoozeWorkspaceTab(quietRootWithBusyExt, canPark), true);
+    assert.equal(canSettleWorkspaceTab(quietRootWithBusyExt, canPark), false);
+    assert.equal(canParkWorkspaceTab(quietRootWithBusyExt, canPark), false);
+    assert.equal(canPinWorkspaceTab(quietRootWithBusyExt), true);
+    assert.equal(orphanReasonLabel("cross-workspace"), "another workspace");
+    assert.equal(orphanReasonLabel("cross-project"), "another project");
+    assert.equal(orphanReasonLabel(null), "missing");
   });
 });

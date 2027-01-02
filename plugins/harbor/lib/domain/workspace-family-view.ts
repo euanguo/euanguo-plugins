@@ -16,7 +16,7 @@ import {
   threadHasAttentionSignal,
   type StatusRollup,
 } from "./rollup.ts";
-import type { WorkspaceIndex } from "./workspace-index.ts";
+import type { Workspace, WorkspaceIndex } from "./workspace-index.ts";
 import {
   ownerProjectIdForThread,
   type WorkspaceOwnershipMap,
@@ -77,6 +77,18 @@ export type OrphanRootReason =
   | "hidden"
   | "missing";
 
+export type ExternalDescendantScopeKind = "cross-workspace" | "cross-project";
+
+export interface ResolvedExternalDescendant {
+  readonly thread: PluginSidebarThread;
+  readonly depth: number;
+  readonly immediateParentId: string | null;
+  readonly immediateParentTitle: string | null;
+  readonly scopeKind: ExternalDescendantScopeKind;
+  readonly scopeLabel: string;
+  readonly workspaceKey: string;
+}
+
 export interface WorkspaceFamilyScopeInput {
   readonly threads: readonly PluginSidebarThread[];
   readonly workspaceKey: string;
@@ -85,6 +97,7 @@ export interface WorkspaceFamilyScopeInput {
   readonly parkedThreadIds?: ReadonlySet<string>;
   readonly shelfFor?: (thread: PluginSidebarThread) => ThreadShelf;
   readonly currentThreadId?: string | null;
+  readonly projectNames?: ReadonlyMap<string, string>;
 }
 
 export interface ResolvedWorkspaceFamily {
@@ -93,6 +106,8 @@ export interface ResolvedWorkspaceFamily {
   readonly descendants: readonly PluginSidebarThread[];
   readonly orphanReason: OrphanRootReason | null;
   readonly externalParent: PluginSidebarThread | null;
+  /** Live cross-workspace and cross-project descendants in DFS newest-first order. */
+  readonly externalDescendants: readonly ResolvedExternalDescendant[];
 }
 
 export interface LandingCandidateFamily {
@@ -199,9 +214,104 @@ export function visibleRootOf(
   return current;
 }
 
+/**
+ * Finds the lexicographically smallest thread ID in every directed parent
+ * cycle across `allById` in O(T) time. Breaking each cycle at its deterministic
+ * anchor guarantees that neither `Back to parent` nor reverse external
+ * descendant traversal can ping-pong infinitely.
+ */
+function findParentCycleAnchors(
+  allById: ReadonlyMap<string, PluginSidebarThread>,
+): ReadonlySet<string> {
+  const anchors = new Set<string>();
+  const state = new Map<string, 1 | 2>();
+  for (const thread of allById.values()) {
+    if (state.has(thread.id) || thread.parentThreadId === null) continue;
+    const path: string[] = [];
+    const indexInPath = new Map<string, number>();
+    let currentId: string | null = thread.id;
+    while (currentId !== null) {
+      const currentState = state.get(currentId);
+      if (currentState === 2) break;
+      if (currentState === 1) {
+        const cycleStart = indexInPath.get(currentId);
+        if (cycleStart !== undefined) {
+          let smallest = path[cycleStart] ?? currentId;
+          for (let i = cycleStart + 1; i < path.length; i += 1) {
+            const candidate = path[i];
+            if (
+              candidate !== undefined &&
+              candidate.localeCompare(smallest) < 0
+            ) {
+              smallest = candidate;
+            }
+          }
+          anchors.add(smallest);
+        }
+        break;
+      }
+      const current = allById.get(currentId);
+      if (current === undefined) break;
+      state.set(currentId, 1);
+      indexInPath.set(currentId, path.length);
+      path.push(currentId);
+      currentId = current.parentThreadId;
+    }
+    for (const visitedId of path) {
+      state.set(visitedId, 2);
+    }
+  }
+  return anchors;
+}
+
+function resolveExternalScopeLabel(input: {
+  readonly thread: PluginSidebarThread;
+  readonly workspace: Workspace | null;
+  readonly externalWorkspaceKey: string;
+  readonly ownerProjectId: string;
+  readonly scopeKind: ExternalDescendantScopeKind;
+  readonly projectNames?: ReadonlyMap<string, string>;
+}): string {
+  const {
+    thread,
+    workspace,
+    externalWorkspaceKey,
+    ownerProjectId,
+    scopeKind,
+    projectNames,
+  } = input;
+  if (externalWorkspaceKey === BOTS_VIRTUAL_WORKSPACE_KEY) {
+    return "Bots";
+  }
+  const projectName = projectNames?.get(ownerProjectId)?.trim() || null;
+  const workspaceLabel =
+    workspace?.label.trim() ||
+    thread.environment?.branchName?.trim() ||
+    thread.environment?.name?.trim() ||
+    null;
+
+  if (scopeKind === "cross-project") {
+    if (projectName !== null) {
+      return workspaceLabel !== null && workspaceLabel !== projectName
+        ? `${projectName} › ${workspaceLabel}`
+        : projectName;
+    }
+    return workspaceLabel ?? ownerProjectId;
+  }
+
+  if (workspaceLabel !== null) {
+    return workspaceLabel;
+  }
+  if (externalWorkspaceKey.startsWith(NO_WORKSPACE_PROJECT_PREFIX)) {
+    return projectName ?? ownerProjectId;
+  }
+  return "other workspace";
+}
+
 function classifyOrphanRoot(input: {
   readonly root: PluginSidebarThread;
   readonly allById: ReadonlyMap<string, PluginSidebarThread>;
+  readonly cycleAnchors: ReadonlySet<string>;
   readonly workspaceKey: string;
   readonly index: Pick<WorkspaceIndex, "workspaceOfThread">;
   readonly ownership?: WorkspaceOwnershipMap;
@@ -211,10 +321,18 @@ function classifyOrphanRoot(input: {
   readonly orphanReason: OrphanRootReason | null;
   readonly externalParent: PluginSidebarThread | null;
 } {
-  const { root, allById, workspaceKey, index, ownership, parkedThreadIds, shelfFor } =
-    input;
+  const {
+    root,
+    allById,
+    cycleAnchors,
+    workspaceKey,
+    index,
+    ownership,
+    parkedThreadIds,
+    shelfFor,
+  } = input;
   const parentId = root.parentThreadId;
-  if (parentId === null) {
+  if (parentId === null || cycleAnchors.has(root.id)) {
     return { orphanReason: null, externalParent: null };
   }
   const externalParent = allById.get(parentId) ?? null;
@@ -262,6 +380,7 @@ export function resolveWorkspaceFamilies(
     index,
     ownership,
     shelfFor,
+    projectNames,
   } = input;
   const parkedThreadIds = input.parkedThreadIds ?? EMPTY_ID_SET;
   const currentThreadId =
@@ -272,6 +391,18 @@ export function resolveWorkspaceFamilies(
       : null;
 
   const allById = new Map(threads.map((thread) => [thread.id, thread]));
+  const cycleAnchors = findParentCycleAnchors(allById);
+  const allByParent = new Map<string, PluginSidebarThread[]>();
+  for (const thread of threads) {
+    if (thread.parentThreadId === null || cycleAnchors.has(thread.id)) continue;
+    const siblings = allByParent.get(thread.parentThreadId) ?? [];
+    siblings.push(thread);
+    allByParent.set(thread.parentThreadId, siblings);
+  }
+  for (const siblings of allByParent.values()) {
+    siblings.sort(compareCreatedDesc);
+  }
+
   const liveInWorkspace: PluginSidebarThread[] = [];
 
   for (const thread of threads) {
@@ -311,27 +442,90 @@ export function resolveWorkspaceFamilies(
     siblings.push(thread);
     childrenByParent.set(thread.parentThreadId, siblings);
   }
+  for (const siblings of childrenByParent.values()) {
+    siblings.sort(compareCreatedDesc);
+  }
 
   const families: ResolvedWorkspaceFamily[] = [];
   for (const root of rootById.values()) {
     const descendants: PluginSidebarThread[] = [];
-    const seen = new Set<string>([root.id]);
-    const visit = (parentId: string) => {
-      const siblings = [...(childrenByParent.get(parentId) ?? [])].sort(
-        compareCreatedDesc,
-      );
+    const sameWorkspaceSeen = new Set<string>([root.id]);
+    const visitLocal = (parentId: string) => {
+      const siblings = childrenByParent.get(parentId);
+      if (siblings === undefined) return;
       for (const child of siblings) {
-        if (seen.has(child.id)) continue;
-        seen.add(child.id);
+        if (sameWorkspaceSeen.has(child.id)) continue;
+        sameWorkspaceSeen.add(child.id);
         descendants.push(child);
-        visit(child.id);
+        visitLocal(child.id);
       }
     };
-    visit(root.id);
+    visitLocal(root.id);
+
+    const externalDescendants: ResolvedExternalDescendant[] = [];
+    const rootOwnerProjectId = ownerProjectIdForThread(root, ownership);
+    const externalVisited = new Set<string>([root.id]);
+    const visitExternal = (parentId: string, depth: number) => {
+      const siblings = allByParent.get(parentId);
+      if (siblings === undefined) return;
+      const immediateParentTitle = allById.get(parentId)?.displayTitle ?? null;
+      for (const candidate of siblings) {
+        if (externalVisited.has(candidate.id)) continue;
+        externalVisited.add(candidate.id);
+        if (threadMatchesWorkspaceKey(candidate, workspaceKey, index)) {
+          if (sameWorkspaceSeen.has(candidate.id)) {
+            visitExternal(candidate.id, depth + 1);
+          } else if (!liveById.has(candidate.id)) {
+            // Bridge across intermediate settled/snoozed/archived/hidden
+            // same-workspace nodes without emitting them or stealing another
+            // promoted live root family's subtree in this workspace.
+            visitExternal(candidate.id, depth + 1);
+          }
+          continue;
+        }
+        const isLiveExternal =
+          (!candidate.isArchived ||
+            (shelfFor !== undefined && parkedThreadIds.has(candidate.id))) &&
+          (shelfFor === undefined || shelfFor(candidate) === "active") &&
+          shouldSurfaceThread(candidate, currentThreadId);
+        if (isLiveExternal) {
+          const candidateWorkspace = index.workspaceOfThread(candidate);
+          const externalWorkspaceKey =
+            candidateWorkspace?.key ?? virtualWorkspaceKeyOfThread(candidate);
+          const candidateOwnerProjectId = ownerProjectIdForThread(
+            candidate,
+            ownership,
+          );
+          const scopeKind: ExternalDescendantScopeKind =
+            candidateOwnerProjectId !== rootOwnerProjectId
+              ? "cross-project"
+              : "cross-workspace";
+          externalDescendants.push({
+            thread: candidate,
+            depth,
+            immediateParentId: parentId,
+            immediateParentTitle,
+            scopeKind,
+            scopeLabel: resolveExternalScopeLabel({
+              thread: candidate,
+              workspace: candidateWorkspace,
+              externalWorkspaceKey,
+              ownerProjectId: candidateOwnerProjectId,
+              scopeKind,
+              projectNames,
+            }),
+            workspaceKey: externalWorkspaceKey,
+          });
+        }
+        visitExternal(candidate.id, depth + 1);
+      }
+    };
+    visitExternal(root.id, 1);
 
     const { orphanReason, externalParent } = classifyOrphanRoot({
       root,
       allById,
+      cycleAnchors,
       workspaceKey,
       index,
       ownership,
@@ -343,6 +537,7 @@ export function resolveWorkspaceFamilies(
       descendants,
       orphanReason,
       externalParent,
+      externalDescendants,
     });
   }
 
