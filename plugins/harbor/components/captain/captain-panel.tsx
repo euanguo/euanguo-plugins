@@ -81,6 +81,7 @@ export {
   CAPTAIN_TAB_ID,
   CAPTAIN_TAB_REF,
   isCaptainPanelVisible,
+  resolveCaptainPanelVisibility,
   useCaptainPanelVisible,
 } from "@/components/captain/captain-tab-ref";
 

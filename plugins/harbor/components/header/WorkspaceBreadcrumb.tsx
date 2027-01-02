@@ -158,6 +158,7 @@ export function WorkspaceBreadcrumb({
           >
             <ThreadTitle threadId={threadId} />
           </button>
+          {crossProjectBadge}
         </div>
         {renameDialog}
       </>

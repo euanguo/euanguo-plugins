@@ -164,7 +164,11 @@ export function useCaptainTreeActions({
                       mutations.release({ captainThreadId, crewThreadId }),
                     ),
                   ).then((outcomes) => {
-                    const failed = outcomes.filter((o) => o.status === "rejected").length;
+                    const failed = outcomes.filter(
+                      (o) =>
+                        o.status === "rejected" ||
+                        (o.status === "fulfilled" && o.value === false),
+                    ).length;
                     if (failed > 0) {
                       toast.error(
                         `Could not release ${failed} crew thread${failed === 1 ? "" : "s"}.`,

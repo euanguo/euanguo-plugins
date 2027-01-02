@@ -1969,15 +1969,12 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     }) as ReadonlyArray<InlineItem>;
     assert.equal(crewInline.some((item) => item.key.startsWith("harbor-captain-promote")), false);
     assert.equal(crewInline.some((item) => item.key === "harbor-captain-release"), true);
-    assert.equal(
-      crewInline.find((item) => item.key === "harbor-captain-handoff")?.action.label,
-      "Hand off to Triage Captain",
-    );
+    assert.equal(crewInline.some((item) => item.key === "harbor-captain-handoff"), false);
     crewInline.find((item) => item.key === "harbor-captain-release")?.action.run({
       requestRename: () => {},
     });
 
-    // Multi-select bulk handoff excludes selected Captains and already-member threads.
+    // Multi-select bulk handoff excludes selected Captains and any already-assigned active crew.
     const captainBulkInline = buildHarborInlineThreadActions({
       thread: { id: "thr_root_1", isArchived: false, projectId: "proj_example_1" },
       bulkThreadIds: ["thr_cap_a", "thr_root_1", "thr_root_2"],
@@ -1989,6 +1986,17 @@ describe("DOM and CSS invariants (historical UI & overlay fixes)", () => {
     assert.equal(captainBulkInline[0]?.key, "harbor-captain-handoff-bulk-thr_cap_b");
     assert.equal(captainBulkInline[0]?.action.label, "Hand off 1 thread to Triage Captain");
     captainBulkInline[0]?.action.run({ requestRename: () => {} });
+
+    // Selecting only already-assigned crew members returns no bulk handoff actions.
+    const crewOnlyBulk = buildHarborInlineThreadActions({
+      thread: { id: "thr_crew_1", isArchived: false, projectId: "proj_example_1" },
+      bulkThreadIds: ["thr_crew_1", "thr_crew_2"],
+      treeActions: makeCaptainTreeActions({
+        thr_crew_1: { captainThreadId: "thr_cap_a", captainTitle: "Rollout Captain", origin: "adopted" },
+        thr_crew_2: { captainThreadId: "thr_cap_b", captainTitle: "Triage Captain", origin: "spawned" },
+      }),
+    });
+    assert.deepEqual(crewOnlyBulk, []);
 
     // Selecting both Captains yields zero eligible target Captains -> [].
     const allCaptainsBulk = buildHarborInlineThreadActions({

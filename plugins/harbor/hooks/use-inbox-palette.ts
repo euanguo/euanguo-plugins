@@ -61,6 +61,12 @@ export function useInboxPalette(input: {
       showNeedsYou() {
         paletteRef.current.patchViewState({ filter: "needs-you" });
       },
+      environmentIdOf(threadId) {
+        return (
+          paletteRef.current.threads.find((candidate) => candidate.id === threadId)
+            ?.environment?.id ?? null
+        );
+      },
     };
     publishHarborActions(actions);
     return () => forgetHarborActions(actions);

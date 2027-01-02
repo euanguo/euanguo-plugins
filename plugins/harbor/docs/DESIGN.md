@@ -584,21 +584,33 @@ disabled.
     `CaptainPanel`, `CaptainContextCardRow`, and `CaptainInfoRow` via
     `experimental_lazy`.
   - Composer banners mount via `app.composer.customize({ id: "harbor-captain", scopes: ["thread"], banners: [{ id: "captain-requests", chrome: "bare" }, { id: "captain-worker", chrome: "bare" }] })`.
-  - Command palette action `open-captain` opens `CAPTAIN_TAB_REF` only when
-    Captain mode is enabled and the thread is an active/paused standalone
-    Captain (or a Feature Captain not currently surfaced by Feature Hub).
+  - Command palette action `open-captain` and `useCaptainPanelVisible` both call
+    the shared 4-tier resolver in `components/captain/captain-visibility.ts`
+    (`resolveCaptainPanelVisibility`), reading the live thread's environment ID
+    via `palette-bridge`'s `environmentIdOf` when the inbox is mounted (falling
+    back to `threadLinks` when unmounted) so tab and palette availability never
+    diverge.
   - `AgentFeaturesPanel` mounts `CaptainSettingsSection` via `React.lazy`.
   - `FeatureHubThreads` mounts `CaptainHeaderStrip` and `CaptainHandoffDialog`
     via `React.lazy` above status filters only when the Feature has an active
     Captain.
   - `WorkspaceBreadcrumb` displays a `Cross-project (N)` `@bb-ui/badge` across
-    both default `threads` and main breadcrumb branches when a Captain's active
-    crew spans multiple projects.
+    all 4 return branches (Bots `workspaces` mode, default `threads`,
+    single-workspace, and sibling-switcher menu) when a Captain's active crew
+    spans multiple projects.
   - Inbox context menus (`components/inbox/thread-menu-items.tsx`) receive pure
     `TreeActions.captain` callbacks from `hooks/use-captain-tree-actions.ts`
     (zero direct `use-harbor-store` or `use-captain` imports in menu modules),
-    keeping bulk menus `[]` when Captain is off.
+    keeping bulk menus `[]` when Captain is off and aligning single/bulk
+    adoption eligibility with server-side `assertSingleLayerAdopt` (already
+    assigned active crew only expose `Release`, never cross-Captain handoff).
+    Frontend `featureHasCaptain` intentionally checks `active | paused` (more
+    conservative than the SQLite partial unique index
+    `captains_active_feature_idx`, which covers `active` only) to avoid
+    promote-then-resume conflicts.
   - `ThreadCard` renders compact Captain / adopted-crew micro-badges and uses
-    `components/inbox/captain-row-helpers.ts` for 25% / 50% / 25% drag zones
-    (top/bottom reorder, middle adopt), running adopt checks before `pinned`
-    guards and ignoring unrelated MIME types.
+    `components/inbox/captain-row-helpers.ts` for root-card-scoped 25% / 50% /
+    25% drag zones (excluding expanded child lists, checking `closest("[data-harbor-root-card]")`
+    on drag start, running adopt checks before `pinned` guards, rejecting
+    already-assigned active crew, clearing drop highlights on global
+    `dragend`/`drop`, and ignoring unrelated MIME types).

@@ -1,4 +1,4 @@
-import { type DragEvent, memo, useRef, useState } from "react";
+import { type DragEvent, memo, useEffect, useRef, useState } from "react";
 import { experimental_useSidebarThreadSplit as useSidebarThreadSplit } from "@get-bb/plugin-sdk/app";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
@@ -11,6 +11,7 @@ import {
   getActiveCaptainDragSource,
   hasDataTransferType,
   parseDraggedCaptainCrew,
+  resolveCaptainCardDropZone,
   resolveCaptainDragIds,
   resolveCaptainDropZone,
   setActiveCaptainDragSource,
@@ -134,7 +135,8 @@ export const ThreadCard = memo(function ThreadCard({
     captainEnabled &&
     captain.activeCaptains.length > 0 &&
     !thread.isArchived &&
-    !isCaptainRow;
+    !isCaptainRow &&
+    memberInfo === undefined;
   const writeCaptainDragPayload = (event: DragEvent<HTMLElement>) => {
     if (!captainDragEnabled || !captain) return;
     const crewIds = resolveCaptainDragIds({
@@ -142,6 +144,7 @@ export const ThreadCard = memo(function ThreadCard({
       selectionMode,
       selectedRootIds,
       isCaptainThread: (id) => captain.captainOfThread(id) !== undefined,
+      isMemberThread: (id) => captain.memberOfThread(id) !== undefined,
     });
     if (crewIds.length === 0) return;
     event.dataTransfer.setData(CAPTAIN_CREW_DRAG_TYPE, encodeDraggedCaptainCrew(crewIds));
@@ -188,6 +191,14 @@ export const ThreadCard = memo(function ThreadCard({
   };
   const onRowDragStart = (event: DragEvent<HTMLLIElement>) => {
     if (!captainDragEnabled) return;
+    const rootCardEl = reveal.ref.current;
+    if (
+      rootCardEl === null ||
+      !(event.target instanceof Element) ||
+      event.target.closest("[data-harbor-root-card]") !== rootCardEl
+    ) {
+      return;
+    }
     if (hasDataTransferType(event.dataTransfer.types, CAPTAIN_CREW_DRAG_TYPE)) return;
     writeCaptainDragPayload(event);
     window.addEventListener(
@@ -199,23 +210,52 @@ export const ThreadCard = memo(function ThreadCard({
       { once: true },
     );
   };
+  useEffect(() => {
+    if (!captainDropTarget) return;
+    const clear = () => setCaptainDropTarget(false);
+    window.addEventListener("dragend", clear, { once: true });
+    window.addEventListener("drop", clear, { once: true });
+    return () => {
+      window.removeEventListener("dragend", clear);
+      window.removeEventListener("drop", clear);
+    };
+  }, [captainDropTarget]);
+  const resolveRowZones = (event: DragEvent<HTMLLIElement>) => {
+    const rootCardEl = reveal.ref.current;
+    const inRootCard =
+      rootCardEl !== null &&
+      event.target instanceof Node &&
+      rootCardEl.contains(event.target);
+    const rowRect = event.currentTarget.getBoundingClientRect();
+    const captainZone = isCaptainRow
+      ? resolveCaptainCardDropZone({
+          isCaptainTarget: true,
+          inRootCard,
+          rootCardRect: rootCardEl?.getBoundingClientRect() ?? null,
+          rowRect,
+          clientY: event.clientY,
+        })
+      : null;
+    const reorderZone =
+      captainZone === "before" || captainZone === "after"
+        ? captainZone
+        : resolveCaptainDropZone(rowRect, event.clientY, false);
+    return { captainZone, reorderZone };
+  };
   const onReorderDragOver = (event: DragEvent<HTMLLIElement>) => {
     const types = event.dataTransfer.types;
     const expectedType = pinned ? PINNED_DRAG_TYPE : "application/x-harbor-family";
-    const zone = resolveCaptainDropZone(
-      event.currentTarget.getBoundingClientRect(),
-      event.clientY,
-      isCaptainRow,
-    );
-    if (captainEnabled && isCaptainRow && zone === "adopt") {
+    const { captainZone, reorderZone } = resolveRowZones(event);
+    if (captainEnabled && isCaptainRow && captainZone === "adopt") {
       const sourceIds = getActiveCaptainDragSource();
-      const allSelfOrMember =
+      const allIneligible =
         sourceIds?.every(
           (id) =>
             id === thread.id ||
-            captain?.memberOfThread(id)?.captainThreadId === thread.id,
+            captain?.captainOfThread(id) !== undefined ||
+            captain?.memberOfThread(id) !== undefined,
         ) ?? false;
-      if (canAcceptCaptainDrop(types, isCaptainRow, allSelfOrMember)) {
+      if (canAcceptCaptainDrop(types, isCaptainRow, allIneligible)) {
         event.preventDefault();
         event.stopPropagation();
         event.dataTransfer.dropEffect = "move";
@@ -230,7 +270,7 @@ export const ThreadCard = memo(function ThreadCard({
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
     }
-    setDropIndicator("family", event.currentTarget, zone === "before" ? "before" : "after");
+    setDropIndicator("family", event.currentTarget, reorderZone === "before" ? "before" : "after");
   };
   const onReorderDragLeave = (event: DragEvent<HTMLLIElement>) => {
     if (
@@ -244,15 +284,11 @@ export const ThreadCard = memo(function ThreadCard({
     clearDropIndicator("family");
     setCaptainDropTarget(false);
     clearActiveCaptainDragSource();
-    const zone = resolveCaptainDropZone(
-      event.currentTarget.getBoundingClientRect(),
-      event.clientY,
-      isCaptainRow,
-    );
+    const { captainZone, reorderZone } = resolveRowZones(event);
     if (
       captainEnabled &&
       isCaptainRow &&
-      zone === "adopt" &&
+      captainZone === "adopt" &&
       hasDataTransferType(event.dataTransfer.types, CAPTAIN_CREW_DRAG_TYPE)
     ) {
       const draggedIds = parseDraggedCaptainCrew(
@@ -263,7 +299,7 @@ export const ThreadCard = memo(function ThreadCard({
           (id) =>
             id !== thread.id &&
             captain.captainOfThread(id) === undefined &&
-            captain.memberOfThread(id)?.captainThreadId !== thread.id,
+            captain.memberOfThread(id) === undefined,
         );
         if (eligibleIds.length > 0) {
           event.preventDefault();
@@ -284,7 +320,7 @@ export const ThreadCard = memo(function ThreadCard({
       sourceRootId: dragged.rootId,
       targetProjectId: projectId,
       targetRootId: thread.id,
-      position: zone === "before" ? "before" : "after",
+      position: reorderZone === "before" ? "before" : "after",
     });
   };
 

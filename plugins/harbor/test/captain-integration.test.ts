@@ -4,6 +4,10 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import {
+  isCaptainPanelVisible,
+  resolveCaptainPanelVisibility,
+} from "../components/captain/captain-visibility.ts";
 import { resolveCaptainCrossProjectCount } from "../components/header/captain-breadcrumb-helper.ts";
 import {
   CAPTAIN_CREW_DRAG_TYPE,
@@ -14,11 +18,13 @@ import {
   getActiveCaptainDragSource,
   hasDataTransferType,
   parseDraggedCaptainCrew,
+  resolveCaptainCardDropZone,
   resolveCaptainDragIds,
   resolveCaptainDropZone,
   setActiveCaptainDragSource,
 } from "../components/inbox/captain-row-helpers.ts";
 import { MAX_CAPTAIN_ADOPT_BATCH } from "../lib/domain/captain.ts";
+import type { Feature } from "../lib/domain/features.ts";
 
 const pluginRoot = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -41,31 +47,23 @@ function staticImportSpecifiers(src: string): string[] {
   return specs;
 }
 
-/**
- * Mirrors `isCaptainPanelVisible` from `components/captain/captain-tab-ref.ts`
- * (which imports React/SDK hooks via `@/hooks/use-harbor-store`).
- */
-async function loadCaptainPanelVisiblePredicate() {
-  const src = readSource("components/captain/captain-tab-ref.ts");
-  assert.match(src, /export function isCaptainPanelVisible\(/);
-  assert.match(src, /CAPTAIN_TAB_ID\s*=\s*"captain"/);
-  assert.match(src, /availability:\s*"fixed"\s+as\s+const/);
-  // Compile/evaluate the pure exported function body directly in isolation.
-  const fnMatch = src.match(/export function isCaptainPanelVisible\([\s\S]*?\n\}/);
-  assert.ok(fnMatch, "Expected isCaptainPanelVisible definition in captain-tab-ref.ts");
-  const stripped = fnMatch[0]
-    .replace(/^export\s+function\s+isCaptainPanelVisible\([^)]*\):\s*boolean/, "return function isCaptainPanelVisible(input)");
-  return new Function(stripped)() as (input: {
-    enabled: boolean;
-    captains: readonly { threadId: string; scopeKind: "standalone" | "feature"; state: "active" | "paused" | "demoted" }[];
-    threadId: string | null;
-    hasFeatureHub: boolean;
-  }) => boolean;
+function makeFeature(overrides: Partial<Feature>): Feature {
+  return {
+    id: "feat_alpha",
+    slug: "alpha",
+    name: "Alpha Feature",
+    rootPath: "/repos/harbor-features/alpha",
+    phase: "materialized",
+    draftRootPath: null,
+    state: "active",
+    position: 0,
+    hostId: null,
+    ...overrides,
+  };
 }
 
 describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () => {
-  it("gates Captain tab visibility for disabled, standalone, and feature fallback cases", async () => {
-    const isCaptainPanelVisible = await loadCaptainPanelVisiblePredicate();
+  it("gates Captain tab visibility for disabled, standalone, and feature fallback cases", () => {
     const standalone = { threadId: "thr_cap0001", scopeKind: "standalone" as const, state: "active" as const };
     const pausedStandalone = { threadId: "thr_cap0002", scopeKind: "standalone" as const, state: "paused" as const };
     const featureCaptain = { threadId: "thr_cap0003", scopeKind: "feature" as const, state: "active" as const };
@@ -106,7 +104,79 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     );
   });
 
-  it("splits Captain rows 25/50/25 for reorder vs adopt and rejects unrelated MIME types", () => {
+  it("unifies 4-tier Feature Hub visibility across tab slot and open-captain palette action", () => {
+    const archivedFeature = makeFeature({
+      id: "feat_archived",
+      slug: "archived",
+      name: "Archived Feature",
+      rootPath: "/repos/harbor-features/archived",
+      state: "archived",
+    });
+    const activeFeature = makeFeature({
+      id: "feat_active",
+      slug: "active",
+      name: "Active Feature",
+      rootPath: "/repos/harbor-features/active",
+      state: "active",
+    });
+    const featureCaptain = {
+      threadId: "thr_cap_feat",
+      scopeKind: "feature" as const,
+      state: "active" as const,
+    };
+
+    // Divergence #1: archived feature's Captain residing inside another active feature
+    // is surfaced by Feature Hub -> standalone Captain tab must stay hidden.
+    assert.equal(
+      resolveCaptainPanelVisibility({
+        enabled: true,
+        captains: [featureCaptain],
+        threadId: "thr_cap_feat",
+        environmentId: "env_active",
+        environmentPath: "/repos/harbor-features/active/acme-web",
+        features: [archivedFeature, activeFeature],
+        members: [],
+        adoptions: {},
+        threadLinks: {},
+      }),
+      false,
+    );
+
+    // Divergence #2: active feature's Captain unlinked and outside any feature workspace
+    // is not surfaced by Feature Hub -> standalone Captain tab must show as fallback.
+    assert.equal(
+      resolveCaptainPanelVisibility({
+        enabled: true,
+        captains: [featureCaptain],
+        threadId: "thr_cap_feat",
+        environmentId: "env_plain",
+        environmentPath: "/repos/acme-web",
+        features: [activeFeature],
+        members: [],
+        adoptions: {},
+        threadLinks: {},
+      }),
+      true,
+    );
+
+    // Linked via threadLinks (tier 4) -> hidden because Feature Hub covers it.
+    assert.equal(
+      resolveCaptainPanelVisibility({
+        enabled: true,
+        captains: [featureCaptain],
+        threadId: "thr_cap_feat",
+        environmentId: null,
+        environmentPath: null,
+        features: [activeFeature],
+        members: [],
+        adoptions: {},
+        threadLinks: { thr_cap_feat: "feat_active" },
+      }),
+      false,
+    );
+  });
+
+  it("splits Captain root cards 25/50/25, excludes expanded child rows, and rejects unrelated MIME types", () => {
     const rect = { top: 100, height: 40 };
     assert.equal(resolveCaptainDropZone(rect, 100, true), "before");
     assert.equal(resolveCaptainDropZone(rect, 109.9, true), "before");
@@ -116,9 +186,55 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     assert.equal(resolveCaptainDropZone(rect, 130.1, true), "after");
     assert.equal(resolveCaptainDropZone(rect, 140, true), "after");
 
+    // Expanded Captain: outer <li> is 242px tall while root card is 42px tall.
+    const rootCardRect = { top: 100, height: 42 };
+    const expandedRowRect = { top: 100, height: 242 };
+    // Center of root card (y=121) would have been misclassified as "before" on 242px <li>.
+    assert.equal(
+      resolveCaptainCardDropZone({
+        isCaptainTarget: true,
+        inRootCard: true,
+        rootCardRect,
+        rowRect: expandedRowRect,
+        clientY: 121,
+      }),
+      "adopt",
+    );
+    // Child row area (y=221) must never trigger "adopt" even though it is center of <li>.
+    assert.equal(
+      resolveCaptainCardDropZone({
+        isCaptainTarget: true,
+        inRootCard: false,
+        rootCardRect,
+        rowRect: expandedRowRect,
+        clientY: 221,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCaptainCardDropZone({
+        isCaptainTarget: true,
+        inRootCard: true,
+        rootCardRect: null,
+        rowRect: expandedRowRect,
+        clientY: 121,
+      }),
+      null,
+    );
+
     // Non-Captain rows keep standard 50/50 reorder split.
     assert.equal(resolveCaptainDropZone(rect, 119.9, false), "before");
     assert.equal(resolveCaptainDropZone(rect, 120, false), "after");
+    assert.equal(
+      resolveCaptainCardDropZone({
+        isCaptainTarget: false,
+        inRootCard: false,
+        rootCardRect: null,
+        rowRect: rect,
+        clientY: 119.9,
+      }),
+      "before",
+    );
     assert.equal(resolveCaptainDropZone({ top: 0, height: 0 }, 0, true), "adopt");
     assert.equal(resolveCaptainDropZone({ top: 0, height: 0 }, 0, false), "after");
 
@@ -131,7 +247,7 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     assert.equal(hasDataTransferType(null, CAPTAIN_CREW_DRAG_TYPE), false);
   });
 
-  it("encodes, validates, deduplicates, and caps Captain crew drag payloads", () => {
+  it("encodes, validates, deduplicates, caps, and single-layer filters Captain crew drag payloads", () => {
     const encoded = encodeDraggedCaptainCrew(["thr_sample0001", " thr_sample0002 ", "thr_sample0001", ""]);
     assert.deepEqual(parseDraggedCaptainCrew(encoded), ["thr_sample0001", "thr_sample0002"]);
 
@@ -145,15 +261,26 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     const parsedOversized = parseDraggedCaptainCrew(encodeDraggedCaptainCrew(oversized));
     assert.equal(parsedOversized?.length, MAX_CAPTAIN_ADOPT_BATCH);
 
-    const selected = new Set(["thr_cap0001", "thr_sample0001", "thr_sample0002"]);
+    const selected = new Set(["thr_cap0001", "thr_crew_existing", "thr_sample0001", "thr_sample0002"]);
     assert.deepEqual(
       resolveCaptainDragIds({
         threadId: "thr_sample0001",
         selectionMode: true,
         selectedRootIds: selected,
         isCaptainThread: (id) => id === "thr_cap0001",
+        isMemberThread: (id) => id === "thr_crew_existing",
       }),
       ["thr_sample0001", "thr_sample0002"],
+    );
+    assert.deepEqual(
+      resolveCaptainDragIds({
+        threadId: "thr_crew_existing",
+        selectionMode: false,
+        selectedRootIds: selected,
+        isCaptainThread: (id) => id === "thr_cap0001",
+        isMemberThread: (id) => id === "thr_crew_existing",
+      }),
+      [],
     );
     assert.deepEqual(
       resolveCaptainDragIds({
@@ -266,7 +393,7 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     );
   });
 
-  it("enforces lazy-loading and store-isolation boundaries across host surfaces", () => {
+  it("enforces lazy-loading, unified visibility, and store-isolation boundaries across host surfaces", () => {
     const appSrc = readSource("app.tsx");
     const appStatic = staticImportSpecifiers(appSrc);
     for (const forbidden of [
@@ -289,6 +416,8 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     assert.match(appSrc, /experimental_lazy\(\(\)\s*=>\s*import\("@\/components\/captain\/captain-context-row"\)/);
     assert.match(appSrc, /app\.composer\.customize\(/);
     assert.match(appSrc, /id:\s*"open-captain"/);
+    assert.match(appSrc, /resolveCaptainPanelVisibility\(/);
+    assert.equal(appSrc.includes("captain.featureId"), false);
 
     const menuSrc = readSource("components/inbox/thread-menu-items.tsx");
     assert.equal(menuSrc.includes("use-harbor-store"), false);
@@ -306,15 +435,24 @@ describe("Harbor Captain Wave 2-B integration helpers and wiring contracts", () 
     assert.equal(fhStatic.some((spec) => spec.includes("captain-header-strip")), false);
     assert.equal(fhStatic.some((spec) => spec.includes("captain-handoff-dialog")), false);
     assert.match(featureHubSrc, /lazy\(\(\)\s*=>\s*import\("@\/components\/captain\/captain-header-strip"\)/);
+    assert.match(featureHubSrc, /\[feature\.id,\s*featureCaptain\?\.threadId\]/);
 
     const breadcrumbSrc = readSource("components/header/WorkspaceBreadcrumb.tsx");
     const badgeRenderCount = breadcrumbSrc.match(/\{crossProjectBadge\}/g)?.length ?? 0;
-    assert.equal(badgeRenderCount, 3, "Expected crossProjectBadge in default, single-workspace, and menu breadcrumb branches");
+    assert.equal(
+      badgeRenderCount,
+      4,
+      "Expected crossProjectBadge in Bots, default, single-workspace, and menu breadcrumb branches",
+    );
 
     const threadCardSrc = readSource("components/inbox/thread-card.tsx");
     const dropAdoptIdx = threadCardSrc.indexOf("hasDataTransferType(event.dataTransfer.types, CAPTAIN_CREW_DRAG_TYPE)");
     const pinnedGuardIdx = threadCardSrc.indexOf("if (pinned) return;");
     assert.ok(dropAdoptIdx > 0 && pinnedGuardIdx > dropAdoptIdx, "Captain adopt drop must run before pinned early return");
     assert.match(threadCardSrc, /data-captain-drop-target=/);
+    assert.match(threadCardSrc, /closest\("\[data-harbor-root-card\]"\)\s*!==\s*rootCardEl/);
+    assert.match(threadCardSrc, /resolveCaptainCardDropZone\(/);
+    assert.match(threadCardSrc, /window\.addEventListener\("dragend", clear, \{ once: true \}\)/);
+    assert.match(threadCardSrc, /captain\.memberOfThread\(id\) === undefined/);
   });
 });

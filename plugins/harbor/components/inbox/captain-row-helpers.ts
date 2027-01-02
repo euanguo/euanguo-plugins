@@ -95,6 +95,26 @@ export function resolveCaptainDropZone(
 }
 
 /**
+ * Resolves the Captain drop zone from the root card bounds rather than the
+ * outer `<li>` (which expands to include nested child rows). Returns `null`
+ * when hovering outside a Captain's root card so child rows never trigger
+ * adoption.
+ */
+export function resolveCaptainCardDropZone(input: {
+  readonly isCaptainTarget: boolean;
+  readonly inRootCard: boolean;
+  readonly rootCardRect: { readonly top: number; readonly height: number } | null;
+  readonly rowRect: { readonly top: number; readonly height: number };
+  readonly clientY: number;
+}): CaptainDropZone | null {
+  if (!input.isCaptainTarget) {
+    return resolveCaptainDropZone(input.rowRect, input.clientY, false);
+  }
+  if (!input.inRootCard || input.rootCardRect === null) return null;
+  return resolveCaptainDropZone(input.rootCardRect, input.clientY, true);
+}
+
+/**
  * Checks MIME type first so unrelated drags (plain text, files, host drags)
  * are never intercepted or suppressed by Captain row handlers.
  */
@@ -107,19 +127,20 @@ export function canAcceptCaptainDrop(
   return hasDataTransferType(types, CAPTAIN_CREW_DRAG_TYPE);
 }
 
-/** Resolves which non-Captain root thread IDs should accompany a drag start. */
+/** Resolves which eligible non-Captain, unassigned root thread IDs accompany a drag start. */
 export function resolveCaptainDragIds(input: {
   readonly threadId: string;
   readonly selectionMode: boolean;
   readonly selectedRootIds: ReadonlySet<string>;
   readonly isCaptainThread: (threadId: string) => boolean;
+  readonly isMemberThread?: (threadId: string) => boolean;
 }): string[] {
+  const isEligible = (id: string) =>
+    !input.isCaptainThread(id) && !(input.isMemberThread?.(id) ?? false);
   if (input.selectionMode && input.selectedRootIds.has(input.threadId)) {
-    return uniqueThreadIds(
-      [...input.selectedRootIds].filter((id) => !input.isCaptainThread(id)),
-    );
+    return uniqueThreadIds([...input.selectedRootIds].filter(isEligible));
   }
-  if (input.isCaptainThread(input.threadId)) return [];
+  if (!isEligible(input.threadId)) return [];
   return [input.threadId];
 }
 

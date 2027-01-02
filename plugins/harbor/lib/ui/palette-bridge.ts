@@ -40,6 +40,8 @@ export interface PublishedHarborActions {
   isParked(threadId: string): boolean;
   /** Narrow the list to the threads that need the user. */
   showNeedsYou(): void;
+  /** Resolve a live thread's environment ID synchronously when the inbox is mounted. */
+  environmentIdOf?(threadId: string): string | null;
 }
 
 let published: PublishedHarborActions | null = null;

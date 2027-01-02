@@ -108,7 +108,7 @@ export function FeatureHubThreads({
 
   useEffect(() => {
     setCaptainHandoffOpen(false);
-  }, [feature.id]);
+  }, [feature.id, featureCaptain?.threadId]);
 
   const writableMembers = useMemo(
     () => members.filter((member) => member.role !== "ref"),

@@ -28,7 +28,7 @@ import {
 } from "@/components/captain/captain-composer-banners";
 import {
   CAPTAIN_TAB_REF,
-  isCaptainPanelVisible,
+  resolveCaptainPanelVisibility,
   useCaptainPanelVisible,
 } from "@/components/captain/captain-tab-ref";
 import { getHarborStore } from "@/lib/ui/harbor-store";
@@ -349,26 +349,21 @@ export default definePluginApp((app) => {
     isAvailable: ({ threadId }) => {
       if (threadId === null) return false;
       const state = getHarborStore().getState();
-      if (!state.captain.settings.enabled) return false;
-      const captain = state.captain.captains.find(
-        (entry) =>
-          entry.threadId === threadId &&
-          (entry.state === "active" || entry.state === "paused"),
-      );
-      if (captain === undefined) return false;
-      const hasFeatureHub =
-        captain.scopeKind === "feature" &&
-        captain.featureId !== null &&
-        state.features.features.some(
-          (feature) =>
-            feature.id === captain.featureId &&
-            (feature.state === "active" || feature.state === "parked"),
-        );
-      return isCaptainPanelVisible({
+      const environmentId = harborActions()?.environmentIdOf?.(threadId) ?? null;
+      const environmentPath =
+        environmentId === null
+          ? null
+          : (state.workspacePaths.environments[environmentId]?.path ?? null);
+      return resolveCaptainPanelVisibility({
         enabled: state.captain.settings.enabled,
         captains: state.captain.captains,
         threadId,
-        hasFeatureHub,
+        environmentId,
+        environmentPath,
+        features: state.features.features,
+        members: state.features.members,
+        adoptions: state.features.adoptions,
+        threadLinks: state.features.threadLinks,
       });
     },
     run: ({ panel }) => {

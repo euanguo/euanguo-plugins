@@ -83,27 +83,21 @@ export function buildHarborInlineThreadActions({
     if (!captain?.enabled) return [];
     const selectedSet = new Set(bulkThreadIds);
     const crewCandidates = [...selectedSet].filter(
-      (id) => captain.captainOfThread(id) === undefined,
+      (id) =>
+        captain.captainOfThread(id) === undefined &&
+        captain.memberOfThread(id) === undefined,
     );
     if (crewCandidates.length === 0) return [];
     const targets = captain.activeCaptains.filter((c) => !selectedSet.has(c.threadId));
-    const bulkInline: PluginThreadActionsInlineItem[] = [];
-    for (const target of targets) {
-      const eligibleIds = crewCandidates.filter(
-        (id) => captain.memberOfThread(id)?.captainThreadId !== target.threadId,
-      );
-      if (eligibleIds.length === 0) continue;
-      bulkInline.push({
-        key: `harbor-captain-handoff-bulk-${target.threadId}`,
-        group: experimental_THREAD_ACTION_GROUPS.organize,
-        action: {
-          label: `Hand off ${eligibleIds.length} thread${eligibleIds.length === 1 ? "" : "s"} to ${target.title}`,
-          icon: "Compass",
-          run: () => captain.onAdoptToCaptain(target.threadId, eligibleIds),
-        },
-      });
-    }
-    return bulkInline;
+    return targets.map((target) => ({
+      key: `harbor-captain-handoff-bulk-${target.threadId}`,
+      group: experimental_THREAD_ACTION_GROUPS.organize,
+      action: {
+        label: `Hand off ${crewCandidates.length} thread${crewCandidates.length === 1 ? "" : "s"} to ${target.title}`,
+        icon: "Compass",
+        run: () => captain.onAdoptToCaptain(target.threadId, crewCandidates),
+      },
+    }));
   }
 
   const inline: PluginThreadActionsInlineItem[] = [];
@@ -260,48 +254,46 @@ export function buildHarborInlineThreadActions({
             run: () => captain.onReleaseFromCaptain(memberInfo.captainThreadId, thread.id),
           },
         });
-      }
-
-      const handoffTargets = captain.activeCaptains.filter(
-        (target) =>
-          target.threadId !== thread.id &&
-          target.threadId !== memberInfo?.captainThreadId,
-      );
-      if (handoffTargets.length === 1) {
-        const target = handoffTargets[0];
-        if (target !== undefined) {
+      } else {
+        const handoffTargets = captain.activeCaptains.filter(
+          (target) => target.threadId !== thread.id,
+        );
+        if (handoffTargets.length === 1) {
+          const target = handoffTargets[0];
+          if (target !== undefined) {
+            inline.push({
+              key: "harbor-captain-handoff",
+              group: experimental_THREAD_ACTION_GROUPS.organize,
+              action: {
+                label: `Hand off to ${target.title}`,
+                icon: "Compass",
+                run: () => captain.onAdoptToCaptain(target.threadId, [thread.id]),
+              },
+            });
+          }
+        } else if (handoffTargets.length > 1) {
           inline.push({
             key: "harbor-captain-handoff",
             group: experimental_THREAD_ACTION_GROUPS.organize,
             action: {
-              label: `Hand off to ${target.title}`,
+              label: "Hand off to Captain",
               icon: "Compass",
-              run: () => captain.onAdoptToCaptain(target.threadId, [thread.id]),
+              choices: {
+                heading: "Hand off to Captain",
+                items: handoffTargets.map((target) => ({
+                  id: target.threadId,
+                  label: target.title,
+                  icon: "Compass",
+                })),
+              },
+              run: ({ value }) => {
+                if (value !== undefined && value.length > 0) {
+                  captain.onAdoptToCaptain(value, [thread.id]);
+                }
+              },
             },
           });
         }
-      } else if (handoffTargets.length > 1) {
-        inline.push({
-          key: "harbor-captain-handoff",
-          group: experimental_THREAD_ACTION_GROUPS.organize,
-          action: {
-            label: "Hand off to Captain",
-            icon: "Compass",
-            choices: {
-              heading: "Hand off to Captain",
-              items: handoffTargets.map((target) => ({
-                id: target.threadId,
-                label: target.title,
-                icon: "Compass",
-              })),
-            },
-            run: ({ value }) => {
-              if (value !== undefined && value.length > 0) {
-                captain.onAdoptToCaptain(value, [thread.id]);
-              }
-            },
-          },
-        });
       }
     }
   }
