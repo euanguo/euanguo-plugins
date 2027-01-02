@@ -36,6 +36,11 @@ export function machineSectionCollapseKey(sectionId: string | null): string {
   return `machine:${sectionId ?? "__unknown_machine__"}`;
 }
 
+/** The Pinned section folds independently of projects and other groups. */
+export function pinnedSectionCollapseKey(): string {
+  return "__pinned_section__";
+}
+
 /** Collapse key for the optional Working strip in Tree mode. */
 export function workingSectionCollapseKey(): string {
   return "__working_section__";
