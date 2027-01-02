@@ -90,6 +90,12 @@ export function CaptainHandoffDialog({
       .slice(0, 50);
   }, [captain.threadId, captainState.activeCaptains, captainState.members, threads]);
 
+  useEffect(() => {
+    if (newCaptainId && !candidates.some((thread) => thread.id === newCaptainId)) {
+      setNewCaptainId("");
+    }
+  }, [candidates, newCaptainId]);
+
   const handleConfirm = async () => {
     if (busy || !newCaptainId) return;
     setBusy(true);

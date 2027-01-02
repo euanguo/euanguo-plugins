@@ -39,7 +39,7 @@ export function CaptainRequestsComposerBanner() {
 
   return (
     <Suspense fallback={null}>
-      <LazyCaptainRequestsBanner captainThreadId={threadId} />
+      <LazyCaptainRequestsBanner key={threadId} captainThreadId={threadId} />
     </Suspense>
   );
 }
@@ -57,7 +57,7 @@ export function CaptainWorkerComposerBanner() {
 
   return (
     <Suspense fallback={null}>
-      <LazyCaptainWorkerBanner crewThreadId={threadId} />
+      <LazyCaptainWorkerBanner key={threadId} crewThreadId={threadId} />
     </Suspense>
   );
 }

@@ -6,7 +6,7 @@
  * never commits `deny` or any negative mutation. Decision context stays
  * unfolded by default (Iron Law #3).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   experimental_useSidebarThreads as useSidebarThreads,
   useBbNavigate,
@@ -18,11 +18,13 @@ import { Button } from "@bb-ui/button";
 import { Checkbox } from "@bb-ui/checkbox";
 import { Icon } from "@bb-ui/icon";
 import { Input } from "@bb-ui/input";
+import { Label } from "@bb-ui/label";
 import { Pill } from "@bb-ui/pill";
 import {
   captainRequestFocusBus,
   useCaptainMutations,
   useCaptainState,
+  type CaptainRequestFocusTarget,
 } from "@/hooks/use-captain";
 import type {
   CaptainPendingInteractionQuestion,
@@ -116,6 +118,18 @@ export function buildUserQuestionResolution(
   return { kind: "user_question", answers };
 }
 
+export function isCaptainReloadCommitAllowed(input: {
+  readonly requestSeq: number;
+  readonly currentSeq: number;
+  readonly requestCaptainId: string;
+  readonly activeCaptainId: string;
+}): boolean {
+  return (
+    input.requestSeq === input.currentSeq &&
+    input.requestCaptainId === input.activeCaptainId
+  );
+}
+
 export function CaptainRequestsBannerView({
   items,
   activeIndex,
@@ -127,6 +141,7 @@ export function CaptainRequestsBannerView({
   onChangeIndex,
   onToggleFold,
   onFold,
+  onRetry,
   onOpenCrew,
   onResolveApproval,
   onResolveQuestion,
@@ -142,6 +157,7 @@ export function CaptainRequestsBannerView({
   readonly onChangeIndex: (nextIndex: number) => void;
   readonly onToggleFold: () => void;
   readonly onFold: () => void;
+  readonly onRetry?: () => void;
   readonly onOpenCrew: (crewThreadId: string) => void;
   readonly onResolveApproval: (
     item: CaptainPendingInteractionSummary,
@@ -153,11 +169,51 @@ export function CaptainRequestsBannerView({
   ) => void;
   readonly containerRef?: React.RefObject<HTMLElement | null>;
 }) {
+  const idPrefix = useId();
   const [draftsByInteraction, setDraftsByInteraction] = useState<
     Readonly<Record<string, Readonly<Record<string, QuestionAnswerDraft>>>>
   >({});
 
-  if (items.length === 0) return null;
+  useEffect(() => {
+    const liveIds = new Set(items.map((item) => item.interactionId));
+    setDraftsByInteraction((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((key) => liveIds.has(key))) return prev;
+      const next: Record<string, Readonly<Record<string, QuestionAnswerDraft>>> = {};
+      for (const key of keys) {
+        const value = prev[key];
+        if (liveIds.has(key) && value !== undefined) next[key] = value;
+      }
+      return next;
+    });
+  }, [items]);
+
+  if (items.length === 0) {
+    if (!error) return null;
+    return (
+      <section
+        ref={containerRef}
+        tabIndex={-1}
+        aria-label="Crew requests load error"
+        data-harbor-captain-requests-error=""
+        className="harbor-captain-border harbor-captain-surface mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card px-3 py-2 text-xs text-card-foreground shadow-xs"
+      >
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <p className="font-medium text-foreground">
+            Crew requests could not be loaded. Your crew threads are still running.
+          </p>
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+        </div>
+        {onRetry ? (
+          <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+            Retry
+          </Button>
+        ) : null}
+      </section>
+    );
+  }
   const clampedIndex = Math.min(Math.max(0, activeIndex), items.length - 1);
   const current = items[clampedIndex];
   if (current === undefined) return null;
@@ -189,6 +245,7 @@ export function CaptainRequestsBannerView({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (handleCaptainRequestKeyDown(event.key, { onFold })) {
       event.preventDefault();
       event.stopPropagation();
@@ -214,7 +271,6 @@ export function CaptainRequestsBannerView({
             aria-expanded={!folded}
             aria-label={folded ? "Expand crew request" : "Fold crew request"}
             onClick={onToggleFold}
-            className="h-6 px-1.5 text-xs font-medium"
           >
             <Icon
               name={folded ? "ChevronRight" : "ChevronDown"}
@@ -244,7 +300,7 @@ export function CaptainRequestsBannerView({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {!folded ? (
-            <span className="text-[11px] text-muted-foreground">Esc folds card only</span>
+            <span className="text-xs text-muted-foreground">Esc folds card only</span>
           ) : null}
 
           {items.length > 1 ? (
@@ -256,11 +312,10 @@ export function CaptainRequestsBannerView({
                 aria-label="Previous crew request"
                 disabled={clampedIndex <= 0}
                 onClick={() => onChangeIndex(clampedIndex - 1)}
-                className="size-6"
               >
                 <Icon name="ChevronLeft" className="size-3.5" aria-hidden />
               </Button>
-              <span className="min-w-[2.75rem] text-center text-[11px] tabular-nums text-muted-foreground">
+              <span className="min-w-[2.75rem] text-center text-xs tabular-nums text-muted-foreground">
                 {clampedIndex + 1} / {items.length}
               </span>
               <Button
@@ -270,7 +325,6 @@ export function CaptainRequestsBannerView({
                 aria-label="Next crew request"
                 disabled={clampedIndex >= items.length - 1}
                 onClick={() => onChangeIndex(clampedIndex + 1)}
-                className="size-6"
               >
                 <Icon name="ChevronRight" className="size-3.5" aria-hidden />
               </Button>
@@ -283,15 +337,22 @@ export function CaptainRequestsBannerView({
       {folded ? null : (
         <div className="border-t border-border/60 bg-background/90 px-3 py-2.5 text-xs text-foreground">
           {error ? (
-            <p role="alert" className="mb-2 text-xs text-destructive">
-              {error}
-            </p>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <p role="alert" className="min-w-0 flex-1 text-xs text-destructive">
+                {error}
+              </p>
+              {onRetry ? (
+                <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+                  Retry
+                </Button>
+              ) : null}
+            </div>
           ) : null}
 
           {current.kind === "approval" ? (
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="outline" className="harbor-captain-badge text-[11px]">
+                <Badge variant="outline" className="harbor-captain-badge">
                   {describeSubjectKindLabel(current.subjectKind)}
                 </Badge>
                 {current.reason ? (
@@ -347,49 +408,48 @@ export function CaptainRequestsBannerView({
 
                     {question.options.length > 0 ? (
                       <div className="flex flex-col gap-1">
-                        {question.options.map((option) => {
+                        {question.options.map((option, optIdx) => {
                           const checked = draft.selected.includes(option.value);
                           if (question.multiSelect) {
+                            const checkboxId = `${idPrefix}-${current.interactionId}-${question.id}-${optIdx}`;
                             return (
-                              <Button
+                              <div
                                 key={option.value}
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                aria-pressed={checked}
-                                onClick={() =>
-                                  updateQuestionDraft(current.interactionId, question.id, (prev) => {
-                                    const has = prev.selected.includes(option.value);
-                                    return {
-                                      ...prev,
-                                      selected: has
-                                        ? prev.selected.filter((v) => v !== option.value)
-                                        : [...prev.selected, option.value],
-                                    };
-                                  })
-                                }
                                 className={cn(
-                                  "h-auto w-full justify-start gap-2 py-1.5 text-left font-normal whitespace-normal",
+                                  "flex w-full items-start gap-2 rounded-md border border-input px-2.5 py-2 transition-colors hover:bg-state-hover",
                                   checked && "harbor-captain-border harbor-captain-surface",
                                 )}
                               >
                                 <Checkbox
+                                  id={checkboxId}
                                   checked={checked}
-                                  tabIndex={-1}
-                                  aria-hidden
-                                  className="pointer-events-none"
+                                  className="mt-0.5"
+                                  onCheckedChange={(next) =>
+                                    updateQuestionDraft(current.interactionId, question.id, (prev) => {
+                                      const isSelected = next === true;
+                                      const nextSelected = isSelected
+                                        ? prev.selected.includes(option.value)
+                                          ? prev.selected
+                                          : [...prev.selected, option.value]
+                                        : prev.selected.filter((v) => v !== option.value);
+                                      return { ...prev, selected: nextSelected };
+                                    })
+                                  }
                                 />
-                                <span className="min-w-0 flex-1">
+                                <Label
+                                  htmlFor={checkboxId}
+                                  className="min-w-0 flex-1 cursor-pointer font-normal leading-snug"
+                                >
                                   <span className="block text-xs font-medium text-foreground">
                                     {option.label}
                                   </span>
                                   {option.description ? (
-                                    <span className="block text-[11px] text-muted-foreground">
+                                    <span className="block text-xs text-muted-foreground">
                                       {option.description}
                                     </span>
                                   ) : null}
-                                </span>
-                              </Button>
+                                </Label>
+                              </div>
                             );
                           }
                           return (
@@ -406,7 +466,7 @@ export function CaptainRequestsBannerView({
                                 }))
                               }
                               className={cn(
-                                "h-auto w-full justify-start py-1.5 text-left font-normal whitespace-normal",
+                                "w-full justify-start text-left font-normal whitespace-normal",
                                 checked && "harbor-captain-border harbor-captain-surface",
                               )}
                             >
@@ -415,7 +475,7 @@ export function CaptainRequestsBannerView({
                                   {option.label}
                                 </span>
                                 {option.description ? (
-                                  <span className="block text-[11px] text-muted-foreground">
+                                  <span className="block text-xs text-muted-foreground">
                                     {option.description}
                                   </span>
                                 ) : null}
@@ -500,7 +560,13 @@ export function CaptainRequestsBanner({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const containerRef = useRef<HTMLElement | null>(null);
+  const activeCaptainRef = useRef(captainThreadId);
+  const loadSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const pendingFocusTargetRef = useRef<CaptainRequestFocusTarget | null>(null);
   const pendingCount = captainState.pendingCountOf(captainThreadId);
+  const pendingCountRef = useRef(pendingCount);
+  pendingCountRef.current = pendingCount;
 
   const threadById = useMemo(
     () => new Map(threads.map((thread) => [thread.id, thread])),
@@ -511,21 +577,83 @@ export function CaptainRequestsBanner({
     [projects],
   );
 
+  const applyFocusTarget = useCallback(
+    (loaded: readonly CaptainPendingInteractionSummary[], target: CaptainRequestFocusTarget) => {
+      const matchIdx = loaded.findIndex((item) =>
+        target.interactionId !== undefined
+          ? item.interactionId === target.interactionId
+          : item.crewThreadId === target.crewThreadId,
+      );
+      if (matchIdx >= 0) setActiveIndex(matchIdx);
+      queueMicrotask(() => {
+        if (activeCaptainRef.current === target.captainThreadId) {
+          containerRef.current?.focus();
+        }
+      });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    activeCaptainRef.current = captainThreadId;
+    loadSeqRef.current += 1;
+    inFlightRef.current = false;
+    pendingFocusTargetRef.current = null;
+    setItems([]);
+    setActiveIndex(0);
+    setFolded(false);
+    setBusyId(null);
+    setError(null);
+  }, [captainThreadId]);
+
   const reload = useCallback(async () => {
+    const requestSeq = ++loadSeqRef.current;
+    const requestCaptainId = captainThreadId;
+    inFlightRef.current = true;
     try {
-      const next = await mutations.listPendingInteractions(captainThreadId);
+      const next = await mutations.listPendingInteractions(requestCaptainId);
+      if (
+        !isCaptainReloadCommitAllowed({
+          requestSeq,
+          currentSeq: loadSeqRef.current,
+          requestCaptainId,
+          activeCaptainId: activeCaptainRef.current,
+        })
+      ) {
+        return null;
+      }
       setItems(next);
       setError(null);
       setActiveIndex((prev) => (next.length === 0 ? 0 : Math.min(prev, next.length - 1)));
+      const focusTarget = pendingFocusTargetRef.current;
+      if (focusTarget !== null && focusTarget.captainThreadId === requestCaptainId) {
+        pendingFocusTargetRef.current = null;
+        applyFocusTarget(next, focusTarget);
+      }
       return next;
     } catch (caught: unknown) {
+      if (
+        !isCaptainReloadCommitAllowed({
+          requestSeq,
+          currentSeq: loadSeqRef.current,
+          requestCaptainId,
+          activeCaptainId: activeCaptainRef.current,
+        })
+      ) {
+        return null;
+      }
       setError(errorMessage(caught, "Could not load pending crew requests."));
-      return [] as readonly CaptainPendingInteractionSummary[];
+      return null;
+    } finally {
+      if (requestSeq === loadSeqRef.current) inFlightRef.current = false;
     }
-  }, [captainThreadId, mutations]);
+  }, [applyFocusTarget, captainThreadId, mutations]);
 
   useEffect(() => {
     if (pendingCount === 0) {
+      loadSeqRef.current += 1;
+      inFlightRef.current = false;
+      pendingFocusTargetRef.current = null;
       setItems([]);
       setError(null);
       return;
@@ -533,43 +661,52 @@ export function CaptainRequestsBanner({
     void reload();
   }, [pendingCount, reload]);
 
-  useEffect(
-    () =>
-      captainRequestFocusBus.subscribe(captainThreadId, (target) => {
-        setFolded(false);
-        void reload().then((loaded) => {
-          const matchIdx = loaded.findIndex((item) =>
-            target.interactionId !== undefined
-              ? item.interactionId === target.interactionId
-              : item.crewThreadId === target.crewThreadId,
-          );
-          if (matchIdx >= 0) setActiveIndex(matchIdx);
-          queueMicrotask(() => containerRef.current?.focus());
-        });
-      }),
-    [captainThreadId, reload],
-  );
+  useEffect(() => {
+    let cancelled = false;
+    const unsubscribe = captainRequestFocusBus.subscribe(captainThreadId, (target) => {
+      if (cancelled || activeCaptainRef.current !== captainThreadId) return;
+      setFolded(false);
+      pendingFocusTargetRef.current = target;
+      if (inFlightRef.current) return;
+      void reload();
+    });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [captainThreadId, reload]);
 
   const handleResolve = async (
     item: CaptainPendingInteractionSummary,
     resolution: CaptainResolutionPayload,
   ) => {
+    const countBefore = pendingCountRef.current;
+    const resolvedCaptainId = captainThreadId;
     setBusyId(item.interactionId);
     setError(null);
     try {
       await mutations.resolveInteraction({
-        captainThreadId,
+        captainThreadId: resolvedCaptainId,
         crewThreadId: item.crewThreadId,
         interactionId: item.interactionId,
         resolution,
       });
-      await reload();
+      if (activeCaptainRef.current !== resolvedCaptainId) return;
+      setItems((prev) => {
+        const next = prev.filter((candidate) => candidate.interactionId !== item.interactionId);
+        setActiveIndex((idx) => (next.length === 0 ? 0 : Math.min(idx, next.length - 1)));
+        return next;
+      });
+      if (pendingCountRef.current === countBefore) {
+        void reload();
+      }
     } catch (caught: unknown) {
+      if (activeCaptainRef.current !== resolvedCaptainId) return;
       const msg = errorMessage(caught, "Could not send your response.");
       setError(msg);
       toast.error(msg);
     } finally {
-      setBusyId(null);
+      if (activeCaptainRef.current === resolvedCaptainId) setBusyId(null);
     }
   };
 
@@ -593,6 +730,7 @@ export function CaptainRequestsBanner({
       onChangeIndex={setActiveIndex}
       onToggleFold={() => setFolded((prev) => !prev)}
       onFold={() => setFolded(true)}
+      onRetry={() => void reload()}
       onOpenCrew={(crewThreadId) => navigate.toThread(crewThreadId, { split: true })}
       onResolveApproval={(item, decision) =>
         void handleResolve(item, { kind: "approval", decision })

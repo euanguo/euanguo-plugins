@@ -43,7 +43,7 @@ export function CaptainWorkerBannerView({
           aria-hidden
         />
         <span className="truncate font-medium text-foreground">{captainTitle}</span>
-        <Badge variant="outline" className="harbor-captain-badge shrink-0 text-[11px]">
+        <Badge variant="outline" className="harbor-captain-badge shrink-0">
           {origin === "spawned" ? "Spawned" : "Adopted · original parent kept"}
         </Badge>
       </div>

@@ -9,7 +9,7 @@
  * 3. Present one clear primary CTA (`Resume`) + subtle `Handoff`
  * 4. Offer collapsible local-time wake history fetched on expand
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Alert, AlertDescription, AlertTitle } from "@bb-ui/alert";
@@ -100,7 +100,7 @@ export function CaptainHeaderStripView({
                 <AlertTitle className="mb-0 text-xs font-semibold text-foreground">
                   {captainTitle} is paused
                 </AlertTitle>
-                <Badge variant="outline" className="harbor-captain-badge text-[10px]">
+                <Badge variant="outline" className="harbor-captain-badge">
                   Paused
                 </Badge>
               </div>
@@ -140,7 +140,7 @@ export function CaptainHeaderStripView({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="h-auto px-1 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                className="text-muted-foreground hover:text-foreground"
               >
                 <Icon
                   name={wakeLogsOpen ? "ChevronDown" : "ChevronRight"}
@@ -204,7 +204,7 @@ export function CaptainHeaderStripView({
       )}
     >
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <Badge variant="outline" className="harbor-captain-badge shrink-0 gap-1 text-[11px]">
+        <Badge variant="outline" className="harbor-captain-badge shrink-0 gap-1">
           <Icon name="Compass" className="size-3" aria-hidden />
           Captain
         </Badge>
@@ -273,19 +273,32 @@ export function CaptainHeaderStrip({
   const [wakeLogs, setWakeLogs] = useState<readonly CaptainWakeLogRecord[]>([]);
   const [wakeLogsLoading, setWakeLogsLoading] = useState(false);
   const [wakeLogsError, setWakeLogsError] = useState<string | null>(null);
+  const wakeLogSeqRef = useRef(0);
 
   const handleToggleWakeLogs = (nextOpen: boolean) => {
     setWakeLogsOpen(nextOpen);
-    if (!nextOpen) return;
+    if (!nextOpen) {
+      wakeLogSeqRef.current += 1;
+      setWakeLogsLoading(false);
+      return;
+    }
+    const seq = ++wakeLogSeqRef.current;
+    const targetCaptainId = captain.threadId;
     setWakeLogsLoading(true);
     setWakeLogsError(null);
     void mutations
-      .listWakeLog(captain.threadId)
-      .then((logs) => setWakeLogs(logs))
-      .catch((caught: unknown) =>
-        setWakeLogsError(errorMessage(caught, "Could not load wake history.")),
-      )
-      .finally(() => setWakeLogsLoading(false));
+      .listWakeLog(targetCaptainId)
+      .then((logs) => {
+        if (seq !== wakeLogSeqRef.current) return;
+        setWakeLogs(logs);
+      })
+      .catch((caught: unknown) => {
+        if (seq !== wakeLogSeqRef.current) return;
+        setWakeLogsError(errorMessage(caught, "Could not load wake history."));
+      })
+      .finally(() => {
+        if (seq === wakeLogSeqRef.current) setWakeLogsLoading(false);
+      });
   };
 
   const handleStopAll = async () => {

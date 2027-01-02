@@ -4,7 +4,7 @@
  * Uses `@bb-ui/*` primitives exclusively (zero raw `<input>`, `<select>`, or
  * `<label>`). Matches Wave 1's `CAPTAIN_WAKE_MODES` (`coalesced` | `manual`).
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge } from "@bb-ui/badge";
@@ -49,8 +49,10 @@ export function parseBoundedCaptainInt(
   min: number,
   max: number,
 ): number {
-  const parsed = Number.parseInt(raw.trim(), 10);
-  if (!Number.isFinite(parsed)) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) return fallback;
   return Math.min(max, Math.max(min, parsed));
 }
 
@@ -71,7 +73,7 @@ function CaptainNumberField({
   readonly min: number;
   readonly max: number;
   readonly disabled: boolean;
-  readonly onCommit: (next: number) => void;
+  readonly onCommit: (next: number) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(String(value));
 
@@ -81,8 +83,14 @@ function CaptainNumberField({
 
   const commit = (raw: string) => {
     const next = parseBoundedCaptainInt(raw, value, min, max);
+    if (next === value) {
+      setDraft(String(value));
+      return;
+    }
     setDraft(String(next));
-    if (next !== value) onCommit(next);
+    void onCommit(next).then((ok) => {
+      if (!ok) setDraft(String(value));
+    });
   };
 
   return (
@@ -122,7 +130,7 @@ export function CaptainSettingsSectionView({
   readonly agentTier: AgentAccessTier;
   readonly busy: boolean;
   readonly error: string | null;
-  readonly onPatch: (patch: Partial<CaptainSettings>) => void;
+  readonly onPatch: (patch: Partial<CaptainSettings>) => Promise<boolean>;
 }) {
   const switchId = useId();
   const maxConcurrencyId = useId();
@@ -144,7 +152,7 @@ export function CaptainSettingsSectionView({
             >
               Captain mode
             </Label>
-            <Badge variant="outline" className="harbor-captain-badge text-[10px]">
+            <Badge variant="outline" className="harbor-captain-badge">
               Experimental
             </Badge>
           </div>
@@ -160,7 +168,7 @@ export function CaptainSettingsSectionView({
           checked={settings.enabled}
           disabled={busy}
           aria-label="Captain mode (Experimental)"
-          onCheckedChange={(enabled) => onPatch({ enabled })}
+          onCheckedChange={(enabled) => void onPatch({ enabled })}
         />
       </div>
 
@@ -200,7 +208,7 @@ export function CaptainSettingsSectionView({
                     variant={selected ? "default" : "outline"}
                     aria-pressed={selected}
                     onClick={() => {
-                      if (!selected) onPatch({ wakeMode: option.value });
+                      if (!selected) void onPatch({ wakeMode: option.value });
                     }}
                   >
                     {option.label}
@@ -278,20 +286,26 @@ export function CaptainSettingsSection({
   const captainState = useCaptainState();
   const mutations = useCaptainMutations();
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handlePatch = (patch: Partial<CaptainSettings>) => {
-    if (busy) return;
+  const handlePatch = async (patch: Partial<CaptainSettings>): Promise<boolean> => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
-    void mutations
-      .setSettings(patch)
-      .catch((caught: unknown) => {
-        const msg = errorMessage(caught, "Could not update Captain settings.");
-        setError(msg);
-        toast.error(msg);
-      })
-      .finally(() => setBusy(false));
+    try {
+      await mutations.setSettings(patch);
+      return true;
+    } catch (caught: unknown) {
+      const msg = errorMessage(caught, "Could not update Captain settings.");
+      setError(msg);
+      toast.error(msg);
+      return false;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   };
 
   return (

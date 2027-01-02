@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -83,7 +84,10 @@ function compileCaptainModules(): void {
         path.join(pluginRoot, "hooks/use-captain.ts"),
         path.join(pluginRoot, "components/captain/captain-requests-banner.tsx"),
         path.join(pluginRoot, "components/captain/captain-worker-banner.tsx"),
+        path.join(pluginRoot, "components/captain/captain-composer-banners.tsx"),
         path.join(pluginRoot, "components/captain/captain-header-strip.tsx"),
+        path.join(pluginRoot, "components/captain/captain-handoff-dialog.tsx"),
+        path.join(pluginRoot, "components/captain/captain-panel.tsx"),
         path.join(pluginRoot, "components/captain/crew-board-view.tsx"),
         path.join(pluginRoot, "components/captain/captain-settings-section.tsx"),
         path.join(pluginRoot, "components/captain/captain-context-row.tsx"),
@@ -124,6 +128,7 @@ export function experimental_useSidebarThreads() { return { threads: [], project
 export function useRealtime() {}
 export function useRealtimeConnectionState() { return "connected"; }
 export function useRpc() { return { call: async () => ({}) }; }
+export function useComposer() { return { scope: { kind: "thread", threadId: "thr_cap0001" } }; }
 export function useSdk() { return { threads: { stop: async () => {}, update: async () => {} } }; }
 export function useBbNavigate() { return { toThread: () => {} }; }
 export function experimental_ThreadContextCardRow(props) {
@@ -185,8 +190,8 @@ export function Switch({ checked, onCheckedChange: _on, ...rest }) {
   if (id === "@bb-ui/checkbox") {
     return `
 import { createElement } from "react";
-export function Checkbox({ checked, ...rest }) {
-  return createElement("span", { role: "checkbox", "aria-checked": Boolean(checked), ...rest });
+export function Checkbox({ checked, onCheckedChange: _on, ...rest }) {
+  return createElement("button", { type: "button", role: "checkbox", "aria-checked": Boolean(checked), ...rest });
 }
 `;
   }
@@ -292,9 +297,14 @@ const [
     buildUserQuestionResolution,
     canSubmitUserQuestionAnswers,
     handleCaptainRequestKeyDown,
+    isCaptainReloadCommitAllowed,
   },
   { CaptainWorkerBannerView },
   { CaptainHeaderStripView },
+  {
+    resolveCaptainDispatchProjects,
+    resolveEffectiveProjectId,
+  },
   {
     CREW_GROUP_ORDER,
     GROUP_PREVIEW,
@@ -314,6 +324,7 @@ const [
   compiledImport("components/captain/captain-requests-banner.js"),
   compiledImport("components/captain/captain-worker-banner.js"),
   compiledImport("components/captain/captain-header-strip.js"),
+  compiledImport("components/captain/captain-panel.js"),
   compiledImport("components/captain/crew-board-view.js"),
   compiledImport("components/captain/captain-settings-section.js"),
   compiledImport("components/captain/captain-context-row.js"),
@@ -380,6 +391,19 @@ function makeThreadLike(
   };
 }
 
+function assertNoNestedButtons(html: string): void {
+  let depth = 0;
+  for (const match of html.matchAll(/<\/?button\b/gi)) {
+    const tag = match[0].toLowerCase();
+    if (tag === "<button") {
+      depth += 1;
+      assert.ok(depth <= 1, `Detected invalid nested <button> in HTML: ${html}`);
+    } else {
+      depth = Math.max(0, depth - 1);
+    }
+  }
+}
+
 describe("Harbor Captain store slice, realtime routing, and UI component kit", () => {
   it("keeps captain defaults disabled, preserves Object.is on unrelated deltas, and updates on captain scope", async () => {
     const store = createIsolatedHarborStoreForTests();
@@ -426,17 +450,24 @@ describe("Harbor Captain store slice, realtime routing, and UI component kit", (
     assert.deepEqual(resolveSidebarRealtimeScopes({}), [...SIDEBAR_ALLOWED]);
   });
 
-  it("delivers queued focus targets across captainRequestFocusBus and formats status/reasons cleanly", () => {
+  it("delivers queued focus targets within TTL, expires stale intents, and formats status/reasons cleanly", () => {
     captainRequestFocusBus.resetForTests();
     const seen: unknown[] = [];
-    captainRequestFocusBus.focus({
-      captainThreadId: "thr_cap0001",
-      crewThreadId: "thr_sample0001",
-      interactionId: "int_001",
-    });
-    const unsubscribe = captainRequestFocusBus.subscribe("thr_cap0001", (target: unknown) => {
-      seen.push(target);
-    });
+    captainRequestFocusBus.focus(
+      {
+        captainThreadId: "thr_cap0001",
+        crewThreadId: "thr_sample0001",
+        interactionId: "int_001",
+      },
+      () => 1_000,
+    );
+    const unsubscribe = captainRequestFocusBus.subscribe(
+      "thr_cap0001",
+      (target: unknown) => {
+        seen.push(target);
+      },
+      () => 5_000,
+    );
     assert.equal(seen.length, 1);
     assert.deepEqual(seen[0], {
       captainThreadId: "thr_cap0001",
@@ -444,6 +475,26 @@ describe("Harbor Captain store slice, realtime routing, and UI component kit", (
       interactionId: "int_001",
     });
     unsubscribe();
+
+    // Expired unconsumed intent (>10s) must be dropped silently.
+    const expiredSeen: unknown[] = [];
+    captainRequestFocusBus.focus(
+      {
+        captainThreadId: "thr_cap0001",
+        crewThreadId: "thr_sample0002",
+        interactionId: "int_stale",
+      },
+      () => 10_000,
+    );
+    const unsubExpired = captainRequestFocusBus.subscribe(
+      "thr_cap0001",
+      (target: unknown) => {
+        expiredSeen.push(target);
+      },
+      () => 21_000,
+    );
+    assert.equal(expiredSeen.length, 0);
+    unsubExpired();
 
     assert.equal(truncateCaptainStatus("short", 35), "short");
     assert.equal(truncateCaptainStatus("a".repeat(40), 35)?.length, 35);
@@ -555,6 +606,67 @@ describe("Harbor Captain store slice, realtime routing, and UI component kit", (
     assert.match(questionHtml, /Target environment\?/);
     assert.match(questionHtml, /role="checkbox"/);
     assert.match(questionHtml, /data-bb-input=""/);
+    assertNoNestedButtons(questionHtml);
+
+    // Out-of-order reload & thread-switch race guard.
+    assert.equal(
+      isCaptainReloadCommitAllowed({
+        requestSeq: 2,
+        currentSeq: 2,
+        requestCaptainId: "thr_cap0001",
+        activeCaptainId: "thr_cap0001",
+      }),
+      true,
+    );
+    assert.equal(
+      isCaptainReloadCommitAllowed({
+        requestSeq: 1,
+        currentSeq: 2,
+        requestCaptainId: "thr_cap0001",
+        activeCaptainId: "thr_cap0001",
+      }),
+      false,
+    );
+    assert.equal(
+      isCaptainReloadCommitAllowed({
+        requestSeq: 2,
+        currentSeq: 2,
+        requestCaptainId: "thr_cap0001",
+        activeCaptainId: "thr_cap0002",
+      }),
+      false,
+    );
+
+    // Initial load failure with empty items renders a recovery strip with Retry.
+    const emptyErrorHtml = renderToStaticMarkup(
+      createElement(CaptainRequestsBannerView, {
+        items: [],
+        activeIndex: 0,
+        folded: false,
+        busyId: null,
+        error: "RPC timeout loading crew requests",
+        projectNameOf: () => null,
+        crewTitleOf: () => "Crew thread",
+        onChangeIndex: () => {},
+        onToggleFold: () => {},
+        onFold: () => {},
+        onRetry: () => {},
+        onOpenCrew: () => {},
+        onResolveApproval: () => {},
+        onResolveQuestion: () => {},
+      }),
+    );
+    assert.match(emptyErrorHtml, /still running/i);
+    assert.match(emptyErrorHtml, /RPC timeout loading crew requests/);
+    assert.match(emptyErrorHtml, /Retry/);
+
+    // Composer gate wrappers key lazy banners by threadId to isolate state across switches.
+    const bannersSrc = readFileSync(
+      path.join(pluginRoot, "components/captain/captain-composer-banners.tsx"),
+      "utf8",
+    );
+    assert.match(bannersSrc, /<LazyCaptainRequestsBanner key=\{threadId\}/);
+    assert.match(bannersSrc, /<LazyCaptainWorkerBanner key=\{threadId\}/);
 
     const unsupportedItem: CaptainPendingInteractionSummary = {
       interactionId: "int_u1",
@@ -707,7 +819,7 @@ describe("Harbor Captain store slice, realtime routing, and UI component kit", (
         agentTier: "read-only",
         busy: false,
         error: null,
-        onPatch: () => {},
+        onPatch: async () => true,
       }),
     );
     assert.match(offHtml, /zero Captain subscriptions/i);
@@ -722,7 +834,7 @@ describe("Harbor Captain store slice, realtime routing, and UI component kit", (
         agentTier: "full",
         busy: false,
         error: null,
-        onPatch: () => {},
+        onPatch: async () => true,
       }),
     );
     assert.match(onHtml, /Coalesced/);
@@ -730,26 +842,66 @@ describe("Harbor Captain store slice, realtime routing, and UI component kit", (
     assert.match(onHtml, /Max concurrent crew/);
     assert.equal(parseBoundedCaptainInt("99", 6, 1, 20), 20);
     assert.equal(parseBoundedCaptainInt("abc", 6, 1, 20), 6);
+    assert.equal(parseBoundedCaptainInt("1e3", 6, 1, 20), 6);
+    assert.equal(parseBoundedCaptainInt("3.7", 6, 1, 20), 6);
+    assert.equal(parseBoundedCaptainInt("12ms", 6, 1, 20), 6);
+    assert.equal(parseBoundedCaptainInt("-1", 6, 1, 20), 6);
 
-    // Context rows stay completely silent when Captain mode is off.
-    getHarborStore().setState((prev: Record<string, unknown>) => ({
-      ...prev,
-      captain: {
-        settings: disabledSettings,
-        captains: [makeCaptain()],
-        members: [],
-        pendingCounts: {},
-        recentWakeLogs: [],
-        ready: true,
-      },
-    }));
-    const ctxHtml = renderToStaticMarkup(
-      createElement(CaptainContextCardRow, { threadId: "thr_cap0001", environment: null }),
+    // Feature Captain dispatch restricts targets to bound Feature repos; deleted IDs fall back.
+    const allProjects = [
+      { id: "proj_web", name: "acme-web" },
+      { id: "proj_api", name: "acme-api" },
+    ];
+    assert.deepEqual(
+      resolveCaptainDispatchProjects({
+        captain: { scopeKind: "feature", featureId: "feat_1" },
+        projects: allProjects,
+        homeProjects: { feat_1: "proj_web" },
+        featureMembers: [],
+        environmentPaths: {},
+      }),
+      [{ id: "proj_web", name: "acme-web" }],
     );
-    const infoHtml = renderToStaticMarkup(
-      createElement(CaptainInfoRow, { threadId: "thr_cap0001", environment: null }),
+    assert.deepEqual(
+      resolveCaptainDispatchProjects({
+        captain: { scopeKind: "feature", featureId: "feat_missing" },
+        projects: allProjects,
+        homeProjects: {},
+        featureMembers: [],
+        environmentPaths: {},
+      }),
+      [],
     );
-    assert.equal(ctxHtml, "");
-    assert.equal(infoHtml, "");
+    assert.equal(resolveEffectiveProjectId("proj_deleted", allProjects), "proj_web");
+    assert.equal(resolveEffectiveProjectId("proj_api", allProjects), "proj_api");
+
+    const globalStore = getHarborStore();
+    const prevCaptain = globalStore.getState().captain;
+    try {
+      globalStore.setState((prev: Record<string, unknown>) => ({
+        ...prev,
+        captain: {
+          settings: disabledSettings,
+          captains: [makeCaptain()],
+          members: [],
+          pendingCounts: {},
+          recentWakeLogs: [],
+          ready: true,
+        },
+      }));
+      const ctxHtml = renderToStaticMarkup(
+        createElement(CaptainContextCardRow, { threadId: "thr_cap0001", environment: null }),
+      );
+      const infoHtml = renderToStaticMarkup(
+        createElement(CaptainInfoRow, { threadId: "thr_cap0001", environment: null }),
+      );
+      assert.equal(ctxHtml, "");
+      assert.equal(infoHtml, "");
+    } finally {
+      globalStore.setState((prev: Record<string, unknown>) => ({
+        ...prev,
+        captain: prevCaptain,
+      }));
+    }
   });
 });

@@ -315,7 +315,7 @@ export function CrewBoardView({
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Readonly<Record<string, boolean>>>({});
   const [expandedGroups, setExpandedGroups] = useState<Readonly<Record<string, boolean>>>({});
-  const [busyCrewId, setBusyCrewId] = useState<string | null>(null);
+  const [busyCrewIds, setBusyCrewIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const threadsById = useMemo(
     () => new Map<string, CrewBoardThreadLike>(threads.map((t) => [t.id, t])),
@@ -354,32 +354,43 @@ export function CrewBoardView({
 
   const showProjectBadge = model.distinctProjects >= 2;
 
+  const setRowBusy = (crewThreadId: string, busy: boolean) => {
+    setBusyCrewIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(crewThreadId);
+      else next.delete(crewThreadId);
+      return next;
+    });
+  };
+
   const handleStop = async (row: CrewBoardRowModel) => {
-    if (busyCrewId !== null) return;
-    setBusyCrewId(row.member.crewThreadId);
+    const id = row.member.crewThreadId;
+    if (busyCrewIds.has(id)) return;
+    setRowBusy(id, true);
     try {
-      await sdk.threads.stop({ threadId: row.member.crewThreadId });
+      await sdk.threads.stop({ threadId: id });
       toast.success(`Stopped "${row.title}".`);
     } catch (caught: unknown) {
       toast.error(errorMessage(caught, "Could not stop crew thread."));
     } finally {
-      setBusyCrewId(null);
+      setRowBusy(id, false);
     }
   };
 
   const handleRelease = async (row: CrewBoardRowModel) => {
-    if (busyCrewId !== null) return;
-    setBusyCrewId(row.member.crewThreadId);
+    const id = row.member.crewThreadId;
+    if (busyCrewIds.has(id)) return;
+    setRowBusy(id, true);
     try {
       await mutations.release({
         captainThreadId,
-        crewThreadId: row.member.crewThreadId,
+        crewThreadId: id,
       });
       toast.success(`Released "${row.title}".`);
     } catch (caught: unknown) {
       toast.error(errorMessage(caught, "Could not release crew thread."));
     } finally {
-      setBusyCrewId(null);
+      setRowBusy(id, false);
     }
   };
 
@@ -443,7 +454,7 @@ export function CrewBoardView({
                   <span className={cn("truncate", group.toneClass)}>{group.label}</span>
                   <Badge
                     variant={group.id === "failed" ? "destructive" : "secondary"}
-                    className="px-1.5 py-0 text-[10px] tabular-nums"
+                    className="tabular-nums"
                   >
                     {group.items.length}
                   </Badge>
@@ -456,7 +467,7 @@ export function CrewBoardView({
                     const prView = row.pullRequest
                       ? pullRequestPresentation(row.pullRequest)
                       : null;
-                    const rowBusy = busyCrewId === row.member.crewThreadId;
+                    const rowBusy = busyCrewIds.has(row.member.crewThreadId);
                     return (
                       <li
                         key={row.member.crewThreadId}
@@ -485,7 +496,7 @@ export function CrewBoardView({
                                 size="sm"
                                 disabled={rowBusy}
                                 onClick={() => void handleStop(row)}
-                                className="h-auto px-1.5 py-0.5 text-[11px] text-destructive hover:text-destructive"
+                                className="text-destructive hover:text-destructive"
                               >
                                 Stop
                               </Button>
@@ -496,7 +507,7 @@ export function CrewBoardView({
                               size="sm"
                               disabled={rowBusy}
                               onClick={() => void handleRelease(row)}
-                              className="h-auto px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
+                              className="text-muted-foreground hover:text-foreground"
                             >
                               Release
                             </Button>

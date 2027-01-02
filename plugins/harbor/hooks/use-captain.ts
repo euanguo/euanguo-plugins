@@ -30,15 +30,32 @@ export interface CaptainRequestFocusTarget {
 
 type FocusListener = (target: CaptainRequestFocusTarget) => void;
 
+const FOCUS_INTENT_TTL_MS = 10_000;
+
+interface QueuedFocusIntent {
+  readonly target: CaptainRequestFocusTarget;
+  readonly expiresAt: number;
+}
+
 const focusListeners = new Map<string, Set<FocusListener>>();
-const pendingFocusTargets = new Map<string, CaptainRequestFocusTarget>();
+const pendingFocusTargets = new Map<string, QueuedFocusIntent>();
+
+function pruneExpiredFocusTargets(now: number): void {
+  for (const [captainId, entry] of pendingFocusTargets) {
+    if (entry.expiresAt <= now) pendingFocusTargets.delete(captainId);
+  }
+}
 
 /**
  * Lightweight in-memory focus bus connecting `CrewBoardView` ("Needs you" row
  * clicks) to `CaptainRequestsBanner` (paging, unfolding, and focusing the card).
  */
 export const captainRequestFocusBus = {
-  subscribe(captainThreadId: string, listener: FocusListener): () => void {
+  subscribe(
+    captainThreadId: string,
+    listener: FocusListener,
+    now: () => number = Date.now,
+  ): () => void {
     let listeners = focusListeners.get(captainThreadId);
     if (listeners === undefined) {
       listeners = new Set();
@@ -46,10 +63,12 @@ export const captainRequestFocusBus = {
     }
     listeners.add(listener);
 
+    const ts = now();
+    pruneExpiredFocusTargets(ts);
     const queued = pendingFocusTargets.get(captainThreadId);
     if (queued !== undefined) {
       pendingFocusTargets.delete(captainThreadId);
-      listener(queued);
+      if (queued.expiresAt > ts) listener(queued.target);
     }
 
     return () => {
@@ -59,10 +78,15 @@ export const captainRequestFocusBus = {
       if (current.size === 0) focusListeners.delete(captainThreadId);
     };
   },
-  focus(target: CaptainRequestFocusTarget): void {
+  focus(target: CaptainRequestFocusTarget, now: () => number = Date.now): void {
+    const ts = now();
+    pruneExpiredFocusTargets(ts);
     const listeners = focusListeners.get(target.captainThreadId);
     if (listeners === undefined || listeners.size === 0) {
-      pendingFocusTargets.set(target.captainThreadId, target);
+      pendingFocusTargets.set(target.captainThreadId, {
+        target,
+        expiresAt: ts + FOCUS_INTENT_TTL_MS,
+      });
       return;
     }
     for (const listener of listeners) listener(target);
